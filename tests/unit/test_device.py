@@ -24,6 +24,8 @@ def _clear_arch_caches(monkeypatch):
     clear_count = device.get_rocm_device_count.cache_clear
     clear_arch()
     clear_count()
+    # The other tests drive the subprocess probes; a torch context of the test process must not answer first.
+    monkeypatch.setattr(device, "_arch_from_initialized_torch", lambda: "")
     yield
     clear_arch()
     clear_count()
@@ -208,3 +210,42 @@ def test_backend_agnostic_collection_needs_no_gpu(tmp_path, module, expected_tes
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert expected_test in result.stdout, result.stdout + result.stderr
+
+
+class _FakeTorch:
+    def __init__(self, hip, initialized):
+        self.version = type("version", (), {"hip": hip})
+        arch = "gfx1201"
+        self.cuda = type(
+            "cuda",
+            (),
+            {
+                "is_initialized": staticmethod(lambda: initialized),
+                "current_device": staticmethod(lambda: 1),
+                "get_device_properties": staticmethod(
+                    lambda index: type("props", (), {"gcnArchName": f"{arch}:dev{index}"})
+                ),
+            },
+        )
+
+
+_REAL_ARCH_FROM_TORCH = device._arch_from_initialized_torch
+
+
+def test_arch_detection_reuses_initialized_torch_context(monkeypatch):
+    """A process with a live ROCm context must not spawn rocm_agent_enumerator / rocminfo."""
+    monkeypatch.setitem(sys.modules, "torch", _FakeTorch(hip="7.0", initialized=True))
+    monkeypatch.setattr(device, "_arch_from_initialized_torch", _REAL_ARCH_FROM_TORCH)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: pytest.fail("no subprocess expected"))
+
+    assert device.get_rocm_arch() == "gfx1201"
+
+
+@pytest.mark.parametrize("hip,initialized", [(None, True), ("7.0", False)])
+def test_arch_detection_does_not_initialize_torch(monkeypatch, hip, initialized):
+    """Without a live ROCm context, detection keeps using the subprocess probe."""
+    monkeypatch.setitem(sys.modules, "torch", _FakeTorch(hip=hip, initialized=initialized))
+    monkeypatch.setattr(device, "_arch_from_initialized_torch", _REAL_ARCH_FROM_TORCH)
+    monkeypatch.setattr(subprocess, "check_output", lambda command, **_k: "gfx950:sramecc+:xnack-\n")
+
+    assert device.get_rocm_arch() == "gfx950"
