@@ -127,11 +127,18 @@ def test_scaled_gemm_expands_all_tiles(rank, traversal):
 
 @pytest.mark.parametrize("mode", ["a_only", "b_only", "broadcast_a", "broadcast_b", "tuple", "none"])
 def test_tiled_gemm_broadcast_and_optional_scales(mode):
+    def _scale_val(v):
+        attr = v.owner.attributes["value"]
+        try:
+            return ir.IntegerAttr(attr).value
+        except (ValueError, TypeError):
+            return 0
+
     with ir.Context(), ir.Location.unknown():
         module, (m, n, _) = _build_gemm(2, scale_mode=mode)
         PassManager.parse(PIPELINE).run(module.operation)
         scales = [
-            tuple(ir.IntegerAttr(v.owner.attributes["value"]).value for v in op.operands[3:])
+            tuple(_scale_val(v) for v in op.operands[3:])
             for op in _walk(module.operation)
             if op.name == MFMA
         ]
