@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-29T09:25:14Z",
+ "updated": "2026-11-29T09:35:58Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "a16w16-gfx950-narrow-m-decode",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add a narrow-M decode path to the gfx950 A16W16 GEMM",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46241107766",
    "created_at": "2026-11-29T08:07:31Z",
-   "updated_at": "2026-11-29T08:44:30Z",
+   "updated_at": "2026-11-29T09:33:17Z",
    "actor": "Arist12",
    "jobs": [
     {
@@ -32,10 +32,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-11-29T08:44:15Z",
-     "completed_at": null,
+     "completed_at": "2026-11-29T09:33:17Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46241107766/job/141286601761"
     }
    ]
