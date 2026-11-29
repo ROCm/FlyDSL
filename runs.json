@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-11-29T09:35:58Z",
+ "updated": "2026-11-29T11:39:37Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46257310363,
+   "pr": null,
+   "commit": "d258a4760b2eb8d591796f202ca20d83bf0b4d45",
+   "branch": "main",
+   "event": "push",
+   "title": "Require N to be a multiple of 4 in the vectorAdd example (#1497)",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46257310363",
+   "created_at": "2026-11-29T11:27:15Z",
+   "updated_at": "2026-11-29T11:36:54Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 46241107766,
    "pr": 1542,
@@ -2318,52 +2333,6 @@
    "updated_at": "2026-11-25T10:10:32Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 45592181062,
-   "pr": null,
-   "commit": "596082543f39534eb84dd3682606450231a862c8",
-   "branch": "main",
-   "event": "push",
-   "title": "[Skills] Batch: capture-kernel-trace, flydsl-kernel-authoring, debug-\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592181062",
-   "created_at": "2026-11-25T10:09:02Z",
-   "updated_at": "2026-11-25T10:10:44Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T10:10:42Z",
-     "completed_at": "2026-11-25T10:10:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592181062/job/139129718156"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T10:10:41Z",
-     "completed_at": "2026-11-25T10:10:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592181062/job/139129718194"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T10:10:41Z",
-     "completed_at": "2026-11-25T10:10:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592181062/job/139129718318",
-     "machine": null,
-     "host_model": null,
-     "bench_skipped": "host unidentified != MI355"
-    }
-   ]
   }
  ]
 }
