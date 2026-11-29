@@ -49,6 +49,8 @@ class GemmA16W16Gfx950Param:
     a_is_transposed: fx.Constexpr[bool]
     b_is_transposed: fx.Constexpr[bool]
     has_bias: fx.Constexpr[bool]
+    write_partials: fx.Constexpr[bool]
+    c_data_bytes: fx.Constexpr[int]
     mma_m: fx.Constexpr[int]
     mma_n: fx.Constexpr[int]
     mma_k: fx.Constexpr[int]
@@ -103,6 +105,8 @@ def make_gemm_a16w16_gfx950_param(
     a_is_transposed: bool = False,
     b_is_transposed: bool = True,
     has_bias: bool = False,
+    write_partials: bool = False,
+    fp32_c: bool = False,
     mma_m: int = 16,
     mma_n: int = 16,
     mma_k: int = 32,
@@ -125,6 +129,7 @@ def make_gemm_a16w16_gfx950_param(
         raise ValueError("group_m must be non-negative")
     in_dbytes = 2  # Shared C remains in the 16-bit input dtype.
     out_dbytes = 4 if out_dtype_id == GEMM_A16W16_DTYPE_FP32 else 2
+    c_dbytes = 4 if fp32_c else in_dbytes
     block_threads = m_waves * n_waves * k_waves * GFX950_WAVE_SIZE
     max_cshuffle_r2g_vec_size = 16 // out_dbytes
     if use_half_tile_interleaved:
@@ -151,7 +156,7 @@ def make_gemm_a16w16_gfx950_param(
         cshuffle_r2g_vec_size = min(max_cshuffle_r2g_vec_size, 4) if split_k > 1 else max_cshuffle_r2g_vec_size
         assert block_n % cshuffle_r2g_vec_size == 0
     smem_bytes = stages * (block_m + block_n) * block_k * in_dbytes
-    smem_bytes = max(smem_bytes, k_waves * block_m * block_n * in_dbytes)
+    smem_bytes = max(smem_bytes, k_waves * block_m * block_n * c_dbytes)
     arch = get_rocm_arch()
     smem_capacity = SMEM_CAPACITY_MAP[arch]
     if smem_bytes > smem_capacity:
@@ -214,6 +219,13 @@ def make_gemm_a16w16_gfx950_param(
             f"covered={ldg_b_iters * block_threads * async_load_vec_size}, "
             f"required={block_n * block_k}"
         )
+    if write_partials:
+        if out_dtype_id != GEMM_A16W16_DTYPE_FP32:
+            raise ValueError("write_partials requires an fp32 output")
+        if k_waves != 1:
+            raise ValueError("write_partials does not support slice-K")
+        if use_half_tile_interleaved:
+            raise ValueError("write_partials does not support the half-tile-interleaved kernel")
     assert (stages - 2) * (ldg_a_iters + ldg_b_iters) < 63
     mma_m_repeat = block_m // m_waves // mma_m
     mma_n_repeat = block_n // n_waves // mma_n
@@ -253,6 +265,8 @@ def make_gemm_a16w16_gfx950_param(
         a_is_transposed=a_is_transposed,
         b_is_transposed=b_is_transposed,
         has_bias=has_bias,
+        write_partials=write_partials,
+        c_data_bytes=c_dbytes,
         async_load_bytes=GFX950_DMA_BYTES,
         in_data_bytes=in_dbytes,
         out_data_bytes=out_dbytes,
@@ -279,6 +293,9 @@ def make_gemm_a16w16_gfx950_kernel_name(param: GemmA16W16Gfx950Param):
     b_layout = "t" if param.b_is_transposed else "n"
     name += f"_l{a_layout}{b_layout}"
     name += "_phti" if param.use_half_tile_interleaved else "_pft"
+    # Split-K partials change the epilogue, which FlyDSL's disk-cache key does
+    # not see; spell it in the name so those binaries never alias the stock ones.
+    name += "_wp" if param.write_partials else ""
     return name
 
 
@@ -458,6 +475,10 @@ def gemm_a16w16_gfx950_kernel(
     param: GemmA16W16Gfx950Param,
 ):
     is_split_k = param.is_split_k
+    write_partials = param.write_partials
+    # Split-K partials are written to an fp32 scratch and reduced by a second
+    # kernel: no cross-CTA protocol, no 16-bit partial rounding.
+    run_split_protocol = is_split_k and not write_partials
     is_slice_k = param.k_waves > 1
     block_m = param.block_m
     block_n = param.block_n
@@ -471,7 +492,8 @@ def gemm_a16w16_gfx950_kernel(
     cshuffle_r2g_vec_size = param.cshuffle_r2g_vec_size
     elem_dtype = fx.Float16 if const_expr(param.in_dtype_id == GEMM_A16W16_DTYPE_FP16) else fx.BFloat16
     global_output_dtype = fx.Float32 if const_expr(param.out_dtype_id == GEMM_A16W16_DTYPE_FP32) else elem_dtype
-    if const_expr(is_split_k):
+    c_dtype = fx.Float32 if const_expr(param.c_data_bytes == 4) else elem_dtype
+    if const_expr(run_split_protocol):
         splitk_protocol = SplitKProtocol(
             block_m,
             block_n,
@@ -505,7 +527,7 @@ def gemm_a16w16_gfx950_kernel(
     @fx.union
     class SharedStorage:
         ab: SharedABStorage
-        c: fx.Array[elem_dtype, k_waves * block_m * block_n, 16]
+        c: fx.Array[c_dtype, k_waves * block_m * block_n, 16]
 
     storage = fx.SharedAllocator().allocate(SharedStorage)
     smem_a = storage.ab.a.peek().ptr
@@ -520,7 +542,7 @@ def gemm_a16w16_gfx950_kernel(
     else:
         bias_buf = None
 
-    if const_expr(is_split_k):
+    if const_expr(run_split_protocol):
         splitk_protocol.init(
             semaphore,
             signal,
@@ -583,7 +605,8 @@ def gemm_a16w16_gfx950_kernel(
 
     if const_expr(is_split_k):
         frag_C.fill(0.0)
-        splitk_protocol.zero_c()
+        if const_expr(run_split_protocol):
+            splitk_protocol.zero_c()
     elif const_expr(param.has_bias):
         for i in range_constexpr(fx.size(frag_C.shape).unpack()):
             col_idx = fx.get_scalar(thr_mma_cCol[i])
@@ -689,8 +712,8 @@ def gemm_a16w16_gfx950_kernel(
         compute_stage(current_stage, main_loop_end + s)
         current_stage = (current_stage + 1) % stages
 
-    frag_C_out = fx.make_fragment_like(frag_C, elem_dtype)
-    frag_C_out.store(frag_C.load().to(elem_dtype))
+    frag_C_out = fx.make_fragment_like(frag_C, c_dtype)
+    frag_C_out.store(frag_C.load().to(c_dtype))
 
     gpu.barrier()
     for i in range_constexpr(fx.size(frag_C_out.shape).unpack()):
@@ -698,7 +721,7 @@ def gemm_a16w16_gfx950_kernel(
         col = fx.get_scalar(thr_mma_cCol[i])
         sC_write[row, col] = frag_C_out[i]
 
-    if const_expr(is_split_k):
+    if const_expr(run_split_protocol):
         splitk_protocol.wait_until_initialized()
     else:
         gpu.barrier()
@@ -716,24 +739,28 @@ def gemm_a16w16_gfx950_kernel(
             if (global_row < m) and (global_col < n):
                 c_vec = fx.ptr_load(
                     smem_c + local_row * block_n + local_col,
-                    result_type=fx.Vector.make_type(cshuffle_r2g_vec_size, elem_dtype),
+                    result_type=fx.Vector.make_type(cshuffle_r2g_vec_size, c_dtype),
                 )
                 for k_slice in range_constexpr(1, k_waves):
                     peer_c_vec = fx.ptr_load(
                         smem_c + k_slice * block_m * block_n + local_row * block_n + local_col,
-                        result_type=fx.Vector.make_type(cshuffle_r2g_vec_size, elem_dtype),
+                        result_type=fx.Vector.make_type(cshuffle_r2g_vec_size, c_dtype),
                     )
                     c_vec = c_vec + peer_c_vec
-                global_offset = global_row * n + global_col
+                if const_expr(write_partials):
+                    # Split partials land in their own slice of an fp32 scratch buffer.
+                    global_offset = global_row * n + global_col + ks_idx * (m * n)
+                else:
+                    global_offset = global_row * n + global_col
                 write_cshuffle_vec_to_global(
                     out,
                     out_buf,
                     global_offset,
                     c_vec,
-                    is_split_k,
+                    run_split_protocol,
                     param.out_dtype_id == GEMM_A16W16_DTYPE_FP32,
                 )
-    if const_expr(is_split_k):
+    if const_expr(run_split_protocol):
         splitk_protocol.finish_split(split_k)
 
 
@@ -1222,6 +1249,280 @@ def gemm_a16w16_gfx950(
     )
 
 
+# ---------------------------------------------------------------------------
+# Decode path (M <= 16)
+# ---------------------------------------------------------------------------
+
+
+@fx.struct
+class GemmA16W16ReduceParam:
+    split_k: fx.Constexpr[int]
+    vec_size: fx.Constexpr[int]
+    block_threads: fx.Constexpr[int]
+    out_dtype_id: fx.Constexpr[int]
+
+
+@flyc.kernel
+def gemm_a16w16_decode_reduce_kernel(
+    out: fx.Tensor,
+    partials: fx.Tensor,
+    num_vec: fx.Int32,
+    param: GemmA16W16ReduceParam,
+):
+    """out[i] = sum_s partials[s * numel + i], rounded once to the output dtype."""
+    vec = param.vec_size
+    tid = fx.block_idx.x * param.block_threads + fx.thread_idx.x
+    elem_dtype = fx.Float16 if const_expr(param.out_dtype_id == GEMM_A16W16_DTYPE_FP16) else fx.BFloat16
+    out_dtype = fx.Float32 if const_expr(param.out_dtype_id == GEMM_A16W16_DTYPE_FP32) else elem_dtype
+    vec_type = fx.Vector.make_type(vec, fx.Float32)
+    out_iter = fx.get_iter(out)
+    p_iter = fx.get_iter(partials)
+    numel = num_vec * vec
+    if tid < num_vec:
+        offset = tid * vec
+        acc = fx.ptr_load(p_iter + offset, result_type=vec_type)
+        for s in range_constexpr(1, param.split_k):
+            acc = acc + fx.ptr_load(p_iter + s * numel + offset, result_type=vec_type)
+        fx.ptr_store(acc.to(out_dtype), out_iter + offset)
+
+
+@flyc.jit
+def gemm_a16w16_decode_reduce(
+    out: fx.Tensor,
+    partials: fx.Tensor,
+    num_vec: fx.Int32,
+    param: GemmA16W16ReduceParam,
+    stream: fx.Stream = fx.Stream(None),
+):
+    grid_x = (num_vec + param.block_threads - 1) // param.block_threads
+    gemm_a16w16_decode_reduce_kernel(out, partials, num_vec, param).launch(
+        grid=(grid_x, 1, 1),
+        block=(param.block_threads, 1, 1),
+        stream=stream,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DecodeLaunch:
+    block_n: int
+    block_k: int
+    stages: int
+    n_waves: int
+    split_k: int
+
+
+DECODE_MAX_M = 16
+DECODE_MAX_BLOCK_N = 128
+DECODE_REDUCE_THREADS = 256
+DECODE_STAGES = 4
+#: The 64-row small-M policy this path replaces; other named launches stay stock.
+_SMALL_M_LAUNCH = {
+    "block_m": 64,
+    "block_n": 64,
+    "block_k": 64,
+    "stages": 5,
+    "m_waves": 2,
+    "n_waves": 2,
+    "group_m": 0,
+    "use_half_tile_interleaved": False,
+}
+
+
+def _is_small_m_launch(user_kwargs) -> bool:
+    if user_kwargs is None:
+        return False
+    try:
+        return dict(user_kwargs) == _SMALL_M_LAUNCH
+    except (TypeError, ValueError):
+        return False
+
+
+@functools.lru_cache(maxsize=8)
+def _decode_num_cus(device_index: int) -> int:
+    """Multiprocessor count of ``device_index`` (cached; one call per device)."""
+    return int(torch.cuda.get_device_properties(device_index).multi_processor_count)
+
+
+def decode_block_n(n: int, target_tiles: int) -> int:
+    """Smallest power-of-two N tile that leaves at most ``target_tiles`` tiles."""
+    block_n = 16
+    while block_n < DECODE_MAX_BLOCK_N and -(-n // block_n) > target_tiles:
+        block_n *= 2
+    return block_n
+
+
+def _decode_candidate(m, n, k, block_n, block_k, stages, n_waves, split_k):
+    """Build and validate one decode launch through the shared param builder."""
+    out_dtype_id = GEMM_A16W16_DTYPE_FP32 if split_k > 1 else GEMM_A16W16_DTYPE_BF16
+    kwargs = {
+        "block_m": 16,
+        "block_n": block_n,
+        "block_k": block_k,
+        "stages": stages,
+        "split_k": split_k,
+        "m_waves": 1,
+        "n_waves": n_waves,
+        "k_waves": 1,
+        "group_m": 0,
+        "use_half_tile_interleaved": False,
+        "a_is_transposed": False,
+        "b_is_transposed": True,
+        "has_bias": False,
+        "write_partials": split_k > 1,
+        "fp32_c": split_k > 1,
+        "in_dtype_id": GEMM_A16W16_DTYPE_BF16,
+        "out_dtype_id": out_dtype_id,
+    }
+    return make_gemm_a16w16_param_and_validate(m, n, k, kwargs)
+
+
+def decode_block_k(m, n, k, block_n, stages, n_waves, split_tiles, num_cus):
+    """Deepest K tile that validates, with its split and stage count, or None."""
+    n_tiles = -(-n // block_n)
+    for block_k in (256, 128):
+        if k % block_k != 0:
+            continue
+        split_k = decode_split_k(n_tiles, k, block_k, stages, split_tiles, num_cus)
+        k_tiles = k // (split_k * block_k)
+        stages_k = min(stages, k_tiles + 1)
+        if _decode_candidate(m, n, k, block_n, block_k, stages_k, n_waves, split_k) is not None:
+            return block_k, split_k, stages_k
+    return None
+
+
+def decode_split_k(n_tiles: int, k: int, block_k: int, stages: int, split_tiles: int, max_tiles: int) -> int:
+    """Split K only while N alone leaves the machine idle (exact K partitions)."""
+    if n_tiles >= split_tiles:
+        return 1
+    split_k = 1
+    k_tiles = k // block_k
+    while n_tiles * split_k * 2 <= max_tiles:
+        candidate = split_k * 2
+        if k_tiles % candidate != 0 or k_tiles // candidate < stages - 1:
+            break
+        split_k = candidate
+    return split_k
+
+
+def pick_decode_launch(m, n, k, num_cus=None):
+    """Launch rule for the narrow-M decode shapes, or None to keep the stock path."""
+    if m < 1 or m > DECODE_MAX_M or n % 16 != 0 or k % 128 != 0:
+        return None
+    if num_cus is None:
+        num_cus = _decode_num_cus(torch.cuda.current_device())
+    target_tiles = max(1, 7 * num_cus // 8)
+    split_tiles = max(1, num_cus // 2)
+    block_n = decode_block_n(n, target_tiles)
+    n_waves = 1 if block_n == 16 else 2
+    picked = decode_block_k(m, n, k, block_n, DECODE_STAGES, n_waves, split_tiles, num_cus)
+    if picked is None:
+        return None
+    block_k, split_k, stages = picked
+    return DecodeLaunch(block_n, block_k, stages, n_waves, split_k)
+
+
+def _decode_reduce_vec_size(total, out_dtype):
+    if out_dtype == torch.float32:
+        candidates = (4, 2, 1)
+    else:
+        candidates = (8, 4, 2, 1)
+    for vec in candidates:
+        if total % vec == 0:
+            return vec
+    return 1
+
+
+def run_decode_gemm(
+    a,
+    b,
+    out,
+    m,
+    n,
+    k,
+    in_dtype_id,
+    out_dtype,
+    launch,
+    stream,
+):
+    """Launch the decode GEMM (plus its split-K reduce) or return False."""
+    split_k = launch.split_k
+    out_dtype_id = GEMM_A16W16_DTYPE_FP32 if out_dtype == torch.float32 else in_dtype_id
+    gemm_out_dtype_id = out_dtype_id if split_k == 1 else GEMM_A16W16_DTYPE_FP32
+    kwargs = {
+        "block_m": 16,
+        "block_n": launch.block_n,
+        "block_k": launch.block_k,
+        "stages": launch.stages,
+        "split_k": split_k,
+        "m_waves": 1,
+        "n_waves": launch.n_waves,
+        "k_waves": 1,
+        "group_m": 0,
+        "use_half_tile_interleaved": False,
+        "a_is_transposed": False,
+        "b_is_transposed": True,
+        "has_bias": False,
+        "write_partials": split_k > 1,
+        "fp32_c": gemm_out_dtype_id == GEMM_A16W16_DTYPE_FP32,
+        "in_dtype_id": in_dtype_id,
+        "out_dtype_id": gemm_out_dtype_id,
+    }
+    param = make_gemm_a16w16_param_and_validate(m, n, k, kwargs)
+    if param is None:
+        return False
+    device = out.device
+    gemm_out = out
+    if split_k > 1:
+        gemm_out = torch.empty((split_k * m, n), dtype=torch.float32, device=device)
+        # Allocated on the current stream but read by the caller's stream; pin
+        # the block until that stream's kernels finish.
+        gemm_out.record_stream(stream)
+    semaphore, signal = get_split_k_buffers(stream, device)
+    a_arg = _dynamic_tensor_arg(a, 1)
+    b_arg = _dynamic_tensor_arg(b, 0)
+    gemm_out_arg = _dynamic_tensor_arg(gemm_out, 1)
+    bias_arg = a_arg
+    dispatch_args = (
+        gemm_out_arg,
+        a_arg,
+        b_arg,
+        bias_arg,
+        semaphore,
+        signal,
+        split_k,
+        param,
+        stream,
+    )
+    run_cached(
+        gemm_a16w16_gfx950,
+        *dispatch_args,
+        constexpr_param=param,
+        compiler=flyc.compile,
+        dispatch_args=dispatch_args,
+    )
+    if split_k > 1:
+        total = m * n
+        vec = _decode_reduce_vec_size(total, out_dtype)
+        rparam = GemmA16W16ReduceParam(
+            split_k=split_k,
+            vec_size=vec,
+            block_threads=DECODE_REDUCE_THREADS,
+            out_dtype_id=out_dtype_id,
+        )
+        num_vec = total // vec
+        out_arg = _dynamic_tensor_arg(out, 1)
+        partials_arg = gemm_out_arg
+        reduce_args = (out_arg, partials_arg, num_vec, rparam, stream)
+        run_cached(
+            gemm_a16w16_decode_reduce,
+            *reduce_args,
+            constexpr_param=rparam,
+            compiler=flyc.compile,
+            dispatch_args=reduce_args,
+        )
+    return True
+
+
 def make_gemm_a16w16_param_and_validate(m, n, k, kwargs):
     result = None
     try:
@@ -1245,7 +1546,7 @@ def make_gemm_a16w16_param_and_validate(m, n, k, kwargs):
         return None
     num_pid_m = (m + result.block_m - 1) // result.block_m
     num_pid_n = (n + result.block_n - 1) // result.block_n
-    if split_k > 1:
+    if split_k > 1 and not result.write_partials:
         c_elements_per_iteration = result.block_threads * cshuffle_r2g_vec_size
         if (
             num_pid_m * num_pid_n > SPLIT_K_SEMAPHORE_MAX_LEN
@@ -1319,7 +1620,8 @@ def gemm_a16w16(
     Inputs that violate the selected layout or DMA alignment are rejected.
     Set ``user_kwargs["split_k"]`` above 1 to atomically reduce K partitions.
     Set ``user_kwargs["k_waves"]`` above 1 for full-tile workgroup-local slice-K.
-    ``out_dtype`` may be the input dtype or ``torch.float32``.
+    ``out_dtype`` may be the input dtype or ``torch.float32``.  A bf16 "nt"
+    call of at most 16 rows that names the 64-row small-M policy is re-tiled.
     """
     if stream is None:
         stream = torch.cuda.current_stream()
@@ -1403,6 +1705,31 @@ def gemm_a16w16(
 
     if bias is not None and not bias.is_contiguous():
         bias = bias.contiguous()
+
+    # Re-tile the named 64-row small-M policy; no-launch and right-sized
+    # launches keep their contract.
+    if (
+        a.dtype is torch.bfloat16
+        and bias is None
+        and not a_is_transposed
+        and b_is_transposed
+        and b.stride(0) == 1
+        and _is_small_m_launch(user_kwargs)
+    ):
+        decode_launch = pick_decode_launch(m, n, k)
+        if decode_launch is not None and run_decode_gemm(
+            a,
+            b,
+            out,
+            m,
+            n,
+            k,
+            GEMM_A16W16_DTYPE_BF16,
+            out.dtype,
+            decode_launch,
+            stream,
+        ):
+            return out
 
     kwargs = {
         "block_m": 256,
