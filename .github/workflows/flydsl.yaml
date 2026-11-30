@@ -1139,7 +1139,8 @@ jobs:
     # images, so a failure is not necessarily this change's. The README badge
     # tracks the status on main.
     continue-on-error: true
-    timeout-minutes: 60
+    # A fresh image pull alone can take most of an hour on these runners.
+    timeout-minutes: 120
     env:
       CI_CONTAINER: flydsl-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Keep checkout independent of runner-local git-cache rewrites.
