@@ -1165,7 +1165,18 @@ jobs:
             # Empty: the newest rocm10 mi35x rocm/sgl-dev image, as sgl-amd-mono's own PR test uses.
             image: ''
             install: python3 -m pip install --no-deps -e . && python3 -m pip install pytest
-            test: python3 -m pytest -v -rA --junitxml=/downstream/report.xml test/unit
+            # Skip the tests that check sgl-amd-mono against SGLang itself (its
+            # contract, forward-drift hashes, checkpoint/layer detection) and its
+            # own source lint: they follow the newest SGLang image, not FlyDSL.
+            test: >-
+              python3 -m pytest -v -rA --junitxml=/downstream/report.xml test/unit
+              --ignore=test/unit/test_contract.py
+              --ignore=test/unit/test_kimi_k3_forward_drift.py
+              --ignore=test/unit/test_kimi_k31_forward_drift.py
+              --ignore=test/unit/test_source_digest.py
+              -k 'not test_glm52s_quark_mxfp4_checkpoint_is_served
+              and not test_mxfp4_experts_are_read_only_in_aiters_a4w4_layout
+              and not test_each_setting_the_launches_cannot_serve_keeps_the_draft_standard'
       fail-fast: false
     runs-on: linux-flydsl-mi35x-1
     steps:
