@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-11-30T15:24:38Z",
+ "updated": "2026-11-30T15:58:17Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46454509937,
+   "pr": 1548,
+   "commit": "9aadba95b5a0077a3b87513e8a0d2566c80d2efd",
+   "branch": "enh-gfx1250-wmma-reuse-per-call",
+   "event": "pull_request",
+   "title": "[ROCDL] Move WMMA operand-reuse hints from the atom to the call",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46454509937",
+   "created_at": "2026-11-30T15:48:12Z",
+   "updated_at": "2026-11-30T15:50:21Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
   {
    "run_id": 46444082575,
    "pr": null,
@@ -56,11 +71,11 @@
    "branch": "ci/downstream-mono-unit-tests",
    "event": "pull_request",
    "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244",
    "created_at": "2026-11-30T14:43:17Z",
-   "updated_at": "2026-11-30T15:14:46Z",
+   "updated_at": "2026-11-30T15:55:34Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -75,19 +90,19 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-11-30T15:05:07Z",
-     "completed_at": null,
+     "completed_at": "2026-11-30T15:30:49Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244/job/141943686207"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-11-30T15:14:46Z",
-     "completed_at": null,
+     "completed_at": "2026-11-30T15:22:44Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244/job/141943686259"
     }
    ]
@@ -528,7 +543,9 @@
      "started_at": "2026-11-30T02:49:21Z",
      "completed_at": "2026-11-30T03:13:22Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341354232/job/141599361479",
-     "log_fetch_failed": true
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -2220,52 +2237,6 @@
    "updated_at": "2026-11-26T08:33:56Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 45772194010,
-   "pr": 1515,
-   "commit": "150bba6bde5074da75cbc6437a54ea10bd02ebfb",
-   "branch": "pr/fix-lds-dma-m0-licm",
-   "event": "pull_request",
-   "title": "[ROCDL] Hoist loop-invariant lane intrinsics and LDS DMA M0 reads",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45772194010",
-   "created_at": "2026-11-26T07:00:54Z",
-   "updated_at": "2026-11-26T09:01:00Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T08:14:56Z",
-     "completed_at": "2026-11-26T08:42:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45772194010/job/139752293518",
-     "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T07:24:43Z",
-     "completed_at": "2026-11-26T07:38:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45772194010/job/139752293526"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T07:15:02Z",
-     "completed_at": "2026-11-26T08:51:28Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45772194010/job/139752293559"
-    }
-   ]
   }
  ]
 }
