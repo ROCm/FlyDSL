@@ -304,7 +304,7 @@ def test_textual_ir_prints_multi_operand_groups_with_brackets():
 @pytest.mark.parametrize("representation", ["scalar", "vector", "memref"])
 def test_gfx1250_scale_operand_types(block_size, representation):
     scale_type = "i64" if block_size == 16 else "i32"
-    atom = f"!fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<16x16x128, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, reuseA = false, reuseB = false, blockSize = {block_size}>>"
+    atom = f"!fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<16x16x128, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, blockSize = {block_size}>>"
     if representation == "memref":
         data = "!fly.memref<i32, register, 16:1>"
         acc = "!fly.memref<f32, register, 8:1>"

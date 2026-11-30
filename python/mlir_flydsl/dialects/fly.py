@@ -10,8 +10,8 @@ from .. import ir as _ir
 from .._mlir_libs._mlirDialectsFly import *
 
 
-def mma_atom_call_ssa(results_, mma_atom, a, b, c, *, d=None, loc=None, ip=None):
+def mma_atom_call_ssa(results_, mma_atom, a, b, c, *, d=None, reuse_a=None, reuse_b=None, loc=None, ip=None):
     """Accept legacy single A/B values as well as variadic operand groups."""
     a = [a] if isinstance(a, _ir.Value) else a
     b = [b] if isinstance(b, _ir.Value) else b
-    return _mma_atom_call_ssa(results_, mma_atom, a, b, c, d=d, loc=loc, ip=ip)
+    return _mma_atom_call_ssa(results_, mma_atom, a, b, c, d=d, reuse_a=reuse_a, reuse_b=reuse_b, loc=loc, ip=ip)

@@ -30,16 +30,15 @@ def WMMAScale(
     opsel_a=0,
     opsel_b=0,
     mod_c=0,
-    reuse_a=False,
-    reuse_b=False,
     block_size=32,
 ):
     """Create a gfx1250 MX-scaled WMMA atom (E8M0 block scale) for the unified
     f8/f6/f4 operand format. Per-operand scales are atom state (``scale_a`` /
     ``scale_b``); ``opsel_a`` / ``opsel_b`` are forwarded as the intrinsic's
     ``scaleAType`` / ``scaleBType`` operands (the scale-format / lane selector,
-    not an output opsel). ``mod_c`` (i16 C-operand modifier) and ``reuse_a`` /
-    ``reuse_b`` (operand-reuse scheduler hints) are forwarded to V_WMMA_SCALE.
+    not an output opsel). ``mod_c`` (i16 C-operand modifier) is forwarded to
+    V_WMMA_SCALE. The operand-reuse hints are per call: pass ``reuse_a`` /
+    ``reuse_b`` to ``fx.gemm`` or ``fx.mma_atom_call``.
 
     ``block_size`` selects the MX block size (elements per shared E8M0 scale):
     ``32`` (default) uses V_WMMA_SCALE with i32 scale state; ``16`` uses
@@ -69,8 +68,6 @@ def WMMAScale(
         opsel_a=opsel_a,
         opsel_b=opsel_b,
         mod_c=mod_c,
-        reuse_a=reuse_a,
-        reuse_b=reuse_b,
         block_size=block_size,
     )
 

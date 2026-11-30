@@ -30,6 +30,7 @@
 #include "flydsl/Dialect/Fly/Utils/PointerUtils.h"
 #include "flydsl/Dialect/FlyROCDL/IR/Dialect.h"
 #include "flydsl/Dialect/FlyROCDL/Utils/BufferFatPtr.h"
+#include "flydsl/Dialect/FlyROCDL/Utils/MmaOperandReuse.h"
 
 namespace mlir {
 #define GEN_PASS_DEF_FLYTOROCDLCONVERSIONPASS
@@ -968,10 +969,17 @@ public:
         !isPointer(c))
       return rewriter.notifyMatchFailure(op, "expected llvm.ptr operands after type conversion");
 
-    if (failed(
-            mmaAtomTy.emitAtomCall(rewriter, loc, mmaAtomTy, op.getD().getType(),
-                                   op.getA().getTypes(), op.getB().getTypes(), op.getC().getType(),
-                                   loweredAtom(rewriter, loc, adaptor.getMmaAtom()), d, a, b, c)))
+    Value atom = loweredAtom(rewriter, loc, adaptor.getMmaAtom());
+    bool reuseA = op.getReuseA(), reuseB = op.getReuseB();
+    LogicalResult emitted =
+        reuseA || reuseB
+            ? emitMmaAtomCallWithReuse(rewriter, loc, mmaAtomTy, op.getD().getType(),
+                                       op.getA().getTypes(), op.getB().getTypes(),
+                                       op.getC().getType(), atom, d, a, b, c, reuseA, reuseB)
+            : mmaAtomTy.emitAtomCall(rewriter, loc, mmaAtomTy, op.getD().getType(),
+                                     op.getA().getTypes(), op.getB().getTypes(),
+                                     op.getC().getType(), atom, d, a, b, c);
+    if (failed(emitted))
       return failure();
 
     rewriter.eraseOp(op);
@@ -999,10 +1007,17 @@ public:
     Type dTy = op.getD() ? op.getD().getType() : Type{};
     Value dPtr = hasResult ? Value{} : loweredValue(adaptor.getD());
 
-    auto result = mmaAtomTy.emitAtomCallSSA(
-        rewriter, loc, resultTy, mmaAtomTy, dTy, op.getA().getTypes(), op.getB().getTypes(),
-        op.getC().getType(), loweredAtom(rewriter, loc, adaptor.getMmaAtom()), dPtr, a, b,
-        loweredValue(adaptor.getC()));
+    Value atom = loweredAtom(rewriter, loc, adaptor.getMmaAtom());
+    Value c = loweredValue(adaptor.getC());
+    bool reuseA = op.getReuseA(), reuseB = op.getReuseB();
+    FailureOr<Value> result =
+        reuseA || reuseB
+            ? emitMmaAtomCallSSAWithReuse(rewriter, loc, resultTy, mmaAtomTy, dTy,
+                                          op.getA().getTypes(), op.getB().getTypes(),
+                                          op.getC().getType(), atom, dPtr, a, b, c, reuseA, reuseB)
+            : mmaAtomTy.emitAtomCallSSA(rewriter, loc, resultTy, mmaAtomTy, dTy,
+                                        op.getA().getTypes(), op.getB().getTypes(),
+                                        op.getC().getType(), atom, dPtr, a, b, c);
     if (failed(result))
       return failure();
 

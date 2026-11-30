@@ -382,9 +382,19 @@ def Fly_CopyAtomCall : Fly_Op<"copy_atom_call"> {
                        Fly_TensorLikeType:$dst, Optional<Fly_MemRef>:$pred);
 }
 def Fly_MmaAtomCall : Fly_Op<"mma_atom_call", [AttrSizedOperandSegments]> {
+  let summary = "Apply one MMA atom to memory operands";
+  let description = [{
+    `reuseA` / `reuseB` are the operand-reuse hints of this one call: the adjacent
+    call of the same atom reads the same A / B operand, so the target may keep the
+    operand instead of reading it again. They are attributes of the call, not of
+    the atom, because calls that share an atom differ in them. Lowering rejects
+    them on an atom whose instruction has no such hint.
+  }];
   let hasVerifier = 1;
   let arguments = (ins Fly_MmaAtom:$mmaAtom, Fly_MemRef:$d,
-                       Variadic<Fly_MemRef>:$a, Variadic<Fly_MemRef>:$b, Fly_MemRef:$c);
+                       Variadic<Fly_MemRef>:$a, Variadic<Fly_MemRef>:$b, Fly_MemRef:$c,
+                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseA,
+                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseB);
   let assemblyFormat = "`(` $mmaAtom `,` $d `,` custom<VariadicOperandGroup>($a) `,` "
                        "custom<VariadicOperandGroup>($b) `,` $c `)` "
                        "attr-dict `:` functional-type(operands, results)";
@@ -396,9 +406,15 @@ def Fly_CopyAtomCallSSA : Fly_Op<"copy_atom_call_ssa", [AttrSizedOperandSegments
   let results = (outs Variadic<AnyType>:$results);
 }
 def Fly_MmaAtomCallSSA : Fly_Op<"mma_atom_call_ssa", [AttrSizedOperandSegments]> {
+  let summary = "Apply one MMA atom to SSA operands";
+  let description = [{
+    `reuseA` / `reuseB` are the per-call operand-reuse hints of `fly.mma_atom_call`.
+  }];
   let hasVerifier = 1;
   let arguments = (ins Fly_MmaAtom:$mmaAtom, Optional<AnyType>:$d,
-                       Variadic<AnyType>:$a, Variadic<AnyType>:$b, AnyType:$c);
+                       Variadic<AnyType>:$a, Variadic<AnyType>:$b, AnyType:$c,
+                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseA,
+                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseB);
   let results = (outs Variadic<AnyType>:$results);
   let assemblyFormat = "`(` $mmaAtom `,` custom<VariadicOperandGroup>($a) `,` "
                        "custom<VariadicOperandGroup>($b) `,` $c `)` "
@@ -472,11 +488,16 @@ def Fly_GemmOp : Fly_Op<"gemm", [AttrSizedOperandSegments]> {
     element types are defined by the atom. Expansion slices every tensor in the
     group at the same tile coordinate.
     The group is preserved for atom lowering.
+
+    `reuseA` / `reuseB` are the per-call operand-reuse hints of
+    `fly.mma_atom_call`; expansion copies them to every atom call.
   }];
   let arguments = (ins AnyType:$mmaAtom, Fly_MemRef:$d,
                        Variadic<Fly_MemRef>:$a, Variadic<Fly_MemRef>:$b, Fly_MemRef:$c,
                        OptionalAttr<Fly_GemmTraversalOrderAttr>:$traversalOrder,
-                       Optional<Fly_Layout>:$traversalLayout);
+                       Optional<Fly_Layout>:$traversalLayout,
+                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseA,
+                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseB);
   let assemblyFormat = "`(` $mmaAtom `,` $d `,` custom<VariadicOperandGroup>($a) `,` "
                        "custom<VariadicOperandGroup>($b) `,` $c `)` "
                        "(`traversalLayout` `=` $traversalLayout^)? "

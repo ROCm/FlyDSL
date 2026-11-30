@@ -52,12 +52,13 @@ func.func @test_wmma_iu4_signed_clamp(
 
 // -----
 
-// bf16 WMMA with modC and reuse controls: verifies that modC / reuseA /
-// reuseB are forwarded to the emitted rocdl.wmma op on the bf16 path.
+// bf16 WMMA with modC and reuse controls: verifies that modC (an atom
+// parameter) and reuseA / reuseB (attributes of the call) are forwarded to the
+// emitted rocdl.wmma op on the bf16 path.
 
 // CHECK-LABEL: @test_wmma_bf16_modc_reuse
 func.func @test_wmma_bf16_modc_reuse(
-    %atom: !fly.mma_atom<!fly_rocdl.gfx1250.wmma<16x16x32, (bf16, bf16) -> f32, signA = false, signB = false, clamp = false, modC = 1, reuseA = true, reuseB = true>>) {
+    %atom: !fly.mma_atom<!fly_rocdl.gfx1250.wmma<16x16x32, (bf16, bf16) -> f32, signA = false, signB = false, clamp = false, modC = 1>>) {
   %lay_ab = fly.static : !fly.layout<16:1>
   %lay_cd = fly.static : !fly.layout<8:1>
   %d = fly.memref.alloca(%lay_cd) : (!fly.layout<8:1>) -> !fly.memref<f32, register, 8:1>
@@ -69,6 +70,6 @@ func.func @test_wmma_bf16_modc_reuse(
   // CHECK-SAME: modC = neg
   // CHECK-SAME: reuseA = true
   // CHECK-SAME: reuseB = true
-  fly.mma_atom_call(%atom, %d, %a, %b, %c) : (!fly.mma_atom<!fly_rocdl.gfx1250.wmma<16x16x32, (bf16, bf16) -> f32, signA = false, signB = false, clamp = false, modC = 1, reuseA = true, reuseB = true>>, !fly.memref<f32, register, 8:1>, !fly.memref<bf16, register, 16:1>, !fly.memref<bf16, register, 16:1>, !fly.memref<f32, register, 8:1>) -> ()
+  fly.mma_atom_call(%atom, %d, %a, %b, %c) {reuseA = true, reuseB = true} : (!fly.mma_atom<!fly_rocdl.gfx1250.wmma<16x16x32, (bf16, bf16) -> f32, signA = false, signB = false, clamp = false, modC = 1>>, !fly.memref<f32, register, 8:1>, !fly.memref<bf16, register, 16:1>, !fly.memref<bf16, register, 16:1>, !fly.memref<f32, register, 8:1>) -> ()
   return
 }

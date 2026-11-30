@@ -8,7 +8,7 @@
 
 // CHECK: unsupported MNK for GFX1250 WMMA_Scale: 32x32x64 (expected 16x16x128 or 32x16x128)
 func.func @bad_mma_shape(
-    %a: !fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<32x32x64, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, reuseA = false, reuseB = false, blockSize = 32>>) {
+    %a: !fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<32x32x64, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, blockSize = 32>>) {
   return
 }
 
@@ -17,7 +17,7 @@ func.func @bad_mma_shape(
 // The 32x16x128 form is fp4-only.
 // CHECK: GFX1250 WMMA_Scale 32x16x128 requires f4E2M1FN A and B
 func.func @bad_mma_32x16_fp8(
-    %a: !fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<32x16x128, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, reuseA = false, reuseB = false, blockSize = 32>>) {
+    %a: !fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<32x16x128, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, blockSize = 32>>) {
   return
 }
 
@@ -26,7 +26,7 @@ func.func @bad_mma_32x16_fp8(
 // blockSize must be 16 or 32 (elements per shared E8M0 scale).
 // CHECK: blockSize must be 16 or 32, got 8
 func.func @bad_mma_blocksize(
-    %a: !fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<16x16x128, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, reuseA = false, reuseB = false, blockSize = 8>>) {
+    %a: !fly.mma_atom<!fly_rocdl.gfx1250.wmma_scale<16x16x128, (f8E4M3FN, f8E4M3FN) -> f32, opselA = 0, opselB = 0, modC = 0, blockSize = 8>>) {
   return
 }
 

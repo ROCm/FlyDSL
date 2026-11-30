@@ -700,7 +700,8 @@ struct ExpandGemmOpLowering : OpConversionPattern<GemmOp> {
     if (Value layout = adaptor.getTraversalLayout())
       traversalLayout = cast<LayoutType>(layout.getType()).getAttr();
     auto emitAtom = [&](Value d, ValueRange a, ValueRange b, Value c) {
-      MmaAtomCall::create(rewriter, loc, mmaAtomVal, d, a, b, c);
+      MmaAtomCall::create(rewriter, loc, mmaAtomVal, d, a, b, c, op.getReuseAAttr(),
+                          op.getReuseBAttr());
     };
     if (failed(expandGemm(rewriter, loc, adaptor.getD(), adaptor.getA(), adaptor.getB(),
                           adaptor.getC(), op.getTraversalOrder(), traversalLayout, emitAtom)))

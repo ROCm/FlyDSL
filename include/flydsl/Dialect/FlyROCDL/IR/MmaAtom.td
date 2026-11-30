@@ -71,6 +71,23 @@ def FlyROCDL_MmaOpCDNA4_MFMAScale : FlyROCDL_StatefulMmaOp<"MmaOpCDNA4_MFMAScale
 // MmaOp GFX1250 — WMMA wave32
 //===----------------------------------------------------------------------===//
 
+// The atom-call lowerings of an MMA op whose instruction encodes operand-reuse
+// hints, taking the hints of the call. The interface methods are these with
+// both hints off.
+defvar FlyROCDL_ReuseAtomCallDecls = [{
+    ::mlir::LogicalResult emitAtomCall(
+        ::mlir::OpBuilder &builder, ::mlir::Location loc, ::mlir::Type mmaAtomTy,
+        ::mlir::Type dMemTy, ::mlir::TypeRange aMemTys, ::mlir::TypeRange bMemTys,
+        ::mlir::Type cMemTy, ::mlir::Value atomVal, ::mlir::Value d, ::mlir::ValueRange a,
+        ::mlir::ValueRange b, ::mlir::Value c, bool reuseA, bool reuseB) const;
+    ::mlir::FailureOr<::mlir::Value> emitAtomCallSSA(
+        ::mlir::OpBuilder &builder, ::mlir::Location loc, ::mlir::Type resultTy,
+        ::mlir::Type mmaAtomTy, ::mlir::Type dTy, ::mlir::TypeRange aTys,
+        ::mlir::TypeRange bTys, ::mlir::Type cTy, ::mlir::Value atomVal, ::mlir::Value d,
+        ::mlir::ValueRange a, ::mlir::ValueRange b, ::mlir::Value c, bool reuseA,
+        bool reuseB) const;
+}];
+
 def FlyROCDL_MmaOpGFX1250_WMMA : FlyROCDL_MmaOp<"MmaOpGFX1250_WMMA", "gfx1250.wmma", []> {
   let parameters = (ins
     "int32_t":$m,
@@ -86,43 +103,32 @@ def FlyROCDL_MmaOpGFX1250_WMMA : FlyROCDL_MmaOp<"MmaOpGFX1250_WMMA", "gfx1250.wm
     "bool":$signA,
     "bool":$signB,
     "bool":$clamp,
-    // Intrinsic attributes forwarded to the ROCDL WMMA op: modC (I16
-    // C-operand modifier) and reuseA/reuseB (I1 operand-reuse scheduler
-    // hints). Default 0/false; elided from the assembly when at defaults.
-    DefaultValuedParameter<"int32_t", "0">:$modC,
-    DefaultValuedParameter<"bool", "false">:$reuseA,
-    DefaultValuedParameter<"bool", "false">:$reuseB
+    // Intrinsic attribute forwarded to the ROCDL WMMA op: modC (I16 C-operand
+    // modifier). Default 0; elided from the assembly when at the default.
+    DefaultValuedParameter<"int32_t", "0">:$modC
   );
   let assemblyFormat = [{
     `<` custom<MNKDimensionList>($m, $n, $k) `,` `(` $elemTyA `,` $elemTyB `)` `->` $elemTyAcc
     `,` `signA` `=` $signA `,` `signB` `=` $signB `,` `clamp` `=` $clamp
-    (`,` `modC` `=` $modC^)?
-    (`,` `reuseA` `=` $reuseA^)?
-    (`,` `reuseB` `=` $reuseB^)? `>`
+    (`,` `modC` `=` $modC^)? `>`
   }];
 
   let builders = [
-    // Back-compat: default sign/clamp/modC/reuse to false/0.
+    // Back-compat: default sign/clamp/modC to false/0.
     TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   /*signA=*/false, /*signB=*/false, /*clamp=*/false,
-                   /*modC=*/0, /*reuseA=*/false, /*reuseB=*/false);
+                   /*signA=*/false, /*signB=*/false, /*clamp=*/false, /*modC=*/0);
     }]>,
     TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc, "bool":$signA, "bool":$signB, "bool":$clamp), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   signA, signB, clamp,
-                   /*modC=*/0, /*reuseA=*/false, /*reuseB=*/false);
+                   signA, signB, clamp, /*modC=*/0);
     }]>,
     TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc, "bool":$signA, "bool":$signB, "bool":$clamp, "int32_t":$modC), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   signA, signB, clamp, modC,
-                   /*reuseA=*/false, /*reuseB=*/false);
-    }]>,
-    TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc, "bool":$signA, "bool":$signB, "bool":$clamp, "int32_t":$modC, "bool":$reuseA, "bool":$reuseB), [{
-      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   signA, signB, clamp, modC, reuseA, reuseB);
+                   signA, signB, clamp, modC);
     }]>
   ];
+  let extraClassDeclaration = FlyROCDL_ReuseAtomCallDecls;
   let genVerifyDecl = 1;
 }
 
@@ -144,13 +150,10 @@ def FlyROCDL_MmaOpGFX1250_WMMAScale : FlyROCDL_StatefulMmaOp<"MmaOpGFX1250_WMMAS
     // plain WMMA atom. Valid range [0, 3].
     "int32_t":$opselA,
     "int32_t":$opselB,
-    // Intrinsic attributes forwarded to V_WMMA_SCALE: modC (I16 C-operand
-    // modifier) and reuseA/reuseB (I1 operand-reuse scheduler hints). Always
-    // printed for clarity; default 0/false leaves them elided from the emitted
-    // rocdl op.
+    // Intrinsic attribute forwarded to V_WMMA_SCALE: modC (I16 C-operand
+    // modifier). Always printed for clarity; the default 0 leaves it elided
+    // from the emitted rocdl op.
     "int32_t":$modC,
-    "bool":$reuseA,
-    "bool":$reuseB,
     // MX block size (elements per shared E8M0 scale): 32 selects the block-32
     // V_WMMA_SCALE form (i32 scale operands), 16 selects the block-16
     // V_WMMA_SCALE16 form (i64 scale operands). Default 32.
@@ -159,7 +162,7 @@ def FlyROCDL_MmaOpGFX1250_WMMAScale : FlyROCDL_StatefulMmaOp<"MmaOpGFX1250_WMMAS
   let assemblyFormat = [{
     `<` custom<MNKDimensionList>($m, $n, $k) `,` `(` $elemTyA `,` $elemTyB `)` `->` $elemTyAcc
     `,` `opselA` `=` $opselA `,` `opselB` `=` $opselB
-    `,` `modC` `=` $modC `,` `reuseA` `=` $reuseA `,` `reuseB` `=` $reuseB
+    `,` `modC` `=` $modC
     `,` `blockSize` `=` $blockSize `>`
   }];
 
@@ -168,35 +171,36 @@ def FlyROCDL_MmaOpGFX1250_WMMAScale : FlyROCDL_StatefulMmaOp<"MmaOpGFX1250_WMMAS
       "int32_t":$m, "int32_t":$n, "int32_t":$k,
       "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   /*opselA=*/0, /*opselB=*/0, /*modC=*/0, /*reuseA=*/false,
-                   /*reuseB=*/false, /*blockSize=*/32);
+                   /*opselA=*/0, /*opselB=*/0, /*modC=*/0, /*blockSize=*/32);
     }]>,
     TypeBuilderWithInferredContext<(ins
       "int32_t":$m, "int32_t":$n, "int32_t":$k,
       "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc,
       "int32_t":$opselA, "int32_t":$opselB), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   opselA, opselB, /*modC=*/0, /*reuseA=*/false, /*reuseB=*/false,
-                   /*blockSize=*/32);
+                   opselA, opselB, /*modC=*/0, /*blockSize=*/32);
     }]>,
     TypeBuilderWithInferredContext<(ins
       "int32_t":$m, "int32_t":$n, "int32_t":$k,
       "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc,
       "int32_t":$opselA, "int32_t":$opselB,
-      "int32_t":$modC, "bool":$reuseA, "bool":$reuseB), [{
+      "int32_t":$modC), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   opselA, opselB, modC, reuseA, reuseB, /*blockSize=*/32);
+                   opselA, opselB, modC, /*blockSize=*/32);
     }]>,
     TypeBuilderWithInferredContext<(ins
       "int32_t":$m, "int32_t":$n, "int32_t":$k,
       "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc,
       "int32_t":$opselA, "int32_t":$opselB,
-      "int32_t":$modC, "bool":$reuseA, "bool":$reuseB,
+      "int32_t":$modC,
       "int32_t":$blockSize), [{
       return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
-                   opselA, opselB, modC, reuseA, reuseB, blockSize);
+                   opselA, opselB, modC, blockSize);
     }]>
   ];
+  let extraClassDeclaration = !strconcat([{
+    static std::optional<unsigned> getFieldIndex(AtomStateField field);
+  }], FlyROCDL_ReuseAtomCallDecls);
   let genVerifyDecl = 1;
 }
 

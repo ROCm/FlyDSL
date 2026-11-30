@@ -1,5 +1,6 @@
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/FlyROCDL/IR/Dialect.h"
+#include "flydsl/Dialect/FlyROCDL/Utils/MmaOperandReuse.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -110,7 +111,7 @@ Attribute MmaOpGFX1250_WMMAType::getThrValLayoutC() const {
 LogicalResult MmaOpGFX1250_WMMAType::verify(function_ref<InFlightDiagnostic()> emitError, int32_t m,
                                             int32_t n, int32_t k, Type elemTyA, Type elemTyB,
                                             Type elemTyAcc, bool signA, bool signB, bool clamp,
-                                            int32_t modC, bool reuseA, bool reuseB) {
+                                            int32_t modC) {
   if (m != 16 || n != 16)
     return emitError() << "GFX1250 WMMA requires M=N=16, got " << m << "x" << n;
 
@@ -245,6 +246,10 @@ static FailureOr<Value> emitWmmaSSA(OpBuilder &builder, Location loc, VectorType
               .getResult();
   } else {
     static_assert(Variant == WmmaVariant::ModsIUClamp);
+    if (reuseA || reuseB) {
+      emitError(loc, "this WMMA form has no operand-reuse hints");
+      return failure();
+    }
     res = WmmaOp::create(builder, loc, accTy, signA, a, signB, b, c, clamp).getResult();
   }
   return res;
@@ -256,6 +261,14 @@ FailureOr<Value> MmaOpGFX1250_WMMAType::emitAtomCallSSA(OpBuilder &builder, Loca
                                                         TypeRange bTyArgs, Type cTyArg,
                                                         Value atomVal, Value d, ValueRange aValues,
                                                         ValueRange bValues, Value c) const {
+  return emitAtomCallSSA(builder, loc, resultTy, mmaAtomTyArg, dTyArg, aTyArgs, bTyArgs, cTyArg,
+                         atomVal, d, aValues, bValues, c, /*reuseA=*/false, /*reuseB=*/false);
+}
+
+FailureOr<Value> MmaOpGFX1250_WMMAType::emitAtomCallSSA(
+    OpBuilder &builder, Location loc, Type resultTy, Type mmaAtomTyArg, Type dTyArg,
+    TypeRange aTyArgs, TypeRange bTyArgs, Type cTyArg, Value atomVal, Value d, ValueRange aValues,
+    ValueRange bValues, Value c, bool reuseA, bool reuseB) const {
   if (aValues.size() != 1 || bValues.size() != 1) {
     emitError(loc, "this MMA atom does not support auxiliary operands");
     return failure();
@@ -294,8 +307,6 @@ FailureOr<Value> MmaOpGFX1250_WMMAType::emitAtomCallSSA(OpBuilder &builder, Loca
   bool signB = getSignB();
   bool clamp = getClamp();
   int32_t modC = getModC();
-  bool reuseA = getReuseA();
-  bool reuseB = getReuseB();
 
 #define DISPATCH_WMMA_SSA(M_, K_, PRED, OP, VARIANT)                                               \
   if (m == M_ && n == M_ && k == K_ && (PRED)) {                                                   \
@@ -347,6 +358,15 @@ LogicalResult MmaOpGFX1250_WMMAType::emitAtomCall(OpBuilder &builder, Location l
                                                   Type cMemTy, Value atomVal, Value dPtr,
                                                   ValueRange aPtrs, ValueRange bPtrs,
                                                   Value cPtr) const {
+  return emitAtomCall(builder, loc, mmaAtomTy, dMemTy, aMemTys, bMemTys, cMemTy, atomVal, dPtr,
+                      aPtrs, bPtrs, cPtr, /*reuseA=*/false, /*reuseB=*/false);
+}
+
+LogicalResult MmaOpGFX1250_WMMAType::emitAtomCall(OpBuilder &builder, Location loc, Type mmaAtomTy,
+                                                  Type dMemTy, TypeRange aMemTys, TypeRange bMemTys,
+                                                  Type cMemTy, Value atomVal, Value dPtr,
+                                                  ValueRange aPtrs, ValueRange bPtrs, Value cPtr,
+                                                  bool reuseA, bool reuseB) const {
   if (aPtrs.size() != 1 || bPtrs.size() != 1) {
     emitError(loc, "this MMA atom does not support auxiliary operands");
     return failure();
@@ -377,11 +397,45 @@ LogicalResult MmaOpGFX1250_WMMAType::emitAtomCall(OpBuilder &builder, Location l
   Value b = LLVM::LoadOp::create(builder, loc, abTyB, bPtr);
   Value c = LLVM::LoadOp::create(builder, loc, accTy, cPtr);
   auto res = emitAtomCallSSA(builder, loc, Type{}, mmaAtomTy, accTy, abTyA, abTyB, accTy, atomVal,
-                             Value{}, a, b, c);
+                             Value{}, a, b, c, reuseA, reuseB);
   if (failed(res))
     return failure();
   LLVM::StoreOp::create(builder, loc, *res, dPtr);
   return success();
+}
+
+/// Calls `emit` on the MMA op of `mmaAtomTy` if its instruction encodes
+/// operand-reuse hints, and reports every other atom.
+template <typename Result, typename EmitFn>
+static Result emitOnReuseCapableMmaOp(Location loc, Type mmaAtomTy, EmitFn &&emit) {
+  Type opTy = cast<fly::MmaAtomType>(mmaAtomTy).getMmaOp();
+  if (auto wmma = dyn_cast<MmaOpGFX1250_WMMAType>(opTy))
+    return emit(wmma);
+  if (auto scaled = dyn_cast<MmaOpGFX1250_WMMAScaleType>(opTy))
+    return emit(scaled);
+  emitError(loc) << "operand-reuse hints are not supported by MMA op " << opTy;
+  return failure();
+}
+
+LogicalResult emitMmaAtomCallWithReuse(OpBuilder &builder, Location loc, Type mmaAtomTy,
+                                       Type dMemTy, TypeRange aMemTys, TypeRange bMemTys,
+                                       Type cMemTy, Value atomVal, Value d, ValueRange a,
+                                       ValueRange b, Value c, bool reuseA, bool reuseB) {
+  return emitOnReuseCapableMmaOp<LogicalResult>(loc, mmaAtomTy, [&](auto mmaOp) {
+    return mmaOp.emitAtomCall(builder, loc, mmaAtomTy, dMemTy, aMemTys, bMemTys, cMemTy, atomVal, d,
+                              a, b, c, reuseA, reuseB);
+  });
+}
+
+FailureOr<Value> emitMmaAtomCallSSAWithReuse(OpBuilder &builder, Location loc, Type resultTy,
+                                             Type mmaAtomTy, Type dTy, TypeRange aTys,
+                                             TypeRange bTys, Type cTy, Value atomVal, Value d,
+                                             ValueRange a, ValueRange b, Value c, bool reuseA,
+                                             bool reuseB) {
+  return emitOnReuseCapableMmaOp<FailureOr<Value>>(loc, mmaAtomTy, [&](auto mmaOp) {
+    return mmaOp.emitAtomCallSSA(builder, loc, resultTy, mmaAtomTy, dTy, aTys, bTys, cTy, atomVal,
+                                 d, a, b, c, reuseA, reuseB);
+  });
 }
 
 } // namespace mlir::fly_rocdl

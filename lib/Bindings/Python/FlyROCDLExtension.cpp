@@ -97,21 +97,21 @@ struct PyMmaOpGFX1250_WMMAScaleType : PyConcreteType<PyMmaOpGFX1250_WMMAScaleTyp
     c.def_static(
         "get",
         [](int32_t m, int32_t n, int32_t k, PyType &elemTyA, PyType &elemTyB, PyType &elemTyAcc,
-           int32_t opselA, int32_t opselB, int32_t modC, bool reuseA, bool reuseB,
-           int32_t blockSize, DefaultingPyMlirContext context) {
+           int32_t opselA, int32_t opselB, int32_t modC, int32_t blockSize,
+           DefaultingPyMlirContext context) {
           return PyMmaOpGFX1250_WMMAScaleType(
               context->getRef(), wrap(MmaOpGFX1250_WMMAScaleType::get(
                                      m, n, k, unwrap(elemTyA), unwrap(elemTyB), unwrap(elemTyAcc),
-                                     opselA, opselB, modC, reuseA, reuseB, blockSize)));
+                                     opselA, opselB, modC, blockSize)));
         },
         "m"_a, "n"_a, "k"_a, "elem_ty_a"_a, "elem_ty_b"_a, "elem_ty_acc"_a, "opsel_a"_a = 0,
-        "opsel_b"_a = 0, "mod_c"_a = 0, "reuse_a"_a = false, "reuse_b"_a = false,
-        "block_size"_a = 32, nb::kw_only(), "context"_a = nb::none(),
+        "opsel_b"_a = 0, "mod_c"_a = 0, "block_size"_a = 32, nb::kw_only(),
+        "context"_a = nb::none(),
         "Create a MmaOpGFX1250_WMMAScaleType (MX-scaled WMMA, E8M0 block scale) with "
         "m, n, k dimensions, element types, optional opsel_a / opsel_b (compile-time "
-        "lane index into the scale vector, default 0), the intrinsic mod_c / reuse_a / "
-        "reuse_b attributes (default 0 / false), and block_size (16 or 32, default 32) "
-        "selecting the V_WMMA_SCALE16 / V_WMMA_SCALE form");
+        "lane index into the scale vector, default 0), the intrinsic mod_c attribute "
+        "(default 0), and block_size (16 or 32, default 32) selecting the "
+        "V_WMMA_SCALE16 / V_WMMA_SCALE form");
   }
 };
 

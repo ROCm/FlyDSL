@@ -35,9 +35,8 @@ def test_wmma_scale_type_roundtrip():
         t_fp8 = U.WMMAScale(16, 16, 128, f8, f8, f32)
         assert "gfx1250.wmma_scale" in str(t_fp8)
         assert "opselA = 0, opselB = 0" in str(t_fp8)
-        # Defaults: modC = 0, reuseA/reuseB = false, blockSize = 32.
-        assert "modC = 0, reuseA = false, reuseB = false" in str(t_fp8)
-        assert "blockSize = 32" in str(t_fp8)
+        # Defaults: modC = 0, blockSize = 32.
+        assert "modC = 0, blockSize = 32" in str(t_fp8)
         assert ir.Type.parse(str(t_fp8)) == t_fp8
 
         # block-16 (V_WMMA_SCALE16) variant round-trips.
@@ -55,10 +54,15 @@ def test_wmma_scale_type_roundtrip():
         assert "32x16x128" in str(t_32x16)
         assert ir.Type.parse(str(t_32x16)) == t_32x16
 
-        # modC / reuseA / reuseB forwarded and round-tripped.
-        t_reuse = U.WMMAScale(16, 16, 128, f8, f8, f32, mod_c=1, reuse_a=True, reuse_b=True)
-        assert "modC = 1, reuseA = true, reuseB = true" in str(t_reuse)
-        assert ir.Type.parse(str(t_reuse)) == t_reuse
+        # modC forwarded and round-tripped.
+        t_modc = U.WMMAScale(16, 16, 128, f8, f8, f32, mod_c=1)
+        assert "modC = 1" in str(t_modc)
+        assert ir.Type.parse(str(t_modc)) == t_modc
+
+        # The operand-reuse hints belong to each call, not to the atom.
+        assert "reuse" not in str(t_fp8)
+        with pytest.raises(TypeError, match="reuse_a"):
+            U.WMMAScale(16, 16, 128, f8, f8, f32, reuse_a=True)
 
 
 def test_wmma_type_modc_roundtrip():

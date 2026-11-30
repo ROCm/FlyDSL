@@ -1083,14 +1083,22 @@ def copy_atom_call(copy_atom, src, dst, *, pred=None):
 
 
 @dsl_loc_tracing
-def mma_atom_call(mma_atom, d, a, b, c, **kwargs):
-    """Apply one MMA atom to a Tensor or list/tuple of Tensors, with optional atom state."""
+def mma_atom_call(mma_atom, d, a, b, c, *, reuse_a=False, reuse_b=False, **kwargs):
+    """Apply one MMA atom to a Tensor or list/tuple of Tensors, with optional atom state.
+
+    ``reuse_a`` / ``reuse_b`` are the operand-reuse hints of this one call: the adjacent call of
+    the same atom reads the same A / B operand, so the target may keep the operand instead of
+    reading it again. They are Python bools, and an atom whose instruction has no such hint
+    rejects them.
+    """
     return fly.mma_atom_call(
         mma_atom if not kwargs else mma_atom.set_value(kwargs),
         d,
         a if isinstance(a, (list, tuple)) else [a],
         b if isinstance(b, (list, tuple)) else [b],
         c,
+        reuse_a=bool(reuse_a) or None,
+        reuse_b=bool(reuse_b) or None,
     )
 
 
@@ -1158,6 +1166,8 @@ def gemm(
     traversal_order=None,
     traversal_layout=None,
     atom_callback=None,
+    reuse_a=False,
+    reuse_b=False,
     **kwargs,
 ):
     """Multiply register tiles, fully unrolling their static M/N/K dimensions.
@@ -1170,6 +1180,10 @@ def gemm(
     With ``atom_callback``, Python expands the GEMM and calls ``atom_callback(atom, (m, n, k))`` for
     each atom call. It receives the original MMA atom (including updated state) and static integer
     tile coordinates, and must return the MmaAtom for that call.
+
+    ``reuse_a`` / ``reuse_b`` are the operand-reuse hints of this call (see :func:`mma_atom_call`).
+    Every atom call of the GEMM carries them, so the hinted operand must be a single tile:
+    ``reuse_a`` needs one M tile and one K tile, ``reuse_b`` one N tile and one K tile.
     """
     from .typing import MmaAtom, TiledMma
     from .utils.expand_ops import _gemm_tile_coords
@@ -1198,9 +1212,27 @@ def gemm(
             if k != extent(b[0], 2):
                 raise ValueError("GEMM K tile dimensions must match")
             bounds += (k,)
+        # Every atom call carries the hints; an A tile is (m, k) and a B tile is (n, k).
+        k_tiles = bounds[2] if len(bounds) == 3 else 1
+        if reuse_a and (m, k_tiles) != (1, 1):
+            raise ValueError("reuse_a marks every atom call of the GEMM, so A must be a single tile")
+        if reuse_b and (n, k_tiles) != (1, 1):
+            raise ValueError("reuse_b marks every atom call of the GEMM, so B must be a single tile")
 
+    reuse_a = bool(reuse_a) or None
+    reuse_b = bool(reuse_b) or None
     if atom_callback is None:
-        return fly.gemm(mma_atom, d, a, b, c, traversal_order=traversal_order, traversal_layout=traversal_layout)
+        return fly.gemm(
+            mma_atom,
+            d,
+            a,
+            b,
+            c,
+            traversal_order=traversal_order,
+            traversal_layout=traversal_layout,
+            reuse_a=reuse_a,
+            reuse_b=reuse_b,
+        )
 
     atom = fly.get_mma_atom(mma_atom) if isinstance(mma_atom, TiledMma) else mma_atom
 
@@ -1208,7 +1240,7 @@ def gemm(
         tmp_atom = atom_callback(atom, mnk)
         if not isinstance(tmp_atom, MmaAtom):
             raise TypeError("atom_callback must return an MmaAtom")
-        fly.mma_atom_call(tmp_atom, d_tile, a_tiles, b_tiles, c_tile)
+        fly.mma_atom_call(tmp_atom, d_tile, a_tiles, b_tiles, c_tile, reuse_a=reuse_a, reuse_b=reuse_b)
 
     if ranks[0] == 1:
         emit(d, a, b, c, (0, 0, 0))

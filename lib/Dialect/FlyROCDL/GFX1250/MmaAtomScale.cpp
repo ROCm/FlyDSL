@@ -209,8 +209,7 @@ static bool isSupportedScaledElemTy(Type ty) {
 LogicalResult MmaOpGFX1250_WMMAScaleType::verify(function_ref<InFlightDiagnostic()> emitError,
                                                  int32_t m, int32_t n, int32_t k, Type elemTyA,
                                                  Type elemTyB, Type elemTyAcc, int32_t opselA,
-                                                 int32_t opselB, int32_t modC, bool reuseA,
-                                                 bool reuseB, int32_t blockSize) {
+                                                 int32_t opselB, int32_t modC, int32_t blockSize) {
   if (blockSize != 16 && blockSize != 32)
     return emitError() << "blockSize must be 16 or 32, got " << blockSize;
   bool is16 = (m == 16 && n == 16 && k == 128);
@@ -278,6 +277,14 @@ MmaOpGFX1250_WMMAScaleType::emitAtomCallSSA(OpBuilder &builder, Location loc, Ty
                                             Type mmaAtomTyArg, Type dTyArg, TypeRange aTyArgs,
                                             TypeRange bTyArgs, Type cTyArg, Value atomVal, Value d,
                                             ValueRange aValues, ValueRange bValues, Value c) const {
+  return emitAtomCallSSA(builder, loc, resultTy, mmaAtomTyArg, dTyArg, aTyArgs, bTyArgs, cTyArg,
+                         atomVal, d, aValues, bValues, c, /*reuseA=*/false, /*reuseB=*/false);
+}
+
+FailureOr<Value> MmaOpGFX1250_WMMAScaleType::emitAtomCallSSA(
+    OpBuilder &builder, Location loc, Type resultTy, Type mmaAtomTyArg, Type dTyArg,
+    TypeRange aTyArgs, TypeRange bTyArgs, Type cTyArg, Value atomVal, Value d, ValueRange aValues,
+    ValueRange bValues, Value c, bool reuseA, bool reuseB) const {
   if (aValues.empty() || aValues.size() > 2 || bValues.empty() || bValues.size() > 2) {
     emitError(loc, "scaled MMA expects [data] or [data, scale] for each operand");
     return failure();
@@ -320,9 +327,10 @@ MmaOpGFX1250_WMMAScaleType::emitAtomCallSSA(OpBuilder &builder, Location loc, Ty
   if (scaleB.getType() != scaleType)
     scaleB = LLVM::BitcastOp::create(builder, loc, scaleType, scaleB);
 
-  // fmtScaleA / fmtScaleB default to 0 (E8M0). modC / reuseA / reuseB come from
-  // the atom's compile-time params. block-16 selects the V_WMMA_SCALE16 form
-  // (i64 scale operands); block-32 the V_WMMA_SCALE form (i32 scale operands).
+  // fmtScaleA / fmtScaleB default to 0 (E8M0). modC comes from the atom's
+  // compile-time params, reuseA / reuseB from the call. block-16 selects the
+  // V_WMMA_SCALE16 form (i64 scale operands); block-32 the V_WMMA_SCALE form
+  // (i32 scale operands).
   bool block16 = getBlockSize() == 16;
   auto modC = static_cast<ROCDL::WMMACModifier>(getModC());
   auto scaleAType = static_cast<ROCDL::WMMAMatrixScale>(getOpselA());
@@ -331,13 +339,13 @@ MmaOpGFX1250_WMMAScaleType::emitAtomCallSSA(OpBuilder &builder, Location loc, Ty
 
   if (m == 32 && n == 16 && k == 128) {
     if (block16)
-      return ROCDL::wmma_scale16_f32_32x16x128_f4::create(
-                 builder, loc, accTy, a, b, modC, c, scaleAType, fmtScale0, scaleA, scaleBType,
-                 fmtScale0, scaleB, getReuseA(), getReuseB())
+      return ROCDL::wmma_scale16_f32_32x16x128_f4::create(builder, loc, accTy, a, b, modC, c,
+                                                          scaleAType, fmtScale0, scaleA, scaleBType,
+                                                          fmtScale0, scaleB, reuseA, reuseB)
           .getResult();
     return ROCDL::wmma_scale_f32_32x16x128_f4::create(builder, loc, accTy, a, b, modC, c,
                                                       scaleAType, fmtScale0, scaleA, scaleBType,
-                                                      fmtScale0, scaleB, getReuseA(), getReuseB())
+                                                      fmtScale0, scaleB, reuseA, reuseB)
         .getResult();
   }
 
@@ -352,11 +360,11 @@ MmaOpGFX1250_WMMAScaleType::emitAtomCallSSA(OpBuilder &builder, Location loc, Ty
   if (block16)
     return ROCDL::wmma_scale16_f32_16x16x128_f8f6f4::create(
                builder, loc, accTy, fmtA, a, fmtB, b, modC, c, scaleAType, fmtScale0, scaleA,
-               scaleBType, fmtScale0, scaleB, getReuseA(), getReuseB())
+               scaleBType, fmtScale0, scaleB, reuseA, reuseB)
         .getResult();
   return ROCDL::wmma_scale_f32_16x16x128_f8f6f4::create(
              builder, loc, accTy, fmtA, a, fmtB, b, modC, c, scaleAType, fmtScale0, scaleA,
-             scaleBType, fmtScale0, scaleB, getReuseA(), getReuseB())
+             scaleBType, fmtScale0, scaleB, reuseA, reuseB)
       .getResult();
 }
 
@@ -366,6 +374,16 @@ LogicalResult MmaOpGFX1250_WMMAScaleType::emitAtomCall(OpBuilder &builder, Locat
                                                        Type cMemTy, Value atomVal, Value dPtr,
                                                        ValueRange aPtrs, ValueRange bPtrs,
                                                        Value cPtr) const {
+  return emitAtomCall(builder, loc, mmaAtomTy, dMemTy, aMemTys, bMemTys, cMemTy, atomVal, dPtr,
+                      aPtrs, bPtrs, cPtr, /*reuseA=*/false, /*reuseB=*/false);
+}
+
+LogicalResult MmaOpGFX1250_WMMAScaleType::emitAtomCall(OpBuilder &builder, Location loc,
+                                                       Type mmaAtomTy, Type dMemTy,
+                                                       TypeRange aMemTys, TypeRange bMemTys,
+                                                       Type cMemTy, Value atomVal, Value dPtr,
+                                                       ValueRange aPtrs, ValueRange bPtrs,
+                                                       Value cPtr, bool reuseA, bool reuseB) const {
   if (aPtrs.empty() || aPtrs.size() > 2 || bPtrs.empty() || bPtrs.size() > 2) {
     emitError(loc, "scaled MMA expects [data] or [data, scale] for each operand");
     return failure();
@@ -390,9 +408,9 @@ LogicalResult MmaOpGFX1250_WMMAScaleType::emitAtomCall(OpBuilder &builder, Locat
     aValues.push_back(LLVM::LoadOp::create(builder, loc, scaleType, aPtrs[1]));
   if (bPtrs.size() == 2)
     bValues.push_back(LLVM::LoadOp::create(builder, loc, scaleType, bPtrs[1]));
-  auto res =
-      emitAtomCallSSA(builder, loc, accTy, mmaAtomTy, Type{}, ValueRange(aValues).getTypes(),
-                      ValueRange(bValues).getTypes(), accTy, atomVal, Value{}, aValues, bValues, c);
+  auto res = emitAtomCallSSA(builder, loc, accTy, mmaAtomTy, Type{}, ValueRange(aValues).getTypes(),
+                             ValueRange(bValues).getTypes(), accTy, atomVal, Value{}, aValues,
+                             bValues, c, reuseA, reuseB);
   if (failed(res))
     return failure();
   LLVM::StoreOp::create(builder, loc, *res, dPtr);

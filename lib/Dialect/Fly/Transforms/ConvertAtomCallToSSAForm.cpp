@@ -157,12 +157,13 @@ public:
 
       if (dEligible) {
         auto ssaOp = MmaAtomCallSSA::create(builder, loc, TypeRange{RegMem2SSAType(dTy, true)},
-                                            mmaOp.getMmaAtom(), /*d=*/nullptr, aVal, bVal, cVal);
+                                            mmaOp.getMmaAtom(), /*d=*/nullptr, aVal, bVal, cVal,
+                                            mmaOp.getReuseAAttr(), mmaOp.getReuseBAttr());
         Value dIter = getIter(builder, loc, mmaOp.getD());
         PtrStoreOp::create(builder, loc, ssaOp.getResult(0), dIter);
       } else {
         MmaAtomCallSSA::create(builder, loc, TypeRange{}, mmaOp.getMmaAtom(), /*d=*/mmaOp.getD(),
-                               aVal, bVal, cVal);
+                               aVal, bVal, cVal, mmaOp.getReuseAAttr(), mmaOp.getReuseBAttr());
       }
       mmaOp->erase();
     }
