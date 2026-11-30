@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-11-30T00:48:03Z",
+ "updated": "2026-11-30T02:32:12Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46341142672,
+   "pr": null,
+   "commit": "998ca3d07b8a6c6dd9f3653a130d5e6274791af3",
+   "branch": "main",
+   "event": "push",
+   "title": "[Bugfix] Retire LDS reads before the gfx950 A16W16 HTI refill barrier\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341142672",
+   "created_at": "2026-11-30T02:29:01Z",
+   "updated_at": "2026-11-30T02:29:23Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 46341092211,
+   "pr": null,
+   "commit": "3d3439381eda04e9c27ccf9affcafd3d760be5d4",
+   "branch": "main",
+   "event": "push",
+   "title": "Size the gemm_a16w16 gfx950 LDS swizzle to block_k (#1496)",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341092211",
+   "created_at": "2026-11-30T02:28:29Z",
+   "updated_at": "2026-11-30T02:29:16Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46257310363,
    "pr": null,
@@ -1142,7 +1172,7 @@
   },
   {
    "run_id": 45895586079,
-   "pr": 1495,
+   "pr": null,
    "commit": "5224d6580ae38a64ab0980bced447927d0e8d261",
    "branch": "users/merrittttt/fused-rope-pair-lane",
    "event": "pull_request",
@@ -2272,67 +2302,6 @@
      "bench_skipped": "host unidentified != MI355"
     }
    ]
-  },
-  {
-   "run_id": 45592461996,
-   "pr": null,
-   "commit": "13095cfc66d95bf42bafdf4c5a56b1ac8bb65949",
-   "branch": "main",
-   "event": "push",
-   "title": "[Kernel][Perf] PA decode: interleave independent MFMA chains (#1501)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592461996",
-   "created_at": "2026-11-25T10:10:46Z",
-   "updated_at": "2026-11-25T12:06:22Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T10:29:02Z",
-     "completed_at": "2026-11-25T11:28:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592461996/job/139139161526",
-     "machine": "gbt350-odcdh1-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T10:28:00Z",
-     "completed_at": "2026-11-25T12:06:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592461996/job/139139161574"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T10:27:46Z",
-     "completed_at": "2026-11-25T10:37:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592461996/job/139139161594"
-    }
-   ]
-  },
-  {
-   "run_id": 45592360960,
-   "pr": 1515,
-   "commit": "e0ecd20142391e7bec1bf725b3633de8fc20543e",
-   "branch": "pr/fix-lds-dma-m0-licm",
-   "event": "pull_request",
-   "title": "[ROCDL] Hoist loop-invariant lane intrinsics and LDS DMA M0 reads",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45592360960",
-   "created_at": "2026-11-25T10:10:10Z",
-   "updated_at": "2026-11-25T10:10:32Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
