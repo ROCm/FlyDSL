@@ -1,6 +1,9 @@
-# FlyDSL (<span style="color:#2f81f7"><strong>F</strong></span>lexible <span style="color:#2f81f7"><strong>l</strong></span>ayout p<span style="color:#2f81f7"><strong>y</strong></span>thon DSL)
-
 <div align="center" id="badges">
+<div align="center" id="logo">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flydsl_logo_dark.png">
+  <img src="docs/assets/flydsl_logo.png" alt="FlyDSL" width="400">
+</picture>
 
 [![CI](https://github.com/ROCm/FlyDSL/actions/workflows/ci.yaml/badge.svg)](https://github.com/ROCm/FlyDSL/actions/workflows/ci.yaml)
 [![Benchmark](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml/badge.svg)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml)
@@ -8,6 +11,10 @@
 [![Docs](https://img.shields.io/badge/Docs-rocm.github.io%2FFlyDSL-blue)](https://rocm.github.io/FlyDSL)
 
 </div>
+
+--------------------------------------------------------------------------------
+
+**FlyDSL** (**F**lexible **l**ayout p**y**thon DSL)
 
 > A Python DSL and a MLIR stack for authoring high‑performance GPU kernels with explicit layouts and tiling.
 
