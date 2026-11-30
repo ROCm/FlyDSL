@@ -1135,6 +1135,10 @@ jobs:
           && (needs.detect-changes.result != 'success'
               || needs.detect-changes.outputs.code_changed == 'true') }}
     name: ${{ matrix.name }} unit tests
+    # Informational: the downstream repos are tested at main against moving
+    # images, so a failure is not necessarily this change's. The README badge
+    # tracks the status on main.
+    continue-on-error: true
     timeout-minutes: 60
     env:
       CI_CONTAINER: flydsl-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
