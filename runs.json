@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-30T17:38:55Z",
+ "updated": "2026-11-30T18:30:17Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -383,8 +383,7 @@
      "conclusion": "success",
      "started_at": "2026-11-30T12:22:08Z",
      "completed_at": "2026-11-30T12:31:58Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/141845296243",
-     "log_fetch_failed": true
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/141845296243"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
