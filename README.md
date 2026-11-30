@@ -1,6 +1,6 @@
 <div align="center" id="logo">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flydsl_logo_dark.png">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ROCm/FlyDSL/main/docs/assets/flydsl_logo_dark.png">
   <img src="docs/assets/flydsl_logo.png" alt="FlyDSL" width="400">
 </picture>
 
