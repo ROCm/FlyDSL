@@ -7,6 +7,7 @@ from typing import Optional
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl.compiler.jit_function import JitFunction as _JitFunction
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, math, range_constexpr, rocdl
 from flydsl.expr.typing import BFloat16, Float8E4M3FN, Float8E4M3FNUZ, Float16, Float32, Int8, Int32
@@ -109,6 +110,98 @@ def _get_preload(tile_m, tile_n, tile_k):
     return _TILE_PRELOAD_TABLE.get((int(tile_m), int(tile_n), int(tile_k)), _TILE_PRELOAD_DEFAULT)
 
 
+# ── Prefill launch rule: 8-wave 256x256 from the tile count ───────────
+_PREFILL_BLOCK_M = 256
+_PREFILL_BLOCK_N = 256
+_PREFILL_MIN_K = 2048
+# Two 256x256 waves over the device; measured parity below it.
+_PREFILL_MIN_TILES_PER_CU = 2
+_PREFILL_MIN_N = 4096
+_I32_LIMIT = 1 << 31
+# The stock 64x256x128 launch bucket this rule replaces.
+_PREFILL_TILE = (64, 256, 128)
+
+
+def _prefill_fits(m, n, k):
+    """A, B and C are addressed through 32-bit buffer descriptors."""
+    return m > 0 and n > 0 and k > 0 and m * k < _I32_LIMIT and n * k < _I32_LIMIT and m * n * 2 < _I32_LIMIT
+
+
+def _prefill_cu_count():
+    """CU count of the device the launch will run on (256 on MI350X)."""
+    try:
+        import torch
+
+        device = torch.cuda.current_device()
+        return max(1, int(torch.cuda.get_device_properties(device).multi_processor_count))
+    except Exception:
+        return 256
+
+
+class _TileCountLauncher(_JitFunction):
+    """Pick the prefill launch from the runtime tile count.
+
+    Delegates the ``JitFunction`` surface to the selected launcher.
+    """
+
+    def __init__(self, stock, eight_wave, n_extent, k_extent):
+        # No JitFunction.__init__: there is no single Python launcher body to
+        # rewrite here, only two already-built launchers.
+        stock._ensure_sig()
+        self._sig = stock._sig
+        self._has_self_param = stock._has_self_param
+        self._stock = stock
+        self._eight_wave = eight_wave
+        self._selected = stock
+        self._n_extent = int(n_extent)
+        self._k_extent = int(k_extent)
+        self.compile_hints = {}
+        self._min_tiles = _PREFILL_MIN_TILES_PER_CU * max(1, _prefill_cu_count())
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        try:
+            current = self.__dict__.get("_selected") or self.__dict__["_stock"]
+        except KeyError:
+            raise AttributeError(name) from None
+        return getattr(current, name)
+
+    def _arguments(self, args, kwargs):
+        bound = self._sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return bound.arguments
+
+    def _pick(self, args, kwargs):
+        try:
+            m = int(self._arguments(args, kwargs)["i32_m"])
+        except (TypeError, ValueError):
+            # Symbolic M means host-IR tracing, where the stock path is the only
+            # legal choice.
+            chosen = self._stock
+        else:
+            if self._n_extent < _PREFILL_MIN_N or not _prefill_fits(m, self._n_extent, self._k_extent):
+                chosen = self._stock
+            else:
+                m_tiles = (m + _PREFILL_BLOCK_M - 1) // _PREFILL_BLOCK_M
+                n_tiles = (self._n_extent + _PREFILL_BLOCK_N - 1) // _PREFILL_BLOCK_N
+                chosen = self._eight_wave if m_tiles * n_tiles >= self._min_tiles else self._stock
+        self._selected = chosen
+        return chosen
+
+    def __call__(self, *args, **kwargs):
+        return self._pick(args, kwargs)(*args, **kwargs)
+
+    def _compile_or_execute(self, args, kwargs, *, execute, return_compiled=False):
+        chosen = self._pick(args, kwargs)
+        if self.compile_hints:
+            chosen.compile_hints = {**chosen.compile_hints, **self.compile_hints}
+        return chosen._compile_or_execute(args, kwargs, execute=execute, return_compiled=return_compiled)
+
+    def _ensure_cache_manager(self):
+        self._selected._ensure_cache_manager()
+
+
 def compile_preshuffle_gemm(
     *,
     N: int,
@@ -129,6 +222,10 @@ def compile_preshuffle_gemm(
     """Compile preshuffle GEMM (fp8/int8/fp16/bf16).
     Signature: fn(C, A, B, scale_a, scale_b, bias, M, N, stream). bias is the fused
     epilogue bias (per-N, out_dtype); unused when epilogue == "none".
+
+    For the fp8/gfx950/bf16/no-epilogue 64x256x128 bucket with K >= 2048, the
+    returned launcher picks the stock or 256x256 8-wave kernel from the runtime
+    grid; both branches compute the same result.
     """
     if in_dtype not in ("fp8", "int8", "fp16", "bf16"):
         raise ValueError(f"in_dtype must be fp8/int8/fp16/bf16, got {in_dtype!r}")
@@ -834,5 +931,33 @@ def compile_preshuffle_gemm(
 
     if const_expr(is_f16_or_bf16 and num_acc_n <= 2):
         launch_gemm.compile_hints["llvm_options"] = {"enable-post-misched": False}
+
+    if (
+        is_fp8
+        and is_gfx950
+        and out_dtype == "bf16"
+        and not _has_epilogue
+        and N % 256 == 0
+        and N >= _PREFILL_MIN_N
+        and K % 128 == 0
+        and K >= _PREFILL_MIN_K
+        and (tile_m, tile_n, tile_k) == _PREFILL_TILE
+        and waves_per_eu is None
+        and enable_scheduler
+        and not use_async_copy
+        and xcd_swizzle == 0
+        and lds_stage == 2
+        and preload is None
+    ):
+        from kernels.gemm.fp8_gemm_8wave import compile_fp8_gemm_8w
+
+        eight_wave = compile_fp8_gemm_8w(
+            K=K,
+            BLOCK_M=_PREFILL_BLOCK_M,
+            BLOCK_N=_PREFILL_BLOCK_N,
+            b_preshuffled=True,
+            c_first=True,
+        )
+        return _TileCountLauncher(launch_gemm, eight_wave, N, K)
 
     return launch_gemm
