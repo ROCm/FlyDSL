@@ -113,6 +113,8 @@ This switch is independent of `RUN_TESTS_FULL`, which continues to control
 `large_shape`.
 See [coop test coverage](extension/coop/README.md) for the matrix selection,
 cross-target compilation and stress-input policies.
+The PyPI release workflow runs the full coop matrix in separate GPU jobs and
+requires it to pass before publishing.
 
 ## MLIR FileCheck tests
 
