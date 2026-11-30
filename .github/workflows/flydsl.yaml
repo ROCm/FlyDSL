@@ -1157,9 +1157,16 @@ jobs:
               python3 -m pip install pytest msgpack quart requests einops
             # tests/plugin/ is excluded as in ATOM's own unit runner: its tests
             # install sys.modules stubs that leak into native tests.
+            # Deselected: test_real_indexer_stages_compile reads the removed
+            # JitFunction._original_func until ROCm/ATOM#3982 merges; the others
+            # fail against ATOM main's own code with any FlyDSL.
             test: >-
               mapfile -t tests < <(find tests -name 'test*mono*.py' -not -path 'tests/plugin/*' | sort) &&
               python3 -m pytest -v -rs --junitxml=/downstream/report.xml "${tests[@]}"
+              --deselect tests/model_ops/test_v4_mono_index_layout.py::test_real_indexer_stages_compile
+              --deselect tests/model_ops/test_v41_mono_index_layout.py::test_mono_key_reader_matches_natural_bytes_and_graph
+              --deselect tests/test_deepseek_v41_mono_hi_package.py::test_a_flydsl_change_keeps_flydsls_locations_and_warns_once
+              --deselect tests/models/test_kimi_k3_mono_mla_k2.py::test_a_full_attention_layer_runs_its_attention_then_k2
           - name: sgl-amd-mono
             repository: sgl-project/sgl-amd-mono
             # Empty: the newest rocm10 mi35x rocm/sgl-dev image, as sgl-amd-mono's own PR test uses.
