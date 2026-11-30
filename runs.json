@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-11-30T06:46:08Z",
+ "updated": "2026-11-30T08:59:39Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46370429161,
+   "pr": 1482,
+   "commit": "20f0f5d2d18e08d564e4ad71a6b5108720879fc4",
+   "branch": "ci/downstream-mono-unit-tests",
+   "event": "pull_request",
+   "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46370429161",
+   "created_at": "2026-11-30T07:00:14Z",
+   "updated_at": "2026-11-30T07:29:14Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-11-30T07:17:55Z",
+     "completed_at": "2026-11-30T07:28:47Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46370429161/job/141692747326"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-11-30T07:18:46Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46370429161/job/141692747340"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-11-30T07:22:03Z",
+     "completed_at": "2026-11-30T07:53:09Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46370429161/job/141692747502",
+     "machine": "cv350-odcdh2-a06-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 46365768251,
    "pr": 1210,
@@ -10,13 +56,41 @@
    "branch": "codex/release-coop-full-ci",
    "event": "pull_request",
    "title": "[CI] Run full cooperative matrix before PyPI releases",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365768251",
    "created_at": "2026-11-30T06:21:41Z",
-   "updated_at": "2026-11-30T06:33:27Z",
+   "updated_at": "2026-11-30T08:56:35Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-11-30T06:49:55Z",
+     "completed_at": "2026-11-30T06:50:20Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365768251/job/141736381460"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-11-30T07:01:42Z",
+     "completed_at": "2026-11-30T07:15:28Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365768251/job/141736381670"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-11-30T06:50:47Z",
+     "completed_at": "2026-11-30T07:36:32Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365768251/job/141736381762"
+    }
+   ]
   },
   {
    "run_id": 46365545745,
@@ -25,13 +99,41 @@
    "branch": "ci/downstream-mono-unit-tests",
    "event": "pull_request",
    "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365545745",
    "created_at": "2026-11-30T06:19:50Z",
-   "updated_at": "2026-11-30T06:33:25Z",
+   "updated_at": "2026-11-30T07:00:37Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-11-30T06:58:19Z",
+     "completed_at": "2026-11-30T07:00:15Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365545745/job/141684984946"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-11-30T06:58:42Z",
+     "completed_at": "2026-11-30T07:00:34Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365545745/job/141684984959"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-11-30T06:58:51Z",
+     "completed_at": "2026-11-30T07:00:18Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46365545745/job/141684984966"
+    }
+   ]
   },
   {
    "run_id": 46341354232,
@@ -2161,52 +2263,6 @@
      "machine": "cv350-odcdh2-a06-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 45638180896,
-   "pr": null,
-   "commit": "0768aa599c2962ff1d381e339d1476a28e3cf01c",
-   "branch": "main",
-   "event": "push",
-   "title": "[Docs] Acknowledge MORI in the README (#1523)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45638180896",
-   "created_at": "2026-11-25T14:48:58Z",
-   "updated_at": "2026-11-25T14:50:50Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T14:50:45Z",
-     "completed_at": "2026-11-25T14:50:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45638180896/job/139290143087"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T14:50:45Z",
-     "completed_at": "2026-11-25T14:50:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45638180896/job/139290143328",
-     "machine": null,
-     "host_model": null,
-     "bench_skipped": "host unidentified != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-25T14:50:45Z",
-     "completed_at": "2026-11-25T14:50:47Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45638180896/job/139290143673"
     }
    ]
   }
