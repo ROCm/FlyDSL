@@ -1,4 +1,3 @@
-<div align="center" id="badges">
 <div align="center" id="logo">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flydsl_logo_dark.png">
@@ -14,7 +13,7 @@
 
 --------------------------------------------------------------------------------
 
-**FlyDSL** (**F**lexible **l**ayout p**y**thon DSL)
+## FlyDSL (Flexible layout python DSL)
 
 > A Python DSL and a MLIR stack for authoring high‑performance GPU kernels with explicit layouts and tiling.
 
