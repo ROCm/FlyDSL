@@ -230,9 +230,12 @@ def _launch_gemm_impl(
     # 16-row chunk: its row-layout scales pack a lone chunk's word with itself, and a
     # 1x128 blockscale A broadcasts. A 16-row tile is for M <= 16 (one M tile): a
     # shuffled scale word's second 16 rows are never selected.
-    assert BM % 32 == 0 or (
-        BM == 16 and (a_dtype, b_dtype) == ("fp8", "fp8") and (a_scale_layout == "row" or blockscale in ("a", "ab"))
-    ), f"tile_m must be a multiple of 32 (or 16 for a8w8 with row-layout or 1x128 A scales), got {BM}"
+    _a8w8 = (a_dtype, b_dtype) == ("fp8", "fp8")
+    assert (
+        BM % 32 == 0
+        or (BM == 16 and _a8w8 and (a_scale_layout == "row" or blockscale in ("a", "ab")))
+        or (BM % 16 == 0 and _a8w8 and a_scale_layout == "row")
+    ), f"tile_m must be a multiple of 32 (or of 16 for a8w8 with row-layout or 1x128 A scales), got {BM}"
     assert BN % 16 == 0, f"tile_n must be a multiple of 16, got {BN}"
     for _layout in (a_scale_layout, b_scale_layout):
         assert _layout in ("mfma_tile", "row"), f"scale layout {_layout}"
@@ -323,8 +326,17 @@ def _launch_gemm_impl(
         "split-K writes tmp[batch*k_batch, M, N] as a contiguous fp32 slab, so k_batch > 1 "
         "requires the default c_row_stride / c_batch_stride (-1)"
     )
-    n_pairs = max(1, num_acc_n // 2)
-    m_pairs = max(1, m_chunks // 2)
+    # A scale word packs two 16-row (16-col) chunks; an odd count's last pair holds one
+    # (tile_m 48, 80, ..., or 48 columns a wave). Only the row-layout panels read such a
+    # half pair (_sc_pairs); the shuffled scale loads index whole 32-row pairs.
+    n_pairs = -(-num_acc_n // 2)
+    m_pairs = -(-m_chunks // 2)
+    assert (
+        m_chunks == 1 or m_chunks % 2 == 0 or _pa
+    ), f"tile_m {BM}: an odd 16-row chunk count needs row-layout 1x32 A scales"
+    assert (
+        num_acc_n == 1 or num_acc_n % 2 == 0 or _pb
+    ), f"tile_n {BN}: an odd 16-col chunk count a wave needs row-layout 1x32 / 32x32 B scales"
     if const_expr(_row_any):
         # Row-major scales: a scale row's bytes for one K-tile are BK//32 apart from the
         # next row's, so per-tile loads touch a cache line per row. Instead an LDS panel
@@ -733,7 +745,7 @@ def _launch_gemm_impl(
                 def _sc_pairs(buf, j, lrow, n_tiles, base):
                     # SC_NW words per pair, pair-major (compute's sa_v[mp * SC_NW + w]).
                     words = []
-                    for p_ in range_constexpr(max(1, n_tiles // 2)):
+                    for p_ in range_constexpr(-(-n_tiles // 2)):
                         r0 = _sc_row(buf, j, lrow, p_ * 32, base)
                         r1 = _sc_row(buf, j, lrow, p_ * 32 + 16, base) if 2 * p_ + 1 < n_tiles else r0
                         for w_ in range_constexpr(SC_NW):

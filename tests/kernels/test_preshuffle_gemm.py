@@ -856,6 +856,8 @@ _A8W8_VARIANTS = [
     ("row-tm16-m1", (1, 1024, 2048, 16, 64, 256), _ROW),  # a 16-row tile (M <= 16), one accumulator
     ("rowA-tm16-m9", (9, 1024, 2048, 16, 128, 256), dict(a_scale_layout="row")),
     ("row-tk512", (64, 1024, 4096, 64, 128, 512), _ROW),  # two scale words per row pair
+    # 48-row tiles and 48 columns a wave: the last scale pair holds one 16-row (16-col) chunk.
+    ("row-tm48-tn192", (100, 1152, 2048, 48, 192, 256), _ROW),
     # Prefetch pipeline: B and the row scales loaded prefetch - 1 K tiles ahead.
     ("pf2", (32, 1024, 2048, 32, 128, 256), dict(_ROW, prefetch=2)),
     ("pf3-raggedM", (100, 1024, 2048, 64, 128, 128), dict(_ROW, prefetch=3)),
@@ -1362,6 +1364,7 @@ _A8W8_COARSE_CASES = [
     # The 32x32 B rides the 1x32 panels, so the prefetch pipeline takes it too.
     ("row-b32-pf3", (100, 1024, 2048, 64, 256, 256), "1x32", "32x32", "row", dict(prefetch=3)),
     ("row-b32-tm16-tk512-pf3", (9, 1024, 4096, 16, 128, 512), "1x32", "32x32", "row", dict(prefetch=3)),
+    ("row-b32-tm48-tn192-pf3", (100, 1152, 2048, 48, 192, 256), "1x32", "32x32", "row", dict(prefetch=3)),
 ]
 
 
