@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-11-30T18:30:17Z",
+ "updated": "2026-11-30T21:24:19Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46513615190,
+   "pr": 1549,
+   "commit": "3450013a162a622ca7950e432411cb3ea5a04975",
+   "branch": "yz/preshuffle-prefill-tile-count",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Pick the gfx950 fp8 preshuffle prefill launch from the tile count",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46513615190",
+   "created_at": "2026-11-30T21:08:57Z",
+   "updated_at": "2026-11-30T21:10:50Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
   {
    "run_id": 46454509937,
    "pr": 1548,
@@ -2251,21 +2266,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784192041",
    "created_at": "2026-11-26T08:33:38Z",
    "updated_at": "2026-11-26T08:34:51Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 45783614368,
-   "pr": null,
-   "commit": "7e823232f66baa832f507a228d3e8ff0c052331b",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Wait for b_cur1 before the FP4 4-wave prologue reads it (#1428)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45783614368",
-   "created_at": "2026-11-26T08:29:40Z",
-   "updated_at": "2026-11-26T08:33:56Z",
    "actor": "coderfeli",
    "jobs": []
   }
