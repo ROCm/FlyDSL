@@ -60,7 +60,7 @@ On first call, ``@flyc.jit`` runs the following pipeline:
       - ``fly-promote-regmem-to-vectorssa``
       - ``convert-fly-to-rocdl``
       - ``canonicalize``
-      - ``gpu.module(convert-scf-to-cf, cse, convert-rocdl-fastmath-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)``
+      - ``gpu.module(convert-scf-to-cf, cse, convert-rocdl-math-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)``
 
    B. ``binary_prep_fragments`` (→ LLVM):
 
@@ -166,6 +166,12 @@ Calls to the returned ``CompiledFunction`` dispatch directly without constructin
 or looking up a JIT cache key. ``flyc.compile`` itself uses the existing JIT
 specialization cache.
 
+``CompiledFunction.binaries()`` returns the GPU code objects of the
+specialization as a ``dict`` mapping each ``gpu.binary`` symbol name to the raw
+bytes the JIT loads, for example an HSACO ELF on ROCm. Use it to inspect
+register, LDS, or ISA properties of a kernel instead of parsing the printed IR,
+whose format keywords are not a stable interface.
+
 The same compiled specialization can be exported as a position-independent
 host object with a generated C header:
 
@@ -190,6 +196,18 @@ declares the packed entry point, typed inline call helpers, module
 initialization/load/unload functions, and embedded ABI metadata. When
 ``function_prefix`` is omitted, ``file_name`` is also used as the exported C
 symbol.
+
+``export_to_c`` returns that metadata as a dict, the same JSON object the
+object embeds as ``<symbol>__metadata``. ``schema_version`` identifies its
+layout. It names the exported symbols and the link flags, and ``abi`` lists
+the slots of the packed ``void **args`` array in order, each with its
+``kind``, ``ctype``, ``size`` and ``alignment``, so a build system needs
+neither to read the object nor to parse the header.
+
+``Float16`` and ``BFloat16`` scalar parameters are passed as their raw 16-bit
+patterns in ``uint16_t``, not as converted integers. The header names those
+parameters, and their ``abi`` slots carry the ``encoding`` ``float16_bits`` or
+``bfloat16_bits``.
 
 The lowered IR is parsed and its export ABI validated on the first
 ``export_to_c`` call. Each ``CompiledFunction`` keeps its own argument metadata
@@ -247,7 +265,8 @@ remaining launches are skipped.
 ``load_module`` supports Linux x86-64 objects only. It rejects an object from
 a different metadata schema version, so objects must be exported again after
 a FlyDSL upgrade that changes the schema. The loaded function cannot be
-exported again, and ``max_blocks_per_cu()`` is not available on it.
+exported again, and ``max_blocks_per_cu()`` and ``binaries()`` are not
+available on it.
 
 ROCDL operations
 -----------------
