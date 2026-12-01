@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-11-30T23:36:02Z",
+ "updated": "2026-12-01T01:00:51Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46549161834,
+   "pr": 1550,
+   "commit": "992b3e7904356a186af630e4939b8d9137d02462",
+   "branch": "test/fp8-flash-attn-kv-copy-race",
+   "event": "pull_request",
+   "title": "[Test] Add a regression test for the fp8 flash-attn stagger K/V copy race",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46549161834",
+   "created_at": "2026-12-01T00:55:28Z",
+   "updated_at": "2026-12-01T00:55:28Z",
+   "actor": "thechenli",
+   "jobs": []
+  },
   {
    "run_id": 46513615190,
    "pr": 1549,
@@ -2275,21 +2290,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784329058/job/139787759012"
     }
    ]
-  },
-  {
-   "run_id": 45784192041,
-   "pr": null,
-   "commit": "2bb1fcc6a1c1ddb921079ebefbf5b7f220261635",
-   "branch": "main",
-   "event": "push",
-   "title": "[Tests] Give run_tests.sh a private scratch directory (#1529)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784192041",
-   "created_at": "2026-11-26T08:33:38Z",
-   "updated_at": "2026-11-26T08:34:51Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
