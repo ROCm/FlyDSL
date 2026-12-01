@@ -1,11 +1,102 @@
 {
  "schema": 1,
- "updated": "2026-12-01T01:00:51Z",
+ "updated": "2026-12-01T01:10:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
-   "run_id": 46549161834,
+   "run_id": 46550642139,
+   "pr": 1551,
+   "commit": "02e299d47ccdee167b681fc33f6c605dcc5cceff",
+   "branch": "docs/readme-downstream-badges",
+   "event": "pull_request",
+   "title": "[Docs] Put the downstream badges on their own README row",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139",
+   "created_at": "2026-12-01T01:06:21Z",
+   "updated_at": "2026-12-01T01:07:58Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T01:07:53Z",
+     "completed_at": "2026-12-01T01:07:56Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433175"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T01:07:54Z",
+     "completed_at": "2026-12-01T01:07:57Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433236"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T01:07:54Z",
+     "completed_at": "2026-12-01T01:07:57Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433239",
+     "machine": null,
+     "host_model": null,
+     "bench_skipped": "host unidentified != MI355"
+    }
+   ]
+  },
+  {
+   "run_id": 46550494020,
    "pr": 1550,
+   "commit": "a284e133a7e2133f0188ced39b5ed5cee889a910",
+   "branch": "test/fp8-flash-attn-kv-copy-race",
+   "event": "pull_request",
+   "title": "[Test] Add a regression test for the fp8 flash-attn stagger K/V copy race",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550494020",
+   "created_at": "2026-12-01T01:05:16Z",
+   "updated_at": "2026-12-01T01:05:16Z",
+   "actor": "thechenli",
+   "jobs": []
+  },
+  {
+   "run_id": 46550422337,
+   "pr": null,
+   "commit": "dfdce5af9e79430dd6d2c379bc99f28795f36b64",
+   "branch": "main",
+   "event": "push",
+   "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel (#1482)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337",
+   "created_at": "2026-12-01T01:04:45Z",
+   "updated_at": "2026-12-01T01:06:27Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 46549973266,
+   "pr": null,
+   "commit": "94d8c399474f6180bfad9cc38561f73d32cc2a13",
+   "branch": "test/fp8-flash-attn-kv-copy-race",
+   "event": "pull_request",
+   "title": "[Test] Add a regression test for the fp8 flash-attn stagger K/V copy race",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46549973266",
+   "created_at": "2026-12-01T01:01:22Z",
+   "updated_at": "2026-12-01T01:01:22Z",
+   "actor": "thechenli",
+   "jobs": []
+  },
+  {
+   "run_id": 46549161834,
+   "pr": null,
    "commit": "992b3e7904356a186af630e4939b8d9137d02462",
    "branch": "test/fp8-flash-attn-kv-copy-race",
    "event": "pull_request",
@@ -192,7 +283,7 @@
   },
   {
    "run_id": 46425837597,
-   "pr": 1482,
+   "pr": null,
    "commit": "7698114117743af54051fbcd7dcea5e2bfb5a53a",
    "branch": "ci/downstream-mono-unit-tests",
    "event": "pull_request",
@@ -462,7 +553,7 @@
   },
   {
    "run_id": 46370429161,
-   "pr": 1482,
+   "pr": null,
    "commit": "20f0f5d2d18e08d564e4ad71a6b5108720879fc4",
    "branch": "ci/downstream-mono-unit-tests",
    "event": "pull_request",
@@ -554,7 +645,7 @@
   },
   {
    "run_id": 46365545745,
-   "pr": 1482,
+   "pr": null,
    "commit": "25eade32d304397477a9eab2b9ac7e4ca11ff836",
    "branch": "ci/downstream-mono-unit-tests",
    "event": "pull_request",
@@ -2110,184 +2201,6 @@
      "machine": "gbt350-odcdh1-b13-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 45792929081,
-   "pr": null,
-   "commit": "7e28ebc0efbd37f2b62d4fdfc343ed914c9f4e37",
-   "branch": "main",
-   "event": "push",
-   "title": "[Feat] Introduce experimental register_allocation on ROCDL (#1401)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45792929081",
-   "created_at": "2026-11-26T09:32:34Z",
-   "updated_at": "2026-11-26T10:16:15Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T10:04:35Z",
-     "completed_at": "2026-11-26T10:16:15Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45792929081/job/139833045562"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T10:04:24Z",
-     "completed_at": "2026-11-26T10:15:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45792929081/job/139833045634"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T10:04:24Z",
-     "completed_at": "2026-11-26T10:15:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45792929081/job/139833045781"
-    }
-   ]
-  },
-  {
-   "run_id": 45786014780,
-   "pr": 1533,
-   "commit": "6ecb522762e449123cc5f45c7d7d3b58e8c96ad8",
-   "branch": "pr/fix-rocdl-float-conversion",
-   "event": "pull_request",
-   "title": "[ROCDL] Lower float conversions for the chip in convert-rocdl-math-ops",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45786014780",
-   "created_at": "2026-11-26T08:46:32Z",
-   "updated_at": "2026-11-26T17:23:43Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T13:42:58Z",
-     "completed_at": "2026-11-26T14:55:05Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45786014780/job/139810218607"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T10:15:35Z",
-     "completed_at": "2026-11-26T10:56:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45786014780/job/139810218611",
-     "machine": "gbt350-odcdh1-b08-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T09:45:04Z",
-     "completed_at": "2026-11-26T09:58:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45786014780/job/139810218714"
-    }
-   ]
-  },
-  {
-   "run_id": 45785661431,
-   "pr": null,
-   "commit": "bc612cc8eca7cecdb02fbeda821e993557efa933",
-   "branch": "main",
-   "event": "push",
-   "title": "[AOT] Return the export metadata from export_to_c and name raw-bits s\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45785661431",
-   "created_at": "2026-11-26T08:44:05Z",
-   "updated_at": "2026-11-26T09:32:58Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T09:13:28Z",
-     "completed_at": "2026-11-26T09:32:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45785661431/job/139806210386"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T09:13:28Z",
-     "completed_at": "2026-11-26T09:32:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45785661431/job/139806210513"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T09:13:41Z",
-     "completed_at": "2026-11-26T09:24:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45785661431/job/139806210515"
-    }
-   ]
-  },
-  {
-   "run_id": 45784329058,
-   "pr": null,
-   "commit": "8892afd5840ee606ab40a3b7f381fe94c49a7695",
-   "branch": "main",
-   "event": "push",
-   "title": "[Skills] Trim redundant content and fix stale guidance in the #1521 s\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784329058",
-   "created_at": "2026-11-26T08:34:35Z",
-   "updated_at": "2026-11-26T08:36:10Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T08:36:05Z",
-     "completed_at": "2026-11-26T08:36:09Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784329058/job/139787758967"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T08:36:05Z",
-     "completed_at": "2026-11-26T08:36:09Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784329058/job/139787758973",
-     "machine": null,
-     "host_model": null,
-     "bench_skipped": "host unidentified != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T08:36:05Z",
-     "completed_at": "2026-11-26T08:36:09Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45784329058/job/139787759012"
     }
    ]
   }
