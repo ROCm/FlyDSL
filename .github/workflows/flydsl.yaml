@@ -1388,16 +1388,20 @@ jobs:
           echo "commit=${commit}" >>"${GITHUB_OUTPUT}"
           echo "Image: ${image} (vLLM ${commit})"
 
-      - name: Checkout vllm-project/vllm
-        uses: actions/checkout@v4
+      # A plain fetch of that one commit: actions/checkout with a ref computed at
+      # run time is flagged by CodeQL as an untrusted checkout.
+      - name: Fetch vllm-project/vllm at the image's commit
         env:
-          # Keep checkout independent of runner-local git-cache rewrites.
-          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
+          COMMIT: ${{ steps.image.outputs.commit }}
+          # Keep the fetch independent of runner-local git-cache rewrites.
+          GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: "1"
-        with:
-          repository: vllm-project/vllm
-          ref: ${{ steps.image.outputs.commit }}
-          path: downstream
+        run: |
+          set -euo pipefail
+          rm -rf "${GITHUB_WORKSPACE:?}/downstream"
+          git init -q downstream
+          git -C downstream fetch -q --depth=1 https://github.com/vllm-project/vllm.git "${COMMIT}"
+          git -C downstream checkout -q FETCH_HEAD
 
       - name: Start container
         env:
