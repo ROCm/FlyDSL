@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-01T13:39:01Z",
+ "updated": "2026-12-01T15:31:12Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,21 +10,24 @@
    "branch": "upstream/s-buffer-load-ptr-rsrc",
    "event": "pull_request",
    "title": "[DSL] Lower s_buffer_load to ptr.s.buffer.load and accept raw resources",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669",
    "created_at": "2026-12-01T12:27:01Z",
-   "updated_at": "2026-12-01T13:26:13Z",
+   "updated_at": "2026-12-01T14:12:45Z",
    "actor": "LuweiZhou2025",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T13:24:25Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669/job/142650385097"
+     "completed_at": "2026-12-01T14:02:24Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669/job/142650385097",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -2054,9 +2057,7 @@
      "started_at": "2026-11-27T11:25:02Z",
      "completed_at": "2026-11-27T12:08:30Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/45986057911/job/140474377914",
-     "machine": "gbt350-odcdh1-b04-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
+     "log_fetch_failed": true
     },
     {
      "runner": "linux-flydsl-navi-2",
