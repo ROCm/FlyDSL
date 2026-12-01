@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-01T02:10:40Z",
+ "updated": "2026-12-01T03:27:54Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46568310923,
+   "pr": 1552,
+   "commit": "996ee665edd8cf9e66ef289545fa9dfddfa9d4ab",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46568310923",
+   "created_at": "2026-12-01T03:24:40Z",
+   "updated_at": "2026-12-01T03:25:06Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46558668587,
    "pr": 1552,
@@ -10,13 +25,41 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46558668587",
    "created_at": "2026-12-01T02:07:34Z",
-   "updated_at": "2026-12-01T02:08:00Z",
+   "updated_at": "2026-12-01T03:24:58Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-01T02:36:01Z",
+     "completed_at": "2026-12-01T03:24:41Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46558668587/job/142352518884"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T02:36:09Z",
+     "completed_at": "2026-12-01T03:00:22Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46558668587/job/142352518901"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-01T02:37:00Z",
+     "completed_at": "2026-12-01T03:24:57Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46558668587/job/142352518982"
+    }
+   ]
   },
   {
    "run_id": 46557389471,
@@ -70,29 +113,29 @@
    "branch": "yz/pa-decode-ragged-page1",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add a token-granular ragged PA decode fast path",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692",
    "created_at": "2026-12-01T01:26:30Z",
-   "updated_at": "2026-12-01T01:41:30Z",
+   "updated_at": "2026-12-01T03:14:25Z",
    "actor": "Arist12",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-01T01:41:30Z",
+     "started_at": "2026-12-01T03:14:24Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862210"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T01:42:35Z",
-     "completed_at": null,
+     "completed_at": "2026-12-01T02:41:49Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862258"
     }
    ]
@@ -269,11 +312,11 @@
    "branch": "main",
    "event": "push",
    "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel (#1482)",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337",
    "created_at": "2026-12-01T01:04:45Z",
-   "updated_at": "2026-12-01T01:36:15Z",
+   "updated_at": "2026-12-01T03:12:55Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -288,11 +331,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-01T01:36:15Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531213"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T02:27:16Z",
+     "completed_at": "2026-12-01T03:04:01Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531213",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
@@ -2174,49 +2220,6 @@
      "started_at": "2026-11-27T08:00:58Z",
      "completed_at": "2026-11-27T09:46:54Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/45895586079/job/140374922990"
-    }
-   ]
-  },
-  {
-   "run_id": 45842517481,
-   "pr": null,
-   "commit": "ae1e23e8e9d8853c48c86a7353df1b60bf4d7f3f",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Wait for the last K tile's B0/A0 copies in the conv3d fp8 dr\u2026",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45842517481",
-   "created_at": "2026-11-26T14:47:21Z",
-   "updated_at": "2026-11-26T17:51:28Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-11-26T16:44:24Z",
-     "completed_at": "2026-11-26T16:47:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45842517481/job/140001651314"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T15:20:04Z",
-     "completed_at": "2026-11-26T15:30:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45842517481/job/140001651343"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T16:48:46Z",
-     "completed_at": "2026-11-26T17:36:36Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45842517481/job/140001651344"
     }
    ]
   }
