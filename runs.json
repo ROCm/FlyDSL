@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-01T01:23:03Z",
+ "updated": "2026-12-01T01:24:48Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46552726463,
+   "pr": 1552,
+   "commit": "4e070a2fe6851cd8cec6bfe1856dda7347f5ad60",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; downstream badge row",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463",
+   "created_at": "2026-12-01T01:21:47Z",
+   "updated_at": "2026-12-01T01:22:13Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46552307820,
    "pr": 1551,
@@ -55,18 +70,18 @@
    "commit": "45bfcd0e3e688275e48724e905137dd8ead7920b",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel",
-   "status": "in_progress",
-   "conclusion": null,
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; downstream badge row",
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46551380287",
    "created_at": "2026-12-01T01:11:50Z",
-   "updated_at": "2026-12-01T01:13:25Z",
+   "updated_at": "2026-12-01T01:22:05Z",
    "actor": "coderfeli",
    "jobs": []
   },
   {
    "run_id": 46550642139,
-   "pr": 1551,
+   "pr": null,
    "commit": "02e299d47ccdee167b681fc33f6c605dcc5cceff",
    "branch": "docs/readme-downstream-badges",
    "event": "pull_request",
@@ -778,7 +793,9 @@
      "started_at": "2026-11-30T02:49:21Z",
      "completed_at": "2026-11-30T03:13:22Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341354232/job/141599361479",
-     "log_fetch_failed": true
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -2127,52 +2144,6 @@
    "updated_at": "2026-11-26T11:32:24Z",
    "actor": "sjfeng1999",
    "jobs": []
-  },
-  {
-   "run_id": 45809898474,
-   "pr": 1535,
-   "commit": "faefa434076052934d1712e8809704a8042cda71",
-   "branch": "pr/refactor-registration",
-   "event": "pull_request",
-   "title": "[Refactor] Align registration with upstream MLIR and make backend builds self-contained",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45809898474",
-   "created_at": "2026-11-26T11:21:48Z",
-   "updated_at": "2026-11-27T09:38:14Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T07:38:48Z",
-     "completed_at": "2026-11-27T07:49:30Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45809898474/job/140413514590"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T07:39:03Z",
-     "completed_at": "2026-11-27T08:06:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45809898474/job/140413514663"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T07:20:08Z",
-     "completed_at": "2026-11-27T07:46:59Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45809898474/job/140413514750",
-     "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
