@@ -4,11 +4,13 @@
   <img src="docs/assets/flydsl_logo.png" alt="FlyDSL" width="400">
 </picture>
 
-[![ATOM mono](https://img.shields.io/github/check-runs/ROCm/FlyDSL/main?nameFilter=atom-mono%20unit%20tests&label=ATOM%20mono)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml?query=branch%3Amain)
-[![sgl-amd-mono](https://img.shields.io/github/check-runs/ROCm/FlyDSL/main?nameFilter=sgl-amd-mono%20unit%20tests&label=sgl-amd-mono)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml?query=branch%3Amain)
 [![Benchmark](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml/badge.svg)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml)
 [![Dashboard](https://img.shields.io/badge/Performance-Dashboard-blue)](https://rocm.github.io/FlyDSL/ci-dashboard/)
 [![Docs](https://img.shields.io/badge/Docs-rocm.github.io%2FFlyDSL-blue)](https://rocm.github.io/FlyDSL)
+
+**Downstream check:**
+[![ATOM mono](https://img.shields.io/github/check-runs/ROCm/FlyDSL/main?nameFilter=atom-mono%20unit%20tests&label=ATOM%20mono)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml?query=branch%3Amain)
+[![sgl-amd-mono](https://img.shields.io/github/check-runs/ROCm/FlyDSL/main?nameFilter=sgl-amd-mono%20unit%20tests&label=sgl-amd-mono)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml?query=branch%3Amain)
 
 </div>
 
