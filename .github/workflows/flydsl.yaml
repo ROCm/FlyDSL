@@ -1134,11 +1134,14 @@ jobs:
           && needs.check-signal.result == 'success'
           && needs.prepare-mlir.result == 'success'
           && (needs.detect-changes.result != 'success'
-              || needs.detect-changes.outputs.code_changed == 'true') }}
+              || needs.detect-changes.outputs.code_changed == 'true')
+          && (github.event_name != 'pull_request'
+              || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     name: ${{ matrix.name }} unit tests
     # Informational: the downstream repos are tested at main against moving
     # images, so a failure is not necessarily this change's. The README badge
-    # tracks the status on main.
+    # tracks the status on main. The GPU runners are scarce, so a PR runs these
+    # only when labelled 'downstream'; every push to main runs them.
     continue-on-error: true
     # A fresh image pull alone can take most of an hour on these runners.
     timeout-minutes: 120
@@ -1283,8 +1286,15 @@ jobs:
   # MLIR install prepare-mlir cached.
   # ---------------------------------------------------------------------------
   prepare-wheel-cp314:
-    needs: [prepare-mlir]
-    if: ${{ !cancelled() && needs.prepare-mlir.result == 'success' }}
+    needs: [prepare-mlir, detect-changes]
+    # Gated like downstream-mono; downstream-vllm, its only consumer, follows.
+    if: >-
+      ${{ !cancelled()
+          && needs.prepare-mlir.result == 'success'
+          && (needs.detect-changes.result != 'success'
+              || needs.detect-changes.outputs.code_changed == 'true')
+          && (github.event_name != 'pull_request'
+              || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     runs-on: ${{ inputs.prepare_runner || 'build-only-flydsl' }}
     timeout-minutes: 60
     steps:
