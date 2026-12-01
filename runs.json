@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-01T01:50:46Z",
+ "updated": "2026-12-01T02:00:26Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46557389471,
+   "pr": 1552,
+   "commit": "a0e1b54d6a72986671d4030bff62006ef94c9a76",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46557389471",
+   "created_at": "2026-12-01T01:57:33Z",
+   "updated_at": "2026-12-01T01:57:59Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46556229655,
    "pr": 1552,
@@ -10,11 +25,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46556229655",
    "created_at": "2026-12-01T01:48:21Z",
-   "updated_at": "2026-12-01T01:48:40Z",
+   "updated_at": "2026-12-01T01:57:50Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -267,10 +282,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T01:40:49Z",
-     "completed_at": null,
+     "completed_at": "2026-12-01T01:52:51Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531221"
     }
    ]
@@ -2202,21 +2217,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/45842201649",
    "created_at": "2026-11-26T14:45:28Z",
    "updated_at": "2026-11-26T14:47:23Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 45841147299,
-   "pr": null,
-   "commit": "dfff88140649dee4386b66d9df12e14342c2062e",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Use three A slots for the BM=128 mxfp_moe stage-1 GEMM (#1513)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45841147299",
-   "created_at": "2026-11-26T14:39:02Z",
-   "updated_at": "2026-11-26T14:45:44Z",
    "actor": "coderfeli",
    "jobs": []
   }
