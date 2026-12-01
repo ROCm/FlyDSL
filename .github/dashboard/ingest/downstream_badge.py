@@ -2,9 +2,9 @@
 """Render the README's Downstream badge from main's latest downstream job results.
 
 One shields-style badge: a "Downstream" label, then an ATOM, an SGLang and a vLLM
-segment, each coloured by its project's job in the newest push-to-main run of
-``flydsl.yaml`` that ran it to a result. Runs that skipped the downstream jobs
-(docs-only commits) or cancelled them do not count.
+segment, each coloured by its project's job in the newest nightly (or manually
+dispatched) run of ``flydsl.yaml`` on main that ran it to a result. Cancelled
+jobs do not count.
 
 Usage::
 
@@ -69,11 +69,11 @@ RESULTS = {"success": "passing", "failure": "failing", "timed_out": "timed out"}
 
 
 def latest_conclusions(repo: str, max_runs: int) -> dict[str, str]:
-    """Job name -> conclusion, from the newest main push run that ran each job."""
+    """Job name -> conclusion, from the newest nightly or dispatched main run that ran each job."""
     names = {p[0] for p in PROJECTS}
     found: dict[str, str] = {}
     for run in list_runs(repo, "flydsl.yaml", max_runs, branch="main"):
-        if run.get("event") != "push" or run.get("status") != "completed":
+        if run.get("event") not in ("schedule", "workflow_dispatch") or run.get("status") != "completed":
             continue
         for job in run_jobs(repo, run["id"]):
             name, conclusion = job.get("name"), job.get("conclusion")

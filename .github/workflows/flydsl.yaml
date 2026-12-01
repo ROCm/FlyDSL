@@ -8,6 +8,10 @@ on:
     branches:
       - main
     types: [opened, synchronize, reopened, labeled]
+  # Nightly: the downstream jobs only (02:17 Beijing time), clear of the
+  # 04:00 UTC integration nightlies on the same mi355-8 runners.
+  schedule:
+    - cron: '17 18 * * *'
   workflow_dispatch:
     inputs:
       prepare_runner:
@@ -26,7 +30,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
   cancel-in-progress: true
 
 env:
@@ -55,14 +59,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      # true when any changed file is code, OR on manual dispatch (force run).
-      code_changed: ${{ steps.filter.outputs.code == 'true' || github.event_name == 'workflow_dispatch' }}
+      # true when any changed file is code, OR on manual dispatch / nightly (force run).
+      code_changed: ${{ steps.filter.outputs.code == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Detect code vs non-code changes
         id: filter
+        # A nightly run has no change to filter.
+        if: github.event_name != 'schedule'
         uses: dorny/paths-filter@v3
         with:
           # 'every': a file is code only if it matches all patterns, so
@@ -541,6 +547,7 @@ jobs:
       ${{ !cancelled()
           && needs.check-signal.result == 'success'
           && needs.prepare-mlir.result == 'success'
+          && github.event_name != 'schedule'
           && (needs.detect-changes.result != 'success'
               || needs.detect-changes.outputs.code_changed == 'true') }}
     env:
@@ -634,6 +641,7 @@ jobs:
       ${{ !cancelled()
           && needs.check-signal.result == 'success'
           && needs.prepare-mlir.result == 'success'
+          && github.event_name != 'schedule'
           && (needs.detect-changes.result != 'success'
               || needs.detect-changes.outputs.code_changed == 'true') }}
     env:
@@ -1138,13 +1146,13 @@ jobs:
           && needs.prepare-mlir.result == 'success'
           && (needs.detect-changes.result != 'success'
               || needs.detect-changes.outputs.code_changed == 'true')
-          && (github.event_name != 'pull_request'
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     name: ${{ matrix.name }} unit tests
     # Informational: the downstream repos are tested at main against moving
     # images, so a failure is not necessarily this change's. The README badge
-    # tracks the status on main. The GPU runners are scarce, so a PR runs these
-    # only when labelled 'downstream'; every push to main runs them.
+    # tracks the nightly status. The GPU runners are scarce, so these run
+    # nightly, on manual dispatch, and on PRs labelled 'downstream' only.
     continue-on-error: true
     # A fresh image pull alone can take most of an hour on these runners.
     timeout-minutes: 120
@@ -1296,7 +1304,7 @@ jobs:
           && needs.prepare-mlir.result == 'success'
           && (needs.detect-changes.result != 'success'
               || needs.detect-changes.outputs.code_changed == 'true')
-          && (github.event_name != 'pull_request'
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     runs-on: ${{ inputs.prepare_runner || 'build-only-flydsl' }}
     timeout-minutes: 60
