@@ -1125,7 +1125,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Downstream mono unit tests against this change's FlyDSL wheel: ATOM's
   # monokernel tests and sgl-amd-mono's unit tests. Both target gfx950, so
-  # they run on MI35x only. Both images are Python 3.12, matching the CI wheel.
+  # they run on MI355 only. Both images are Python 3.12, matching the CI wheel.
   # ---------------------------------------------------------------------------
   downstream-mono:
     needs: [check-signal, detect-changes, prepare-mlir]
@@ -1187,7 +1187,9 @@ jobs:
               and not test_mxfp4_experts_are_read_only_in_aiters_a4w4_layout
               and not test_each_setting_the_launches_cannot_serve_keeps_the_draft_standard'
       fail-fast: false
-    runs-on: linux-flydsl-mi35x-1
+    # The 8-GPU MI355 boxes: idle outside the nightly integration runs, while
+    # the single-GPU MI35x pool is the bottleneck for test and benchmark.
+    runs-on: linux-flydsl-mi355-8
     steps:
       - name: Checkout ${{ matrix.repository }}
         uses: actions/checkout@v4
@@ -1358,7 +1360,7 @@ jobs:
     continue-on-error: true
     # The image is ~10 GB; a fresh pull can take most of an hour.
     timeout-minutes: 120
-    runs-on: linux-flydsl-mi35x-1
+    runs-on: linux-flydsl-mi355-8
     env:
       CI_CONTAINER: flydsl-vllm-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
