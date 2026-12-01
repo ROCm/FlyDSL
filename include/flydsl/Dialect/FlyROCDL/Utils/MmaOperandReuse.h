@@ -8,6 +8,10 @@
 
 namespace mlir::fly_rocdl {
 
+/// Whether the instruction this MMA atom lowers to encodes operand-reuse hints.
+/// `mmaAtomTy` is a `fly::MmaAtomType`.
+bool mmaOpTakesOperandReuse(Type mmaAtomTy);
+
 /// Emit one MMA atom call that carries operand-reuse hints, in memory form and
 /// in SSA form. Kept off `MmaOpTypeInterface` because only some atoms have an
 /// instruction that encodes the hints: every other atom would carry parameters

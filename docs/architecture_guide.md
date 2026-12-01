@@ -176,6 +176,7 @@ Python Function (@flyc.kernel / @flyc.jit)
    │   canonicalize                                         │
    │   fly-convert-atom-call-to-ssa-form                    │
    │   fly-promote-regmem-to-vectorssa                      │
+   │   fly-rocdl-infer-wmma-reuse        (off by default)   │
    │   convert-fly-to-rocdl                                 │
    │   canonicalize                                         │
    │   gpu.module(convert-scf-to-cf, cse,                   │
@@ -235,6 +236,7 @@ definition for this checkout:
 | 5 | `canonicalize` | Standard MLIR canonicalization (constant folding, etc.). |
 | 6 | `fly-convert-atom-call-to-ssa-form` | Converts `copy_atom_call` / `mma_atom_call` to their SSA counterparts; promotes register tensors to vector SSA values. |
 | 7 | `fly-promote-regmem-to-vectorssa` | Promotes `fly.make_ptr(register)` memory semantics to vector SSA values (requires #6). |
+| 7b | `fly-rocdl-infer-wmma-reuse` | Sets the operand-reuse hint of an MMA atom call that leaves it absent, from the preceding call of the same block (requires #7, which turns the operands into SSA values). **Off unless the `infer_wmma_operand_reuse` compile hint asks for it**: the hint describes the scheduled instruction stream, which this runs long before. |
 | 8 | `convert-fly-to-rocdl` | Converts Fly values everywhere, including function arguments, results, calls, kernel launches and SCF/CF values, to the nested packed ABI, omitting static fields. Lowers remaining Fly ops to MLIR upstream + ROCDL dialects (copy atoms → ROCDL buffer load/store operations, or gfx1250 TDM → `rocdl.tensor.load.to.lds` / `store.from.lds`; MMA atoms → `rocdl.mfma.*` on CDNA, `rocdl.wmma.*` on gfx11/gfx1250). |
 | 9 | `canonicalize` | Second canonicalization round after ROCDL lowering. |
 | 10 | `gpu.module(convert-scf-to-cf, cse, convert-rocdl-math-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)` | Inside the GPU module: SCF→CF, CSE, ROCDL math ops lowering (`afn` ops → native instructions; math ops that MathToLLVM lowers wrongly → OCML), GPU intrinsics→ROCDL, then `fly-rocdl-cluster-attr` injects `amdgpu-cluster-dims` into the `llvm.func` `passthrough`. |

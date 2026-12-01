@@ -417,6 +417,18 @@ static Result emitOnReuseCapableMmaOp(Location loc, Type mmaAtomTy, EmitFn &&emi
   return failure();
 }
 
+bool mmaOpTakesOperandReuse(Type mmaAtomTy) {
+  auto atom = dyn_cast<fly::MmaAtomType>(mmaAtomTy);
+  if (!atom)
+    return false;
+  Type opTy = atom.getMmaOp();
+  // The iu4 form of the plain atom is the one without the hints: its intrinsic has no
+  // such operands, so emitAtomCallSSA reports a call that asks for them.
+  if (auto wmma = dyn_cast<MmaOpGFX1250_WMMAType>(opTy))
+    return !wmma.getElemTyA().isInteger(4);
+  return isa<MmaOpGFX1250_WMMAScaleType>(opTy);
+}
+
 LogicalResult emitMmaAtomCallWithReuse(OpBuilder &builder, Location loc, Type mmaAtomTy,
                                        Type dMemTy, TypeRange aMemTys, TypeRange bMemTys,
                                        Type cMemTy, Value atomVal, Value d, ValueRange a,

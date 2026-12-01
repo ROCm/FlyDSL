@@ -337,6 +337,13 @@ class RocmBackend(BaseBackend):
         if compile_hints.get("check_resource_limits"):
             resource_check_fragments = ["gpu.module(fly-check-resource-limits)"]
 
+        # Off by default: the inference reads the order of the MMA calls, and the backend
+        # reorders WMMAs freely, so a hint it places can end up on the wrong instruction.
+        # A kernel that pins the order (see the pass docs) can turn it on.
+        reuse_fragments = []
+        if compile_hints.get("infer_wmma_operand_reuse"):
+            reuse_fragments = ["fly-rocdl-infer-wmma-reuse"]
+
         pre_binary_fragments = [
             "fly-canonicalize",
             "fly-rocdl-expand-ops",
@@ -346,6 +353,7 @@ class RocmBackend(BaseBackend):
             *resource_check_fragments,
             "fly-convert-atom-call-to-ssa-form",
             "fly-promote-regmem-to-vectorssa",
+            *reuse_fragments,
             *ktrace_fragments,
             "convert-fly-to-rocdl",
             "canonicalize",

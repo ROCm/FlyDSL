@@ -384,17 +384,21 @@ def Fly_CopyAtomCall : Fly_Op<"copy_atom_call"> {
 def Fly_MmaAtomCall : Fly_Op<"mma_atom_call", [AttrSizedOperandSegments]> {
   let summary = "Apply one MMA atom to memory operands";
   let description = [{
-    `reuseA` / `reuseB` are the operand-reuse hints of this one call: the adjacent
-    call of the same atom reads the same A / B operand, so the target may keep the
+    `reuseA` / `reuseB` are the operand-reuse hints of this one call: the WMMA
+    issued before it reads the same A / B operand, so the target may keep the
     operand instead of reading it again. They are attributes of the call, not of
     the atom, because calls that share an atom differ in them. Lowering rejects
     them on an atom whose instruction has no such hint.
+
+    Absent means "infer": `fly-rocdl-infer-wmma-reuse` sets both from the
+    preceding WMMA of the same region. Present is taken as written, so a kernel
+    that knows better can set or clear either one itself.
   }];
   let hasVerifier = 1;
   let arguments = (ins Fly_MmaAtom:$mmaAtom, Fly_MemRef:$d,
                        Variadic<Fly_MemRef>:$a, Variadic<Fly_MemRef>:$b, Fly_MemRef:$c,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseA,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseB);
+                       OptionalAttr<BoolAttr>:$reuseA,
+                       OptionalAttr<BoolAttr>:$reuseB);
   let assemblyFormat = "`(` $mmaAtom `,` $d `,` custom<VariadicOperandGroup>($a) `,` "
                        "custom<VariadicOperandGroup>($b) `,` $c `)` "
                        "attr-dict `:` functional-type(operands, results)";
@@ -408,13 +412,14 @@ def Fly_CopyAtomCallSSA : Fly_Op<"copy_atom_call_ssa", [AttrSizedOperandSegments
 def Fly_MmaAtomCallSSA : Fly_Op<"mma_atom_call_ssa", [AttrSizedOperandSegments]> {
   let summary = "Apply one MMA atom to SSA operands";
   let description = [{
-    `reuseA` / `reuseB` are the per-call operand-reuse hints of `fly.mma_atom_call`.
+    `reuseA` / `reuseB` are the per-call operand-reuse hints of `fly.mma_atom_call`;
+    absent means "infer".
   }];
   let hasVerifier = 1;
   let arguments = (ins Fly_MmaAtom:$mmaAtom, Optional<AnyType>:$d,
                        Variadic<AnyType>:$a, Variadic<AnyType>:$b, AnyType:$c,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseA,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseB);
+                       OptionalAttr<BoolAttr>:$reuseA,
+                       OptionalAttr<BoolAttr>:$reuseB);
   let results = (outs Variadic<AnyType>:$results);
   let assemblyFormat = "`(` $mmaAtom `,` custom<VariadicOperandGroup>($a) `,` "
                        "custom<VariadicOperandGroup>($b) `,` $c `)` "
@@ -490,14 +495,15 @@ def Fly_GemmOp : Fly_Op<"gemm", [AttrSizedOperandSegments]> {
     The group is preserved for atom lowering.
 
     `reuseA` / `reuseB` are the per-call operand-reuse hints of
-    `fly.mma_atom_call`; expansion copies them to every atom call.
+    `fly.mma_atom_call`; expansion copies them to every atom call, and leaves
+    them absent -- for inference -- when the gemm does not set them.
   }];
   let arguments = (ins AnyType:$mmaAtom, Fly_MemRef:$d,
                        Variadic<Fly_MemRef>:$a, Variadic<Fly_MemRef>:$b, Fly_MemRef:$c,
                        OptionalAttr<Fly_GemmTraversalOrderAttr>:$traversalOrder,
                        Optional<Fly_Layout>:$traversalLayout,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseA,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reuseB);
+                       OptionalAttr<BoolAttr>:$reuseA,
+                       OptionalAttr<BoolAttr>:$reuseB);
   let assemblyFormat = "`(` $mmaAtom `,` $d `,` custom<VariadicOperandGroup>($a) `,` "
                        "custom<VariadicOperandGroup>($b) `,` $c `)` "
                        "(`traversalLayout` `=` $traversalLayout^)? "

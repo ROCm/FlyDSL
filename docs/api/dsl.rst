@@ -94,9 +94,9 @@ Copy and GEMM
 - **fx.make_tiled_copy(copy_atom, layout_tv, tile_mn)** -- build a TiledCopy
 - **fx.make_tiled_mma(mma_atom, ...)** -- build a TiledMma
 - **fx.copy(copy_atom, src, dst, pred=None)** -- execute a copy (with optional predicate mask)
-- **fx.gemm(mma_atom, d, a, b, c, \*, reuse_a=False, reuse_b=False)** -- execute matrix multiply-accumulate (accumulator passed as both ``d`` and ``c``). ``reuse_a`` / ``reuse_b`` are the per-call operand-reuse hints of the gfx1250 WMMA atoms
+- **fx.gemm(mma_atom, d, a, b, c, \*, reuse_a=None, reuse_b=None)** -- execute matrix multiply-accumulate (accumulator passed as both ``d`` and ``c``). ``reuse_a`` / ``reuse_b`` are the per-call operand-reuse hints of the gfx1250 WMMA atoms; ``None`` leaves the call unhinted (``fly-rocdl-infer-wmma-reuse`` fills it in, but only for a kernel that asks for it)
 - **fx.copy_atom_call(atom, src, dst)** -- invoke a single copy atom
-- **fx.mma_atom_call(atom, d, a, b, c, \*, reuse_a=False, reuse_b=False)** -- invoke a single MMA atom, with the same per-call operand-reuse hints
+- **fx.mma_atom_call(atom, d, a, b, c, \*, reuse_a=None, reuse_b=None)** -- invoke a single MMA atom, with the same per-call operand-reuse hints
 
 Derived tiled operations (``flydsl.expr.derived``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

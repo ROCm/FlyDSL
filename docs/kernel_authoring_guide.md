@@ -427,20 +427,35 @@ When a callback is present, the callback receives the original atom with its run
 tuple of integer tile indices `(m, n, k)`, and returns the atom for that tile. Rank-2 operands use
 `k=0`; rank-1 calls use `(0, 0, 0)`.
 
-**Operand-reuse hints** belong to each call, not to the atom. `fx.gemm` and `fx.mma_atom_call` take
-`reuse_a` / `reuse_b`: the adjacent call of the same atom reads the same A / B operand, so the
-hardware may keep the operand instead of reading it again. One atom serves a whole run of calls and
-every call chooses its own hint:
+**Operand-reuse hints** belong to each call, not to the atom. The hint says the WMMA issued
+before this one reads the same A / B operand, so the hardware may keep the operand instead of
+reading it again. Only the gfx1250 WMMA atoms have them; every other atom rejects them.
+
+`fx.gemm` and `fx.mma_atom_call` take `reuse_a` / `reuse_b`. `None`, the default, leaves the
+call unhinted; a bool is taken as written:
 
 ```python
-for n in range_constexpr(tiles_n):  # every call reads the same frag_B
-    fx.gemm(mma, frags_C[n], frags_A[n], frag_B, frags_C[n], reuse_b=0 < n < tiles_n - 1)
+fx.gemm(mma, frag_D, frag_A, frag_B, frag_C)                           # no hint
+fx.mma_atom_call(mma, frag_D, frag_A, frag_B, frag_C, reuse_b=True)    # hinted
 ```
 
-The hints are Python bools and only the gfx1250 WMMA atoms take them. The result is defined only
-where the neighbouring WMMAs are the same instruction reading the same operand, which is why the
-example leaves the two ends of the run unhinted. A `fx.gemm` that expands into several atom calls
-gives every one of them the hint, so the hinted operand must be a single tile.
+A bool on `fx.gemm` is forced onto **every** atom call it expands into, so `True` there requires
+the hinted operand to be a single tile.
+
+**Writing the hints is the kernel's job, and getting them right means knowing the final
+instruction order.** `fly-rocdl-infer-wmma-reuse` can fill them in from the preceding MMA call of
+the same block, but it runs before scheduling and **is off by default**: compiling this repo's
+gfx1250 kernel tests with it on puts 1123 of its 9068 hints on an instruction whose predecessor
+reads another operand, because the backend reordered the WMMAs. The two machine schedulers do
+that together, so pinning the order means turning both off -- and then the pass can be asked for:
+
+```python
+launch_my_gemm.compile_hints["infer_wmma_operand_reuse"] = True
+launch_my_gemm.compile_hints["llvm_options"] = {"enable-misched": False, "enable-post-misched": False}
+```
+
+Giving up both schedulers costs more than the hints are likely to return on most kernels, which
+is the other reason to write them by hand instead.
 
 **TDM tiled copy atom (preferred)** — build the atom over the **whole** global
 tensor with `rocdl.cdna5.make_tiled_tdm_atom`; it returns the atom plus a

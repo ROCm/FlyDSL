@@ -14,11 +14,18 @@ from flydsl._mlir.passmanager import PassManager
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
 PIPELINES = {
+    # Without the inference pass, every hint in the IR is one the caller wrote.
     "ssa": (
         "builtin.module(fly-layout-lowering,canonicalize,fly-convert-atom-call-to-ssa-form,"
         "fly-promote-regmem-to-vectorssa,canonicalize,convert-fly-to-rocdl,canonicalize)"
     ),
     "memory": "builtin.module(fly-layout-lowering,canonicalize,convert-fly-to-rocdl,canonicalize)",
+    # The pipeline the compiler actually runs: absent hints are inferred first.
+    "inferred": (
+        "builtin.module(fly-layout-lowering,canonicalize,fly-convert-atom-call-to-ssa-form,"
+        "fly-promote-regmem-to-vectorssa,canonicalize,fly-rocdl-infer-wmma-reuse,"
+        "convert-fly-to-rocdl,canonicalize)"
+    ),
 }
 F8, F32 = fx.Float8E4M3FN, fx.Float32
 ACC = 8  # accumulator values per lane of a 16x16 tile
@@ -104,12 +111,13 @@ def test_calls_on_one_atom_carry_their_own_hints(call, atom_op, pipeline):
         fly_ir = str(module)
         assert fly_ir.count("fly.make_mma_atom") == 1
         assert "reuse" not in str(mma_op)
-        assert fly_ir.count("{reuseA = true}") == fly_ir.count("{reuseB = true}") == 1
+        # A written hint is recorded either way round, so all four calls carry both.
+        assert fly_ir.count("reuseA = ") == fly_ir.count("reuseB = ") == len(hints)
         assert fly_ir.count("{reuseA = true, reuseB = true}") == 1
         assert _wmma_hints(module, pipeline) == hints
 
 
-def test_unhinted_call_prints_no_hint():
+def test_a_call_that_leaves_the_hints_out_prints_none():
     with ir.Context(), ir.Location.unknown():
         mma_op, values = _scaled()
 
@@ -118,9 +126,11 @@ def test_unhinted_call_prints_no_hint():
             fx.gemm(fx.make_mma_atom(mma_op), d, _fragment(values, F8, 1.0), _fragment(values, F8, 1.0), d)
             yield d
 
-        module = _kernel(1, body)
-        assert "reuse" not in str(module)
-        assert _wmma_hints(module, "ssa") == [(False, False)]
+        # Absent, not false: the attribute is what the inference pass fills in.
+        assert "reuse" not in str(_kernel(1, body))
+        # Absent lowers to off, and a lone call has nothing before it to reuse from.
+        assert _wmma_hints(_kernel(1, body), "ssa") == [(False, False)]
+        assert _wmma_hints(_kernel(1, body), "inferred") == [(False, False)]
 
 
 def _tiled_operands(mma_op, values, m, n, k):
@@ -161,7 +171,7 @@ def test_tiled_gemm_copies_hints_to_every_atom_call(callback, operand, m, n):
     "operand,m,n,k",
     [("a", 2, 1, 1), ("a", 1, 1, 2), ("b", 1, 2, 1), ("b", 1, 1, 2)],
 )
-def test_gemm_rejects_a_hint_over_several_operand_tiles(callback, operand, m, n, k):
+def test_gemm_rejects_a_forced_hint_over_several_operand_tiles(callback, operand, m, n, k):
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.create()
         visits = []
@@ -173,7 +183,7 @@ def test_gemm_rejects_a_hint_over_several_operand_tiles(callback, operand, m, n,
         with ir.InsertionPoint(module.body):
             mma_op, values = _scaled()
             tiled, d, a, b = _tiled_operands(mma_op, values, m, n, k)
-            with pytest.raises(ValueError, match=f"reuse_{operand} marks every atom call"):
+            with pytest.raises(ValueError, match=f"reuse_{operand} forces the hint onto every atom call"):
                 fx.gemm(
                     tiled,
                     d,
@@ -185,6 +195,50 @@ def test_gemm_rejects_a_hint_over_several_operand_tiles(callback, operand, m, n,
                 )
         assert not visits
         assert not any(op.name in ("fly.gemm", "fly.mma_atom_call") for op in _walk(module.operation))
+
+
+@pytest.mark.parametrize(
+    "tiles,expected", [((1, 4), ".HHH"), ((2, 3), ".HH.HH"), ((1, 1), ".")], ids=["one-run", "two-runs", "single-call"]
+)
+def test_inference_marks_every_call_whose_predecessor_shares_the_operand(tiles, expected):
+    """A multi-tile gemm needs no hint of its own: A is fixed across the inner loop."""
+    m, n = tiles
+    with ir.Context(), ir.Location.unknown():
+        mma_op, values = _scaled()
+
+        def body():
+            tiled, d, a, b = _tiled_operands(mma_op, values, m, n, 1)
+            # Distinct data per tile, so no two fragments fold into one value.
+            for tile in range(m):
+                a[None, tile, 0].fill(float(tile + 1))
+            for tile in range(n):
+                b[None, tile, 0].fill(float(10 + tile))
+            fx.gemm(tiled, d, a, b, d)
+            for tile in range(m * n):
+                yield d[None, tile % m, tile // m]
+
+        module = _kernel(m * n, body)
+        assert "reuse" not in str(module)
+        marks = "".join("H" if reuse_a else "." for reuse_a, _ in _wmma_hints(module, "inferred"))
+        assert marks == expected
+
+
+def test_inference_leaves_a_written_hint_alone():
+    """A kernel that clears the hint keeps it cleared, even where inference would set it."""
+    with ir.Context(), ir.Location.unknown():
+        mma_op, values = _scaled()
+
+        def body():
+            atom = fx.make_mma_atom(mma_op)
+            a, b = _fragment(values, F8, 1.0), _fragment(values, F8, 2.0)
+            for reuse_a in (None, False, None):
+                d = _fragment(ACC, F32, 0.0)
+                fx.mma_atom_call(atom, d, a, b, d, reuse_a=reuse_a)
+                yield d
+
+        module = _kernel(3, body)
+        # Calls 2 and 3 both follow a call reading the same A; the written false wins on 2.
+        assert [a for a, _ in _wmma_hints(module, "inferred")] == [False, False, True]
 
 
 @pytest.mark.parametrize("call", [fx.gemm, fx.mma_atom_call])

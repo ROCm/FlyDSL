@@ -970,7 +970,7 @@ public:
       return rewriter.notifyMatchFailure(op, "expected llvm.ptr operands after type conversion");
 
     Value atom = loweredAtom(rewriter, loc, adaptor.getMmaAtom());
-    bool reuseA = op.getReuseA(), reuseB = op.getReuseB();
+    bool reuseA = op.getReuseA().value_or(false), reuseB = op.getReuseB().value_or(false);
     LogicalResult emitted =
         reuseA || reuseB
             ? emitMmaAtomCallWithReuse(rewriter, loc, mmaAtomTy, op.getD().getType(),
@@ -1009,7 +1009,7 @@ public:
 
     Value atom = loweredAtom(rewriter, loc, adaptor.getMmaAtom());
     Value c = loweredValue(adaptor.getC());
-    bool reuseA = op.getReuseA(), reuseB = op.getReuseB();
+    bool reuseA = op.getReuseA().value_or(false), reuseB = op.getReuseB().value_or(false);
     FailureOr<Value> result =
         reuseA || reuseB
             ? emitMmaAtomCallSSAWithReuse(rewriter, loc, resultTy, mmaAtomTy, dTy,

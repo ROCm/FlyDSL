@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Per-call operand-reuse hints on a run of WMMAs that share one operand.
+"""Operand-reuse hints on a run of WMMAs that share one operand.
 
-One atom serves the whole run; each ``fx.gemm`` says whether its instruction
-carries the hint. Only the calls strictly inside the run are hinted: both of
-their neighbours are the same instruction reading the same operand, so the hint
-is one the hardware defines a result for.
+One atom serves the whole run. The hint says the WMMA issued before this one
+reads the same operand, so the compiler sets it for every call but the first of
+the run; a kernel can also write it per call, which is what the ``written``
+marking below does.
 
   test_hints_reach_the_marked_instructions   any host, compiles for gfx1250 and
                                              reads the final ISA and LLVM IR
@@ -37,8 +37,13 @@ if torch is None:
 WAVE_SIZE = 32
 M = N = 16
 RUN = 4  # WMMAs sharing the operand
+# None asks the compiler to infer every call (off by default, see _compile); a tuple is
+# written onto the calls as given.
+INFERRED = None
 UNHINTED = (False,) * RUN
-INTERIOR = (False,) + (True,) * (RUN - 2) + (False,)
+WRITTEN = (False,) + (True,) * (RUN - 2) + (False,)
+# What inference produces for a run that shares one operand: every call but the first.
+INFERRED_MARKS = [False] + [True] * (RUN - 1)
 # Scale word of four E8M0 bytes, each exponent 127 == 1.0.
 UNIT_SCALES = 0x7F7F7F7F
 # K of the 16x16 fp8 form each atom lowers to.
@@ -91,10 +96,11 @@ def _compile(form, shared, hints):
             frags_X.append(frag_X)
             frags_C.append(frag_C)
 
-        # The run: one atom, the hint chosen per call.
+        # The run: one atom, the hint inferred or written per call.
         for t in fx.range_constexpr(RUN):
             operands = {shared: frag_S, varying: frags_X[t]}
-            fx.gemm(mma_atom, frags_C[t], operands["a"], operands["b"], frags_C[t], **{f"reuse_{shared}": hints[t]})
+            hint = {} if hints is None else {f"reuse_{shared}": hints[t]}
+            fx.gemm(mma_atom, frags_C[t], operands["a"], operands["b"], frags_C[t], **hint)
 
         for t in fx.range_constexpr(RUN):
             fx.copy(copy_c, thr_copy_C.retile(frags_C[t]), thr_copy_C.partition_S(gC[None, None, t]))
@@ -103,6 +109,10 @@ def _compile(form, shared, hints):
     def launch(X: fx.Tensor, S: fx.Tensor, C: fx.Tensor, stream: fx.Stream = fx.Stream(None)):
         kernel(X, S, C).launch(grid=(1, 1, 1), block=(WAVE_SIZE, 1, 1), stream=stream)
 
+    # The inference is off by default because the backend reorders WMMAs; this kernel is a
+    # single straight run of four, which it leaves alone, so the hint can be asked for here.
+    if hints is INFERRED:
+        launch.compile_hints["infer_wmma_operand_reuse"] = True
     return launch
 
 
@@ -149,14 +159,16 @@ def _wmma_instructions(isa):
 @pytest.mark.l1b_target_dialect
 @pytest.mark.parametrize("form", ["scaled", "plain"])
 @pytest.mark.parametrize("shared", ["a", "b"])
-def test_hints_reach_the_marked_instructions(monkeypatch, tmp_path, form, shared):
-    isa, llvm_ir = _compile_and_dump(monkeypatch, tmp_path / "hinted", form, shared, INTERIOR)
+@pytest.mark.parametrize("hints", [INFERRED, WRITTEN], ids=["inferred", "written"])
+def test_hints_reach_the_marked_instructions(monkeypatch, tmp_path, form, shared, hints):
+    isa, llvm_ir = _compile_and_dump(monkeypatch, tmp_path / "hinted", form, shared, hints)
     wmmas = _wmma_instructions(isa)
     assert len(wmmas) == RUN
     assert len({mnemonic for mnemonic, *_ in wmmas}) == 1
 
-    # The modifier is on exactly the calls that asked for it.
-    assert [modifiers for *_, modifiers in wmmas] == [[f"matrix_{shared}_reuse"] if hint else [] for hint in INTERIOR]
+    # Inference marks every call of the run but the first; a written marking lands as given.
+    expected = INFERRED_MARKS if hints is None else hints
+    assert [modifiers for *_, modifiers in wmmas] == [[f"matrix_{shared}_reuse"] if hint else [] for hint in expected]
 
     # Every WMMA of the run reads the shared operand from the same registers, and
     # gets the same value there: one SSA value feeds all the calls.
@@ -173,10 +185,31 @@ def test_hints_reach_the_marked_instructions(monkeypatch, tmp_path, form, shared
     assert isa.replace(f" matrix_{shared}_reuse", "") == unhinted
 
 
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize("form", ["scaled", "plain"])
+@pytest.mark.parametrize("shared", ["a", "b"])
+def test_nothing_is_hinted_without_being_asked(monkeypatch, tmp_path, form, shared):
+    """The inference is off unless a kernel asks for it: a run that would be hinted is not."""
+    launch = _compile(form, shared, INFERRED)
+    del launch.compile_hints["infer_wmma_operand_reuse"]
+    for name, value in {
+        "FLYDSL_GPU_ARCH": "gfx1250",
+        "COMPILE_ONLY": "1",
+        "FLYDSL_RUNTIME_ENABLE_CACHE": "0",
+        "FLYDSL_DUMP_IR": "1",
+        "FLYDSL_DUMP_DIR": str(tmp_path),
+    }.items():
+        monkeypatch.setenv(name, value)
+    launch(*_operands(form, "cpu"))
+    (isa,) = tmp_path.rglob("*_final_isa.s")
+    assert len(_wmma_instructions(isa.read_text())) == RUN
+    assert "_reuse" not in isa.read_text()
+
+
 @pytest.mark.l2_device
 @pytest.mark.parametrize("form", ["scaled", "plain"])
 @pytest.mark.parametrize("shared", ["a", "b"])
-@pytest.mark.parametrize("hints", [UNHINTED, INTERIOR], ids=["unhinted", "interior"])
+@pytest.mark.parametrize("hints", [UNHINTED, WRITTEN, INFERRED], ids=["unhinted", "written", "inferred"])
 def test_hinted_run_matches_reference(form, shared, hints):
     """D[t] must equal A[t] @ B[t].T with the hints as without them.
 

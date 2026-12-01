@@ -1083,13 +1083,13 @@ def copy_atom_call(copy_atom, src, dst, *, pred=None):
 
 
 @dsl_loc_tracing
-def mma_atom_call(mma_atom, d, a, b, c, *, reuse_a=False, reuse_b=False, **kwargs):
+def mma_atom_call(mma_atom, d, a, b, c, *, reuse_a=None, reuse_b=None, **kwargs):
     """Apply one MMA atom to a Tensor or list/tuple of Tensors, with optional atom state.
 
-    ``reuse_a`` / ``reuse_b`` are the operand-reuse hints of this one call: the adjacent call of
-    the same atom reads the same A / B operand, so the target may keep the operand instead of
-    reading it again. They are Python bools, and an atom whose instruction has no such hint
-    rejects them.
+    ``reuse_a`` / ``reuse_b`` are the operand-reuse hints of this one call: the WMMA issued
+    before it reads the same A / B operand, so the target may keep the operand instead of
+    reading it again. ``None``, the default, leaves the hint to be inferred from the preceding
+    call; a bool is taken as written. Only the gfx1250 WMMA atoms carry the hints.
     """
     return fly.mma_atom_call(
         mma_atom if not kwargs else mma_atom.set_value(kwargs),
@@ -1097,8 +1097,8 @@ def mma_atom_call(mma_atom, d, a, b, c, *, reuse_a=False, reuse_b=False, **kwarg
         a if isinstance(a, (list, tuple)) else [a],
         b if isinstance(b, (list, tuple)) else [b],
         c,
-        reuse_a=bool(reuse_a) or None,
-        reuse_b=bool(reuse_b) or None,
+        reuse_a=None if reuse_a is None else bool(reuse_a),
+        reuse_b=None if reuse_b is None else bool(reuse_b),
     )
 
 
@@ -1166,8 +1166,8 @@ def gemm(
     traversal_order=None,
     traversal_layout=None,
     atom_callback=None,
-    reuse_a=False,
-    reuse_b=False,
+    reuse_a=None,
+    reuse_b=None,
     **kwargs,
 ):
     """Multiply register tiles, fully unrolling their static M/N/K dimensions.
@@ -1181,9 +1181,10 @@ def gemm(
     each atom call. It receives the original MMA atom (including updated state) and static integer
     tile coordinates, and must return the MmaAtom for that call.
 
-    ``reuse_a`` / ``reuse_b`` are the operand-reuse hints of this call (see :func:`mma_atom_call`).
-    Every atom call of the GEMM carries them, so the hinted operand must be a single tile:
-    ``reuse_a`` needs one M tile and one K tile, ``reuse_b`` one N tile and one K tile.
+    ``reuse_a`` / ``reuse_b`` are the operand-reuse hints (see :func:`mma_atom_call`). ``None``,
+    the default, leaves every atom call of the GEMM to inference, which is what a multi-tile
+    GEMM wants: the hint then follows the traversal by itself. A bool is forced onto every atom
+    call, so ``True`` requires the hinted operand to be a single tile.
     """
     from .typing import MmaAtom, TiledMma
     from .utils.expand_ops import _gemm_tile_coords
@@ -1212,15 +1213,15 @@ def gemm(
             if k != extent(b[0], 2):
                 raise ValueError("GEMM K tile dimensions must match")
             bounds += (k,)
-        # Every atom call carries the hints; an A tile is (m, k) and a B tile is (n, k).
+        # A forced hint lands on every atom call; an A tile is (m, k) and a B tile is (n, k).
         k_tiles = bounds[2] if len(bounds) == 3 else 1
         if reuse_a and (m, k_tiles) != (1, 1):
-            raise ValueError("reuse_a marks every atom call of the GEMM, so A must be a single tile")
+            raise ValueError("reuse_a forces the hint onto every atom call, so A must be a single tile")
         if reuse_b and (n, k_tiles) != (1, 1):
-            raise ValueError("reuse_b marks every atom call of the GEMM, so B must be a single tile")
+            raise ValueError("reuse_b forces the hint onto every atom call, so B must be a single tile")
 
-    reuse_a = bool(reuse_a) or None
-    reuse_b = bool(reuse_b) or None
+    reuse_a = None if reuse_a is None else bool(reuse_a)
+    reuse_b = None if reuse_b is None else bool(reuse_b)
     if atom_callback is None:
         return fly.gemm(
             mma_atom,
