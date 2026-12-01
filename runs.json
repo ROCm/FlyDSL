@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-01T12:39:31Z",
+ "updated": "2026-12-01T13:39:01Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,9 +14,28 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669",
    "created_at": "2026-12-01T12:27:01Z",
-   "updated_at": "2026-12-01T12:29:08Z",
+   "updated_at": "2026-12-01T13:26:13Z",
    "actor": "LuweiZhou2025",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T13:24:25Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669/job/142650385097"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T12:48:52Z",
+     "completed_at": "2026-12-01T13:28:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669/job/142650385308"
+    }
+   ]
   },
   {
    "run_id": 46638739990,
@@ -25,11 +44,11 @@
    "branch": "point-at-skillgauge",
    "event": "pull_request",
    "title": "[CI] Point the skill evals at amd/skillgauge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46638739990",
    "created_at": "2026-12-01T11:40:39Z",
-   "updated_at": "2026-12-01T12:18:20Z",
+   "updated_at": "2026-12-01T13:36:53Z",
    "actor": "rominf",
    "jobs": [
     {
@@ -44,11 +63,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T12:18:20Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46638739990/job/142621671894"
+     "completed_at": "2026-12-01T12:43:49Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46638739990/job/142621671894",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
