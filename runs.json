@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-01T08:48:58Z",
+ "updated": "2026-12-01T09:32:44Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "pr/docs-control-flow",
    "event": "pull_request",
    "title": "[DSL] Document control flow and fix error-prone rewriter paths",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609971144",
    "created_at": "2026-12-01T08:46:04Z",
-   "updated_at": "2026-12-01T08:46:38Z",
+   "updated_at": "2026-12-01T09:00:24Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T09:18:35Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609971144/job/142520067913"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-01T09:00:24Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609971144/job/142520067919"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-01T09:00:24Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609971144/job/142520067920"
+    }
+   ]
   },
   {
    "run_id": 46609209281,
@@ -25,13 +53,41 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281",
    "created_at": "2026-12-01T08:41:14Z",
-   "updated_at": "2026-12-01T08:42:51Z",
+   "updated_at": "2026-12-01T08:54:27Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T08:54:48Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848903"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-01T09:16:45Z",
+     "completed_at": "2026-12-01T09:26:53Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848941"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T09:13:34Z",
+     "completed_at": "2026-12-01T09:30:01Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848985"
+    }
+   ]
   },
   {
    "run_id": 46605822887,
@@ -40,20 +96,20 @@
    "branch": "enh-gfx1250-wmma-reuse-per-call",
    "event": "pull_request",
    "title": "[ROCDL] Move WMMA operand-reuse hints from the atom to the call",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46605822887",
    "created_at": "2026-12-01T08:19:05Z",
-   "updated_at": "2026-12-01T08:32:48Z",
+   "updated_at": "2026-12-01T09:00:33Z",
    "actor": "xudoyuan",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-01T08:32:48Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T09:00:32Z",
+     "completed_at": "2026-12-01T09:13:08Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46605822887/job/142505364461"
     },
     {
