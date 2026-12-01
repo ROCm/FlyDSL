@@ -94,7 +94,10 @@ jobs:
               - '!.github/scripts/**'
 
   check-signal:
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'multi-gpu' }}
+    # Labelling a PR reruns the workflow only for the labels that gate jobs.
+    if: >-
+      ${{ github.event_name != 'pull_request' || github.event.action != 'labeled'
+          || github.event.label.name == 'multi-gpu' || github.event.label.name == 'downstream' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
