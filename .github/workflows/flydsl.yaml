@@ -159,6 +159,7 @@ jobs:
     timeout-minutes: 150
     outputs:
       base_wheel: ${{ steps.wheels.outputs.base_wheel }}
+      mlir_key: ${{ steps.keys.outputs.self }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -1266,6 +1267,196 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}-unit-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downstream/report.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f "${CI_CONTAINER}" >/dev/null 2>&1 || true
+
+  # ---------------------------------------------------------------------------
+  # vLLM's ROCm image is Python 3.14 and every other job takes the cp312 wheel,
+  # so the cp314 wheel is built here, off the GPU jobs' critical path, from the
+  # MLIR install prepare-mlir cached.
+  # ---------------------------------------------------------------------------
+  prepare-wheel-cp314:
+    needs: [prepare-mlir]
+    if: ${{ !cancelled() && needs.prepare-mlir.result == 'success' }}
+    runs-on: ${{ inputs.prepare_runner || 'build-only-flydsl' }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
+          GIT_CONFIG_NOSYSTEM: "1"
+        with:
+          repository: ${{ env.GITHUB_REPO_NAME }}
+          ref: ${{ env.GITHUB_COMMIT_SHA }}
+          path: flydsl-test
+
+      # prepare-mlir saves the entry only for main and same-repo PRs; a fork PR
+      # that missed it has nothing to restore, and this job fails.
+      - name: Restore shared MLIR cache
+        uses: actions/cache/restore@v4
+        with:
+          path: mlir_install.tgz
+          key: ${{ needs.prepare-mlir.outputs.mlir_key }}
+          fail-on-cache-miss: true
+
+      - name: Pull or build manylinux Docker image
+        run: |
+          ROCM_VERSION=7.2
+          IMAGE="ghcr.io/rocm/flydsl-manylinux_2_28:rocm${ROCM_VERSION}-a3c082a2ac9c"
+          if ! docker pull "${IMAGE}"; then
+            docker build --network=host \
+              --build-arg ROCM_VERSION="${ROCM_VERSION}" \
+              -t "${IMAGE}" \
+              - < flydsl-test/.github/workflows/Dockerfile.manylinux_2_28
+          fi
+          echo "MANYLINUX_IMAGE=${IMAGE}" >> $GITHUB_ENV
+
+      - name: Build cp314 wheel
+        run: |
+          set -euo pipefail
+          rm -rf flydsl-ci-wheels-cp314
+          docker run --rm --network=host --user root \
+            -v "${GITHUB_WORKSPACE}/flydsl-test:/flydsl-test" \
+            -v "${GITHUB_WORKSPACE}/mlir_install.tgz:/tmp/mlir_install.tgz:ro" \
+            -w /flydsl-test "${MANYLINUX_IMAGE}" bash -c '
+              set -euo pipefail
+              git config --global --add safe.directory "*"
+              mkdir -p /llvm-project && tar -xzf /tmp/mlir_install.tgz -C /llvm-project
+              PYTHON_VERSIONS=3.14 PY314_BIN=/opt/python/cp314-cp314/bin/python \
+                ALLOW_ANY_GLIBC=1 MLIR_PATH=/llvm-project/mlir_install \
+                bash scripts/build_wheels.sh
+              mkdir -p /flydsl-test/flydsl-ci-wheels-cp314
+              mv dist/*.whl /flydsl-test/flydsl-ci-wheels-cp314/
+              chmod -R a+rwX /flydsl-test/build-fly /flydsl-test/flydsl-ci-wheels-cp314 dist
+            '
+          (cd flydsl-test/flydsl-ci-wheels-cp314 && sha256sum ./*.whl >SHA256SUMS && ls -l)
+
+      - name: Upload FlyDSL cp314 CI wheel for this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: flydsl-ci-wheel-cp314-${{ github.run_id }}
+          path: flydsl-test/flydsl-ci-wheels-cp314
+          if-no-files-found: error
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # vLLM's FlyDSL tests against this change's wheel, in vLLM's newest nightly
+  # ROCm image with the tests checked out at the commit that image was built
+  # from. Only the files vLLM's own AMD CI runs on one MI355 GPU.
+  # ---------------------------------------------------------------------------
+  downstream-vllm:
+    needs: [prepare-wheel-cp314]
+    if: ${{ !cancelled() && needs.prepare-wheel-cp314.result == 'success' }}
+    name: vllm unit tests
+    # Informational, like downstream-mono.
+    continue-on-error: true
+    # The image is ~10 GB; a fresh pull can take most of an hour.
+    timeout-minutes: 120
+    runs-on: linux-flydsl-mi35x-1
+    env:
+      CI_CONTAINER: flydsl-vllm-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      # Self-hosted workspaces persist; discard wheels and reports from earlier runs.
+      - name: Remove stale files
+        run: rm -rf "${GITHUB_WORKSPACE:?}/downstream-wheels" "${GITHUB_WORKSPACE:?}/downstream/report.xml"
+
+      - name: Download FlyDSL cp314 CI wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: flydsl-ci-wheel-cp314-${{ github.run_id }}
+          path: downstream-wheels
+
+      # The image's vllm.commit label names the commit its vLLM was built from.
+      - name: Resolve image
+        id: image
+        run: |
+          set -euo pipefail
+          tag="$(curl -sfL 'https://hub.docker.com/v2/repositories/rocm/vllm-dev/tags?page_size=100&ordering=last_updated&name=nightly-aiter-' \
+            | grep -oE '"name": *"nightly-aiter-[0-9a-f]+-vllm-[0-9a-f]+"' | cut -d'"' -f4 | head -n1)"
+          [ -n "${tag}" ] || { echo "No nightly rocm/vllm-dev image found"; exit 1; }
+          image="rocm/vllm-dev:${tag}"
+          docker pull "${image}"
+          commit="$(docker inspect -f '{{ index .Config.Labels "vllm.commit" }}' "${image}")"
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || { echo "${image} has no vllm.commit label"; exit 1; }
+          echo "image=${image}" >>"${GITHUB_OUTPUT}"
+          echo "commit=${commit}" >>"${GITHUB_OUTPUT}"
+          echo "Image: ${image} (vLLM ${commit})"
+
+      - name: Checkout vllm-project/vllm
+        uses: actions/checkout@v4
+        env:
+          # Keep checkout independent of runner-local git-cache rewrites.
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
+          GIT_CONFIG_NOSYSTEM: "1"
+        with:
+          repository: vllm-project/vllm
+          ref: ${{ steps.image.outputs.commit }}
+          path: downstream
+
+      - name: Start container
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker rm -f "${CI_CONTAINER}" >/dev/null 2>&1 || true
+          if [ -f /etc/podinfo/gha-render-devices ]; then
+            ci_device_flags="$(</etc/podinfo/gha-render-devices)"
+            read -r -a ci_device_args <<<"${ci_device_flags//$'\n'/ }"
+          else
+            ci_device_args=(--device /dev/dri)
+          fi
+          docker run -dt --network=host --user root --device=/dev/kfd \
+            "${ci_device_args[@]}" \
+            -v "${GITHUB_WORKSPACE}/downstream:/downstream" \
+            -v "${GITHUB_WORKSPACE}/downstream-wheels:/flydsl-ci-wheels:ro" \
+            --ipc=host --group-add video --shm-size 16g --cap-add=SYS_PTRACE \
+            --security-opt seccomp=unconfined -w /downstream \
+            --entrypoint bash --name "${CI_CONTAINER}" "${IMAGE}"
+
+      # The test dependencies as vLLM's own test image installs them. The tests
+      # run against the image's installed vLLM; as in that image, the source
+      # moves under src/ so the checkout does not shadow it.
+      - name: Install test dependencies and FlyDSL wheel
+        run: |
+          set -euo pipefail
+          (cd downstream-wheels && sha256sum -c SHA256SUMS)
+          docker exec "${CI_CONTAINER}" bash -c 'set -euo pipefail
+            mkdir -p src && mv vllm src/vllm
+            uv pip install --system -c /etc/rocm-constraints.txt -r requirements/test/rocm.txt tests/vllm_test_utils
+            python3 -m pip install --force-reinstall --no-deps /flydsl-ci-wheels/*.whl'
+          docker exec "${CI_CONTAINER}" python3 -c 'import flydsl, vllm; print("flydsl", flydsl.__version__, flydsl.__file__); print("vllm", vllm.__version__)'
+
+      - name: Run vllm unit tests
+        timeout-minutes: 60
+        run: |
+          docker exec "${CI_CONTAINER}" bash -c 'set -euo pipefail
+            python3 -m pytest -v -rs --junitxml=/downstream/report.xml \
+              tests/jit_monitor/test_flydsl_contract.py \
+              tests/kernels/attention/test_kimi_mxfp4_indexer.py \
+              tests/kernels/attention/test_minimax_m3_nvfp4_index.py \
+              tests/kernels/attention/test_minimax_m3_nvfp4_sparse_decode.py \
+              tests/kernels/attention/test_rocm_aiter_flydsl_sparse_mla.py \
+              tests/kernels/moe/test_flydsl_moe.py \
+              tests/kernels/quantization/test_rocm_mxfp8_linear.py \
+              tests/kernels/test_minimax_m3_amd_ops.py \
+              tests/kernels/test_muse_spark_rocm_decode_moe.py \
+              tests/models/qwen4_exp/test_hc_ops_amd.py \
+              tests/models/test_dsv41_mono_decode.py \
+              tests/models/test_dsv4_mono_decode.py \
+              tests/models/test_muse_spark_rocm_mono.py \
+              tests/v1/attention/test_gdn_aiter_flydsl.py'
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vllm-unit-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: downstream/report.xml
           if-no-files-found: ignore
           retention-days: 14
