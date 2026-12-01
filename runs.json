@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-01T01:42:19Z",
+ "updated": "2026-12-01T01:50:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46556229655,
+   "pr": 1552,
+   "commit": "2e8e0b43f6ecff0e078c0b8ed7d4017874451db0",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46556229655",
+   "created_at": "2026-12-01T01:48:21Z",
+   "updated_at": "2026-12-01T01:48:40Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46555167276,
    "pr": 1552,
@@ -10,11 +25,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46555167276",
    "created_at": "2026-12-01T01:40:12Z",
-   "updated_at": "2026-12-01T01:40:41Z",
+   "updated_at": "2026-12-01T01:48:23Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -25,13 +40,32 @@
    "branch": "yz/pa-decode-ragged-page1",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add a token-granular ragged PA decode fast path",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692",
    "created_at": "2026-12-01T01:26:30Z",
-   "updated_at": "2026-12-01T01:28:07Z",
+   "updated_at": "2026-12-01T01:41:30Z",
    "actor": "Arist12",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-01T01:41:30Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862210"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T01:42:35Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862258"
+    }
+   ]
   },
   {
    "run_id": 46552726463,
@@ -2183,21 +2217,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/45841147299",
    "created_at": "2026-11-26T14:39:02Z",
    "updated_at": "2026-11-26T14:45:44Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 45840653556,
-   "pr": null,
-   "commit": "6ef2e1d302cf0c43c6a139d067779c9171313e0d",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Size the moe_gemm_2stage stage-1 A-tile LDS buffers for whol\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45840653556",
-   "created_at": "2026-11-26T14:36:05Z",
-   "updated_at": "2026-11-26T14:39:19Z",
    "actor": "coderfeli",
    "jobs": []
   }
