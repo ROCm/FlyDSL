@@ -1,22 +1,80 @@
 {
  "schema": 1,
- "updated": "2026-12-01T01:24:48Z",
+ "updated": "2026-12-01T01:42:19Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46555167276,
+   "pr": 1552,
+   "commit": "c01641bd21a64ddee1ca4a5f65aa7097995ba693",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46555167276",
+   "created_at": "2026-12-01T01:40:12Z",
+   "updated_at": "2026-12-01T01:40:41Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 46553345692,
+   "pr": 1553,
+   "commit": "1c976d5e33e2145a6ddd0555d903c5ce3fd71ffb",
+   "branch": "yz/pa-decode-ragged-page1",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Add a token-granular ragged PA decode fast path",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692",
+   "created_at": "2026-12-01T01:26:30Z",
+   "updated_at": "2026-12-01T01:28:07Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
   {
    "run_id": 46552726463,
    "pr": 1552,
    "commit": "4e070a2fe6851cd8cec6bfe1856dda7347f5ad60",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; downstream badge row",
-   "status": "in_progress",
-   "conclusion": null,
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463",
    "created_at": "2026-12-01T01:21:47Z",
-   "updated_at": "2026-12-01T01:22:13Z",
+   "updated_at": "2026-12-01T01:40:32Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-01T01:36:06Z",
+     "completed_at": "2026-12-01T01:40:15Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463/job/142326158261"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-01T01:35:36Z",
+     "completed_at": "2026-12-01T01:40:22Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463/job/142326158286"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-01T01:35:26Z",
+     "completed_at": "2026-12-01T01:40:12Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463/job/142326158381"
+    }
+   ]
   },
   {
    "run_id": 46552307820,
@@ -70,7 +128,7 @@
    "commit": "45bfcd0e3e688275e48724e905137dd8ead7920b",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; downstream badge row",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
    "status": "completed",
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46551380287",
@@ -147,13 +205,41 @@
    "branch": "main",
    "event": "push",
    "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel (#1482)",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337",
    "created_at": "2026-12-01T01:04:45Z",
-   "updated_at": "2026-12-01T01:06:27Z",
+   "updated_at": "2026-12-01T01:36:15Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T01:37:02Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531202"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-01T01:36:15Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531213"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T01:40:49Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531221"
+    }
+   ]
   },
   {
    "run_id": 46549973266,
@@ -2113,36 +2199,6 @@
    "created_at": "2026-11-26T14:36:05Z",
    "updated_at": "2026-11-26T14:39:19Z",
    "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 45840467021,
-   "pr": null,
-   "commit": "061a211168d8bbd37afbccf7f5d059394e5103f6",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Use the stage-1 thread mapping for the uneven 2-stage all-ga\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45840467021",
-   "created_at": "2026-11-26T14:35:00Z",
-   "updated_at": "2026-11-26T14:36:22Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 45811409911,
-   "pr": 1535,
-   "commit": "faefa434076052934d1712e8809704a8042cda71",
-   "branch": "pr/refactor-registration",
-   "event": "pull_request",
-   "title": "[Refactor] Align registration with upstream MLIR and make backend builds self-contained",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45811409911",
-   "created_at": "2026-11-26T11:31:48Z",
-   "updated_at": "2026-11-26T11:32:24Z",
-   "actor": "sjfeng1999",
    "jobs": []
   }
  ]
