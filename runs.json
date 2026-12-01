@@ -1,8 +1,57 @@
 {
  "schema": 1,
- "updated": "2026-12-01T11:09:53Z",
+ "updated": "2026-12-01T12:39:31Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46646236669,
+   "pr": 1556,
+   "commit": "2203b03947c6854a26a9f1c4d488c1eadee5f624",
+   "branch": "upstream/s-buffer-load-ptr-rsrc",
+   "event": "pull_request",
+   "title": "[DSL] Lower s_buffer_load to ptr.s.buffer.load and accept raw resources",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46646236669",
+   "created_at": "2026-12-01T12:27:01Z",
+   "updated_at": "2026-12-01T12:29:08Z",
+   "actor": "LuweiZhou2025",
+   "jobs": []
+  },
+  {
+   "run_id": 46638739990,
+   "pr": 1555,
+   "commit": "2270ed792cd8fd9aac8ff349a915adf8c70dc8e2",
+   "branch": "point-at-skillgauge",
+   "event": "pull_request",
+   "title": "[CI] Point the skill evals at amd/skillgauge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46638739990",
+   "created_at": "2026-12-01T11:40:39Z",
+   "updated_at": "2026-12-01T12:18:20Z",
+   "actor": "rominf",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T11:59:21Z",
+     "completed_at": "2026-12-01T12:36:06Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46638739990/job/142621671846"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-01T12:18:20Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46638739990/job/142621671894"
+    }
+   ]
+  },
   {
    "run_id": 46609971144,
    "pr": 1554,
@@ -2132,67 +2181,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972459077/job/140427540024"
     }
    ]
-  },
-  {
-   "run_id": 45972203017,
-   "pr": null,
-   "commit": "478e1abe6bdc7a7d0ddbe23c6d2e99cc9429c59c",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL] Lower float conversions for the chip in convert-rocdl-math-op\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972203017",
-   "created_at": "2026-11-27T09:15:31Z",
-   "updated_at": "2026-11-27T10:24:42Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T09:51:21Z",
-     "completed_at": "2026-11-27T10:23:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972203017/job/140431013673",
-     "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T09:50:19Z",
-     "completed_at": "2026-11-27T10:24:41Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972203017/job/140431013718"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T10:01:16Z",
-     "completed_at": "2026-11-27T10:15:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972203017/job/140431013763"
-    }
-   ]
-  },
-  {
-   "run_id": 45972146256,
-   "pr": null,
-   "commit": "825534066c3f21e1c6ec7c5475da43e5ead31f8d",
-   "branch": "main",
-   "event": "push",
-   "title": "[LLVM] Bump LLVM pin to e2ce52c885 and rebase llvm-extensions (#1431)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972146256",
-   "created_at": "2026-11-27T09:15:10Z",
-   "updated_at": "2026-11-27T09:15:33Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
