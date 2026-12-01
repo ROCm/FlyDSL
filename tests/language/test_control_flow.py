@@ -501,11 +501,31 @@ def _ifexp_on_a_float(n: fx.Int32):
     assert type(x) is fx.Int32
 
 
+def _if_on_a_loop_index(n: fx.Int32):
+    acc = n
+    for i in range(n):
+        if i:
+            acc = acc + 1
+
+
+def _while_on_a_python_float(n: fx.Int32):
+    k = n
+    while 0.0:
+        k = k - 1
+
+
 @pytest.mark.parametrize(
-    "body, compare", [(_if_on_an_int, "cmpi ne"), (_while_on_an_int, "cmpi ne"), (_ifexp_on_a_float, "cmpf une")]
+    "body, expected",
+    [
+        (_if_on_an_int, "arith.cmpi ne"),
+        (_while_on_an_int, "arith.cmpi ne"),
+        (_ifexp_on_a_float, "arith.cmpf une"),
+        (_if_on_a_loop_index, "arith.cmpi ne"),
+        (_while_on_a_python_float, "scf.condition(%false)"),
+    ],
 )
-def test_runtime_number_as_a_condition_means_nonzero(body, compare):
-    assert f"arith.{compare}" in source_ir(body, 1)
+def test_number_as_a_condition_means_nonzero(body, expected):
+    assert expected in source_ir(body, 1)
 
 
 @pytest.mark.l2_device
@@ -1307,9 +1327,10 @@ def test_branch_return_not_reached_inside_dynamic_condition():
     assert str(err.value).startswith(_where(_return_under_static_if_in_dynamic_if, "# nested return") + ": ")
 
 
-def test_runtime_for_else_is_rejected():
+@pytest.mark.parametrize("loop", ["for i in range(n):", "for i, (acc,) in range(0, n, 1, init=[0]):"])
+def test_runtime_for_else_is_rejected(loop):
     rw = InsertEmptyYieldForSCFFor(context=types.SimpleNamespace(python_globals={}, filename="<t>"), first_lineno=0)
-    fn = ast.parse("def k(n):\n for i in range(n):\n  pass\n else:\n  pass\n").body[0]
+    fn = ast.parse(f"def k(n):\n {loop}\n  pass\n else:\n  pass\n").body[0]
     with pytest.raises(NotImplementedError, match="for...else"):
         rw.visit(fn)
 

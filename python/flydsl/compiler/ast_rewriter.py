@@ -18,7 +18,7 @@ from .._mlir import ir
 from .._mlir.dialects import arith, scf
 from ..expr import const_expr
 from ..expr.meta import capture_user_location, file_location, thunk_runner
-from ..expr.numeric import Boolean, Numeric
+from ..expr.numeric import Boolean, Numeric, as_numeric
 from ..expr.typing import as_dsl_value, as_ir_value
 from ..utils import env, log
 from .protocol import construct_from_ir_values, extract_to_ir_values, get_ir_types
@@ -781,7 +781,8 @@ class ReplaceIfWithDispatch(Transformer):
 
     @staticmethod
     def _to_i1(cond):
-        if isinstance(cond, Numeric) and not isinstance(cond, Boolean):
+        cond = as_numeric(cond)
+        if not isinstance(cond, Boolean):
             cond = cond.__dsl_bool__()
         return as_ir_value(cond)
 
@@ -1437,8 +1438,6 @@ class InsertEmptyYieldForSCFFor(Transformer):
                 "auto for-loop iter_args inference only supports a single loop variable; "
                 f"got {ast.dump(node.target)}. Use range(..., init=[...]) for tuple unpacking."
             )
-        if node.orelse:
-            raise NotImplementedError("for...else is not supported in dynamic for loops (scf.for)")
 
         active_symbols_before_for = self.symbol_scopes.snapshot_symbol_scopes()
 
@@ -1583,6 +1582,9 @@ class InsertEmptyYieldForSCFFor(Transformer):
             node = self.generic_visit(node)
             node = ast.fix_missing_locations(node)
             return node
+
+        if node.orelse and (self._is_range(node.iter) or self._calls_scf_generator(node.iter)):
+            raise NotImplementedError("for...else is not supported in dynamic for loops (scf.for)")
 
         if self._is_range(node.iter) and not self._has_init_kwarg(node.iter):
             return self._transform_for_auto(node)
