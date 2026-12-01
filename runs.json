@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-01T09:32:44Z",
+ "updated": "2026-12-01T10:24:26Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,19 +20,19 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T09:18:35Z",
-     "completed_at": null,
+     "completed_at": "2026-12-01T09:59:00Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609971144/job/142520067913"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-01T09:00:24Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T09:43:09Z",
+     "completed_at": "2026-12-01T09:55:26Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609971144/job/142520067919"
     },
     {
@@ -63,10 +63,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T08:54:48Z",
-     "completed_at": null,
+     "completed_at": "2026-12-01T09:50:20Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848903"
     },
     {
@@ -96,11 +96,11 @@
    "branch": "enh-gfx1250-wmma-reuse-per-call",
    "event": "pull_request",
    "title": "[ROCDL] Move WMMA operand-reuse hints from the atom to the call",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46605822887",
    "created_at": "2026-12-01T08:19:05Z",
-   "updated_at": "2026-12-01T09:00:33Z",
+   "updated_at": "2026-12-01T10:21:59Z",
    "actor": "xudoyuan",
    "jobs": [
     {
@@ -115,19 +115,22 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T08:44:05Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46605822887/job/142505364463"
+     "completed_at": "2026-12-01T10:21:58Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46605822887/job/142505364463",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-01T08:33:16Z",
-     "completed_at": null,
+     "completed_at": "2026-12-01T09:49:05Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46605822887/job/142505364509"
     }
    ]
