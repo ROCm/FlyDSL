@@ -781,6 +781,8 @@ class ReplaceIfWithDispatch(Transformer):
 
     @staticmethod
     def _to_i1(cond):
+        if isinstance(cond, Numeric) and not isinstance(cond, Boolean):
+            cond = cond.__dsl_bool__()
         return as_ir_value(cond)
 
     @staticmethod
@@ -1389,6 +1391,11 @@ class InsertEmptyYieldForSCFFor(Transformer):
     def _is_range(cls, iter_node):
         return cls._iter_call_name(iter_node) == "range"
 
+    @classmethod
+    def _calls_scf_generator(cls, iter_node):
+        """Whether the iterable calls a generator that builds an scf.for: scf_range or the upstream scf.for_."""
+        return any(cls._iter_call_name(n) in ("scf_range", "for_") for n in ast.walk(iter_node))
+
     @staticmethod
     def _has_init_kwarg(iter_node):
         if not isinstance(iter_node, ast.Call):
@@ -1430,6 +1437,8 @@ class InsertEmptyYieldForSCFFor(Transformer):
                 "auto for-loop iter_args inference only supports a single loop variable; "
                 f"got {ast.dump(node.target)}. Use range(..., init=[...]) for tuple unpacking."
             )
+        if node.orelse:
+            raise NotImplementedError("for...else is not supported in dynamic for loops (scf.for)")
 
         active_symbols_before_for = self.symbol_scopes.snapshot_symbol_scopes()
 
@@ -1580,8 +1589,7 @@ class InsertEmptyYieldForSCFFor(Transformer):
 
         if self._is_range(node.iter):
             node.iter.func = ast.Name(id="scf_range", ctx=ast.Load())
-        line = ast.dump(node.iter)
-        if "for_" in line or "scf.for_" in line or "scf_range" in line:
+        if self._calls_scf_generator(node.iter):
             with self.symbol_scopes.control_flow_scope():
                 node.iter = self.visit(node.iter)
                 with self.symbol_scopes.control_flow_scope():
@@ -1600,6 +1608,9 @@ class InsertEmptyYieldForSCFFor(Transformer):
                     new_yield = ast.fix_missing_locations(_set_lineno(new_yield, last_statement.end_lineno))
                     node.body.append(new_yield)
                 node = ast.fix_missing_locations(node)
+        else:
+            # A Python loop over any other iterable: its body is still kernel code.
+            node = ast.fix_missing_locations(super().visit_For(node))
         return node
 
 

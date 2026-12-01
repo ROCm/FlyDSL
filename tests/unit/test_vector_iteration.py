@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Regression tests for Vector iteration / list() conversion (ROCm/FlyDSL#793).
+"""Regression tests for Vector iteration / list() conversion (ROCm/FlyDSL#793), and for Tensor, which is not iterable.
 
 Previously ``list(Vec(buffer_load(vec_width>1)))`` hung during tracing: Vector
 defined ``__getitem__`` but neither ``__iter__`` nor ``__len__``, so CPython fell
@@ -70,6 +70,15 @@ def test_int_index_out_of_range_raises():
         return True
 
     assert _in_vector_func(4, body)
+
+
+@pytest.mark.l0_backend_agnostic
+def test_tensor_is_not_iterable():
+    """A Tensor raises instead of falling back to the sequence protocol, whose indexing never ends."""
+    from flydsl.expr.typing import Tensor
+
+    with pytest.raises(TypeError, match="not iterable"):
+        iter(Tensor.__new__(Tensor))
 
 
 @pytest.mark.l0_backend_agnostic

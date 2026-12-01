@@ -227,9 +227,9 @@ type(params.replace(scale=2.0)).__name__    # ⇒ 'Params[tile=32]' — reuses t
 
 `T` may be `int`, `bool`, `float`, `str`, `tuple`, or `Callable` — the value must match it, and a
 capture-free lambda is the only accepted callable; a value of the wrong type is a **must-signal**
-`TypeError` at construction. A run-time value is therefore never a `Constexpr` value:
-`Params(tile=fx.Int32(4), …)` is that same `TypeError`. The same rules hold for a `Constexpr` field
-nested inside another struct.
+`TypeError` at construction. A DSL value, even a compile-time one, is therefore never a `Constexpr`
+value: `Params(tile=fx.Int32(4), …)` is that same `TypeError`. The same rules hold for a
+`Constexpr` field nested inside another struct.
 
 
 ## JIT and kernel boundaries
