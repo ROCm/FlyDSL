@@ -1,8 +1,69 @@
 {
  "schema": 1,
- "updated": "2026-12-01T01:10:21Z",
+ "updated": "2026-12-01T01:23:03Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46552307820,
+   "pr": 1551,
+   "commit": "d0957ef26bc7351c2dd56390ae0555983ca3c04d",
+   "branch": "docs/readme-downstream-badges",
+   "event": "pull_request",
+   "title": "[Docs] Put the downstream badges on their own README row",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552307820",
+   "created_at": "2026-12-01T01:18:39Z",
+   "updated_at": "2026-12-01T01:20:40Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T01:20:35Z",
+     "completed_at": "2026-12-01T01:20:39Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552307820/job/142319331838"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T01:20:35Z",
+     "completed_at": "2026-12-01T01:20:37Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552307820/job/142319331866"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T01:20:35Z",
+     "completed_at": "2026-12-01T01:20:39Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552307820/job/142319331894",
+     "machine": null,
+     "host_model": null,
+     "bench_skipped": "host unidentified != MI355"
+    }
+   ]
+  },
+  {
+   "run_id": 46551380287,
+   "pr": 1552,
+   "commit": "45bfcd0e3e688275e48724e905137dd8ead7920b",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46551380287",
+   "created_at": "2026-12-01T01:11:50Z",
+   "updated_at": "2026-12-01T01:13:25Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46550642139,
    "pr": 1551,
@@ -717,9 +778,7 @@
      "started_at": "2026-11-30T02:49:21Z",
      "completed_at": "2026-11-30T03:13:22Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341354232/job/141599361479",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
+     "log_fetch_failed": true
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -2110,95 +2169,6 @@
      "completed_at": "2026-11-27T07:46:59Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/45809898474/job/140413514750",
      "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 45799687086,
-   "pr": null,
-   "commit": "82d9e03d038ea35f8e1e874ae2e4f07c4f1455f3",
-   "branch": "main",
-   "event": "push",
-   "title": "[DSL][Perf] Lower signed // by a constant power of two to an arithmet\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799687086",
-   "created_at": "2026-11-26T10:15:51Z",
-   "updated_at": "2026-11-26T14:35:24Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T10:48:40Z",
-     "completed_at": "2026-11-26T14:35:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799687086/job/139856961824"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-26T14:08:19Z",
-     "completed_at": "2026-11-26T14:35:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799687086/job/139856962749"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T11:13:13Z",
-     "completed_at": "2026-11-26T11:22:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799687086/job/139856963509"
-    }
-   ]
-  },
-  {
-   "run_id": 45799254077,
-   "pr": 1534,
-   "commit": "764619a73f426444717bab79e31ff61a0975c817",
-   "branch": "pr/fix-fnuz-value-caster",
-   "event": "pull_request",
-   "title": "[Bugfix] Register ArithValue casters for the FNUZ fp8 types",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799254077",
-   "created_at": "2026-11-26T10:13:10Z",
-   "updated_at": "2026-11-27T04:08:43Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T14:32:08Z",
-     "completed_at": "2026-11-26T15:47:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799254077/job/140291825033"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T10:44:02Z",
-     "completed_at": "2026-11-26T10:53:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799254077/job/140291859743"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-26T14:56:36Z",
-     "completed_at": "2026-11-26T16:54:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45799254077/job/140291864702",
-     "machine": "gbt350-odcdh1-b13-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
