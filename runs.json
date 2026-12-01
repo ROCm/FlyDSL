@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-01T15:31:12Z",
+ "updated": "2026-12-01T21:30:32Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -130,11 +130,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281",
    "created_at": "2026-12-01T08:41:14Z",
-   "updated_at": "2026-12-01T08:54:27Z",
+   "updated_at": "2026-12-01T21:16:31Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -2057,7 +2057,9 @@
      "started_at": "2026-11-27T11:25:02Z",
      "completed_at": "2026-11-27T12:08:30Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/45986057911/job/140474377914",
-     "log_fetch_failed": true
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
