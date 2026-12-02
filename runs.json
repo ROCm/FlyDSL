@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-02T14:07:40Z",
+ "updated": "2026-12-02T14:29:31Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937",
    "created_at": "2026-12-02T14:04:36Z",
-   "updated_at": "2026-12-02T14:05:13Z",
+   "updated_at": "2026-12-02T14:20:09Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-02T14:20:36Z",
+     "completed_at": "2026-12-02T14:22:36Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937/job/143531601635"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-02T14:20:19Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937/job/143531601659"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-02T14:20:39Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937/job/143531601696"
+    }
+   ]
   },
   {
    "run_id": 46895834225,
@@ -70,11 +98,11 @@
    "branch": "jli/gfx1250-strict-w4-compat",
    "event": "pull_request",
    "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826",
    "created_at": "2026-12-02T12:50:27Z",
-   "updated_at": "2026-12-02T13:20:14Z",
+   "updated_at": "2026-12-02T14:26:45Z",
    "actor": "jli-melchior",
    "jobs": [
     {
@@ -101,10 +129,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-02T13:11:42Z",
-     "completed_at": null,
+     "completed_at": "2026-12-02T14:26:45Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671982"
     }
    ]
