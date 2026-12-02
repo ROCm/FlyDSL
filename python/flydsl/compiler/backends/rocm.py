@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import re
 import sys
 import warnings
 from functools import lru_cache
@@ -272,6 +273,21 @@ def _device_bitcode_fingerprint(toolkit: str) -> str:
     return digest.hexdigest()
 
 
+def amdgpu_triple(arch: str) -> str:
+    """Target triple carrying the GPU as its subarch, e.g. gfx950 -> ``amdgpu9.50-amd-amdhsa``.
+
+    LLVM's AMDGPU attributor identifies the GPU only from the triple's subarch, and
+    codegen without one is deprecated. The subarch is the arch digits split before the
+    last two characters (gfx942 -> 9.42, gfx90a -> 9.0a, gfx1250 -> 12.50); the
+    ``-strict`` variant appends ``s`` (gfx1250-strict -> 12.50s).
+    """
+    match = re.fullmatch(r"gfx(\d+)([0-9a-z]{2})(-strict)?", arch)
+    if match is None:
+        raise ValueError(f"Cannot derive an AMDGPU target triple from arch {arch!r}")
+    major, minor, strict = match.groups()
+    return f"amdgpu{major}.{minor}{'s' if strict else ''}-amd-amdhsa"
+
+
 def _ktrace_tracing_enabled(compile_hints: dict) -> bool:
     if "ktrace" in compile_hints:
         return bool(compile_hints["ktrace"])
@@ -448,7 +464,7 @@ class RocmBackend(BaseBackend):
             )
             if enabled
         ]
-        params = f'O = 2, triple = "amdgcn-amd-amdhsa", chip = "{self.target.arch}", abi = "600"'
+        params = f'O = 2, triple = "{amdgpu_triple(self.target.arch)}", chip = "{self.target.arch}", abi = "600"'
         if flags:
             params += f", flags = {{{', '.join(flags)}}}"
         if link_libs:
