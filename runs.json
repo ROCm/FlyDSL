@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-02T13:53:07Z",
+ "updated": "2026-12-02T14:07:40Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46898440937,
+   "pr": 1552,
+   "commit": "d91283f6190748c7682c9ad64745a5b3f6c8a149",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937",
+   "created_at": "2026-12-02T14:04:36Z",
+   "updated_at": "2026-12-02T14:05:13Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46895834225,
    "pr": 1552,
@@ -10,11 +25,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46895834225",
    "created_at": "2026-12-02T13:50:31Z",
-   "updated_at": "2026-12-02T13:50:59Z",
+   "updated_at": "2026-12-02T14:05:03Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -1937,8 +1952,7 @@
      "conclusion": "success",
      "started_at": "2026-11-28T10:30:15Z",
      "completed_at": "2026-11-28T11:02:47Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46129271112/job/140933723488",
-     "log_fetch_failed": true
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46129271112/job/140933723488"
     }
    ]
   },
@@ -2068,52 +2082,6 @@
      "machine": "smci350-rck-g03-b17-12",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 46093598890,
-   "pr": 1531,
-   "commit": "17be23dc65f4f60bd2f234546d834b9aa5a27da4",
-   "branch": "phil/fc2-max-flat-work-group-size",
-   "event": "pull_request",
-   "title": "[Feat] Add a max_flat_work_group_size compile hint",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46093598890",
-   "created_at": "2026-11-28T01:32:15Z",
-   "updated_at": "2026-11-28T03:44:00Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T01:48:36Z",
-     "completed_at": "2026-11-28T02:13:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46093598890/job/140824010641",
-     "machine": "smci350-rck-g03-b05-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T01:58:46Z",
-     "completed_at": "2026-11-28T02:07:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46093598890/job/140824010642"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T01:48:42Z",
-     "completed_at": "2026-11-28T03:43:59Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46093598890/job/140824010660"
     }
    ]
   }
