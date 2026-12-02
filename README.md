@@ -4,6 +4,7 @@
   <img src="docs/assets/flydsl_logo.png" alt="FlyDSL" width="400">
 </picture>
 
+[![CI](https://img.shields.io/github/actions/workflow/status/ROCm/FlyDSL/ci.yaml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/ROCm/FlyDSL/actions/workflows/ci.yaml)
 [![Benchmark](https://img.shields.io/github/actions/workflow/status/ROCm/FlyDSL/flydsl.yaml?branch=main&event=push&label=Benchmark&logo=githubactions&logoColor=white)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml)
 [![Dashboard](https://img.shields.io/badge/Performance-Dashboard-blue?logo=speedtest&logoColor=white)](https://rocm.github.io/FlyDSL/ci-dashboard/)
 [![Docs](https://img.shields.io/badge/Docs-rocm.github.io%2FFlyDSL-blue?logo=readthedocs&logoColor=white)](https://rocm.github.io/FlyDSL)
