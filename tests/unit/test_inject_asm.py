@@ -23,8 +23,8 @@ _SPEC = importlib.util.spec_from_file_location("inject_asm", REPO_ROOT / "tools"
 inject_asm = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(inject_asm)
 
-_CLANG = inject_asm._rocm_path() / "llvm" / "bin" / "clang"
-requires_clang = pytest.mark.skipif(not _CLANG.is_file(), reason=f"ROCm clang not found at {_CLANG}")
+_CLANG = inject_asm._default_clang()
+requires_clang = pytest.mark.skipif(not _CLANG.is_file(), reason=f"clang not found at {_CLANG}")
 
 
 # _DRIVER compiles these in a child process, importing them from this file: the
@@ -48,7 +48,7 @@ def sized(block: fx.Constexpr[int]):
 _DRIVER = "import sys\nfrom tests.unit import test_inject_asm as k\nfor c in sys.argv[1:]:\n    eval(c, vars(k))\n"
 
 # A hand-written stand-in for an edited dump of tiny_kernel.
-ISA = """\t.amdgcn_target "amdgcn-amd-amdhsa-unknown-gfx950"
+ISA = """\t.amdgcn_target "amdgpu9.50-amd-amdhsa-unknown-gfx950"
 \t.amdhsa_code_object_version 6
 \t.text
 \t.globl\ttiny_kernel_0
@@ -95,6 +95,29 @@ def test_refuses_anything_overlapping_the_default_cache(tmp_path, monkeypatch, r
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     msg = _refused("inject", tmp_path / "home" / relative, tmp_path / "edited.s")
     assert "overlaps the default cache" in msg
+
+
+def test_assemble_explains_a_clang_that_predates_the_triple(tmp_path):
+    clang = tmp_path / "clang"
+    message = "clang -cc1as: error: unknown target triple 'amdgpu9.50-amd-amdhsa-unknown'"
+    clang.write_text(f'#!/bin/sh\necho "{message}" >&2\nexit 1\n')
+    clang.chmod(0o755)
+    asm = tmp_path / "edited.s"
+    asm.write_text(ISA)
+    with pytest.raises(SystemExit) as failure:
+        inject_asm.assemble(asm, "gfx950", clang)
+    assert "pass --clang naming that LLVM's clang" in str(failure.value)
+    assert "amdgpu9.50-amd-amdhsa" in str(failure.value)
+
+
+def test_default_clang_prefers_the_external_llvm(tmp_path, monkeypatch):
+    clang = tmp_path / "bin" / "clang"
+    clang.parent.mkdir()
+    clang.write_text("")
+    monkeypatch.setenv("FLYDSL_COMPILE_LLVM_DIR", str(tmp_path))
+    assert inject_asm._default_clang() == clang.resolve()
+    monkeypatch.setenv("FLYDSL_COMPILE_LLVM_DIR", str(tmp_path / "missing"))
+    assert inject_asm._default_clang() == inject_asm._rocm_path() / "llvm" / "bin" / "clang"
 
 
 @requires_clang

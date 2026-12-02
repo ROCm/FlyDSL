@@ -9,9 +9,38 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
-from flydsl.compiler.backends.rocm import RocmBackend, _normalize_waves_per_eu
+from flydsl.compiler.backends.rocm import RocmBackend, _normalize_waves_per_eu, amdgpu_triple
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
+
+
+# ──────────────────────────────────────────────────────────────
+# target triple
+# ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("arch", "triple"),
+    [
+        ("gfx906", "amdgpu9.06-amd-amdhsa"),
+        ("gfx90a", "amdgpu9.0a-amd-amdhsa"),
+        ("gfx942", "amdgpu9.42-amd-amdhsa"),
+        ("gfx950", "amdgpu9.50-amd-amdhsa"),
+        ("gfx1100", "amdgpu11.00-amd-amdhsa"),
+        ("gfx1201", "amdgpu12.01-amd-amdhsa"),
+        ("gfx1250", "amdgpu12.50-amd-amdhsa"),
+        ("gfx1250-strict", "amdgpu12.50s-amd-amdhsa"),
+    ],
+)
+def test_rocm_target_triple_carries_subarch(arch, triple):
+    assert amdgpu_triple(arch) == triple
+    backend = RocmBackend(RocmBackend.make_target(arch))
+    assert f'triple = "{triple}"' in backend.gpu_module_targets(compile_hints={})[0]
+
+
+def test_rocm_target_triple_rejects_unknown_arch():
+    with pytest.raises(ValueError, match="target triple"):
+        amdgpu_triple("sm_90")
 
 
 # ──────────────────────────────────────────────────────────────
