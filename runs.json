@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-02T14:29:31Z",
+ "updated": "2026-12-02T16:24:42Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46904508012,
+   "pr": null,
+   "commit": "84c5b75004319d4e8c6d9419f88e6b3782bdfd66",
+   "branch": "main",
+   "event": "push",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstrea\u2026",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46904508012",
+   "created_at": "2026-12-02T14:36:11Z",
+   "updated_at": "2026-12-02T16:14:43Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-02T14:57:42Z",
+     "completed_at": "2026-12-02T16:14:42Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46904508012/job/143557656284"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-02T15:00:07Z",
+     "completed_at": "2026-12-02T16:11:24Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46904508012/job/143557656359",
+     "machine": "cv350-odcdh2-a06-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-02T14:57:20Z",
+     "completed_at": "2026-12-02T15:05:52Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46904508012/job/143557656370"
+    }
+   ]
+  },
   {
    "run_id": 46898440937,
    "pr": 1552,
@@ -10,11 +56,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937",
    "created_at": "2026-12-02T14:04:36Z",
-   "updated_at": "2026-12-02T14:20:09Z",
+   "updated_at": "2026-12-02T15:54:12Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -29,26 +75,26 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-02T14:20:19Z",
-     "completed_at": null,
+     "completed_at": "2026-12-02T14:30:49Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937/job/143531601659"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-02T14:20:39Z",
-     "completed_at": null,
+     "completed_at": "2026-12-02T15:40:35Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937/job/143531601696"
     }
    ]
   },
   {
    "run_id": 46895834225,
-   "pr": 1552,
+   "pr": null,
    "commit": "499f7d3bcfa282c4177517639f1523e78d6ede40",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -63,7 +109,7 @@
   },
   {
    "run_id": 46895019551,
-   "pr": 1552,
+   "pr": null,
    "commit": "0afc402860fb4d5c0805b0d1a4d1df0d91f97061",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -78,7 +124,7 @@
   },
   {
    "run_id": 46894447700,
-   "pr": 1552,
+   "pr": null,
    "commit": "5b351c941e4f0087cf476afd65af7a73c9fcaa79",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -139,7 +185,7 @@
   },
   {
    "run_id": 46860217348,
-   "pr": 1552,
+   "pr": null,
    "commit": "fe124d96f8330d30a0f02257aa3a55a44dfaa005",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -442,7 +488,7 @@
   },
   {
    "run_id": 46609209281,
-   "pr": 1552,
+   "pr": null,
    "commit": "1aa5baa6c83d5dfc2855ac7fd99051e51c9272f6",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -574,7 +620,7 @@
   },
   {
    "run_id": 46572992947,
-   "pr": 1552,
+   "pr": null,
    "commit": "7d2f81de506922fb4ca238ad4af772f9b05a7528",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -657,7 +703,7 @@
   },
   {
    "run_id": 46569041372,
-   "pr": 1552,
+   "pr": null,
    "commit": "bbb8377378cdc1f29ad495ce7f3815f93e85a681",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -702,7 +748,7 @@
   },
   {
    "run_id": 46568777042,
-   "pr": 1552,
+   "pr": null,
    "commit": "f30951cd46d0c426bb6f7dd0266abc5eb3d62508",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -717,7 +763,7 @@
   },
   {
    "run_id": 46568723865,
-   "pr": 1552,
+   "pr": null,
    "commit": "f30951cd46d0c426bb6f7dd0266abc5eb3d62508",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -732,7 +778,7 @@
   },
   {
    "run_id": 46568310923,
-   "pr": 1552,
+   "pr": null,
    "commit": "996ee665edd8cf9e66ef289545fa9dfddfa9d4ab",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -747,7 +793,7 @@
   },
   {
    "run_id": 46558668587,
-   "pr": 1552,
+   "pr": null,
    "commit": "42ea4823ed5e27dc996cc5b19afd5513c50df4ca",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -790,7 +836,7 @@
   },
   {
    "run_id": 46557389471,
-   "pr": 1552,
+   "pr": null,
    "commit": "a0e1b54d6a72986671d4030bff62006ef94c9a76",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -805,7 +851,7 @@
   },
   {
    "run_id": 46556229655,
-   "pr": 1552,
+   "pr": null,
    "commit": "2e8e0b43f6ecff0e078c0b8ed7d4017874451db0",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -820,7 +866,7 @@
   },
   {
    "run_id": 46555167276,
-   "pr": 1552,
+   "pr": null,
    "commit": "c01641bd21a64ddee1ca4a5f65aa7097995ba693",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -872,7 +918,7 @@
   },
   {
    "run_id": 46552726463,
-   "pr": 1552,
+   "pr": null,
    "commit": "4e070a2fe6851cd8cec6bfe1856dda7347f5ad60",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -961,7 +1007,7 @@
   },
   {
    "run_id": 46551380287,
-   "pr": 1552,
+   "pr": null,
    "commit": "45bfcd0e3e688275e48724e905137dd8ead7920b",
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
@@ -1518,17 +1564,17 @@
    "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036",
    "created_at": "2026-11-30T12:07:25Z",
-   "updated_at": "2026-11-30T13:58:45Z",
+   "updated_at": "2026-12-02T14:38:16Z",
    "actor": "solinzby1",
    "jobs": [
     {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
      "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:22:08Z",
-     "completed_at": "2026-11-30T12:31:58Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/141845296243"
+     "conclusion": "failure",
+     "started_at": "2026-12-02T14:37:41Z",
+     "completed_at": "2026-12-02T14:37:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/143543647951"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
@@ -1537,19 +1583,19 @@
      "conclusion": "success",
      "started_at": "2026-11-30T12:57:48Z",
      "completed_at": "2026-11-30T13:56:02Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/141845296367",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/143543650404",
      "machine": "smci350-rck-g03-b20-03",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     },
     {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
      "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-11-30T12:23:00Z",
-     "completed_at": "2026-11-30T13:31:11Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/141845296455"
+     "conclusion": "success",
+     "started_at": "2026-11-30T12:22:08Z",
+     "completed_at": "2026-11-30T12:31:58Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46415564036/job/143543650966"
     }
    ]
   },
@@ -2073,43 +2119,6 @@
      "started_at": "2026-11-28T06:35:47Z",
      "completed_at": "2026-11-28T06:59:00Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46115662695/job/140907356162"
-    }
-   ]
-  },
-  {
-   "run_id": 46106231911,
-   "pr": 1540,
-   "commit": "6fb1698618d39ab4e1bece3100395d4a1fa92cdd",
-   "branch": "a16w16-gfx950-launch-from-tile-count",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Pick the gfx950 A16W16 GEMM launch from the tile count",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46106231911",
-   "created_at": "2026-11-28T04:09:46Z",
-   "updated_at": "2026-11-28T05:45:12Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T04:27:48Z",
-     "completed_at": "2026-11-28T05:03:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46106231911/job/140863755973"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T04:27:33Z",
-     "completed_at": "2026-11-28T05:01:09Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46106231911/job/140863755978",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
