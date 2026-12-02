@@ -109,7 +109,8 @@ Python `int`: to index a Python list or tuple, to test it with `const_expr`, or 
 Python object in each iteration. `range_constexpr` traces the body once per iteration, so a long one
 slows tracing, which repeats in every new process even when the compiled kernel is cached.
 
-The index of a runtime loop is 64-bit when a bound is `Int64`, and 32-bit otherwise.
+The index of a runtime loop has the type its bounds promote to, as in arithmetic between them: `Int32`
+for Python int bounds, `Int64` when a bound is `Int64`, an unsigned type when the widest bound is unsigned.
 
 `fx.range` takes unroll directives, which must be Python constants; the builtin `range` accepts the same
 keywords in a kernel:

@@ -1062,6 +1062,30 @@ def test_index_type_follows_the_bounds():
     assert ir_text.count("arith.extsi") == 1
 
 
+@pytest.mark.parametrize(
+    "start_type, stop_type, index_type",
+    [(None, Int32, Int32), (Int32, Uint32, Uint32), (Uint32, Int64, Int64)],
+)
+def test_index_has_the_type_the_bounds_promote_to(start_type, stop_type, index_type):
+    """A Python int bound counts as Int32; a wider bound wins, and an unsigned one of the same width."""
+    seen = []
+    with Context(), Location.unknown():
+        module = Module.create()
+        with InsertionPoint(module.body):
+            widths = [32 if start_type is None else start_type.width, stop_type.width]
+            f = func.FuncOp("t", FunctionType.get([IntegerType.get_signless(w) for w in widths], []))
+            entry = f.add_entry_block()
+            with InsertionPoint(entry):
+                start, stop = entry.arguments
+                start = 0 if start_type is None else start_type(start)
+                InsertEmptyYieldForSCFFor.scf_for_dispatch(
+                    start, stop_type(stop), 1, lambda iv, names: seen.append(type(iv))
+                )
+                func.ReturnOp([])
+        assert module.operation.verify()
+    assert seen == [index_type]
+
+
 @pytest.mark.l2_device
 @pytest.mark.rocm_lower
 @requires_gpu

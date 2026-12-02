@@ -18,7 +18,7 @@ from .._mlir import ir
 from .._mlir.dialects import arith, scf
 from ..expr import const_expr
 from ..expr.meta import capture_user_location, file_location, thunk_runner
-from ..expr.numeric import Boolean, Numeric, as_numeric
+from ..expr.numeric import Boolean, Numeric, _resolve_numeric_type, as_numeric
 from ..expr.typing import as_dsl_value, as_ir_value
 from ..utils import env, log
 from .protocol import construct_from_ir_values, extract_to_ir_values, get_ir_types
@@ -1281,8 +1281,8 @@ class InsertEmptyYieldForSCFFor(Transformer):
     def scf_for_dispatch(
         start, stop, step, body_fn, *, result_names=(), result_values=(), unroll=-1, unroll_full=False
     ):
-        # as_ir_value drops the DSL type, so record which bounds are unsigned first.
-        unsigned = [isinstance(x, Numeric) and x.signed is False for x in (start, stop, step)]
+        # as_ir_value drops the DSL type, so record the bounds' types first.
+        dtypes = [type(x) if isinstance(x, Numeric) else None for x in (start, stop, step)]
         start_val = as_ir_value(start)
         stop_val = as_ir_value(stop)
         step_val = as_ir_value(step)
@@ -1300,12 +1300,18 @@ class InsertEmptyYieldForSCFFor(Transformer):
             bounds.append(val)
         # An i64 bound makes the whole loop i64; narrower bounds are extended to match by their signedness.
         loop_ty = i64_ty if any(val.type == i64_ty for val in bounds) else i32_ty
+        # The loop variable has the bounds' common type: a Python int or raw value counts as its IR type, an index
+        # bound as the signed loop type.
+        for i, val in enumerate(bounds):
+            if dtypes[i] is None or val.type == idx_ty:
+                dtypes[i] = Numeric.from_ir_type(loop_ty if val.type == idx_ty else val.type)
+        iv_type = functools.reduce(_resolve_numeric_type, dtypes)
         for i, (name, val) in enumerate(zip(names, bounds)):
             if val.type == idx_ty:
                 log().warning("for-loop %s is index type, consider using fx.Int32 or fx.Int64 instead", name)
                 bounds[i] = arith.IndexCastOp(loop_ty, val, loc=capture_user_location()).result
             elif val.type != loop_ty:
-                extend = arith.ExtUIOp if unsigned[i] else arith.ExtSIOp
+                extend = arith.ExtUIOp if dtypes[i].signed is False else arith.ExtSIOp
                 bounds[i] = extend(loop_ty, val, loc=capture_user_location()).result
         start_val, stop_val, step_val = bounds
 
@@ -1329,7 +1335,7 @@ class InsertEmptyYieldForSCFFor(Transformer):
             InsertEmptyYieldForSCFFor._apply_loop_unroll(for_op, unroll, unroll_full)
             _locate_block_args(for_op.body, loc)
             with ir.InsertionPoint(for_op.body):
-                iv = for_op.induction_variable
+                iv = iv_type(for_op.induction_variable)
                 _reject_region_return(body_fn(iv, result_names), *InsertEmptyYieldForSCFFor._DYNAMIC_FOR_RETURN)
                 scf.YieldOp([], loc=capture_user_location())
             return ReplaceIfWithDispatch._pack_named_values(result_names, result_values)
@@ -1345,7 +1351,7 @@ class InsertEmptyYieldForSCFFor(Transformer):
         _locate_block_args(for_op.body, loc)
 
         with ir.InsertionPoint(for_op.body):
-            iv = for_op.induction_variable
+            iv = iv_type(for_op.induction_variable)
             # pack the flat inner_iter_args back into each name's container shape
             inner_args = _pack_states(for_op.inner_iter_args, exemplar)
 
