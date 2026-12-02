@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-02T00:58:00Z",
+ "updated": "2026-12-02T03:35:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46796154895,
+   "pr": 1557,
+   "commit": "0421cd33fad892ea98fe726d7a952c25a792d251",
+   "branch": "users/syliu/arch-from-live-torch-context",
+   "event": "pull_request",
+   "title": "[Runtime] Reuse a live ROCm torch context for arch detection",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46796154895",
+   "created_at": "2026-12-02T02:35:03Z",
+   "updated_at": "2026-12-02T02:51:49Z",
+   "actor": "Shan2L",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-02T02:52:27Z",
+     "completed_at": "2026-12-02T03:32:20Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46796154895/job/143177641835"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-02T02:52:20Z",
+     "completed_at": "2026-12-02T03:26:58Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46796154895/job/143177641898",
+     "machine": "gbt350-odcdh1-b08-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-02T02:53:38Z",
+     "completed_at": "2026-12-02T02:57:11Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46796154895/job/143177641907"
+    }
+   ]
+  },
   {
    "run_id": 46646236669,
    "pr": 1556,
@@ -2161,49 +2207,6 @@
      "machine": "gbt350-odcdh1-b13-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 45972459077,
-   "pr": 1537,
-   "commit": "b676e50d328791242c8f56820f791ed0f8e1f645",
-   "branch": "perf/coop-warp-merge-sort-int-keys",
-   "event": "pull_request",
-   "title": "[Coop] Add warp_sort: the call picks the bitonic network or the merge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972459077",
-   "created_at": "2026-11-27T09:17:22Z",
-   "updated_at": "2026-11-27T09:52:00Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-27T09:45:40Z",
-     "completed_at": "2026-11-27T09:51:45Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972459077/job/140427540002"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-27T09:43:02Z",
-     "completed_at": "2026-11-27T09:51:59Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972459077/job/140427540017"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-27T09:42:39Z",
-     "completed_at": "2026-11-27T09:52:00Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45972459077/job/140427540024"
     }
    ]
   }
