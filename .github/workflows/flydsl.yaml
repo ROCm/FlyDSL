@@ -1149,11 +1149,12 @@ jobs:
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     name: ${{ matrix.name }} unit tests
-    # Informational: the downstream repos are tested at main against moving
-    # images, so a failure is not necessarily this change's. The README badge
-    # tracks the nightly status. The GPU runners are scarce, so these run
-    # nightly, on manual dispatch, and on PRs labelled 'downstream' only.
-    continue-on-error: true
+    # Informational on PRs: the downstream repos are tested at main against
+    # moving images, so a failure is not necessarily this change's. The nightly
+    # fails with them, which the README's Downstream badge shows. The GPU
+    # runners are scarce, so these run nightly, on manual dispatch, and on PRs
+    # labelled 'downstream' only.
+    continue-on-error: ${{ github.event_name != 'schedule' }}
     # A fresh image pull alone can take most of an hour on these runners.
     timeout-minutes: 120
     env:
@@ -1381,8 +1382,8 @@ jobs:
     needs: [prepare-wheel-cp314]
     if: ${{ !cancelled() && needs.prepare-wheel-cp314.result == 'success' }}
     name: vllm unit tests
-    # Informational, like downstream-mono.
-    continue-on-error: true
+    # Informational on PRs, like downstream-mono.
+    continue-on-error: ${{ github.event_name != 'schedule' }}
     # The image is ~10 GB; a fresh pull can take most of an hour.
     timeout-minutes: 120
     runs-on: linux-flydsl-mi35x-8
