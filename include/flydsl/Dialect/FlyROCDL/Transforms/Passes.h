@@ -4,6 +4,7 @@
 #ifndef FLYDSL_DIALECT_FLYROCDL_TRANSFORMS_PASSES_H
 #define FLYDSL_DIALECT_FLYROCDL_TRANSFORMS_PASSES_H
 
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Pass/Pass.h"
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
