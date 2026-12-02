@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-02T13:46:13Z",
+ "updated": "2026-12-02T13:49:08Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46895019551,
+   "pr": 1552,
+   "commit": "0afc402860fb4d5c0805b0d1a4d1df0d91f97061",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46895019551",
+   "created_at": "2026-12-02T13:46:02Z",
+   "updated_at": "2026-12-02T13:46:35Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46894447700,
    "pr": 1552,
@@ -10,11 +25,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46894447700",
    "created_at": "2026-12-02T13:42:55Z",
-   "updated_at": "2026-12-02T13:43:09Z",
+   "updated_at": "2026-12-02T13:46:19Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -44,11 +59,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-02T13:18:38Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671606"
+     "completed_at": "2026-12-02T13:45:49Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671606",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -2031,9 +2049,7 @@
      "started_at": "2026-11-28T04:27:33Z",
      "completed_at": "2026-11-28T05:01:09Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46106231911/job/140863755978",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
+     "log_fetch_failed": true
     }
    ]
   },
@@ -2126,52 +2142,6 @@
      "machine": "smci350-rck-g03-b05-31",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 46086856769,
-   "pr": 1528,
-   "commit": "f3f31907d67f4c87feba674c3b52265bfe60c980",
-   "branch": "phil/fc1-dynamic-extent-i64",
-   "event": "pull_request",
-   "title": "[Bugfix] Stop products of dynamic shape extents from wrapping at 2^31 in sizes and divides",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086856769",
-   "created_at": "2026-11-28T00:14:57Z",
-   "updated_at": "2026-11-28T01:35:07Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:28:56Z",
-     "completed_at": "2026-11-28T00:55:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086856769/job/140802240605",
-     "machine": "smci350-rck-g03-b05-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:29:38Z",
-     "completed_at": "2026-11-28T01:35:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086856769/job/140802240627"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:57:30Z",
-     "completed_at": "2026-11-28T01:06:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086856769/job/140802240675"
     }
    ]
   }
