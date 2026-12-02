@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-02T13:49:08Z",
+ "updated": "2026-12-02T13:53:07Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46895834225,
+   "pr": 1552,
+   "commit": "499f7d3bcfa282c4177517639f1523e78d6ede40",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46895834225",
+   "created_at": "2026-12-02T13:50:31Z",
+   "updated_at": "2026-12-02T13:50:59Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46895019551,
    "pr": 1552,
@@ -10,11 +25,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46895019551",
    "created_at": "2026-12-02T13:46:02Z",
-   "updated_at": "2026-12-02T13:46:35Z",
+   "updated_at": "2026-12-02T13:50:50Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -1922,7 +1937,8 @@
      "conclusion": "success",
      "started_at": "2026-11-28T10:30:15Z",
      "completed_at": "2026-11-28T11:02:47Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46129271112/job/140933723488"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46129271112/job/140933723488",
+     "log_fetch_failed": true
     }
    ]
   },
@@ -2049,7 +2065,9 @@
      "started_at": "2026-11-28T04:27:33Z",
      "completed_at": "2026-11-28T05:01:09Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46106231911/job/140863755978",
-     "log_fetch_failed": true
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -2096,52 +2114,6 @@
      "started_at": "2026-11-28T01:48:42Z",
      "completed_at": "2026-11-28T03:43:59Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46093598890/job/140824010660"
-    }
-   ]
-  },
-  {
-   "run_id": 46086869111,
-   "pr": 1527,
-   "commit": "ecf8ee421d7582814e8903e244ab6c96cdbf1be6",
-   "branch": "phil/gemm-accumulating-variant",
-   "event": "pull_request",
-   "title": "[Bugfix] Reject a gfx1250 WMMA C modifier in a multi-K fx.gemm",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086869111",
-   "created_at": "2026-11-28T00:15:05Z",
-   "updated_at": "2026-11-28T02:51:29Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:29:48Z",
-     "completed_at": "2026-11-28T01:35:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086869111/job/140802274597"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:38:07Z",
-     "completed_at": "2026-11-28T00:46:46Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086869111/job/140802274598"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:29:02Z",
-     "completed_at": "2026-11-28T00:55:33Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086869111/job/140802274639",
-     "machine": "smci350-rck-g03-b05-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
