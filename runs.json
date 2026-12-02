@@ -1,8 +1,66 @@
 {
  "schema": 1,
- "updated": "2026-12-02T12:40:27Z",
+ "updated": "2026-12-02T13:46:13Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46894447700,
+   "pr": 1552,
+   "commit": "5b351c941e4f0087cf476afd65af7a73c9fcaa79",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46894447700",
+   "created_at": "2026-12-02T13:42:55Z",
+   "updated_at": "2026-12-02T13:43:09Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 46885159826,
+   "pr": 1562,
+   "commit": "7dd0c6543a286d6b1ab37fb9e6dfdabd2d5a4c03",
+   "branch": "jli/gfx1250-strict-w4-compat",
+   "event": "pull_request",
+   "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826",
+   "created_at": "2026-12-02T12:50:27Z",
+   "updated_at": "2026-12-02T13:20:14Z",
+   "actor": "jli-melchior",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-02T13:10:53Z",
+     "completed_at": "2026-12-02T13:19:47Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671549"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-02T13:18:38Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671606"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-02T13:11:42Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671982"
+    }
+   ]
+  },
   {
    "run_id": 46860217348,
    "pr": 1552,
@@ -10,11 +68,11 @@
    "branch": "ci/downstream-vllm-unit-tests",
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46860217348",
    "created_at": "2026-12-02T10:20:51Z",
-   "updated_at": "2026-12-02T10:35:21Z",
+   "updated_at": "2026-12-02T13:42:56Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -870,8 +928,7 @@
      "conclusion": "success",
      "started_at": "2026-12-01T01:07:54Z",
      "completed_at": "2026-12-01T01:07:57Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433236",
-     "log_fetch_failed": true
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433236"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
@@ -2115,98 +2172,6 @@
      "started_at": "2026-11-28T00:57:30Z",
      "completed_at": "2026-11-28T01:06:44Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086856769/job/140802240675"
-    }
-   ]
-  },
-  {
-   "run_id": 46086824463,
-   "pr": 1539,
-   "commit": "768806eb41ebe7f849d0cef3a9766fb215c3e149",
-   "branch": "phil/core-leaf-cast",
-   "event": "pull_request",
-   "title": "[Core] Add a cast leaf operation",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086824463",
-   "created_at": "2026-11-28T00:14:33Z",
-   "updated_at": "2026-11-28T03:40:58Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T00:53:52Z",
-     "completed_at": "2026-11-28T01:18:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086824463/job/140804240514",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T01:16:20Z",
-     "completed_at": "2026-11-28T01:25:19Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086824463/job/140804240516"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T01:35:22Z",
-     "completed_at": "2026-11-28T03:40:57Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46086824463/job/140804240520"
-    }
-   ]
-  },
-  {
-   "run_id": 46073686868,
-   "pr": 1537,
-   "commit": "50248d1f7f0bf0a5a2f86b14dff39117216cd589",
-   "branch": "perf/coop-warp-merge-sort-int-keys",
-   "event": "pull_request",
-   "title": "[Coop] Add warp_sort: the call picks the bitonic network or the merge",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46073686868",
-   "created_at": "2026-11-27T21:58:26Z",
-   "updated_at": "2026-11-27T23:17:48Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T22:19:05Z",
-     "completed_at": "2026-11-27T22:59:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46073686868/job/140763206469",
-     "machine": "cv350-odcdh2-a06-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T22:30:10Z",
-     "completed_at": "2026-11-27T22:39:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46073686868/job/140763206473"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T22:19:52Z",
-     "completed_at": "2026-11-27T23:17:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46073686868/job/140763206503"
     }
    ]
   }
