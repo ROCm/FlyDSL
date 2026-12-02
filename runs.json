@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-02T09:41:01Z",
+ "updated": "2026-12-02T10:23:41Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 46860217348,
+   "pr": 1552,
+   "commit": "fe124d96f8330d30a0f02257aa3a55a44dfaa005",
+   "branch": "ci/downstream-vllm-unit-tests",
+   "event": "pull_request",
+   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46860217348",
+   "created_at": "2026-12-02T10:20:51Z",
+   "updated_at": "2026-12-02T10:21:07Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 46844172031,
    "pr": 1554,
@@ -10,11 +25,11 @@
    "branch": "pr/docs-control-flow",
    "event": "pull_request",
    "title": "[DSL] Document control flow and fix error-prone rewriter paths",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031",
    "created_at": "2026-12-02T08:44:54Z",
-   "updated_at": "2026-12-02T09:05:31Z",
+   "updated_at": "2026-12-02T10:12:33Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -29,18 +44,18 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-02T09:31:35Z",
-     "completed_at": null,
+     "completed_at": "2026-12-02T09:42:43Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031/job/143343449187"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-02T09:05:31Z",
+     "started_at": "2026-12-02T10:00:34Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031/job/143343449215"
     }
@@ -265,12 +280,21 @@
    "event": "pull_request",
    "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
    "status": "completed",
-   "conclusion": "failure",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281",
    "created_at": "2026-12-01T08:41:14Z",
-   "updated_at": "2026-12-01T21:43:26Z",
+   "updated_at": "2026-12-02T10:20:53Z",
    "actor": "coderfeli",
    "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-02T09:57:37Z",
+     "completed_at": "2026-12-02T10:20:52Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/143373504950"
+    },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
@@ -278,16 +302,7 @@
      "conclusion": "success",
      "started_at": "2026-12-01T08:54:48Z",
      "completed_at": "2026-12-01T09:50:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848903"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-01T09:16:45Z",
-     "completed_at": "2026-12-01T09:26:53Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848941"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/143373507663"
     },
     {
      "runner": "linux-flydsl-navi-2",
@@ -296,7 +311,7 @@
      "conclusion": "success",
      "started_at": "2026-12-01T09:13:34Z",
      "completed_at": "2026-12-01T09:30:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/142516848985"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/143373508361"
     }
    ]
   },
@@ -2157,52 +2172,6 @@
      "started_at": "2026-11-27T22:19:52Z",
      "completed_at": "2026-11-27T23:17:48Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46073686868/job/140763206503"
-    }
-   ]
-  },
-  {
-   "run_id": 45986057911,
-   "pr": 1538,
-   "commit": "2ea2e4f8a684441a5361c0db2c81b7ceeceb372a",
-   "branch": "pr/fix-llvm-makefiles-build",
-   "event": "pull_request",
-   "title": "[Bugfix] Link MLIR's nanobind libraries when build_llvm.sh has no Ninja",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/45986057911",
-   "created_at": "2026-11-27T10:54:43Z",
-   "updated_at": "2026-11-27T12:17:17Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T11:21:48Z",
-     "completed_at": "2026-11-27T12:17:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45986057911/job/140474377859"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T11:25:02Z",
-     "completed_at": "2026-11-27T12:08:30Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45986057911/job/140474377914",
-     "machine": "gbt350-odcdh1-b04-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-27T11:21:31Z",
-     "completed_at": "2026-11-27T11:32:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/45986057911/job/140474377920"
     }
    ]
   }
