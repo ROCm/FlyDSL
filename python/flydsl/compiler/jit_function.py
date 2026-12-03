@@ -789,11 +789,13 @@ def _llvm_failure(config: PipelineConfig, rejected: list, errors=(), failure=Non
     lines the instructions are written on; it goes first, the run may have
     failed because of it.
     """
+    from .region_report import name_refusals, raw_refusal
+
     rejected = _once_each(rejected)
     if any(RAW_REJECTION_MARK in record.message for record in rejected):
-        from .region_report import raw_refusal
-
         return raw_refusal([*rejected, *errors], config.region_kernels, config.region_refusal_hint)
+    # A text about other code may name a region written on registers by its number: it gets the name.
+    name_refusals([*rejected, *errors], config.region_kernels)
     if failure is not None:
         return DSLCompileError(str(failure), diagnostics=list(errors))
     if rejected:

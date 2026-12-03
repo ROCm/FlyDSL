@@ -12,7 +12,9 @@ backend sets for a kernel that uses them. ``mir`` is exported as
 
 In a region with ``compiler="none"`` the same function writes an instruction
 on registers. Such a region becomes one ``rocdl.fly.mir.raw`` op, from the
-local ``fly-mir-raw`` LLVM patch, when it ends.
+local ``fly-mir-raw`` LLVM patch, when it ends; inside a kernel with other
+code it is one ``rocdl.fly.mir.raw.region`` op, from the local
+``fly-mir-raw-region`` patch.
 """
 
 import threading

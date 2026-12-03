@@ -48,8 +48,9 @@ del _unaccepted_sched
 # The same for the fly-machine-op patch: ``mir`` is the wrapper, and it stays out
 # of ``__all__`` because it is unstable, as do the provisional lane-mask, inactive-lane
 # and kernel-ABI functions of ``.lanes`` and ``.kernel_abi``. ``fly_mir_raw`` is what a
-# ``compiler="none"`` region becomes; it is written with ``mir`` too.
-for _machine_op in ("fly_mir", "fly_mir_se", "fly_mir_raw"):
+# ``compiler="none"`` region becomes, ``fly_mir_raw_region`` with its ``_read`` inside other code; it
+# is written with ``mir`` too.
+for _machine_op in ("fly_mir", "fly_mir_se", "fly_mir_raw", "fly_mir_raw_region", "fly_mir_raw_region_read"):
     globals().pop(_machine_op, None)
 del _machine_op
 

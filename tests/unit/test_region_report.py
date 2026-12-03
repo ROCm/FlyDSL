@@ -1771,9 +1771,14 @@ def test_the_raw_regions_of_a_report_are_read_in_one_place():
     assert sorted(rr.raw_regions(several)) == [1, 4]
     for nothing in ({}, {"raw": None}, {"raw": []}, {"raw": {"instructions": 3}}, {"raw": "k"}):
         assert rr.raw_regions(nothing) == {}
-    # The check that the declared region is there reads it the same way.
-    declared = {4: rr.RegionInfo("tail", compiler="none")}
+    # The regions of a kernel with other code are a list under a key of their own: the same shape.
+    listed = {**_raw_report(), "raw_regions": several["raw"]}
+    del listed["raw"]
+    assert rr.raw_regions(listed) == rr.raw_regions(several)
+    # The check that the declared regions are there, and no other, reads it the same way.
+    declared = {1: rr.RegionInfo("count", compiler="none"), 4: rr.RegionInfo("tail", compiler="none")}
     rr.check_complete(several, declared, "auto")
+    rr.check_complete(listed, declared, "auto")
     with pytest.raises(rr.RegionError, match="has no such region under 'raw'"):
         rr.check_complete(one, declared, "auto")
 
@@ -1916,7 +1921,10 @@ def test_a_refusal_of_llvm_gets_the_line_of_what_it_names():
     assert type(error) is rr.RegionError
     assert [(record.chain[0].filename, record.chain[0].line) for record in error.diagnostics] == list(lines.values())
     assert all(len(record.chain) == 1 for record in error.diagnostics)
-    assert [record.notes for record in error.diagnostics] == [[], [], ["the hint"], [], [], [], []]
+    # LLVM knows the region by its number: a note says which region of the kernel that is, in front of a hint.
+    name, hint = 'raw region 1 is the region "count"', "the hint"
+    notes = [[name], [name], [name, hint], [name], ['raw region 1 is the region "k"'], [name], []]
+    assert [record.notes for record in error.diagnostics] == notes
     # LLVM's text is the text of the error.
     assert all(text in str(error) for text in lines) and "  note: the hint" in str(error)
 

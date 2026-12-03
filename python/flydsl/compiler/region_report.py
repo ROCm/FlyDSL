@@ -146,6 +146,7 @@ __all__ = [
     "lock_file",
     "lock_key",
     "lock_lines",
+    "name_refusals",
     "name_report",
     "raw_line",
     "raw_refusal",
@@ -296,8 +297,9 @@ class RegionInfo:
     spec: str = ""
     #: The configuration the second half of ``spec`` stands for, as text for the lock file.
     config: str = ""
-    #: Where each entry of the body of a ``compiler="none"`` region is written (``raw`` of its entry in
-    #: the region table, :func:`raw_line`): a finding of the report is shown with its line.
+    #: Where each entry of the body of a ``compiler="none"`` region is written, and each of its binds and
+    #: reads (``raw`` of its entry in the region table, :func:`raw_line`, :func:`_raw_value_line`): a
+    #: finding and a value of the report are shown with their line.
     raw: Optional[Mapping[str, object]] = dataclasses.field(default=None, compare=False)
 
 
@@ -388,16 +390,38 @@ def region_parts(report: dict) -> Dict[int, List[dict]]:
 # emitted behind a region that does not end the program, which the region runs into. "pos" numbers the
 # instructions of the region from 0, and "src" is the line of the kernel source the instruction is written on.
 # A key this reader does not know stays in the entry as LLVM wrote it.
+#
+# The none regions of a kernel with other code are a list of such objects under "raw_regions", in place of "raw".
+# What describes the kernel (launch registers, undefined reads, descriptor, occupancy) is not in them, and a
+# region that is left at its end has no "tail". Each can have, with "src" added to every record of the first two:
+#
+#     "bound": [{"reg": "s80", "value": 0, "src": "kernel.py:9"}],  "read": [{"reg": "v101", "value": 0, "src": ...}],
+#     "saved": ["exec"],
+#     "edge": [{"pass": "amdgpu-fly-mir-raw", "kind": "save", "where": "front", "asm": "s_mov_b64 s[90:91], exec"}]
+#
+# "bound" and "read" are the registers a value goes into the region in and comes out of it in; "value" numbers
+# the binds, and the reads, of the region from 0. "saved" is what of exec and mode the compiler saves in front
+# of the region and restores behind it, and "edge" every instruction it added at one of the two ends, in the
+# order of the code; its kinds ("save", "restore") are not a closed list.
+
+#: The key of the one object of a kernel that is one ``compiler="none"`` region, and the key of the list of
+#: the objects of the none regions of a kernel with other code. A report has one of the two.
+_RAW_KERNEL, _RAW_REGIONS = "raw", "raw_regions"
+#: The keys of such an object that only a region inside other code has.
+_RAW_BOUND, _RAW_READ, _RAW_SAVED, _RAW_EDGE = "bound", "read", "saved", "edge"
 
 
 def raw_regions(report: Mapping[str, object]) -> Dict[int, dict]:
     """What the report says about each ``compiler="none"`` region, ``{region id: entry}``.
 
-    The one reader of ``"raw"``: LLVM writes one object there for the one
-    such region a kernel has, and a list of them is read the same way.
+    The one reader of the two keys LLVM writes it under: one object for a
+    kernel that is one such region, a list of objects for the regions of a
+    kernel with other code. Both come out in one shape.
     """
-    raw = report.get("raw")
-    entries = raw if isinstance(raw, list) else [raw]
+    entries = []
+    for key in (_RAW_KERNEL, _RAW_REGIONS):
+        found = report.get(key)
+        entries.extend(found if isinstance(found, list) else [found])
     return {entry["id"]: entry for entry in entries if isinstance(entry, dict) and "id" in entry}
 
 
@@ -424,6 +448,22 @@ def raw_line(table: Mapping[str, object], item: Optional[int] = None, pos: Optio
     return table["files"][file], line
 
 
+def _raw_value_line(table: Mapping[str, object], key: str, number: object) -> Optional[Tuple[str, int]]:
+    """``(file, line)`` of the ``r.bind`` or the ``r.read`` of a ``compiler="none"`` region, ``None`` if it has none.
+
+    ``table`` is ``raw`` of the region's entry in the region table. Under
+    ``key``, ``"bound"`` or ``"read"``, it lists the binds, or the reads, of
+    the region in the order they are written, each with its register and its
+    line; a region without them has no such key. ``number`` counts them from
+    0, as ``value`` of the report does.
+    """
+    entries = table.get(key) or ()
+    if not isinstance(number, int) or not 0 <= number < len(entries):
+        return None
+    file, line = entries[number]["line"]
+    return table["files"][file], line
+
+
 def _finding_counts(findings: Sequence[Mapping[str, object]]) -> Dict[str, int]:
     """How many findings there are of each kind, in the order the kinds first appear. Any kind counts."""
     counts: Dict[str, int] = {}
@@ -442,6 +482,22 @@ _TAIL_KIND = "tail"
 _RAW_FUNCTION = re.compile(r"\bin function (\S+) ")
 _RAW_REGION = re.compile(r"\braw region (\d+)\b")
 _RAW_PLACE = re.compile(r"\b(item|pos) (\d+)\b")
+# A value the region binds, and the register of a read of the region.
+_RAW_VALUE = re.compile(r"\bvalue (\d+)\b")
+_RAW_REGISTER = r"[vsa](?:\d+|\[\d+:\d+\])"
+_RAW_READ_OF = re.compile(rf"\b(?:the read of|read from) ({_RAW_REGISTER})|\b({_RAW_REGISTER}) is read twice")
+# A region as a text names it by its number: the one the text is about, or another region of the kernel.
+_RAW_NUMBERED = re.compile(r"\b((?:raw )?region) (\d+)\b")
+#: The mark of a text of LLVM about an instruction written on values that it rejected: such a text may name
+#: a region written on registers as what is in the way.
+_RAW_OUTSIDE_MARK = "fly.mir: "
+#: The number a text of LLVM gives the first value a region binds: as the report and the region table, from 0.
+_RAW_VALUE_BASE = 0
+
+
+def _raw_bound_number(value: int) -> int:
+    """The number of a bind in the report and the region table for ``value K`` of a text of LLVM."""
+    return value - _RAW_VALUE_BASE
 
 
 def raw_refusal(records: Sequence[object], kernels: Optional[Mapping[str, dict]], hint=None) -> "RegionError":
@@ -450,43 +506,106 @@ def raw_refusal(records: Sequence[object], kernels: Optional[Mapping[str, dict]]
     ``records`` are LLVM's diagnostics, which keep their text, and ``kernels``
     is the region table of the compile (``backend.region_kernels``). Each
     record gets the line of the kernel source it is about: the function LLVM
-    names selects the kernel, ``raw region N`` the region, and ``item K`` or
-    ``pos P`` the entry of its body (:func:`raw_line`); a text with neither is
-    about the region and gets the line of its ``with`` statement. ``hint``
-    maps a text to one more line, the compile hint to change, or to ``None``.
+    names selects the kernel, ``raw region N`` the region, and the rest of the
+    text what of the region (:func:`_raw_refusal_line`). LLVM knows a region
+    by its number: a note says which region of the kernel source that is
+    (:func:`_name_regions`). ``hint`` maps a text to one more line, the
+    compile hint to change, or to ``None``.
     """
-    for record in records:
-        if RAW_REJECTION_MARK not in record.message:
-            continue  # another diagnostic of the same run: it keeps the place it came with
-        text = record.message.partition(RAW_REJECTION_MARK)[2]
-        tables = _raw_tables(kernels or {}, _RAW_FUNCTION.search(record.message))
-        region, place = _RAW_REGION.search(text), _RAW_PLACE.search(text)
-        # Without a number the text is about the kernel: its region, if it has one such region.
-        table = tables.get(int(region.group(1))) if region else next(iter(tables.values()), None)
-        if table is not None and (region or len(tables) == 1):
-            number = {place.group(1): int(place.group(2))} if place else {}
-            record.chain = [SourceFrame(*raw_line(table, **number))]
-        note = hint(record.message) if hint else None
-        if note and note not in record.notes:
-            record.notes.append(note)
+    name_refusals(records, kernels, hint)
     return RegionError("LLVM refused a region written on registers", diagnostics=list(records))
 
 
-def _raw_tables(kernels: Mapping[str, dict], function) -> Dict[int, Mapping[str, object]]:
-    """``{region id: raw of its table entry}`` of the kernel a refusal is about.
+def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict]], hint=None) -> None:
+    """Give each text of LLVM that names a ``compiler="none"`` region its line and the name of the region.
+
+    The one place that does it, for :func:`raw_refusal` and for the error of
+    any other text: one about other code (:data:`_RAW_OUTSIDE_MARK`) that says
+    ``raw region N`` gets the name and, if it came without a place, the line
+    of the ``with`` statement of that region. Every other record is left as
+    it came.
+    """
+    for record in records:
+        mark = next((mark for mark in (RAW_REJECTION_MARK, _RAW_OUTSIDE_MARK) if mark in record.message), None)
+        if mark is None:
+            continue  # another diagnostic of the same run: it keeps the place it came with
+        text = record.message.partition(mark)[2]
+        function = _RAW_FUNCTION.search(record.message)
+        entries = _raw_entries(kernels or {}, function and function.group(1))
+        tables = {rid: entry["raw"] for rid, entry in entries.items() if entry.get("raw")}
+        region = _RAW_REGION.search(text)
+        if mark != RAW_REJECTION_MARK:
+            table = tables.get(int(region.group(1))) if region else None
+            if table is None:
+                continue  # about other code alone
+            record.chain = record.chain or [SourceFrame(*raw_line(table))]
+        else:
+            # Without a number the text is about the kernel: its region, if it has one such region.
+            table = tables.get(int(region.group(1))) if region else next(iter(tables.values()), None)
+            if table is not None and (region or len(tables) == 1):
+                record.chain = [SourceFrame(*_raw_refusal_line(table, text))]
+        # The names first: the other notes are about the regions they name.
+        record.notes[:0] = [name for name in _name_regions(text, entries) if name not in record.notes]
+        note = hint(record.message) if hint and mark == RAW_REJECTION_MARK else None
+        if note and note not in record.notes:
+            record.notes.append(note)
+
+
+def _raw_refusal_line(table: Mapping[str, object], text: str) -> Tuple[str, int]:
+    """``(file, line)`` of what a refusal names of the region whose ``raw`` in the region table is ``table``.
+
+    ``item K`` or ``pos P`` is an entry of its body (:func:`raw_line`),
+    ``value K`` the bind of that value, and ``the read of R``, ``read from
+    R`` or ``R is read twice`` the read of that register. A text with none of
+    them, or with one the table does not have, is about the region and gets
+    the line of its ``with`` statement.
+    """
+    place = _RAW_PLACE.search(text)
+    if place:
+        return raw_line(table, **{place.group(1): int(place.group(2))})
+    value, read = _RAW_VALUE.search(text), _RAW_READ_OF.search(text)
+    line = None
+    if value:
+        line = _raw_value_line(table, _RAW_BOUND, _raw_bound_number(int(value.group(1))))
+    elif read:
+        register = read.group(1) or read.group(2)
+        numbers = [n for n, entry in enumerate(table.get(_RAW_READ) or ()) if entry.get("reg") == register]
+        # Of two reads of one register the second is the one too many.
+        line = _raw_value_line(table, _RAW_READ, numbers[-1] if numbers else None)
+    return line or raw_line(table)
+
+
+def _name_regions(text: str, entries: Mapping[int, Mapping[str, object]]) -> List[str]:
+    """``raw region 3 is the region "tail"`` for each region a text of LLVM names by a number, each number once.
+
+    The one place that says which region of the kernel source a number is,
+    for a refusal and for a line of the check of the report. ``entries`` are
+    the regions of the kernel the text is about, each with its ``name``: a
+    number that is none of them gets no line.
+    """
+    notes: Dict[int, str] = {}
+    for words, number in _RAW_NUMBERED.findall(text):
+        entry = entries.get(int(number))
+        if entry is not None:
+            notes.setdefault(int(number), f'{words} {number} is the region "{entry["name"]}"')
+    return list(notes.values())
+
+
+def _raw_entries(kernels: Mapping[str, dict], function: Optional[str]) -> Dict[int, Mapping[str, object]]:
+    """``{region id: its table entry}`` for the regions of the kernel a refusal is about.
 
     The kernel is the function LLVM names. A text that names none, or one that
     is not a kernel of the compile, is about the only kernel that has such a
     region; with several of them nothing says which, and there is no line.
     """
 
-    def tables(kernel):
-        return {entry["id"]: entry["raw"] for entry in kernel["regions"] if entry.get("raw")}
+    def entries(kernel):
+        return {entry["id"]: entry for entry in kernel["regions"]}
 
-    if function and function.group(1) in kernels:
-        return tables(kernels[function.group(1)])
-    found = [table for table in map(tables, kernels.values()) if table]
-    return found[0] if len(found) == 1 else {}
+    if function in kernels:
+        return entries(kernels[function])
+    found = [kernel for kernel in kernels.values() if any(entry.get("raw") for entry in kernel["regions"])]
+    return entries(found[0]) if len(found) == 1 else {}
 
 
 # --------------------------------------------------------------------------- #
@@ -695,7 +814,7 @@ def load_report(path) -> dict:
                 )
             region["mode"], region["compiler"] = words[region["mode"]]
     for raw in raw_regions(report).values():
-        # LLVM has no word for the level of such a region: that it is under "raw" says it.
+        # LLVM has no word for the level of such a region: the key it is under says it.
         raw["mode"], raw["compiler"] = _RAW_LEVEL
         findings = raw.get("findings", [])
         if not isinstance(findings, list) or not all(isinstance(finding, dict) for finding in findings):
@@ -792,6 +911,13 @@ def name_report(
                     if isinstance(record, dict) and isinstance(record.get("pos"), int):
                         file, line = raw_line(info.raw, pos=record["pos"])
                         record["src"] = f"{file}:{line}"
+            # A register a value is bound to or read from, with the line of its bind or its read.
+            for key in (_RAW_BOUND, _RAW_READ):
+                records = raw.get(key)
+                for record in records if isinstance(records, list) else ():
+                    where = _raw_value_line(info.raw, key, record.get("value")) if isinstance(record, dict) else None
+                    if where:
+                        record["src"] = f"{where[0]}:{where[1]}"
     for text in report.get("relocated") or []:
         m = _RELOCATED.search(text)
         if not m:
@@ -984,11 +1110,15 @@ def check_report(report: dict) -> None:
             blocks.append((where, unverified(region.get("plan") or [])))
     if not blocks:
         return
+    named = {rid: raw for rid, raw in raw_regions(report).items() if "name" in raw}
     lines = [f"region check failed: {_kernel_line(report)}"]
     for where, problems in blocks:
         lines.append(f"{where}:")
         # Fail closed: a violation the report does not explain is still a violation.
-        lines.extend(f"  {p}" for p in problems or ["status is not 'ok', but the report names no failed check"])
+        for problem in problems or ["status is not 'ok', but the report names no failed check"]:
+            lines.append(f"  {problem}")
+            # LLVM knows a none region that is in the way by its number: a line says which region that is.
+            lines.extend(f"    {name}" for name in _name_regions(problem, named))
     raise RegionError("\n".join(lines), report=report)
 
 
@@ -1036,7 +1166,8 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
 
     Every region the front end declared must be in it with the declared mode
     and compiler level, and the kernel's default mode must be the declared one. A report that lacks
-    them was written for other code, or the region markers were lost.
+    them was written for other code, or the region markers were lost. So was one
+    that has a ``compiler="none"`` region nobody declared.
     """
     kernel = report.get("kernel", "?")
     if kernel_mode is not None and report.get("kernel_mode") != kernel_mode:
@@ -1047,13 +1178,15 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
         )
     parts = region_parts(report)
     raw = raw_regions(report)
+    # The key a message names: the list of a kernel with other code if the report has it, else the one object.
+    under = _RAW_REGIONS if _RAW_REGIONS in report else _RAW_KERNEL
     for rid, info in regions.items():
         if info.compiler == "none":
-            # Such a region is no entry of "regions": what LLVM says about it is under "raw".
+            # Such a region is no entry of "regions": what LLVM says about it is under "raw" or "raw_regions".
             if rid not in raw:
                 raise RegionError(
                     f'region "{info.name}" (id {rid}) was declared compiler="none", but the region report of '
-                    f"{kernel} has no such region under 'raw'",
+                    f"{kernel} has no such region under {under!r}",
                     report=report,
                 )
             continue
@@ -1075,6 +1208,14 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
             raise RegionError(
                 f'region "{info.name}" is compiler="check" and has {len(parts[rid])} parts ({names}): '
                 "such a region is straight-line code in one block, without a branch, a loop or a region inside",
+                report=report,
+            )
+    for rid in raw:
+        # The other way round: an object for a region the kernel does not have was written for other code.
+        if rid not in regions:
+            raise RegionError(
+                f'the region report of {kernel} has a compiler="none" region (id {rid}) under {under!r}, but no '
+                "such region was declared",
                 report=report,
             )
 
@@ -1377,6 +1518,16 @@ def _raw_finding(finding: Mapping[str, object], did: str = "would add") -> str:
     return text + (f" [{', '.join(said)}]" if said else "")
 
 
+def _raw_value(record: Mapping[str, object], arrow: str) -> str:
+    """``s80 <- value 0 (kernel.py:9)`` for a record of ``bound``; a record of ``read`` has the arrow ``->``."""
+    text = f"{record.get('reg', '?')} {arrow} value {record.get('value', '?')}"
+    return text + (f" ({record['src']})" if record.get("src") else "")
+
+
+#: Where the compiler added an instruction at a ``compiler="none"`` region, by ``where`` of its ``edge`` record.
+_RAW_EDGE_WHERE = {"front": "in front of", "behind": "behind"}
+
+
 def _raw_blocks(report: Mapping[str, object], listing: bool, after_table: bool) -> List[str]:
     """What :func:`format_report` prints for the ``compiler="none"`` regions of the report, a block for each.
 
@@ -1397,11 +1548,25 @@ def _raw_lines(raw: Mapping[str, object], listing: bool) -> List[str]:
     What the code generator read of it, then its findings as a count per kind;
     with ``listing`` each finding, with the line it is written on. A finding
     of the kind ``tail`` is not a thing left out but an instruction that was
-    emitted, and is counted apart.
+    emitted, and is counted apart. A region inside other code also has the
+    registers a value is bound to and read from, with ``listing`` each value;
+    what the compiler saves around it; and each instruction the compiler
+    added at its two ends. A line is printed for what the entry has.
     """
 
     def registers(key):
         return " ".join(str(reg) for reg in raw.get(key) or []) or "none"
+
+    def of_the_kernel(key, line):
+        # What describes the kernel is in the entry of a kernel that is one region, not in a region's.
+        return [line] if key in raw else []
+
+    def values(key, words, arrow):
+        records = [record for record in raw.get(key) or [] if isinstance(record, dict)]
+        if not records:
+            return []
+        head = f"  registers a value is {words}: {' '.join(str(record.get('reg', '?')) for record in records)}"
+        return [head, *(f"    {_raw_value(record, arrow)}" for record in records if listing)]
 
     def highest(key):
         number = raw.get(key)
@@ -1420,13 +1585,18 @@ def _raw_lines(raw: Mapping[str, object], listing: bool) -> List[str]:
     lines = [
         f"{_label(raw)}: {_level(raw)}, {raw.get('instructions', '?')} instructions, {raw.get('bytes', '?')} bytes, "
         "emitted as written" + (", and it runs into code of the compiler behind it" if tail else ""),
-        f"  launch registers: {registers('launch_registers')}",
-        f"  undefined reads: {registers('undefined_reads')}",
+        *of_the_kernel("launch_registers", f"  launch registers: {registers('launch_registers')}"),
+        *of_the_kernel("undefined_reads", f"  undefined reads: {registers('undefined_reads')}"),
+        *values(_RAW_BOUND, "bound to", "<-"),
+        *values(_RAW_READ, "read from", "->"),
         f"  registers written: {registers('written')}",
         f"  highest register: VGPR {highest('highest_vgpr')}, AGPR {highest('highest_agpr')}, "
         f"SGPR {highest('highest_sgpr')}",
-        f"  descriptor: {declared('vgprs', 'VGPRs')}, {declared('agprs', 'AGPRs')}, {declared('sgprs', 'SGPRs')}",
-        f"  occupancy: {raw.get('occupancy', '?')} waves per SIMD",
+        *of_the_kernel(
+            "descriptor",
+            f"  descriptor: {declared('vgprs', 'VGPRs')}, {declared('agprs', 'AGPRs')}, {declared('sgprs', 'SGPRs')}",
+        ),
+        *of_the_kernel("occupancy", f"  occupancy: {raw.get('occupancy', '?')} waves per SIMD"),
         f"  not applied: {registers('not_applied')}",
     ]
     counts = ", ".join(f"{kind} {count}" for kind, count in _finding_counts(missing).items())
@@ -1445,6 +1615,13 @@ def _raw_lines(raw: Mapping[str, object], listing: bool) -> List[str]:
         lines.append(f"  instructions with an operand the index mode may index (indexed): {len(indexed)}")
         if listing:
             lines.extend(f"    {_where(record)}" for record in indexed)
+    if raw.get(_RAW_SAVED):
+        lines.append(f"  saved in front of the region and restored behind it: {registers(_RAW_SAVED)}")
+    # These instructions are in the code object and not in the source: each is a line, with or without listing.
+    for record in raw.get(_RAW_EDGE) or []:
+        if isinstance(record, dict):
+            side = _RAW_EDGE_WHERE.get(record.get("where"), f"at the {record.get('where', '?')} of")
+            lines.append(f"  added by the compiler {side} the region: {_raw_finding(record)}")
     return lines
 
 

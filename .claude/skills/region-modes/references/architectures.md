@@ -10,13 +10,15 @@ Load this before working for a target other than gfx942, or before claiming that
 | `manual` region | yes | yes | yes, with one refusal: a branch on a per-lane value |
 | `compiler="check"` region | yes | yes | compiles: the compiler's `s_delay_alu`, `s_clause`, `s_set_vgpr_msb`, `s_wait_alu`, `v_nop` are `hazards=` lines |
 | `compiler="none"` kernel | yes | compiles; **no output was checked** | no: refused in Python when the kernel is compiled |
+| `compiler="none"` region inside other code | device tests in `tests/unit/test_region_none_mixed_device.py` | compiles; **no output was checked** | no: refused in Python when the kernel is compiled |
 
 The LLVM extension patches are in `thirdparty/llvm-extensions/`, every `fly-*` entry under `extensions` in
 `thirdparty/llvm-build-info.json` (the names: `SKILL.md` §1). Among them `fly-region-anchor` keeps a register
 placement written in manual-mode code where it is written (on with `-amdgpu-fly-region-modes`), and a kernel
 that uses `fx.rocdl.mir` needs `fly-machine-op` and `fly-mir-fixes`:
 FlyDSL passes `-amdgpu-fly-machine-op`, `-amdgpu-fly-machine-op-warn` and `-amdgpu-fly-mir-fixes` for it.
-A `compiler="none"` kernel needs `fly-mir-raw`.
+A `compiler="none"` kernel needs `fly-mir-raw`; a `compiler="none"` region inside other code also needs
+`fly-mir-raw-region` (the ops `rocdl.fly.mir.raw.region`).
 
 For compile hints, function attributes and flags per target see `/llvm` (its `references/arch-gfx950.md` and
 `references/arch-gfx1250.md`).
@@ -102,3 +104,12 @@ no output was checked. LLVM checks the instruction names, the registers (`there 
 gfx942`) and the counts the descriptor can declare (`1 to 256 on gfx942` for `descriptor_vgprs`) for the
 target of the compile; nothing checks the hazards and waits of either target (they are findings of the
 report).
+
+A region on registers inside other code is accepted for the same two targets and refused the same way for
+any other, gfx1250 included. `tests/unit/test_region_none_mixed_device.py` holds four such kernels, one of
+which writes EXEC, compared on the device with ordinary kernels; their encodings are checked for gfx942.
+A region that writes a field of the mode register (`S_SETREG_IMM32_B32`) is compiled for gfx942 there, its
+`saved` and `edge` checked, and not run on the device. On
+gfx950 the four compile, with each region emitted as written, no finding, and the same `edge` entries as on
+gfx942 (EXEC saved in front of the region that writes it and restored behind it among them); no output was
+checked.

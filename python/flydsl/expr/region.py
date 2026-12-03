@@ -63,8 +63,8 @@ nowhere else; not written it is ``"assist"``, whatever is around the region.
     written on registers, with labels and branches, and it is emitted as
     written, these instructions in this order with these registers. Nothing is
     added, removed, changed or checked against a hazard; the waits and nops
-    the compiler would have added are listed in the region report. In this
-    version such a region is the whole kernel::
+    the compiler would have added are listed in the region report. Such a
+    region is the whole kernel::
 
         @flyc.kernel
         def count(a: fx.Int64, n: fx.Int32):       # declared with their types, never used
@@ -76,19 +76,69 @@ nowhere else; not written it is ``"assist"``, whatever is around the region.
                 fx.rocdl.mir("S_CBRANCH_SCC1", "loop")
                 fx.rocdl.mir("S_ENDPGM", 0)
 
+    or it stands inside a kernel with other code, and values pass through
+    registers::
+
+        with fx.region("step", mode="manual", compiler="none") as r:
+            r.bind("s80", n)                               # values in: in front of the first instruction
+            r.bind("v100", x)
+            fx.rocdl.mir("V_ADD_U32_e32", "v101", "s80", "v100")
+            y = r.read("v101", fx.Int32)                   # values out: the last thing in the region
+
     An instruction is ``fx.rocdl.mir`` with its name and every explicit
     operand: a register (``"v5"``, ``"s[0:1]"``, ``"vcc"``) or a label as a
     string, an immediate as an ``int``; no keyword. ``r.label(name)`` of the
     region object puts a label in front of the next instruction; a branch may
-    name a label that is defined behind it. No value passes in or out: the
-    kernel declares its arguments and does not use them, and a register the
-    code reads before it writes it holds what the hardware loaded at launch.
-    Any other statement in the kernel, in the region or outside it, is an
-    error that names its line. ``lock=`` and ``hazards=`` are not for such a
-    region, and no switch sets the mode of one. What the hardware loads and
-    what the kernel descriptor declares are compile hints of the kernel
+    name a label that is defined behind it. Any other statement in the region
+    is an error that names its line. ``lock=`` and ``hazards=`` are not for
+    such a region, and no switch sets the mode of one.
+
+    ``r.bind(register, value)`` puts a value into a vector, scalar or
+    accumulation register or range (``"v100"``, ``"s[80:81]"``, ``"a60"``)
+    when the region starts: a value whose bits are the bits of the register,
+    or a Python ``int`` for one register or a pair. ``r.read(register, type)``
+    gives the value the region leaves in such a register, as a value of
+    ``type``, which is what ``type=`` of ``fx.rocdl.mir`` takes; the compiler
+    takes the read of a vector or accumulation register as a value per lane
+    and the read of a scalar register as one value for the wave. The binds
+    stand in front of the first instruction and label, the reads behind the
+    last, and a register is bound once and read once. A register the region
+    reads before it writes it has a value bound to it; SCC, VCC and M0 cannot
+    be passed in, and a region inside other code that reads one of them
+    before it writes it is refused.
+
+    Inside other code, EXEC and the fields of the mode register that the
+    region writes with an ``S_SETREG`` instruction are saved by the compiler
+    in front of the region and restored behind it, outside the region, and
+    the region report lists what was saved and the instructions added; a
+    write of the mode register that the compiler cannot save is refused.
+    ``preserves=("exec", "mode")`` names what the region leaves as it found
+    it: the compiler then adds neither for it. Not written, nothing is
+    promised; for a name of something the region does not write there is
+    nothing to save either way.
+    A wait, a nop or a register copy that the first instructions of the
+    region need because of the code in front of it is placed in front of the
+    region and listed in the report the same way; inside the region the
+    compiler adds nothing: what it cannot place in front is a finding of the
+    report, or a refusal.
+
+    A kernel that is one such region and nothing else, without a bind, a read
+    or ``preserves=``, is the whole kernel: it declares its arguments and
+    does not use them, a register the code reads before it writes it holds
+    what the hardware loaded at launch, and what the hardware loads and what
+    the kernel descriptor declares are compile hints of the kernel
     (``launch_ids``, ``descriptor_vgprs``, ``descriptor_agprs``,
-    ``descriptor_sgprs``).
+    ``descriptor_sgprs``). In any other kernel the region stands inside other
+    code: it is emitted once, where it is written, and is left at its end;
+    it cannot end the program or branch through a register, and it cannot
+    write a register the kernel keeps for itself (its stack pointer, in a
+    kernel that calls a function; its frame pointer). Such a region
+    stands in ``"auto"`` code: inside another region, or in a kernel whose
+    mode a switch sets to ``"manual"``, it is not supported yet, and neither
+    is a ``compiler="check"`` region in the same kernel that reports hazards
+    (``hazards="warn"`` or ``"error"``): write ``hazards="fix"`` for that
+    one. What the compiler refuses of such a region is a
+    :class:`flydsl.RegionError` with its text and the line.
 
 An ``"auto"`` or ``"manual"`` region may hold dynamic branches (``if``) and
 loops, and other regions::
@@ -137,7 +187,7 @@ import re
 import sys
 import threading
 import warnings
-from typing import Literal, Optional, Union
+from typing import Literal, Sequence, Union
 
 from .._mlir import ir
 from ..utils import env
@@ -181,6 +231,20 @@ _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 #: The op a ``compiler="none"`` region becomes, and the two ops a kernel that is one such region holds.
 RAW_OP = "rocdl.fly.mir.raw"
 _RETURN_OP = "gpu.return"
+#: What a ``compiler="none"`` region can promise to leave as it found it: the values of ``preserves=``.
+PRESERVES = ("exec", "mode")
+#: The registers ``r.bind`` and ``r.read`` take: one register or a range of the vector, scalar or accumulation
+#: file. The two numbers of a range are its groups.
+_VALUE_REGISTER = re.compile(r"^[vsa](?:\d+|\[(\d+):(\d+)\])$")
+#: What to write for a register that has a name, by the call that refused it.
+_THROUGH_A_REGISTER = {
+    "bind": 'Bind the value to one and copy it in the region: r.bind("s80", value), then '
+    'fx.rocdl.mir("S_MOV_B32", "m0", "s80")',
+    "read": 'Copy it into one in the region and read that: fx.rocdl.mir("S_MOV_B64", "s[80:81]", "vcc"), then '
+    'r.read("s[80:81]", fx.Int64)',
+    # No instruction copies a register into SCC: a bound value cannot become it.
+    "bind scc": "No instruction copies a value into it: compute it in the region, with an instruction that sets it",
+}
 #: A label of a ``compiler="none"`` region.
 _LABEL = re.compile(r"^[A-Za-z_.$][A-Za-z0-9_.$]*$")
 #: The spellings of a register in a ``compiler="none"`` region: one register or a range of a register file,
@@ -194,7 +258,10 @@ _REMOVED = object()
 
 
 class _NotWritten:
-    """Default of ``mode=``, ``compiler=`` and ``hazards=``. ``None`` is not it, so every written value is seen."""
+    """Default of ``mode=``, ``compiler=``, ``hazards=`` and ``preserves=``.
+
+    ``None`` is not it, so every written value is seen.
+    """
 
     def __repr__(self):
         return "not written"
@@ -351,7 +418,10 @@ def kernel_regions(func_op) -> list:
     entry of its body is written: ``files``; ``items``, a ``[file index,
     line]`` per entry, labels included, in the order of the body; ``labels``,
     the numbers of the entries that are labels; and ``region``, the same pair
-    for the ``with`` statement.
+    for the ``with`` statement. Only where the region has them: ``bound`` and
+    ``read``, a ``{"reg": register, "line": [file index, line]}`` per
+    ``r.bind`` and ``r.read`` in the order written, and ``preserves``, the
+    names it promises.
     """
     if REGIONS_ATTR not in func_op.attributes:
         return []
@@ -366,6 +436,101 @@ def is_register(text) -> bool:
     when code is generated.
     """
     return isinstance(text, str) and _REGISTER.match(text) is not None
+
+
+def _preserves(name: str, value) -> tuple:
+    """``preserves=`` of region ``name`` as the names it promises, in the order of ``PRESERVES``.
+
+    The one reader of the argument: not written and empty are the same,
+    nothing is promised; ``None`` and a bare string, which would be read
+    letter by letter, are not values.
+    """
+    if value is _NOT_WRITTEN:
+        return ()
+    names = ", ".join(f'"{known}"' for known in PRESERVES)
+    if not isinstance(value, (tuple, list)):
+        raise TypeError(
+            f'region "{name}": preserves={value!r} is not a tuple of names: write preserves=({names}) with the names '
+            "the region leaves as it found them, or leave it out to promise nothing"
+        )
+    for item in value:
+        if not isinstance(item, str) or item not in PRESERVES:
+            raise _refused(item, str)(f'region "{name}": preserves= takes the names {names}, got {item!r}')
+    return tuple(known for known in PRESERVES if known in value)
+
+
+def _value_register(what: str, name: str, register) -> None:
+    """Refuse a register that ``r.bind`` / ``r.read`` (``what``) of region ``name`` does not take.
+
+    The one place that says which registers a value passes through: the
+    vector, scalar and accumulation files. A register that has a name is
+    refused with what to write instead.
+    """
+    if isinstance(register, str) and _VALUE_REGISTER.match(register):
+        return
+    if is_register(register):
+        raise ValueError(
+            f'{what}: {register!r} is not a register a value passes through, in region "{name}": r.bind and r.read '
+            'take a vector, scalar or accumulation register or range ("v100", "s[80:81]", "a60"). '
+            f"{_THROUGH_A_REGISTER.get(f'{what} {register}', _THROUGH_A_REGISTER[what])}"
+        )
+    raise _refused(register, str)(
+        f'{what}: the register is a name such as "v100", "s[80:81]" or "a60", got {register!r}, in region "{name}"'
+    )
+
+
+def _bound_value(call: str, name: str, register: str, value):
+    """The value ``r.bind`` puts into ``register`` of region ``name``, as an ``ir.Value``.
+
+    The one place that says which values are accepted. A FlyDSL value goes in
+    as it is: its bits are the bits of the register or range, and its size
+    and type are checked where the kernel is compiled. A Python ``int`` is
+    the constant of the size of one register or of a pair.
+    """
+    from .typing import as_ir_value
+
+    where = f'{call} of region "{name}"'
+    if isinstance(value, int) and not isinstance(value, bool):
+        low, high = _VALUE_REGISTER.match(register).groups()
+        bits = 32 if low is None else 32 * (int(high) - int(low) + 1)
+        if bits not in (32, 64):
+            raise TypeError(
+                f"{where}: the value is the Python int {value}, and a Python int is the constant of one register "
+                f"(32 bits) or of a pair (64). Bind a value of the size of {register}"
+            )
+        if not -(1 << (bits - 1)) <= value < (1 << bits):
+            raise ValueError(f"{where}: {value} does not fit the {bits} bits of {register}")
+        from .._mlir.dialects import arith
+
+        # A pattern with the top bit set is that constant: the type has no sign.
+        signed = value - (1 << bits) if value >= (1 << (bits - 1)) else value
+        return arith.constant(ir.IntegerType.get_signless(bits), signed)
+    result = None if isinstance(value, (bool, float)) else as_ir_value(value)
+    if not isinstance(result, ir.Value):
+        raise TypeError(
+            f"{where}: the value is {value!r}, a {type(value).__name__}: a value is a FlyDSL value or a Python int. "
+            "Write fx.Float32(1.0) for a float and 1 or 0 for a bool"
+        )
+    if isinstance(result.type, ir.IndexType):
+        # An index has no size of its own, and nothing is converted on the way into a register.
+        raise TypeError(
+            f"{where}: the value is an index, which has no size of its own: bind it as the 32 or 64 bits it is to "
+            "be, fx.Int32(value) or fx.Int64(value), computed in front of the region"
+        )
+    return result
+
+
+def _read_type(call: str, name: str, type_) -> tuple:
+    """``(ir type, DSL type or None)`` of the value ``r.read`` gives: what ``type=`` of ``fx.rocdl.mir`` takes."""
+    from .rocdl.mir import _result_type  # one rule for the type of a value that comes out of a register
+
+    try:
+        return _result_type(type_)
+    except TypeError:
+        raise TypeError(
+            f'{call} of region "{name}": the second argument is the type of the value, a DSL type such as fx.Int32 '
+            f"or an ir.Type, as type= of fx.rocdl.mir takes it, got {type_!r}"
+        ) from None
 
 
 def _user_position() -> tuple:
@@ -414,63 +579,78 @@ def _op_names(ops) -> str:
     return ", ".join(dict.fromkeys(op.operation.name for op in ops))
 
 
-def none_kernel(func_op) -> Optional[dict]:
-    """The table entry of the ``compiler="none"`` region that the kernel ``func_op`` is, or ``None`` if it has none.
+def _preserves_keywords(preserves) -> dict:
+    """How the names of ``preserves=`` reach the region op: the one place that knows the attribute."""
+    return {"preserves": ir.ArrayAttr.get([ir.StringAttr.get(name) for name in preserves])} if preserves else {}
 
-    The one place that tells the two forms of the none level apart and refuses
-    the second. Kernel level: the region is the whole kernel, its only region
-    and, with the return, its only op; that is what LLVM takes. Region level, a
-    none region inside compiled code, does not exist yet: every other region
-    and every other statement of the kernel is an error here, where the kernel
-    is complete, with the line it is written on.
+
+def _raw_region_op(number, body, bound=(), preserves=(), loc=None):
+    """Make the op of a ``compiler="none"`` region inside other code, ``rocdl.fly.mir.raw.region``, where code goes.
+
+    ``number`` and ``body`` are those of ``rocdl.fly.mir.raw``; ``bound`` is a
+    ``(register, value)`` per value that goes in.
+    """
+    from .rocdl.mir import _ods  # the op is a target op; keep this module importable without it
+
+    keywords = _preserves_keywords(preserves)
+    if bound:
+        keywords["regs"] = ir.ArrayAttr.get([ir.StringAttr.get(register) for register, _value in bound])
+    return _ods("fly_mir_raw_region")(number, body, [value for _register, value in bound], loc=loc, **keywords)
+
+
+def _ops(op):
+    """Every op inside ``op``, at any depth."""
+    for region in op.regions:
+        for block in region.blocks:
+            for inner in block.operations:
+                yield inner
+                yield from _ops(inner)
+
+
+def none_kernel(func_op, compile_hints: dict) -> tuple:
+    """The ``compiler="none"`` regions of the kernel ``func_op``, by their level: ``(kernel, inside)``.
+
+    The one place that tells the two levels apart, where the kernel is
+    complete. Kernel level: the region is the whole kernel, its only region
+    and, with the return, its only op, and it has no bind, no read and no
+    ``preserves=``. ``kernel`` is its table entry, and its op stays the
+    ``rocdl.fly.mir.raw`` that LLVM takes as a kernel. Region level: every
+    other kernel with a none region. ``inside`` is the entries of its none
+    regions, and each of them is a ``rocdl.fly.mir.raw.region`` op where it
+    stands: one that ended as ``rocdl.fly.mir.raw`` is replaced here. Such a
+    kernel is ``"auto"`` code: one that a switch makes ``"manual"`` is an
+    error with the line of each of the regions.
     """
     table = kernel_regions(func_op)
-    entry = next((entry for entry in table if entry["compiler"] == COMPILER_NONE), None)
-    if entry is None:
-        return None
-    refusal = (
-        f'region "{entry["name"]}" is compiler="none", and a none region inside compiled code is not supported yet: '
-        "the region is the whole kernel"
-    )
-
-    def written(region):
-        raw = region.get("raw") or entry["raw"]
-        file, line = raw["region"]
-        return [(raw["files"][file], line, 0)]
-
-    findings = [
-        (f'{refusal}. The kernel has another region, "{other["name"]}": write the kernel as one region', written(other))
-        for other in table
-        if other is not entry
-    ]
-    front, behind, seen = [], [], False
-    for block in func_op.regions[0].blocks:
-        for op in block.operations:
-            name = op.operation.name
-            if name == RAW_OP:
-                seen = True
-            # The markers of another region: that region is named above.
-            elif name != _RETURN_OP and not name.startswith("rocdl.fly.region."):
-                (behind if seen else front).append(op)
-
-    def statement(side):
-        def text(ops):
-            uses = any(isinstance(operand.owner, ir.Block) for op in ops for operand in op.operands)
-            return (
-                f"{refusal}. This statement is {side} ({_op_names(ops)})"
-                + ("; it uses a kernel argument, which such a kernel declares and never uses" if uses else "")
-                + ": write it as machine instructions in the region, or leave it out"
-            )
-
-        return text
-
-    findings += _statements(front, statement("in front of the region"))
-    findings += _statements(behind, statement("behind the region"))
-    if findings:
+    inside = [entry for entry in table if entry["compiler"] == COMPILER_NONE]
+    if not inside:
+        return None, []
+    # A region with a value or a promise is no RAW_OP.
+    names = [op.operation.name for block in func_op.regions[0].blocks for op in block.operations]
+    if len(table) == 1 and names == [RAW_OP, _RETURN_OP]:
+        return inside[0], []
+    if kernel_mode(compile_hints) == "manual":
         from ..compiler.region_report import RegionError
 
+        source = next(source for source, named in reversed(_switches(compile_hints)) if "*" in named)
+        findings = []
+        for entry in inside:
+            file, line = entry["raw"]["region"]
+            findings.append(
+                (
+                    f'region "{entry["name"]}" is compiler="{COMPILER_NONE}" in a kernel with other code, and '
+                    f'{source} sets the mode of the kernel to "manual": that is not supported yet: such a region '
+                    'stands in "auto" code. Leave the kernel "auto" and write mode="manual" on the regions that '
+                    "keep their order",
+                    [(entry["raw"]["files"][file], line, 0)],
+                )
+            )
         raise _source_error(findings, RegionError)
-    return entry
+    for op in [op for op in _ops(func_op) if op.operation.name == RAW_OP]:
+        with ir.InsertionPoint(op):
+            _raw_region_op(op.attributes["id"], op.attributes["body"], loc=op.location)
+        op.operation.erase()
+    return None, inside
 
 
 def _enclosing_kernel():
@@ -541,8 +721,11 @@ class region:
     such a region leaves to the compiler.
 
     A ``compiler="none"`` region is written with ``fx.rocdl.mir`` on registers
-    and with :meth:`label` of the region object (``with fx.region(...) as r``).
-    It takes neither ``lock=`` nor ``hazards=``.
+    and with :meth:`label`, :meth:`bind` and :meth:`read` of the region object
+    (``with fx.region(...) as r``). It takes neither ``lock=`` nor
+    ``hazards=``. ``preserves=`` is written only together with
+    ``compiler="none"``: a tuple of the names ``"exec"`` and ``"mode"``, what
+    the region leaves as it found it; not written, nothing is promised.
     """
 
     def __init__(
@@ -552,6 +735,7 @@ class region:
         mode: Literal["auto", "manual"] = _NOT_WRITTEN,
         compiler: Literal["assist", "check", "none"] = _NOT_WRITTEN,
         hazards: Literal["warn", "error", "fix"] = _NOT_WRITTEN,
+        preserves: Sequence[Literal["exec", "mode"]] = _NOT_WRITTEN,
         lock: Union[bool, Literal["literal"]] = False,
         padding=_REMOVED,
     ):
@@ -596,6 +780,13 @@ class region:
                 f'compiler={compiler!r}: compiler="assist" always adds what it needs, and in "auto" code the '
                 "compiler decides everything"
             )
+        promised = _preserves(name, preserves)
+        if preserves is not _NOT_WRITTEN and compiler != COMPILER_NONE:
+            raise ValueError(
+                f'region "{name}": preserves= goes with compiler="{COMPILER_NONE}", got mode={mode!r}, '
+                f"compiler={compiler!r}: it names what a region written on registers leaves as it found it. "
+                "Leave preserves= out"
+            )
         # A bool or "literal", as the annotation says: 1 is neither, although 1 == True.
         if not isinstance(lock, (bool, str)) or lock not in (False, True, "literal"):
             raise _refused(lock, bool, str)(f'region lock must be False, True or "literal", got {lock!r}')
@@ -613,6 +804,7 @@ class region:
         self.declared = mode
         self.declared_compiler = "assist" if compiler is _NOT_WRITTEN else compiler
         self.declared_hazards = "warn" if hazards is _NOT_WRITTEN else hazards
+        self.preserves = promised
         self.lock = lock
 
     def __enter__(self):
@@ -646,7 +838,13 @@ class region:
         if outer is not None and outer.compiler == COMPILER_NONE:
             raise ValueError(
                 f'region "{self.base_name}" is inside the compiler="{COMPILER_NONE}" region "{outer.name}": '
-                "such a region holds machine instructions (fx.rocdl.mir) and labels, and no other region"
+                "such a region holds machine instructions (fx.rocdl.mir), labels, r.bind and r.read, and no other region"
+            )
+        if outer is not None and self.declared_compiler == COMPILER_NONE:
+            raise ValueError(
+                f'region "{self.base_name}": compiler="{COMPILER_NONE}" inside the "{outer.mode}" region '
+                f'"{outer.name}" is not supported yet: end "{outer.name}" in front of it and begin a new region '
+                "behind it"
             )
         if self.mode == "auto" and (outer.mode if outer is not None else default) == "manual":
             where = f'the "manual" region "{outer.name}"' if outer is not None else 'a "manual" kernel'
@@ -685,6 +883,8 @@ class region:
             self._written = _user_position()
             self._items = []  # (label, place) or ((opcode, operand, ...), place), in the order written
             self._labels = set()
+            self._bound = []  # (register, value, place), in the order written
+            self._read = []  # (register, place), in the order written; not empty: the op is made
             self._traced = len(self._block.operations)
             stack.append(self)
             return self
@@ -745,7 +945,12 @@ class region:
             "file": self._file,
         }
         if self.compiler == COMPILER_NONE:
-            entry["raw"] = self._emit_none(block)
+            # The first read made the op: nothing but reads stands behind it.
+            if self._read:
+                self._nothing_else()
+            else:
+                self._emit_none()
+            entry["raw"] = self._where()
         else:
             rocdl.fly_region_end(self.id)
         table = kernel_regions(self._func)
@@ -768,6 +973,19 @@ class region:
         if none_region() is not self:
             raise ValueError(f'{what} is written inside the with block of region "{self.base_name}"')
 
+    def _order(self, what: str, bind: bool = False) -> None:
+        """The order of what a ``compiler="none"`` region holds, in one place: binds, instructions and labels, reads."""
+        if self._read:
+            raise ValueError(
+                f'{what} stands behind r.read("{self._read[0][0]}", ...) of region "{self.name}": the reads are the '
+                "last thing in such a region. Write it in front of the first r.read"
+            )
+        if bind and self._items:
+            raise ValueError(
+                f'{what} stands behind an instruction or a label of region "{self.name}": the values are bound '
+                "first. Write it in front of the first instruction and label"
+            )
+
     def label(self, name: str) -> None:
         """Put the label ``name`` in front of the next instruction of a ``compiler="none"`` region.
 
@@ -775,6 +993,7 @@ class region:
         or behind it. A label is not an instruction and emits nothing.
         """
         self._none("label")
+        self._order("label")
         if not isinstance(name, str) or not _LABEL.match(name):
             raise _refused(name, str)(f"label: a label is a name that matches {_LABEL.pattern}, got {name!r}")
         if name in self._labels:
@@ -785,29 +1004,94 @@ class region:
     def _instruction(self, opcode: str, operands: tuple) -> None:
         """One more instruction of a ``compiler="none"`` region, as ``fx.rocdl.mir`` checked it."""
         self._none(f"mir: {opcode}")
+        self._order(f"mir: {opcode}")
         self._items.append(((opcode, *operands), _user_position()))
 
-    def _emit_none(self, block) -> dict:
-        """Make the region the one op it is, and return where its body is written (``raw`` of its table entry).
+    def bind(self, register: str, value) -> None:
+        """Put ``value`` into ``register`` when a ``compiler="none"`` region starts.
 
-        Checked here, where every label of the region is known: a string
-        operand is a register or one of the labels, and nothing but
-        instructions and labels was written in the region.
+        ``register`` is a vector, scalar or accumulation register or range
+        (``"v100"``, ``"s[80:81]"``, ``"a60"``). ``value`` is a value whose
+        bits are the bits of the register, 32 per register, or a Python
+        ``int``, the constant of one register or of a pair. A value per lane
+        does not go into a scalar register. The binds stand in front of the
+        first instruction and label, and a register is bound once; a register
+        the region reads before it writes it has a value bound to it. SCC, VCC
+        and M0 cannot be bound.
+        """
+        self._none("bind")
+        _value_register("bind", self.name, register)
+        call = f'r.bind("{register}", ...)'
+        self._order(call, bind=True)
+        if any(register == bound for bound, _value, _place in self._bound):
+            raise ValueError(f'{call}: {register} is bound twice in region "{self.name}": a register is bound once')
+        self._nothing_else()
+        self._bound.append((register, _bound_value(call, self.name, register, value), _user_position()))
+        # The constant of a Python int is the region's own.
+        self._traced = len(self._block.operations)
+
+    def read(self, register: str, type):
+        """The value a ``compiler="none"`` region leaves in ``register``, as a value of ``type``.
+
+        ``register`` is spelled as for :meth:`bind`; ``type`` is what
+        ``type=`` of ``fx.rocdl.mir`` takes for one result, of the size of the
+        register. The compiler takes the read of a vector or accumulation
+        register as a value per lane and the read of a scalar register as one
+        value for the wave. The reads are the last thing
+        in the region: the first one ends its body. A register is read once,
+        and the region writes it on every path to its end, or binds it.
         """
         from .rocdl.mir import _ods  # the op is a target op; keep this module importable without it
 
-        other = list(block.operations)[self._traced :]
+        self._none("read")
+        _value_register("read", self.name, register)
+        call = f'r.read("{register}", ...)'
+        if any(register == read for read, _place in self._read):
+            raise ValueError(
+                f'{call}: {register} is read twice in region "{self.name}": a register is read once: use the value '
+                "of the first r.read"
+            )
+        ir_type, dsl_type = _read_type(call, self.name, type)
+        file, line, col = place = _user_position()
+        if self._read:
+            self._nothing_else()
+        else:
+            self._emit_none(read=True)
+        value = _ods("fly_mir_raw_region_read")(
+            ir_type, self.id, register, loc=file_location(file, line, col) if file else None
+        )
+        self._read.append((register, place))
+        self._traced = len(self._block.operations)
+        return value if dsl_type is None else dsl_type(value)
+
+    def _nothing_else(self) -> None:
+        """Nothing but instructions, labels, binds and reads is written in the region: any other statement is an op."""
+        other = list(self._block.operations)[self._traced :]
         if other:
             raise _source_error(
                 _statements(
                     other,
                     lambda ops: (
                         f'region "{self.name}" is compiler="{COMPILER_NONE}" and holds machine instructions '
-                        f"(fx.rocdl.mir) and labels only: this statement is neither ({_op_names(ops)}). Write it "
-                        "as machine instructions, or leave it out"
+                        f"(fx.rocdl.mir), labels, r.bind and r.read only: this statement is none of them "
+                        f"({_op_names(ops)}). Write it as machine instructions, or in front of or behind the region"
                     ),
                 )
             )
+
+    def _emit_none(self, read: bool = False) -> None:
+        """Make the region the one op it is; ``read`` says that a read follows.
+
+        Checked here, where every label of the region is known: a string
+        operand is a register or one of the labels, and nothing but
+        instructions, labels and binds was written in the region. A region
+        with a value or a promise is the op of a region inside other code;
+        any other is ``rocdl.fly.mir.raw``, and :func:`none_kernel` decides,
+        where the kernel is complete, whether it stays that.
+        """
+        from .rocdl.mir import _ods  # the op is a target op; keep this module importable without it
+
+        self._nothing_else()
         findings = []
         for item, place in self._items:
             if isinstance(item, str):
@@ -839,11 +1123,33 @@ class region:
             for item, _place in self._items
         ]
         file, line, col = self._written
-        _ods("fly_mir_raw")(self.id, ir.ArrayAttr.get(body), loc=file_location(file, line, col) if file else None)
-        files = sorted({place[0] for _item, place in self._items} | {file})
-        return {
+        loc = file_location(file, line, col) if file else None
+        if read or self._bound or self.preserves:
+            bound = [(register, value) for register, value, _place in self._bound]
+            _raw_region_op(self.id, ir.ArrayAttr.get(body), bound, self.preserves, loc)
+        else:
+            _ods("fly_mir_raw")(self.id, ir.ArrayAttr.get(body), loc=loc)
+        self._traced = len(self._block.operations)
+
+    def _where(self) -> dict:
+        """Where the region, each entry of its body, each bind and each read are written (``raw`` of its table entry)."""
+        file, line, _col = self._written
+        bound = [(register, place) for register, _value, place in self._bound]
+        places = [place for _entry, place in self._items + bound + self._read]
+        files = sorted({place[0] for place in places} | {file})
+
+        def at(place):
+            return [files.index(place[0]), place[1]]
+
+        raw = {
             "files": files,
-            "items": [[files.index(place[0]), place[1]] for _item, place in self._items],
+            "items": [at(place) for _item, place in self._items],
             "labels": [number for number, (item, _place) in enumerate(self._items) if isinstance(item, str)],
             "region": [files.index(file), line],
         }
+        for key, registers in (("bound", bound), ("read", self._read)):
+            if registers:
+                raw[key] = [{"reg": register, "line": at(place)} for register, place in registers]
+        if self.preserves:
+            raw["preserves"] = list(self.preserves)
+        return raw

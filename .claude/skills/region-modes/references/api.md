@@ -19,15 +19,16 @@ from flydsl.experimental import register_allocation as reg
 
 ## Regions
 
-`with fx.region(name, *, mode=..., compiler=..., hazards=..., lock=False):` (everything but the name by keyword;
-leave an argument out for its default)
+`with fx.region(name, *, mode=..., compiler=..., hazards=..., preserves=..., lock=False):` (everything but the
+name by keyword; leave an argument out for its default)
 
 | Argument | Values | |
 |---|---|---|
 | `name` | an identifier (`[A-Za-z_][A-Za-z0-9_-]*`) | the name in the report, the lock key and mode overrides |
 | `mode` | `"auto"`, `"manual"`; left out: the kernel's default | SKILL.md §4 |
-| `compiler` | `"assist"` (also when left out), `"check"`; written only with `mode="manual"`, also `"assist"`; `None` is refused | `"check"`: nothing is added, removed or changed, only checked. `"none"`: the whole kernel written on registers, emitted as written (below, "A kernel written on registers") |
+| `compiler` | `"assist"` (also when left out), `"check"`; written only with `mode="manual"`, also `"assist"`; `None` is refused | `"check"`: nothing is added, removed or changed, only checked. `"none"`: the whole kernel, or a region inside other code, written on registers and emitted as written (below, "A kernel written on registers") |
 | `hazards` | `"warn"` (also when left out), `"error"`, `"fix"`; written only with `mode="manual", compiler="check"`, also `"warn"`; `None` is refused | what a wait or nop the compiler needs and the region does not write becomes: a `flydsl.RegionWarning` and the compile passes (on gfx942 and gfx950 the compiler does not add it and the binary is the region as written; on any other target it adds it and the warning names what it added); a `flydsl.RegionError` (the same lines; nothing added on gfx942 and gfx950); added and listed as the compiler's, no warning. Waits and nops only: any other inserted instruction (an `s_setreg`, say) is an `exact:` error under every value. A region that spans several blocks gets what a later part needs between the parts (a warning) |
+| `preserves` | a tuple or list of `"exec"`, `"mode"`; left out or empty: nothing is promised; written only with `compiler="none"` | what a region inside other code leaves as it found it itself: the compiler does not save and restore it around the region. A name makes the region one inside other code. Nothing checks the promise |
 | `lock` | `False`, `True` (planned registers literal, the others as values), `"literal"` (every register and copy as emitted); an error on a region written `mode="auto"` | "The lock file" below |
 
 Left out, `compiler` is `"assist"` wherever the region is: no level comes from the region around it or from
@@ -258,8 +259,10 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
 
 ## A kernel written on registers: `compiler="none"`
 
-`with fx.region(name, mode="manual", compiler="none") as r:` is the whole kernel. Inside: only
-`fx.rocdl.mir(opcode, *operands)` and `r.label(name)`.
+`with fx.region(name, mode="manual", compiler="none") as r:` is the whole kernel when it is the kernel's only
+region and only statement and has no `r.bind`, no `r.read` and no name in `preserves=`; otherwise it is a region inside other code
+(below, "A region on registers inside other code"). Inside: only `fx.rocdl.mir(opcode, *operands)`,
+`r.label(name)`, and in a region inside other code `r.bind` and `r.read`.
 
 | | |
 |---|---|
@@ -268,7 +271,8 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
 | kernel arguments | declared with their types, never used in Python: they lay out the argument segment, and the code loads from it (`s[0:1]` is the argument pointer when only the ids are on) |
 | `hazards=`, `lock=`, a switch that names the region | errors; a kernel-wide switch leaves the region as it is |
 
-Compile hints of such a kernel (an error on a compile without one):
+Compile hints of such a kernel (an error on a compile without one, and on a kernel whose none region stands
+inside other code):
 
 | Hint | |
 |---|---|
@@ -285,6 +289,34 @@ kernel has `"regions": []` and the region under `"raw"`: `id`, `name`, `mode` `"
 `occupancy`, `findings` (each `pass`, `kind`, `pos`, `asm`, `would_add`, `src`; `hazard` and `nops` for a
 `nop`), `finding_count`, `finding_counts`, `not_applied`; `indexed` only when not empty. Finding kinds are an
 open set (seen: `wait`, `nop`, `vccz`, `dcache`, `mode`, `fixup`, `tail`): count whatever is there.
+
+### A region on registers inside other code
+
+| | |
+|---|---|
+| `r.bind(register, value)` | puts `value` into `register` when the region starts. `register`: one register or a range of the vector, scalar or accumulation file (`"v100"`, `"s[80:81]"`, `"a60"`); a named register (`vcc`, `exec`, `m0`, `scc`, `ttmp*`) is refused: bind to an `s` register and copy it in the region. `value`: a FlyDSL value with the bits of the register or range, 32 per register (an index is refused: `fx.Int32(i)`), or a Python `int`, the constant of one register or of a pair (signed or unsigned pattern). Written in front of the first instruction and label; a register once. Returns nothing |
+| `r.read(register, type)` | the value the region leaves in `register`, as a value of `type` (what `type=` of `fx.rocdl.mir` takes, of the size of the register; no default). The first read ends the body: only reads follow it; a register once. The region writes the register on every path to its end, or binds it |
+| `v` / `a` and `s` registers | a value per lane, and one value for the wave: a value per lane bound to an `s` register is an LLVM error |
+| a statement in the region | an error with its line, also inside the parentheses of a bind: compute values in front of the `with` |
+| EXEC, the mode register | the region may write them: the compiler saves EXEC (`s_mov_b64 s[n:n+1], exec`) and each `S_SETREG` field of the mode register (`s_getreg_b32` of that field) in front of the region and restores them behind. `preserves=("exec",)` / `("mode",)`: the region restores it itself, the compiler adds nothing. Bound values are put into their registers on the lanes that are on in front of the region and read on the lanes that are on behind it: a region that turns on lanes that were off finds no bound value on them, and what it writes on them is not read |
+| where | in `auto` code, also in a loop body or a branch arm, beside other regions; not inside another region, not in a kernel a switch makes `manual`, not in a kernel that also has a `compiler="check"` region under `hazards="warn"` / `"error"` (write `hazards="fix"` there); gfx942, gfx950 |
+| refused by LLVM | a value per lane into `s`, a value or read type of another size than its register, a read the region does not write on every path, a read before a write that no bind gives, a flag (`scc`, `vcc`, `m0`) read before the region writes it, an instruction that ends the program or branches through a register, the indexed-register mode (also a write of a field of the mode register in which LLVM places the bit that enables the indexed-register mode), a write of the mode register that the compiler cannot save, a write of a register the kernel keeps for itself (the stack pointer `s32` in a kernel with a call, the frame pointer `s33` in a kernel that has one; `m0`, the trap registers and `sgpr_null` stay writable), a value of SCC of kept code across a region that writes SCC (a `DSLCompileError`). A text about a bound value names it by its position, from 0 as in the report |
+| around it | the compiler adds nothing inside the region; what the code in front makes necessary for its instructions is added in front (a wait, a nop, a fix-up, a copy into a bound register), the restores behind; what it cannot place outside stays a finding of the region. In a loop of compiled code, a load the region leaves unwaited gets its wait in front of the region for the next round (listed under `edge`; a wait written in the region removes it), and behind a region with a wait or nop finding the compiled code gets what it needs itself |
+| hints | `launch_ids`, `descriptor_*` refused; `keep_hidden_args` accepted |
+
+The report of such a kernel has the none regions under `"raw_regions"` (a list, in the order written) and no
+`"raw"`: each object as above without `launch_registers`, `undefined_reads`, `descriptor`, `occupancy`, plus
+`bound` and `read`, one `{"reg", "value", "src"}` per `r.bind` / `r.read` in the order written (`value` from 0),
+`saved` (`["exec"]`, `["mode"]`, both or none) and `edge`, one `{"pass", "kind", "where", "asm"}` per
+instruction the compiler added at an end, in the order of the code: `kind` `save` / `restore` (EXEC or a mode
+field, pass `amdgpu-fly-mir-raw`), `copy` (into a bound register in front, out of a read register behind,
+`amdgpu-fly-mir-raw`), `wait` (`si-insert-waitcnts`), `nop`, `fixup` (`gcn-hazard-recognizer`); `where`
+`front` / `behind`. `written` names `exec`, `exec_lo` or `mode` when the region writes them.
+`tools/region_report.py` prints `registers a value is bound to: v100 s80`, `registers a value is read from:
+v102`, `saved in front of the region and restored behind it: exec`, one line per edge entry (`added by the
+compiler in front of the region: s_mov_b64 s[0:1], exec [save, amdgpu-fly-mir-raw]`, `added by the compiler in
+front of the region: s_waitcnt vmcnt(0) [wait, si-insert-waitcnts]`), and with `--listing` one line per value
+(`v100 <- value 0 (<file>:12)`).
 
 ## Patterns from production kernels
 

@@ -466,49 +466,8 @@ def test_the_raw_builder_and_the_parked_calls_are_not_exported():
 
 
 # ──────────────────────────────────────────────────────────────
-# The region is the whole kernel
+# What the region holds (a region inside other code: test_region_none_mixed.py)
 # ──────────────────────────────────────────────────────────────
-
-_WHOLE = "a none region inside compiled code is not supported yet: the region is the whole kernel"
-
-
-def test_code_in_front_of_the_region_is_refused_with_its_line(monkeypatch):
-    def body(a, n):
-        unused = n + 1  # line: in front  (dead code, which LLVM would delete)
-        _end()
-        return unused
-
-    with pytest.raises(region_report.RegionError, match=_WHOLE) as no:
-        _prepare(monkeypatch, body)
-    text = _refused(no, "in front")
-    assert "This statement is in front of the region (" in text
-    # The use of a kernel argument is named: such a kernel declares its arguments and never uses them.
-    assert "it uses a kernel argument" in text
-
-
-def test_code_behind_the_region_is_refused_with_its_line(monkeypatch):
-    def body(a, n):
-        _end()
-        fx.rocdl.s_waitcnt(vmcnt=0)  # line: behind
-
-    with pytest.raises(region_report.RegionError, match=_WHOLE) as no:
-        _prepare(monkeypatch, body)
-    text = _refused(no, "behind")
-    assert "This statement is behind the region (rocdl.s.waitcnt)" in text
-    assert "it uses a kernel argument" not in text
-
-
-def test_every_statement_outside_is_named_once(monkeypatch):
-    def body(a, n):
-        first = n + 1  # line: first outside
-        _end()
-        second = a + a  # line: second outside
-        return first, second
-
-    with pytest.raises(region_report.RegionError) as no:
-        _prepare(monkeypatch, body)
-    lines = [record.chain[0].line for record in no.value.diagnostics]
-    assert lines == [_line("first outside"), _line("second outside")]
 
 
 def test_a_statement_inside_that_is_no_instruction_is_refused_with_its_line(monkeypatch):
@@ -521,42 +480,7 @@ def test_a_statement_inside_that_is_no_instruction_is_refused_with_its_line(monk
     with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
         _prepare(monkeypatch, body)
     text = _refused(no, "inside")
-    assert "this statement is neither (rocdl.s.waitcnt)" in text
-
-
-def test_a_second_none_region_is_refused(monkeypatch):
-    def body(a, n):
-        with fx.region("k", **NONE):
-            fx.rocdl.mir("S_NOP", 0)
-        with fx.region("tail", **NONE):  # line: second region
-            fx.rocdl.mir("S_ENDPGM", 0)
-
-    with pytest.raises(region_report.RegionError, match=_WHOLE) as no:
-        _prepare(monkeypatch, body)
-    assert 'The kernel has another region, "tail"' in _refused(no, "second region")
-
-
-def test_a_region_beside_a_none_region_is_refused(monkeypatch):
-    def body(a, n):
-        with fx.region("wait", mode="manual"):
-            fx.rocdl.s_waitcnt(vmcnt=0)
-        with fx.region("k", **NONE):  # line: beside
-            fx.rocdl.mir("S_ENDPGM", 0)
-
-    with pytest.raises(region_report.RegionError, match=_WHOLE) as no:
-        _prepare(monkeypatch, body)
-    assert 'The kernel has another region, "wait"' in _refused(no, "beside")
-
-
-def test_a_none_region_inside_another_region_is_refused(monkeypatch):
-    def body(a, n):
-        with fx.region("outer", mode="manual"):
-            with fx.region("k", **NONE):  # line: nested
-                fx.rocdl.mir("S_ENDPGM", 0)
-
-    with pytest.raises(region_report.RegionError, match=_WHOLE) as no:
-        _prepare(monkeypatch, body)
-    assert 'The kernel has another region, "outer"' in _refused(no, "nested")
+    assert "this statement is none of them (rocdl.s.waitcnt)" in text
 
 
 def test_a_none_region_holds_no_region(monkeypatch):

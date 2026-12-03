@@ -494,7 +494,8 @@ class RocmBackend(BaseBackend):
 
         Hints for a kernel that is one ``compiler="none"`` region: what the
         hardware loads at launch and what the kernel descriptor declares. On a
-        compile without such a kernel each of them is an error.
+        compile without such a kernel each of them is an error, and so is each
+        on a kernel whose none region stands inside other code.
 
         - ``launch_ids={"workgroup": "xyz", "workitem": "x"}``: the work-group
           id axes (a subset of ``"xyz"`` in that order, ``""`` for none) and
@@ -540,10 +541,12 @@ class RocmBackend(BaseBackend):
 
             for func_op in _iter_gpu_kernel_funcs(module):
                 # First: the hints below may add code, and such a kernel is its region and nothing else.
-                raw = none_kernel(func_op)
+                raw, inside = none_kernel(func_op, compile_hints)
                 if raw is not None:
                     none_kernels += 1
                     self._lower_none_kernel(func_op, raw, raw_attrs, keep_hidden_args)
+                elif inside:
+                    self._check_none_regions(func_op, inside, raw_hints)
                 if keep_hidden_args:
                     _keep_hidden_args(func_op)
                 if static_lds_size is not None:
@@ -574,8 +577,8 @@ class RocmBackend(BaseBackend):
                 "Drop the hint"
             )
 
-    def _lower_none_kernel(self, func_op, entry: dict, attrs: dict, keep_hidden_args: bool) -> None:
-        """Give a kernel that is one ``compiler="none"`` region the function attributes of ``_none_kernel_hints``."""
+    def _none_level_kernel(self, func_op, entry: dict) -> str:
+        """The name of a kernel with the ``compiler="none"`` region ``entry``, on a target that has the none level."""
         from ..._mlir import ir as _ir
 
         name = _ir.StringAttr(func_op.attributes["sym_name"]).value
@@ -585,6 +588,27 @@ class RocmBackend(BaseBackend):
                 f'kernel {name}: region "{entry["name"]}" is compiler="none", and the none level is on '
                 f"{' and '.join(NONE_LEVEL_ARCHS)} in this version; the target is {self.target.arch}"
             )
+        return name
+
+    def _check_none_regions(self, func_op, entries: list, hints: list) -> None:
+        """Check a kernel whose ``compiler="none"`` regions ``entries`` stand inside other code.
+
+        Its launch state and its descriptor are the compiler's, as of any
+        compiled kernel: it gets none of the attributes of
+        ``_none_kernel_hints``, and a hint for them is an error.
+        """
+        name = self._none_level_kernel(func_op, entries[0])
+        if hints:
+            raise ValueError(
+                f"kernel {name}: {', '.join(hints)}: for a kernel that is one region written on registers "
+                f'(fx.region(name, mode="manual", compiler="none")), and region "{entries[0]["name"]}" of this '
+                "kernel stands inside other code: what the hardware loads and what the descriptor declares come "
+                "from the compiled code. Drop the hint"
+            )
+
+    def _lower_none_kernel(self, func_op, entry: dict, attrs: dict, keep_hidden_args: bool) -> None:
+        """Give a kernel that is one ``compiler="none"`` region the function attributes of ``_none_kernel_hints``."""
+        name = self._none_level_kernel(func_op, entry)
         if keep_hidden_args:
             raise ValueError(
                 f'kernel {name}: keep_hidden_args adds code in front of the kernel\'s own, and region "{entry["name"]}" '
@@ -710,7 +734,8 @@ class RocmBackend(BaseBackend):
         # LLVM error diagnostic does not fail the pass, so it could not be raised from here.
         # amdgpu-fly-mir-fixes: the fixes of the fly-mir-fixes patch (lane mask branches, divergence,
         # op_sel checks, invariant scalar loads, SCC branches, VCC operands), off in LLVM by default.
-        # rocdl.fly.mir.raw, what a compiler="none" region is, has the prefix and is selected under the same switch.
+        # rocdl.fly.mir.raw and rocdl.fly.mir.raw.region, what a compiler="none" region is, have the prefix and are
+        # selected under the same switch.
         if module is not None and "rocdl.fly.mir" in str(module.operation):
             options.update(
                 {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-warn": True, "amdgpu-fly-mir-fixes": True}
