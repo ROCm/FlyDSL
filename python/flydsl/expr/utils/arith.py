@@ -1,14 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+"""The fast-math context and ``ArithValue``, the operator-overloading MLIR value class that ``Vector`` extends."""
+
+from __future__ import annotations
+
 import builtins
 import contextlib
 from functools import partialmethod
+from typing import TYPE_CHECKING
 
 from ..._mlir import ir
 from ..._mlir.dialects import arith, math
 from ..._mlir.extras import types as T
 from ..meta import dsl_loc_tracing, tracing_context, tracing_option
+
+if TYPE_CHECKING:
+    from ..._mlir.dialects.arith import FastMathFlags
 
 # --------------------------------------------------------------------------- #
 # Ambient fastmath context (a ``tracing_context`` option)
@@ -44,8 +52,13 @@ def resolve_fastmath(explicit):
 
 
 @contextlib.contextmanager
-def fastmath(flags):
-    """Apply *flags* to floating-point ops built inside the ``with`` block."""
+def fastmath(flags: str | FastMathFlags | None):
+    """Apply ``flags`` to the float ops traced inside ``with fastmath(flags):``, except ops given their own; ``None`` clears.
+
+    ``flags`` is one flag name or ``FastMathFlags`` value (``"fast"``, ``FastMathFlags.nnan | FastMathFlags.ninf``),
+    a comma-separated string, or an iterable of them. An op's own ``fastmath=`` argument wins over the block.
+    Blocks nest; an inner ``fastmath(None)`` turns the flags off. ``cmpf`` does not read the block.
+    """
     with tracing_context(fastmath=_normalize_fastmath(flags)):
         yield
 
@@ -539,7 +552,15 @@ class ArithValue(ir.Value):
     @dsl_loc_tracing
     def shrui(self, amount):
         """Unsigned right shift (zero-fills high bits)."""
-        return arith.ShRUIOp(self, _to_raw(amount)).result
+        from ..arith import shrui as _shrui
+        from ..typing import Vector
+
+        if isinstance(amount, int):
+            if isinstance(self, Vector):
+                amount = Vector.filled(self.shape, amount, self.dtype)
+            else:
+                amount = constant(amount, type=self.type)
+        return _shrui(self, amount)
 
     @dsl_loc_tracing
     def addf(self, other, *, fastmath=None):
@@ -656,7 +677,13 @@ def index(value):
 
 @dsl_loc_tracing
 def constant_vector(element_value, vector_type):
-    """Create a splat constant vector."""
+    """Create a splat constant vector.
+
+    .. deprecated::
+        Use ``fx.full``; see ``docs/api_stability.md`` section 3.
+
+    :prefer: ``fx.full``; deprecated; ``fx.full`` builds the same vector
+    """
     elem_ty = element_type(vector_type)
     if is_float_type(elem_ty):
         attr = ir.FloatAttr.get(elem_ty, float(element_value))
@@ -668,7 +695,14 @@ def constant_vector(element_value, vector_type):
 
 @dsl_loc_tracing
 def index_cast(target_type, value):
-    """Cast between index and integer types."""
+    """Cast between index and integer types.
+
+    .. deprecated::
+        Construct the target type instead, e.g. ``fx.Index(x)`` or ``fx.Int32(x)``; see
+        ``docs/api_stability.md`` section 3.
+
+    :prefer: ``fx.Index``; deprecated; ``Index(x)`` converts to an index
+    """
     v = _to_raw(value)
     if v.type == target_type:
         return v
@@ -677,7 +711,15 @@ def index_cast(target_type, value):
 
 @dsl_loc_tracing
 def select(condition, true_value, false_value):
-    """Select between two values based on a boolean condition."""
+    """Return ``true_value`` where ``condition`` holds, else ``false_value``, as a raw ``ir.Value`` (``Vector`` for vectors).
+
+    The two values must have the same type; a Python number takes the type of the other value, so at most one of
+    them can be a number. Prefer the member form ``condition.select(true_value, false_value)``, which returns DSL
+    values.
+
+    :prefer: ``fx.Numeric.select``, ``fx.Vector.select``;
+        the member form returns DSL values, this one a raw ``ir.Value``
+    """
     true_value = _select_raw_operand(true_value, false_value)
     false_value = _select_raw_operand(false_value, true_value)
     return arith.SelectOp(_to_raw(condition), true_value, false_value).result
