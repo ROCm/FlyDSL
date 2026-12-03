@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-03T20:05:29Z",
+ "updated": "2026-12-03T20:31:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -86,20 +86,20 @@
    "branch": "doc/register-allocation-vgpr-agpr",
    "event": "pull_request",
    "title": "[Doc] Say which instructions take AGPRs, and how to choose between VGPRs and AGPRs",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47161161706",
    "created_at": "2026-12-03T17:20:03Z",
-   "updated_at": "2026-12-03T19:38:04Z",
+   "updated_at": "2026-12-03T20:27:51Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "failure",
      "started_at": "2026-12-03T19:49:28Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T20:11:13Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47161161706/job/144542180990"
     },
     {
