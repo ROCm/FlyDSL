@@ -1,8 +1,165 @@
 {
  "schema": 1,
- "updated": "2026-12-03T21:28:12Z",
+ "updated": "2026-12-03T22:41:09Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47211406156,
+   "pr": 1453,
+   "commit": "bb40116c93ec2996ebcd764b3b72bb613ca467d1",
+   "branch": "pr/mx-preshuffle-w4-v2",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Pick the MXFP4 GEMM geometry from M and pipeline its fp4 K loop",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47211406156",
+   "created_at": "2026-12-03T21:52:59Z",
+   "updated_at": "2026-12-03T21:52:59Z",
+   "actor": "Monstertail",
+   "jobs": []
+  },
+  {
+   "run_id": 47209830337,
+   "pr": 1553,
+   "commit": "f2fb4dc7c62aaaccd15945e374942d292d082344",
+   "branch": "yz/pa-decode-ragged-page1",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Add a token-granular ragged PA decode fast path",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209830337",
+   "created_at": "2026-12-03T21:44:17Z",
+   "updated_at": "2026-12-03T22:38:25Z",
+   "actor": "Arist12",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-03T22:02:57Z",
+     "completed_at": "2026-12-03T22:29:17Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209830337/job/144635426023",
+     "machine": "cv350-1e707-c03-2",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-03T22:03:04Z",
+     "completed_at": "2026-12-03T22:38:24Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209830337/job/144635426166"
+    }
+   ]
+  },
+  {
+   "run_id": 47209818291,
+   "pr": 1549,
+   "commit": "fb64a1f844129fc3f77235a6e7a1db6763a78588",
+   "branch": "yz/preshuffle-prefill-tile-count",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Pick the gfx950 fp8 preshuffle prefill launch from the tile count",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291",
+   "created_at": "2026-12-03T21:44:13Z",
+   "updated_at": "2026-12-03T22:06:36Z",
+   "actor": "Arist12",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-03T22:06:36Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291/job/144638047022"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-03T22:30:05Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291/job/144638047074"
+    }
+   ]
+  },
+  {
+   "run_id": 47209811683,
+   "pr": 1542,
+   "commit": "a1a8817394f451eb78633d4395a6d4571252259b",
+   "branch": "a16w16-gfx950-narrow-m-decode",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Add a narrow-M decode path to the gfx950 A16W16 GEMM",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209811683",
+   "created_at": "2026-12-03T21:44:11Z",
+   "updated_at": "2026-12-03T22:38:41Z",
+   "actor": "Arist12",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-03T22:24:12Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209811683/job/144639136672"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-03T22:34:25Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209811683/job/144639136777"
+    }
+   ]
+  },
+  {
+   "run_id": 47209806957,
+   "pr": 1532,
+   "commit": "1da78dd5b40aba2fa3cd1b9f5d4435f3d6d4c0c8",
+   "branch": "yz/flydsl-fp8-b32-moe",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Add the fp8 32x32-block-scale MoE layer and tile the a16wmix stages by regime",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209806957",
+   "created_at": "2026-12-03T21:44:09Z",
+   "updated_at": "2026-12-03T22:03:07Z",
+   "actor": "Arist12",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-03T22:03:07Z",
+     "completed_at": "2026-12-03T22:38:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209806957/job/144635542951"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-03T22:03:07Z",
+     "completed_at": "2026-12-03T22:34:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209806957/job/144635543298",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 47191691280,
    "pr": 1565,
@@ -1241,7 +1398,7 @@
   },
   {
    "run_id": 46570116786,
-   "pr": 1549,
+   "pr": null,
    "commit": "efdbace81d0eb436fa20ee56feff6475f28fc408",
    "branch": "yz/preshuffle-prefill-tile-count",
    "event": "pull_request",
@@ -1456,7 +1613,7 @@
   },
   {
    "run_id": 46553345692,
-   "pr": 1553,
+   "pr": null,
    "commit": "1c976d5e33e2145a6ddd0555d903c5ce3fd71ffb",
    "branch": "yz/pa-decode-ragged-page1",
    "event": "pull_request",
@@ -1855,230 +2012,6 @@
      "started_at": "2026-11-30T14:55:49Z",
      "completed_at": "2026-11-30T14:55:52Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46444082575/job/141937773403"
-    }
-   ]
-  },
-  {
-   "run_id": 46442107244,
-   "pr": 1482,
-   "commit": "d3a8affc34252a8f2e73dae27054fd2cec67ca95",
-   "branch": "ci/downstream-mono-unit-tests",
-   "event": "pull_request",
-   "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244",
-   "created_at": "2026-11-30T14:43:17Z",
-   "updated_at": "2026-11-30T17:24:17Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T16:50:38Z",
-     "completed_at": "2026-11-30T17:24:17Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244/job/142016175911",
-     "machine": "gbt350-odcdh1-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T15:14:46Z",
-     "completed_at": "2026-11-30T15:22:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244/job/142016178126"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T15:05:07Z",
-     "completed_at": "2026-11-30T15:30:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46442107244/job/142016259917"
-    }
-   ]
-  },
-  {
-   "run_id": 46425837597,
-   "pr": null,
-   "commit": "7698114117743af54051fbcd7dcea5e2bfb5a53a",
-   "branch": "ci/downstream-mono-unit-tests",
-   "event": "pull_request",
-   "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46425837597",
-   "created_at": "2026-11-30T13:11:11Z",
-   "updated_at": "2026-11-30T14:43:42Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T13:44:03Z",
-     "completed_at": "2026-11-30T13:53:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46425837597/job/141885225194"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T13:40:50Z",
-     "completed_at": "2026-11-30T14:21:12Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46425837597/job/141885225342"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-30T13:56:22Z",
-     "completed_at": "2026-11-30T14:43:41Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46425837597/job/141885225372"
-    }
-   ]
-  },
-  {
-   "run_id": 46424954561,
-   "pr": null,
-   "commit": "f0c10100459a30cd8d3a3532940810a15f4680b9",
-   "branch": "main",
-   "event": "push",
-   "title": "[CI] Run full cooperative matrix before PyPI releases (#1210)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46424954561",
-   "created_at": "2026-11-30T13:05:54Z",
-   "updated_at": "2026-11-30T14:54:23Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T13:33:26Z",
-     "completed_at": "2026-11-30T14:49:56Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46424954561/job/141885115469"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-11-30T13:59:02Z",
-     "completed_at": "2026-11-30T14:54:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46424954561/job/141885115488"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T13:53:50Z",
-     "completed_at": "2026-11-30T14:02:21Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46424954561/job/141885115566"
-    }
-   ]
-  },
-  {
-   "run_id": 46422686666,
-   "pr": 1547,
-   "commit": "29eeadd86790d509bbb1833c965a5e02c2d30c6f",
-   "branch": "jamestangg-doc-readme-logo",
-   "event": "pull_request",
-   "title": "[Doc] Add FlyDSL logo to README",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422686666",
-   "created_at": "2026-11-30T12:51:44Z",
-   "updated_at": "2026-11-30T12:53:43Z",
-   "actor": "jamestangg",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:53:39Z",
-     "completed_at": "2026-11-30T12:53:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422686666/job/141862573305"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:53:39Z",
-     "completed_at": "2026-11-30T12:53:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422686666/job/141862573332",
-     "machine": null,
-     "host_model": null,
-     "bench_skipped": "host unidentified != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:53:40Z",
-     "completed_at": "2026-11-30T12:53:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422686666/job/141862573376"
-    }
-   ]
-  },
-  {
-   "run_id": 46422009948,
-   "pr": null,
-   "commit": "f03361cfaf542d4d2902616249a63cf3653303d1",
-   "branch": "jamestangg-doc-readme-logo",
-   "event": "pull_request",
-   "title": "[Doc] Add FlyDSL logo to README",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422009948",
-   "created_at": "2026-11-30T12:47:27Z",
-   "updated_at": "2026-11-30T12:49:23Z",
-   "actor": "jamestangg",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:49:19Z",
-     "completed_at": "2026-11-30T12:49:21Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422009948/job/141860249801"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:49:19Z",
-     "completed_at": "2026-11-30T12:49:23Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422009948/job/141860249877"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:49:19Z",
-     "completed_at": "2026-11-30T12:49:23Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46422009948/job/141860250088",
-     "machine": null,
-     "host_model": null,
-     "bench_skipped": "host unidentified != MI355"
     }
    ]
   }
