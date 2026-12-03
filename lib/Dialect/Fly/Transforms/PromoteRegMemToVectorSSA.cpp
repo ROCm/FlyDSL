@@ -356,6 +356,8 @@ private:
     IntegerAttr startIdx;
   };
   DenseMap<MakePtrOp, Placement> placements;
+  // The register groups an allocation is a member of, one tag each.
+  DenseMap<MakePtrOp, SmallVector<IntegerAttr, 1>> groupTags;
   DenseMap<MakePtrOp, RegAllocaInfo> regAllocaInfos;
   SmallVector<MakePtrOp> allocaOrder;
   const DataFlowSolver *solver = nullptr;
@@ -366,6 +368,7 @@ private:
     regAllocaInfos.clear();
     allocaOrder.clear();
     placements.clear();
+    groupTags.clear();
 
     funcOp.walk([&](MakePtrOp makePtrOp) {
       if (!isAllocaCandidate(makePtrOp))
@@ -383,8 +386,10 @@ private:
 
     SmallVector<RegisterPlaceOp> declarations;
     funcOp.walk([&](RegisterPlaceOp op) { declarations.push_back(op); });
+    SmallVector<RegisterTagOp> tagDeclarations;
+    funcOp.walk([&](RegisterTagOp op) { tagDeclarations.push_back(op); });
 
-    if (allocaOrder.empty() && declarations.empty())
+    if (allocaOrder.empty() && declarations.empty() && tagDeclarations.empty())
       return success();
 
     DataFlowSolver functionSolver;
@@ -400,6 +405,12 @@ private:
     if (failed(collectPlacements(declarations)))
       return failure();
     for (RegisterPlaceOp op : declarations)
+      op.erase();
+
+    // A register group, like a placement, covers a whole allocation.
+    if (failed(collectGroupTags(tagDeclarations)))
+      return failure();
+    for (RegisterTagOp op : tagDeclarations)
       op.erase();
 
     // Register memory is lexically scoped: it is accessed only inside the
@@ -457,6 +468,9 @@ private:
       if (placements.count(root) && !regAllocaInfos.count(root))
         return root.emitOpError("explicit register storage must be accessed only by loads and "
                                 "stores at static offsets");
+      if (groupTags.count(root) && !regAllocaInfos.count(root))
+        return root.emitOpError("register storage in a register group must be accessed only by "
+                                "loads and stores at static offsets");
     }
     llvm::erase_if(allocaOrder, [&](MakePtrOp r) { return !regAllocaInfos.count(r); });
 
@@ -606,6 +620,30 @@ private:
     return success();
   }
 
+  /// Records the tags of the allocation of each group declaration: its base,
+  /// in the block that creates it, as for a placement.
+  LogicalResult collectGroupTags(ArrayRef<RegisterTagOp> declarations) {
+    bool invalid = false;
+    for (RegisterTagOp op : declarations) {
+      const RegAddress *address = getAddress(op.getStorage());
+      auto resolved = address ? address->getResolved() : std::nullopt;
+      if (!resolved || resolved->second != 0) {
+        op.emitOpError("requires the base of a static register allocation with positive allocSize");
+        invalid = true;
+        continue;
+      }
+      if (op->getBlock() != resolved->first->getBlock()) {
+        op.emitOpError("must be declared in the same block as its allocation");
+        invalid = true;
+        continue;
+      }
+      auto &tags = groupTags[resolved->first];
+      if (!llvm::is_contained(tags, op.getTagAttr()))
+        tags.push_back(op.getTagAttr());
+    }
+    return invalid ? failure() : success();
+  }
+
   bool isPlacedByteStorage(MakePtrOp root) const {
     return placements.count(root) && isByteStorage(root);
   }
@@ -712,15 +750,21 @@ private:
   }
 
   /// `value`, the lanes `access` covers, hinted to the registers of its placed
-  /// allocation that hold them.
+  /// allocation that hold them, and tagged with the register groups of the
+  /// allocation.
   Value bindRegister(OpBuilder &builder, Location loc, Value value, RegAccessInfo access) {
-    auto it = placements.find(access.makePtrOp);
-    if (it == placements.end())
-      return value;
-    // Placed storage was checked to stay below 2^31 bits.
-    int32_t bitOffset = access.offset * int32_t(getAllocaInfo(access.makePtrOp)->laneBits);
-    return RegisterValueOp::create(builder, loc, value.getType(), value, it->second.registerClass,
-                                   it->second.startIdx, builder.getI32IntegerAttr(bitOffset));
+    if (auto it = placements.find(access.makePtrOp); it != placements.end()) {
+      // Placed storage was checked to stay below 2^31 bits.
+      int32_t bitOffset = access.offset * int32_t(getAllocaInfo(access.makePtrOp)->laneBits);
+      value =
+          RegisterValueOp::create(builder, loc, value.getType(), value, it->second.registerClass,
+                                  it->second.startIdx, builder.getI32IntegerAttr(bitOffset));
+    }
+    if (auto it = groupTags.find(access.makePtrOp); it != groupTags.end()) {
+      for (IntegerAttr tag : it->second)
+        value = RegisterTagValueOp::create(builder, loc, value.getType(), value, tag);
+    }
+    return value;
   }
 
   // Merge explicitly by lane, including partially overlapping slices. This

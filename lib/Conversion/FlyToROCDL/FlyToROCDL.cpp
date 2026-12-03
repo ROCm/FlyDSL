@@ -1309,11 +1309,61 @@ bool hasNoFlyTypes(Operation *op) {
          });
 }
 
+/// The total width of a scalar or vector of integers or floats, 0 otherwise.
+int64_t registerValueBits(Type type) {
+  Type elementType = getElementTypeOrSelf(type);
+  int64_t bits = elementType.isIntOrFloat() ? elementType.getIntOrFloatBitWidth() : 0;
+  if (auto vectorType = dyn_cast<VectorType>(type))
+    bits *= vectorType.getNumElements();
+  return bits;
+}
+
+/// Applies `hint` to `value`, `count` 32-bit words wide, and returns the result
+/// in the type of `value`. The ROCDL register ops take 32-, 64-, 128-, 256- and
+/// 512-bit values, so `hint` gets chunks of those sizes with the index of
+/// their first word.
+Value hintRegisterWords(ConversionPatternRewriter &rewriter, Location loc, Value value,
+                        int64_t count, function_ref<Value(Value, int64_t)> hint) {
+  Type type = value.getType();
+  Type i32 = rewriter.getI32Type();
+  auto index = [&](int64_t i) {
+    return LLVM::ConstantOp::create(rewriter, loc, i32, rewriter.getI32IntegerAttr(i));
+  };
+  auto bitcast = [&](Value v, Type to) -> Value {
+    return v.getType() == to ? v : LLVM::BitcastOp::create(rewriter, loc, to, v);
+  };
+
+  Value words = bitcast(value, count == 1 ? i32 : VectorType::get({count}, i32));
+  Value result;
+  if (llvm::has_single_bit(uint64_t(count)) && count <= 16) {
+    result = hint(words, 0);
+  } else {
+    result = LLVM::PoisonOp::create(rewriter, loc, words.getType());
+    for (int64_t offset = 0; offset < count;) {
+      int64_t size = std::min<int64_t>(16, llvm::bit_floor(uint64_t(count - offset)));
+      SmallVector<int32_t> mask;
+      for (int64_t i = 0; i < size; ++i)
+        mask.push_back(offset + i);
+      Value chunk;
+      if (size == 1)
+        chunk = LLVM::ExtractElementOp::create(rewriter, loc, words, index(offset));
+      else
+        chunk = LLVM::ShuffleVectorOp::create(rewriter, loc, words, words, mask);
+      chunk = hint(chunk, offset);
+      for (int64_t i = 0; i < size; ++i) {
+        Value word =
+            size == 1 ? chunk : LLVM::ExtractElementOp::create(rewriter, loc, chunk, index(i));
+        result = LLVM::InsertElementOp::create(rewriter, loc, result, word, index(offset + i));
+      }
+      offset += size;
+    }
+  }
+  return bitcast(result, type);
+}
+
 // Lowers a placed slice to strict ROCDL register scheduling hints. A hint
 // restricts register allocation of the value to the requested registers; it
 // reserves nothing, and LLVM may still split or spill the value elsewhere.
-// The hints take 32-, 64-, 128-, 256- and 512-bit values, so the slice is
-// hinted as 32-bit words, in chunks of those sizes.
 class RegisterValueLowering : public OpConversionPattern<RegisterValueOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
@@ -1330,28 +1380,10 @@ public:
 
     Location loc = op.getLoc();
     Value value = adaptor.getValue();
-    Type type = value.getType();
-    Type elementType = getElementTypeOrSelf(type);
-    int64_t bits = elementType.isIntOrFloat() ? elementType.getIntOrFloatBitWidth() : 0;
-    if (auto vectorType = dyn_cast<VectorType>(type))
-      bits *= vectorType.getNumElements();
     int64_t bitOffset = op.getBitOffsetAttr().getInt();
-    if (!bits || bits % 32 || bitOffset < 0 || bitOffset % 32)
-      return op.emitOpError("explicit register slices must cover whole 32-bit registers");
-    int64_t count = bits / 32;
     int64_t first = op.getStartIdxAttr().getInt() + bitOffset / 32;
-    if (first < 0 || first + count > std::numeric_limits<int32_t>::max())
-      return op.emitOpError("explicit register index is outside the int32 range");
-
-    Type i32 = rewriter.getI32Type();
-    auto index = [&](int64_t i) {
-      return LLVM::ConstantOp::create(rewriter, loc, i32, rewriter.getI32IntegerAttr(i));
-    };
-    auto bitcast = [&](Value v, Type to) -> Value {
-      return v.getType() == to ? v : LLVM::BitcastOp::create(rewriter, loc, to, v);
-    };
-    auto hint = [&](Value v, int64_t regnum) -> Value {
-      auto attr = rewriter.getI32IntegerAttr(regnum);
+    auto hint = [&](Value v, int64_t offset) -> Value {
+      auto attr = rewriter.getI32IntegerAttr(first + offset);
       if (name == "VGPR_32")
         return ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
       if (name == "SGPR_32")
@@ -1359,32 +1391,73 @@ public:
       return ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
     };
 
-    Value words = bitcast(value, count == 1 ? i32 : VectorType::get({count}, i32));
-    Value result;
-    if (llvm::has_single_bit(uint64_t(count)) && count <= 16) {
-      result = hint(words, first);
-    } else {
-      result = LLVM::PoisonOp::create(rewriter, loc, words.getType());
-      for (int64_t offset = 0; offset < count;) {
-        int64_t size = std::min<int64_t>(16, llvm::bit_floor(uint64_t(count - offset)));
-        SmallVector<int32_t> mask;
-        for (int64_t i = 0; i < size; ++i)
-          mask.push_back(offset + i);
-        Value chunk;
-        if (size == 1)
-          chunk = LLVM::ExtractElementOp::create(rewriter, loc, words, index(offset));
-        else
-          chunk = LLVM::ShuffleVectorOp::create(rewriter, loc, words, words, mask);
-        chunk = hint(chunk, first + offset);
-        for (int64_t i = 0; i < size; ++i) {
-          Value word =
-              size == 1 ? chunk : LLVM::ExtractElementOp::create(rewriter, loc, chunk, index(i));
-          result = LLVM::InsertElementOp::create(rewriter, loc, result, word, index(offset + i));
-        }
-        offset += size;
-      }
+    // A buffer resource pointer: the resource of the fat pointer is placed and
+    // the element offset is carried over, so every load and store through the
+    // result names the placed registers. A resource is a ptr addrspace(8),
+    // which the register hints do not take; its four words are hinted and
+    // made a pointer again.
+    if (auto ptrTy = dyn_cast<fly::PointerType>(op.getValue().getType())) {
+      if (!isTargetAddressSpace<BufferDescAddressAttr>(ptrTy.getAddressSpace()))
+        return op.emitOpError("only a buffer resource pointer can be placed as a value; place "
+                              "register memory with register_place");
+      if (name != "SGPR_32" || bitOffset != 0 || first % 4)
+        return op.emitOpError("a buffer resource takes four SGPRs that start at a multiple of "
+                              "4, such as SGPR_32 36 to 39");
+      BufferFatPtr fatPtr(ptrTy, value);
+      Type i128 = rewriter.getIntegerType(128);
+      Type wordsTy = VectorType::get({4}, rewriter.getI32Type());
+      Value rsrc = fatPtr.bufferRsrc(rewriter, loc);
+      Value words = LLVM::PtrToIntOp::create(rewriter, loc, i128, rsrc);
+      words = hint(LLVM::BitcastOp::create(rewriter, loc, wordsTy, words), 0);
+      words = LLVM::BitcastOp::create(rewriter, loc, i128, words);
+      Value placed = LLVM::IntToPtrOp::create(rewriter, loc, rsrc.getType(), words);
+      rewriter.replaceOp(
+          op, BufferFatPtr::pack(rewriter, loc, placed, fatPtr.valOffset(rewriter, loc)));
+      return success();
     }
-    rewriter.replaceOp(op, bitcast(result, type));
+
+    int64_t bits = registerValueBits(value.getType());
+    if (!bits || bits % 32 || bitOffset < 0 || bitOffset % 32)
+      return op.emitOpError("explicit register slices must cover whole 32-bit registers");
+    int64_t count = bits / 32;
+    if (first < 0 || first + count > std::numeric_limits<int32_t>::max())
+      return op.emitOpError("explicit register index is outside the int32 range");
+
+    rewriter.replaceOp(op, hintRegisterWords(rewriter, loc, value, count, hint));
+    return success();
+  }
+};
+
+// Lowers a slice of a register group to rocdl.fly.reg.tag. The op comes with
+// the fly-regplan LLVM extension, so it is created by name: this file builds
+// without the extension, and a kernel that declares a group fails to lower
+// there. A slice that does not cover whole 32-bit registers, such as one
+// 16-bit element, is left untagged: a group only steers the allocator.
+class RegisterTagValueLowering : public OpConversionPattern<RegisterTagValueOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult matchAndRewrite(RegisterTagValueOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    Value value = adaptor.getValue();
+    int64_t bits = registerValueBits(value.getType());
+    if (!bits || bits % 32) {
+      rewriter.replaceOp(op, value);
+      return success();
+    }
+    constexpr StringLiteral tagOpName = "rocdl.fly.reg.tag";
+    if (!RegisteredOperationName::lookup(tagOpName, op.getContext()))
+      return op.emitOpError("register groups need the ")
+             << tagOpName << " op of the fly-regplan LLVM extension";
+
+    Location loc = op.getLoc();
+    auto tag = [&](Value v, int64_t) -> Value {
+      OperationState state(loc, tagOpName);
+      state.addOperands(v);
+      state.addAttribute("tag", op.getTagAttr());
+      state.addTypes(v.getType());
+      return rewriter.create(state)->getResult(0);
+    };
+    rewriter.replaceOp(op, hintRegisterWords(rewriter, loc, value, bits / 32, tag));
     return success();
   }
 };
@@ -1409,7 +1482,7 @@ public:
     target.addIllegalDialect<fly::FlyDialect, fly_rocdl::FlyROCDLDialect>();
 
     FlyTypeConverter typeConverter;
-    patterns.add<RegisterValueLowering>(typeConverter, context);
+    patterns.add<RegisterValueLowering, RegisterTagValueLowering>(typeConverter, context);
 
     // Convert every control-flow boundary along with its users.
     scf::populateSCFStructuralTypeConversionsAndLegality(typeConverter, patterns, target);

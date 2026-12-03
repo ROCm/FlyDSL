@@ -620,4 +620,17 @@ def Fly_RegisterValueOp : Fly_Op<"register_value", [SameOperandsAndResultType]> 
   let results = (outs AnyType:$result);
 }
 
+// Compile-time declaration; intentionally effectful until promotion consumes it.
+def Fly_RegisterTagOp : Fly_Op<"register_tag"> {
+  let summary = "Make existing register memory a member of a register group";
+  let arguments = (ins AnyType:$storage, I32Attr:$tag);
+}
+
+// Created for an SSA value of a register group, and when tagged register memory is promoted to SSA slices.
+def Fly_RegisterTagValueOp : Fly_Op<"register_tag_value", [SameOperandsAndResultType]> {
+  let summary = "Make an SSA value a member of a register group";
+  let arguments = (ins AnyType:$value, I32Attr:$tag);
+  let results = (outs AnyType:$result);
+}
+
 #endif // FLY_OPS
