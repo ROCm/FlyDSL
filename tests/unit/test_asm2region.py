@@ -1,0 +1,890 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 FlyDSL Project Contributors
+
+"""tools/asm2region.py: a fragment of assembly lifted into a ``compiler="check"`` region and compiled again.
+
+Compile-only, so no device is needed. Two fragments: 16 instructions and 4
+waits of the preshuffle GEMM on gfx942 (LDS reads, MFMAs and two buffer
+loads), and 16 instructions written by hand that read or write SCC, VCC or M0
+(gfx950).
+"""
+
+import ast
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import pytest
+
+import flydsl
+import flydsl.compiler as flyc
+from flydsl._mlir.dialects import rocdl as mlir_rocdl
+from flydsl.compiler import region_report as rr
+
+torch = pytest.importorskip("torch")
+
+pytestmark = [
+    pytest.mark.l1b_target_dialect,
+    pytest.mark.rocm_lower,
+    pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch"),
+]
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# A hot-loop listing: one instruction per line, "~" in front of waits and nops.
+FRAGMENT = """\
+# hot-loop listing v1: instruction order and registers; '~' lines are waits and nops (compared separately)
+# function=gemm_kernel_0 arch=gfx942
+ds_read_b128 v[80:83], v66 offset:16384
+ds_read_b128 v[84:87], v66 offset:18432
+~ s_waitcnt vmcnt(3) lgkmcnt(1)
+v_mfma_f32_16x16x16_f16 v[60:63], v[80:81], v[116:117], v[60:63]
+v_mfma_f32_16x16x16_f16 v[60:63], v[82:83], v[118:119], v[60:63]
+ds_read_b128 v[100:103], v66 offset:20480
+~ s_waitcnt vmcnt(2)
+v_mfma_f32_16x16x16_f16 v[48:51], v[80:81], v[124:125], v[48:51]
+ds_read_b128 v[104:107], v66 offset:22528
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[44:47], v[84:85], v[116:117], v[44:47]
+v_mfma_f32_16x16x16_f16 v[48:51], v[82:83], v[126:127], v[48:51]
+buffer_load_dwordx4 v[120:123], v75, s[16:19], s9 offen
+v_mfma_f32_16x16x16_f16 v[44:47], v[86:87], v[118:119], v[44:47]
+v_mfma_f32_16x16x16_f16 v[36:39], v[84:85], v[124:125], v[36:39]
+ds_read_b128 v[112:115], v66 offset:24576
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[80:83], v[100:101], v[116:117], v[88:91]
+v_mfma_f32_16x16x16_f16 v[36:39], v[86:87], v[126:127], v[36:39]
+buffer_load_dwordx4 v[128:131], v74, s[16:19], s9 offen
+"""
+
+# Written by hand, cut from no code object: the forms in which an instruction reads or writes VCC, SCC or
+# M0, a lane mask in two scalar registers, a carry that nothing reads, two loads into LDS and an LDS read.
+CARRIED = """\
+v_cmp_lt_i32_e32 vcc, v1, v2
+v_cndmask_b32_e32 v3, v1, v2, vcc
+v_add_co_u32_e32 v4, vcc, v1, v2
+v_addc_co_u32_e32 v5, vcc, v1, v2, vcc
+v_cmp_gt_i32_e64 s[2:3], v1, v2
+v_cndmask_b32_e64 v6, v1, v2, s[2:3]
+s_cmp_lt_i32 s6, 0
+s_cselect_b32 s5, s6, s7
+s_add_u32 s8, s6, s7
+s_addc_u32 s9, s6, 0
+v_mad_u64_u32 v[8:9], s[10:11], v1, v2, v[12:13]
+s_mov_b32 m0, s16
+buffer_load_dwordx4 v20, s[20:23], s17 offen lds
+s_add_u32 m0, 0x1000, m0
+buffer_load_dwordx4 v21, s[20:23], s17 offen lds
+ds_read_b128 v[24:27], v22
+"""
+
+
+# Spellings and operand forms that need a mapping (gfx942): the gfx940
+# names of bf16 MFMAs, the destination op_sel of v_cvt_pk_fp8_f32, ds_swizzle macros, s_buffer_load and the
+# SGPR offset forms of scalar loads, a float constant in a 64-bit operand, a packed operand of which op_sel_hi
+# reads one word only (s5 is not read there; another instruction reads it).
+MAPPED = """\
+v_mfma_f32_16x16x16_bf16 v[0:3], v[4:5], v[6:7], v[0:3]
+v_mfma_f32_32x32x4_2b_bf16 v[32:63], v[4:5], v[6:7], 0
+v_cvt_pk_fp8_f32 v10, v11, v12
+v_cvt_pk_fp8_f32 v10, v13, v14 op_sel:[0,0,1]
+ds_swizzle_b32 v15, v16 offset:swizzle(SWAP,16)
+ds_swizzle_b32 v17, v16 offset:swizzle(QUAD_PERM,1,0,3,2)
+ds_swizzle_b32 v18, v16 offset:swizzle(BITMASK_PERM,"01pip")
+ds_swizzle_b32 v19, v16 offset:swizzle(BROADCAST,8,3)
+s_buffer_load_dword s20, s[8:11], 0x10
+s_buffer_load_dword s21, s[8:11], s22 offset:0x20
+s_buffer_load_dwordx2 s[26:27], s[8:11], s22
+s_load_dwordx2 s[24:25], s[0:1], s22 offset:0x8
+v_pk_mul_f32 v[20:21], v[20:21], s[4:5] op_sel_hi:[1,0]
+v_pk_add_f32 v[22:23], v[22:23], 1.0 op_sel_hi:[1,0]
+v_add_f64 v[24:25], v[26:27], 1.0
+s_add_u32 s30, s5, 1
+"""
+
+# Written by hand: one line per further form the lifter maps (gfx942). DPP row_newbcast with the old value of
+# the destination, one with bound_ctrl and partial masks; global and buffer atomics with and without return; a
+# scalar store; SMFMAC; v_writelane with an SGPR value and with a constant one; d16 loads and a d16 store (lo and
+# hi); SDWA dst_unused:UNUSED_PRESERVE under dst_sel:DWORD (written as UNUSED_PAD: the same result); v_nop
+# (written as s_nop 0); a global load into LDS, whose address M0 holds.
+FORMS = """\
+ds_read_u8_d16_hi v44, v18 offset:40
+v_writelane_b32 v57, s41, 5
+v_add_f32_dpp v27, v19, v33 row_newbcast:6 row_mask:0xf bank_mask:0xf
+s_mov_b32 m0, s45
+v_mov_b32_dpp v31, v50 row_newbcast:11 row_mask:0xf bank_mask:0xf
+buffer_atomic_smax v41, v19, s[24:27], 0 idxen offset:12 sc0
+global_atomic_umax v[4:5], v27, off offset:72
+buffer_load_ubyte_d16 v35, v12, s[24:27], s3 offen offset:6
+v_max_u32_dpp v52, v31, v57 row_newbcast:2 row_mask:0xa bank_mask:0x5 bound_ctrl:1
+v_nop
+global_atomic_pk_add_bf16 v18, v52, s[50:51]
+s_store_dwordx2 s[34:35], s[50:51], s9 glc
+global_atomic_smin v60, v12, v27, s[50:51] offset:-16 sc0 nt
+v_smfmac_i32_16x16x64_i8 v[20:23], v[46:47], v[8:11], v31 abid:1
+buffer_atomic_xor v53, v12, s[24:27], s3 offen offset:20
+global_load_sbyte_d16_hi v26, v12, s[50:51] offset:-8
+v_writelane_b32 v29, -3, s6
+buffer_store_byte_d16_hi v44, v12, s[24:27], 0 offen
+v_cvt_f32_u32_sdwa v49, v53 dst_sel:DWORD dst_unused:UNUSED_PRESERVE src0_sel:WORD_1
+global_load_lds_ushort v[38:39], off
+"""
+
+# What mir cannot write as it stands (no compile): EXEC as a destination and as a source, a half of EXEC as a
+# source and a half of VCC as a destination, VGPR indexing, an aperture register, an s_setvskip range (a uniform if
+# for the driver), SDWA UNUSED_PRESERVE under a partial dst_sel, a flat load (FLAT_SCR); each with its reason and,
+# where one exists, its rewrite. Between them, written lines: a scalar atomic, the line the range skips, and two
+# vector lines, of which the last reads a result of the EXEC half's line.
+LIMITS = """\
+v_cvt_f32_u32_e32 v3, s12
+s_mov_b64 exec, s[44:45]
+v_mbcnt_hi_u32_b32 v5, exec_hi, v7
+s_set_gpr_idx_on s57, gpr_idx(SRC0,DST)
+v_writelane_b32 v19, s27, 2
+s_set_gpr_idx_off
+s_mov_b64 s[18:19], src_private_base
+s_atomic_umax s70, s[48:49], s23
+s_setvskip s51, 3
+global_atomic_xor v24, v9, s[2:3] offset:40
+s_setvskip 8, 2
+v_not_b32_sdwa v96, v97 dst_sel:BYTE_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_1
+s_xor_b64 s[16:17], exec, s[36:37]
+flat_load_dwordx2 v[30:31], v[6:7] offset:24 sc1
+s_mov_b32 vcc_hi, s9
+v_sub_u32_e32 v2, v5, v3
+"""
+
+# A prologue: an unwritten line (it writes EXEC) whose result a written one reads, a wide load whose middle
+# words are overwritten, and a loop counter's start value that only the loop's control reads (s8).
+PROLOGUE = """\
+s_and_saveexec_b64 s[2:3], s[20:21]
+s_add_u32 s16, s2, 1
+s_load_dwordx8 s[4:11], s[0:1], 0x0
+s_mov_b32 s7, 5
+s_mov_b32 s8, -1
+s_add_u32 s12, s6, s9
+"""
+
+
+# A prologue pattern: a wide kernarg load whose middle words (s7, s8) are read, then overwritten,
+# while the words on both sides are still read behind them.
+WIDE = """\
+s_load_dwordx8 s[4:11], s[0:1], 0x0
+~ s_waitcnt lgkmcnt(0)
+s_and_b32 s13, s7, 0xffff
+s_mov_b32 s16, s8
+s_mul_i32 s7, s2, 0x82000
+s_mul_i32 s8, s3, 0x208000
+s_add_u32 s12, s6, s9
+s_add_u32 s14, s10, s7
+s_add_u32 s15, s11, s8
+s_add_u32 s17, s4, s5
+"""
+
+
+# The gfx950 forms: swaps
+# that write both of their registers, a bit set that keeps the other bits, an FP4 conversion that keeps the
+# other bytes of its destination and selects one with op_sel.
+GFX950 = """\
+v_add_f32_e32 v35, v1, v2
+v_add_f32_e32 v36, v3, v4
+s_nop 1
+v_permlane32_swap_b32_e64 v35, v36 bound_ctrl:1
+s_nop 1
+v_permlane16_swap_b32_e32 v35, v36
+v_swap_b32 v4, v6
+s_mov_b32 s5, 0x27000
+s_bitset1_b32 s5, 8
+v_cvt_scalef32_pk_fp4_bf16 v26, v2, v32
+v_cvt_scalef32_pk_fp4_bf16 v26, v3, v32 op_sel:[0,0,1,0]
+"""
+
+
+def _load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# A compile with this hint writes the names and operand classes of the machine instructions of the LLVM
+# in use, for the arch it compiles for.
+WRITE_LIST = """\
+import sys
+
+import torch
+
+import flydsl.compiler as flyc
+import flydsl.expr as fx
+
+
+@flyc.kernel
+def kernel(A: fx.Pointer):
+    tid = fx.thread_idx.x
+    A[tid] = tid
+
+
+@flyc.jit
+def launch(A: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+    kernel(A).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+
+buf = torch.zeros(64, dtype=torch.int32)
+hints = {"llvm_options": {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": sys.argv[1]}}
+flyc.compile[hints](launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
+"""
+
+
+def _instruction_list(tmp_path: Path, arch: str) -> Path:
+    """The instruction list for ``arch``. LLVM writes it once per process, so a process of its own makes it."""
+    script, names = tmp_path / "write_list.py", tmp_path / f"mi-list-{arch}.tsv"
+    if names.exists():  # made by an earlier lift of the test
+        return names
+    script.write_text(WRITE_LIST)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    env.update(FLYDSL_GPU_ARCH=arch, FLYDSL_RUNTIME_CACHE_DIR=str(tmp_path / "list-cache"), COMPILE_ONLY="1")
+    done = subprocess.run([sys.executable, str(script), str(names)], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return names
+
+
+def _lift(monkeypatch, tmp_path, arch, text, name, *options):
+    """Lift ``text`` for ``arch`` with the asm2region ``options``: the region's source and the generated test case."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("COMPILE_ONLY", "1")
+    for variable in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))  # the generated test kernel adds its directory
+
+    names = _instruction_list(tmp_path, arch)
+    assert names.stat().st_size > 0, "the compile did not write the instruction list"
+    listing = tmp_path / f"{name}.lst"
+    listing.write_text(text)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    out = tmp_path / "lifted"
+    arguments = [str(listing), "--arch", arch, "--out", str(out), "--name", name, "--oplist", str(names)]
+    assert tool.main(arguments + ["--test-kernel", *options]) == 0
+    source = (out / f"{name}_region.py").read_text()
+    return source, _load(out / f"{name}_test.py", f"{name}_test")
+
+
+def _compile(case, name, level=("manual", "check")):
+    """Compile a generated test case: the report of the region ``name``, at the level (mode, compiler)."""
+    inputs = case.make_inputs()
+    compiled = flyc.compile(case.JIT, *inputs["args"], compile_only=True)
+    (report,) = compiled.region_reports().values()
+    assert report["status"] == "ok"
+    (region,) = [r for r in report["regions"] if r.get("name") == name]
+    assert (region["mode"], region["compiler"], region["status"]) == (*level, "ok")
+    return region
+
+
+def _lift_and_compile(monkeypatch, tmp_path, arch, text, name, hazards):
+    """Lift ``text`` for ``arch`` into a check region with ``--hazards``, compile the generated test kernel; the
+    region's source and its report."""
+    source, case = _lift(monkeypatch, tmp_path, arch, text, name, "--hazards", hazards)
+    assert 'mode="manual", compiler="check"' in source
+    return source, _compile(case, name)
+
+
+def test_a_lifted_fragment_compiles_to_the_listing_it_was_lifted_from(monkeypatch, tmp_path):
+    # hazards="error": a wait or nop the compiler needed and the listing lacks would refuse the compile
+    source, region = _lift_and_compile(monkeypatch, tmp_path, "gfx942", FRAGMENT, "frag", "error")
+    assert source.count("fx.rocdl.mir(") == 16
+    # What was emitted is the listing: instructions, registers, and the waits, which the region writes itself.
+    expected = [line.removeprefix("~ ") for line in FRAGMENT.splitlines() if not line.startswith("#")]
+    assert rr.lock_lines(region, kind="literal") == expected
+    assert {pad["origin"] for pad in region["padding"]} == {"author"}
+
+
+def test_a_lifted_fragment_that_reads_and_writes_scc_vcc_and_m0(monkeypatch, tmp_path):
+    """The value of SCC, VCC or M0 goes to its reader by keyword; a flag that is written is one more result."""
+    # The fragment was written without the wait states gfx950 wants behind a write of VCC or M0: the
+    # compiler adds them, as the region lifted with --hazards fix lets it.
+    source, region = _lift_and_compile(monkeypatch, tmp_path, "gfx950", CARRIED, "carried", "fix")
+    assert source.count("fx.rocdl.mir(") == 16
+    for written in (
+        '"V_CNDMASK_B32_e32", in_v1, in_v2, vcc=vcc_1',
+        '"V_ADD_CO_U32_e32", in_v1, in_v2, type=(fx.Int32, fx.Boolean), out=(V[4], None)',
+        '"S_CSELECT_B32", in_s6, in_s7, scc=scc_1',
+        '"S_ADDC_U32", in_s6, 0, scc=scc_2',
+        '"V_MAD_U64_U32_e64", in_v1, in_v2, in_v12_13, type=(W2, W2), out=(V[8:10], SG[10:12])',
+        'm0_1 = fx.rocdl.mir("S_MOV_B32", in_s16, type=fx.Int32',
+        'm0_2 = fx.rocdl.mir("S_ADD_U32", 4096, m0_1, type=fx.Int32',
+        "False, False, m0=m0_2, alias=(lds_loads, lds_accesses)",
+    ):
+        assert written in source, written
+
+    # Every instruction of the listing is emitted as written, in its order; the compiler added nops only.
+    lines = rr.lock_lines(region, kind="literal")
+    assert [line for line in lines if not line.startswith("~ ")] == CARRIED.splitlines()
+    assert region["padding"] and all(
+        pad["origin"] == "compiler" and pad["asm"].startswith("s_nop") for pad in region["padding"]
+    )
+
+
+def test_the_spellings_and_operand_forms_that_need_a_mapping_are_lifted_and_emitted_back(monkeypatch, tmp_path):
+    """Each line is lifted, and the region emits it back as written (the compiler may only add waits and nops)."""
+    source, region = _lift_and_compile(monkeypatch, tmp_path, "gfx942", MAPPED, "mapped", "fix")
+    assert source.count("fx.rocdl.mir(") == len(MAPPED.splitlines())
+    for written in (
+        '"V_MFMA_F32_16X16X16BF16_1K_vgprcd_e64"',
+        '"V_MFMA_F32_32X32X4BF16_1K_vgprcd_e64"',
+        '"V_CVT_PK_FP8_F32_e64", 8, in_v13, 0, in_v14, v10_1, 0',  # DST_OP_SEL in src0_modifiers
+        '"DS_SWIZZLE_B32", in_v16, 16415,',  # swizzle(SWAP,16) = 0x401f
+        '"S_BUFFER_LOAD_DWORD_SGPR_IMM", in_s8_11, in_s22, 32, 0',
+        "fx.Vector.from_elements([in_s4, _unread_word()], fx.Int32)",
+        "fx.Int64(1065353216)",  # 1.0 in a packed f32 operand: the f32 pattern
+    ):
+        assert written in source, written
+    lines = rr.lock_lines(region, kind="literal")
+    assert [line for line in lines if not line.startswith("~ ")] == MAPPED.splitlines()
+
+
+def test_a_wide_load_whose_middle_words_are_overwritten_stays_as_written(monkeypatch, tmp_path):
+    """The load is not split: the region returns only the words that survive, and the plan checks each word."""
+    source, region = _lift_and_compile(monkeypatch, tmp_path, "gfx942", WIDE, "wide", "error")
+    assert '"S_LOAD_DWORDX8_IMM", in_s0_1, 0, 0, type=W8, out=SG[4:12]' in source
+    assert rr.lock_lines(region, kind="literal") == [line.removeprefix("~ ") for line in WIDE.splitlines()]
+
+
+def test_dpp_atomic_scalar_store_smfmac_writelane_d16_sdwa_and_lds_load_forms_are_mapped(monkeypatch, tmp_path):
+    """Each line is lifted and emitted back as written; two are rewritten to a line with the same result."""
+    # made-up live-ins: the compiler may add hazard nops and waits (--hazards fix)
+    source, region = _lift_and_compile(monkeypatch, tmp_path, "gfx942", FORMS, "forms", "fix")
+    assert source.count("fx.rocdl.mir(") == len(FORMS.splitlines()) - 1  # v_nop is a wait state
+    for written in (
+        '"V_ADD_F32_dpp", in_v27, in_v19, in_v33, 342, 15, 15, 0,',  # row_newbcast:6 = 0x150 + 6
+        '"V_MAX_U32_dpp", in_v52, v31_1, v57_1, 338, 10, 5, 1,',
+        'fx.rocdl.mir("GLOBAL_ATOMIC_PK_ADD_BF16_SADDR", in_v18, v52_1, in_s50_51, 0, 0)',
+        '"GLOBAL_ATOMIC_SMIN_SADDR_RTN", in_v12, v27_1, in_s50_51, -16, 3, type=fx.Int32, out=V[60]',
+        'fx.rocdl.mir("BUFFER_ATOMIC_XOR_OFFEN", in_v53, in_v12, in_s24_27, in_s3, 20, 0)',
+        '"BUFFER_ATOMIC_SMAX_IDXEN_RTN", in_v41, in_v19, in_s24_27, 0, 12, 1, type=fx.Int32, out=V[41]',
+        'fx.rocdl.mir("S_STORE_DWORDX2_SGPR", in_s34_35, in_s50_51, in_s9, 1)',
+        '"V_SMFMAC_I32_16X16X64_I8_e64", in_v46_47, in_v8_11, v31_1, 0, 1, in_v20_23, type=W4',
+        '"V_WRITELANE_B32", in_s41, 5, in_v57, type=fx.Int32',  # the old value: lanes not written keep it
+        '"BUFFER_LOAD_UBYTE_D16_OFFEN", in_v12, in_s24_27, in_s3, 6, 0, False, in_v35, type=fx.Int32',
+        '"GLOBAL_LOAD_SBYTE_D16_HI_SADDR", in_s50_51, in_v12, -8, 0, in_v26, type=fx.Int32',
+        '"DS_READ_U8_D16_HI", in_v18, 40, False, in_v44,',
+        '"V_CVT_F32_U32_sdwa", in_v53, 6, 0, 5, type=fx.Int32',  # dst_unused 0: UNUSED_PAD
+        "fx.rocdl.s_nop(0)  # v_nop",
+        '"GLOBAL_LOAD_LDS_USHORT", in_v38_39, 0, 0, False, m0=m0_1,',
+    ):
+        assert written in source, written
+    expected = [line.replace("UNUSED_PRESERVE", "UNUSED_PAD") for line in FORMS.splitlines()]
+    expected[expected.index("v_nop")] = "s_nop 0"
+    lines = rr.lock_lines(region, kind="literal")
+    assert [line for line in lines if not line.startswith("~ ")] == expected
+
+
+def test_the_mappings_the_gfx950_reversals_needed(monkeypatch, tmp_path):
+    """Each line is lifted (none is a gap, none stops the lift) and emitted back as written. The sources follow
+    LLVM's ties: v_swap_b32 vA, vB reads (vB, vA), a permlane swap (vA, vB); s_bitset1 and the FP4 conversion read
+    the old value of their destination, the conversion's op_sel:[0,0,1,0] is that source's op_sel bit."""
+    # made-up live-ins: the compiler may add hazard nops (--hazards fix)
+    source, region = _lift_and_compile(monkeypatch, tmp_path, "gfx950", GFX950, "g950", "fix")
+    assert "NOT WRITTEN" not in source
+    for written in (
+        '"V_PERMLANE32_SWAP_B32_e64", v35_1, v36_1, 0, 1, type=(fx.Int32, fx.Int32), out=(V[35], V[36])',
+        '"V_PERMLANE16_SWAP_B32_e32", v35_2, v36_2, type=(fx.Int32, fx.Int32), out=(V[35], V[36])',
+        '"V_SWAP_B32", in_v6, in_v4, type=(fx.Int32, fx.Int32), out=(V[4], V[6])',
+        '"S_BITSET1_B32", 8, s5_1, type=fx.Int32, out=SG[5]',
+        '"V_CVT_SCALEF32_PK_FP4_BF16_e64", 0, in_v2, 0, in_v32, 0, in_v26, 0, type=fx.Int32, out=V[26]',
+        '"V_CVT_SCALEF32_PK_FP4_BF16_e64", 0, in_v3, 0, in_v32, 4, v26_1, 0, type=fx.Int32, out=V[26]',
+    ):
+        assert written in source, written
+    lines = rr.lock_lines(region, kind="literal")
+    assert [line for line in lines if not line.startswith("~ ")] == GFX950.splitlines()
+
+
+def test_what_mir_cannot_write_is_reported_with_its_reason_and_rewrite(tmp_path):
+    """No compile of the region: the reason of every unwritten line, the rewrites, and the s_setvskip markers."""
+    names = _instruction_list(tmp_path, "gfx942")
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    listing = tmp_path / "limits.lst"
+    listing.write_text(LIMITS)
+    out = tmp_path / "out"
+    assert tool.main([str(listing), "--out", str(out), "--name", "lim", "--oplist", str(names)]) == 0
+    data = json.loads((out / "lim_report.json").read_text())
+    reasons = {g["asm"].split()[0] + ("" if g["k"] != 4 else "@idx"): g["reason"] for g in data["gaps"]}
+    assert reasons == {
+        "s_setvskip": "vskip",
+        "s_set_gpr_idx_on": "vgpr-index",
+        "v_writelane_b32@idx": "vgpr-index",  # relative to the index: not written as v19
+        "s_set_gpr_idx_off": "vgpr-index",
+        "v_not_b32_sdwa": "tied-preserve",
+        "v_mbcnt_hi_u32_b32": "register-half",
+        "s_mov_b32": "register-half",
+        "s_xor_b64": "special-register",
+        "s_mov_b64": "special-register",  # src_private_base; the EXEC write is above
+        "flat_load_dwordx2": "implicit-read",
+    }
+    gaps = {g["k"]: g for g in data["gaps"]}
+    assert gaps[1]["reason"] == "exec-write"
+    # s_setvskip: never an mir; the range and the region of its skipped line are marked for the driver (8, 2
+    # closes the range: bit 2 of 8 is clear)
+    assert gaps[8]["vskip"] == {"sreg": "s51", "bit": 3} and gaps[10]["vskip"] == {"off": True}
+    assert data["vskip_ranges"] == [{"on": 8, "off": 10, "sreg": "s51", "bit": 3, "skipped": [9], "always": []}]
+    skipped = [p for p in data["pieces"] if p.get("skip_if")]
+    assert [(p["first_line"], p["skip_if"]) for p in skipped] == [(9, {"sreg": "s51", "bit": 3})]
+    assert "SKIP_IF = {'sreg': 's51', 'bit': 3}" in (out / f"{skipped[0]['name']}_region.py").read_text()
+    # the rewrites: a merge with the old value, EXEC from the mask of the active lanes, a global load
+    assert '"V_BFI_B32_e64", 0xff00, new, G.get(R, "v96")' in gaps[11]["rewrite"]
+    assert "(fx.rocdl.exec_mask() >> 32).to(fx.Int32)" in gaps[2]["rewrite"]
+    assert 'w0, w1 = fx.rocdl.mir("S_XOR_B64", fx.rocdl.exec_mask(), G.get(R, "s[36:37]")' in gaps[12]["rewrite"]
+    assert gaps[12]["rewrite"].endswith('G.put(R, "s[16:17]", w0)\nG.put(R, "scc", w1)')
+    assert '"GLOBAL_LOAD_DWORDX2", G.get(R, "v[6:7]"), 24, 16' in gaps[13]["rewrite"]
+    # VGPR indexing: v19 + the index is element i of v19..v97 (the highest VGPR named) as one fx.Vector
+    # M0 as s_set_gpr_idx_on s57, gpr_idx(SRC0,DST) leaves it
+    assert '| (G.get(R, "s57") & 0xFF) | 0x9000' in gaps[3]["rewrite"]
+    for written in (
+        'rel_v19 = fx.Vector.from_elements([G.get(R, f"v{19 + k}") for k in range(79)], fx.Int32)',
+        'new = fx.rocdl.mir("V_WRITELANE_B32", G.get(R, "s27"), 2, rel_v19[i], type=fx.Int32)',
+        "rel_v19 = fx.Vector(vector.insert(new.ir_value(), rel_v19, [fx.Index(i).ir_value()],",
+        '[G.put(R, f"v{19 + k}", rel_v19[k]) for k in range(79)]',
+    ):
+        assert written in gaps[4]["rewrite"], written
+    # src_private_base: the flat address of private address 0
+    assert "llvm.inttoptr(llvm.PointerType.get(5)" in gaps[6]["rewrite"]
+    put = 'G.put(R, "s[18:19]", fx.rocdl.mir("S_MOV_B64", aperture, type=fx.Vector[fx.Int32, 2]))'
+    assert put in gaps[6]["rewrite"]
+    assert not any("TODO" in (g.get("rewrite") or "") for g in data["gaps"])
+    # one register-file convention: G.get / G.put by register text (the glue of asm2kernel.py), never R[...]
+    assert not any('R["' in (g.get("rewrite") or "") for g in data["gaps"])
+    # a scalar atomic is written (the LLVM side still has to give it a memory operand it accepts)
+    region = "".join(p.read_text() for p in out.glob("lim_p*_region.py"))
+    assert '"S_ATOMIC_UMAX_SGPR", in_s70, in_s48_49, in_s23, 0)' in region
+
+
+def test_live_ins_live_outs_and_the_live_out_option(tmp_path):
+    """No compile: what the generated region takes and returns."""
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    names = tmp_path / "ops.tsv"  # the three instructions of PROLOGUE the lifter writes, in the list's format
+    names.write_text(
+        "S_ADD_U32\tok\tSReg_32 = (SReg_32, SReg_32)\t\tresults+=SCC\n"
+        "S_MOV_B32\tok\tSReg_32 = (SReg_32)\t\n"
+        "S_LOAD_DWORDX8_IMM\tok\tSReg_256 = (SReg_64, imm, imm)\tside-effects\n"
+    )
+    listing = tmp_path / "pro.lst"
+    listing.write_text(PROLOGUE)
+
+    def lift(*extra):
+        out = tmp_path / f"out{len(extra)}"
+        assert tool.main([str(listing), "--out", str(out), "--name", "pro", "--oplist", str(names), *extra]) == 0
+        module = _load(out / "pro_region.py", f"pro_region_{len(extra)}")
+        return module, (out / "pro_region.py").read_text()
+
+    module, source = lift()
+    # The unwritten line's result that a written line reads is a live-in like the others; what only the
+    # unwritten line reads (s[20:21]) is not.
+    assert module.LIVE_IN == [("in_s0_1", "s[0:1]", 2), ("gap0_s2", "s[2:3]", 2)]
+    # What is left of s[4:11] behind the overwritten s7, s8: two runs, each with its own key.
+    outs = {key: (regs, n) for key, regs, n, _inside in module.LIVE_OUT}
+    assert outs["s4_1"] == ("s[4:6]", 3) and outs["s4_1_w5"] == ("s[9:11]", 3)
+    assert '"s4_1": s4_1[0:3]' in source and '"s4_1_w5": s4_1[5:8]' in source
+
+    # Behind the fragment only s[9:11], s12, s16 and s7 are read: the start value in s8 is left to FlyDSL's
+    # loop, and LIVE_OUT lists only what is read behind.
+    module, source = lift("--live-out", "s[9:11],s12,s16,s7")
+    assert "# read only by control flow, left to FlyDSL: s_mov_b32 s8, -1" in source
+    assert [key for key, *_ in module.LIVE_OUT] == ["s16_1", "s4_1_w5", "s7_1", "s12_1"]
+
+
+def test_vcc_as_an_explicit_operand_and_destination(tmp_path):
+    """No compile: a lane mask chain through VCC is
+    written as it stands, VCC read as an operand and written as a destination."""
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    names = tmp_path / "ops.tsv"
+    names.write_text(
+        "V_CMP_LT_F32_e32\tok\t(VS_32, VGPR_32)\t\tresults+=VCC\n"
+        "S_OR_B64\tok\tSReg_64 = (SReg_64_Encodable, SReg_64_Encodable)\t\tresults+=SCC\n"
+        "S_AND_B64\tok\tSReg_64 = (SReg_64_Encodable, SReg_64_Encodable)\t\tresults+=SCC\n"
+        "V_CNDMASK_B32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\toperands+=VCC\n"
+    )
+    listing = tmp_path / "chain.lst"
+    listing.write_text(
+        "v_cmp_lt_f32_e32 vcc, v12, v18\n"
+        "s_or_b64 vcc, vcc, s[4:5]\n"
+        "v_cndmask_b32_e32 v12, v12, v18, vcc\n"
+        "s_and_b64 s[6:7], s[6:7], vcc\n"
+    )
+    out = tmp_path / "out"
+    assert tool.main([str(listing), "--out", str(out), "--name", "chain", "--oplist", str(names)]) == 0
+    source = (out / "chain_region.py").read_text()
+    assert source.count("fx.rocdl.mir(") == 4 and "NOT WRITTEN" not in source
+    for written in (
+        'vcc_1 = fx.rocdl.mir("V_CMP_LT_F32_e32", in_v12, in_v18, type=fx.Boolean',
+        # read implicitly behind (vcc=, one bit per lane) and as an operand: a Boolean written to VCC
+        'vcc_2 = fx.rocdl.mir("S_OR_B64", vcc_1, in_s4_5, type=fx.Boolean, out="vcc"',
+        '"V_CNDMASK_B32_e32", in_v12, in_v18, vcc=vcc_2,',
+        '"S_AND_B64", in_s6_7, vcc_2, type=W2, out=SG[6:8])',
+    ):
+        assert written in source, written
+
+
+GAP_OPS = (
+    "V_LSHLREV_B32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\n"
+    "V_MOV_B32_e32\tok\tVGPR_32 = (VS_32)\t\n"
+    "V_CMP_GT_I64_e32\tok\t(VS_64_Align2, VReg_64_Align2)\t\tresults+=VCC\n"
+    "V_CMP_NE_U32_e32\tok\t(VS_32, VGPR_32)\t\tresults+=VCC\n"
+    "V_NOT_B32_e32\tok\tVGPR_32 = (VS_32)\t\n"
+    "V_XOR_B32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\n"
+    "V_AND_B32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\n"
+    "V_LSHL_ADD_U64_e64\tok\tVReg_64_Align2 = (VS_64_Align2, VS_32, VS_64_Align2)\t\n"
+    "V_ADD_CO_U32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\tresults+=VCC\n"
+    "S_CMP_LG_U64\tok\t(SReg_64_Encodable, SReg_64_Encodable)\t\tresults+=SCC\n"
+    "S_ADDC_U32\tok\tSReg_32 = (SReg_32, SReg_32)\t\toperands+=SCC results+=SCC\n"
+    "S_FF1_I32_B64\tok\tSReg_32 = (SReg_64_Encodable)\t\n"
+    "S_MOV_B32\tok\tSReg_32 = (SReg_32)\t\n"
+    "V_WRITELANE_B32\tok\tVGPR_32 = (SReg_32, SReg_32, VGPR_32)\t\n"
+    "V_SUBREV_CO_U32_e64\tok\tVGPR_32, SReg_64 = (VS_32, VS_32, clamp=0)\t\n"
+    "S_SUBB_U32\tok\tSReg_32 = (SReg_32, SReg_32)\t\toperands+=SCC results+=SCC\n"
+    "S_AND_B64\tok\tSReg_64 = (SReg_64_Encodable, SReg_64_Encodable)\t\tresults+=SCC\n"
+    "V_CMP_GT_U32_e64\tok\tSReg_64 = (VS_32, VS_32)\t\n"
+    "V_ADD_U32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\n"
+    "V_CNDMASK_B32_e32\tok\tVGPR_32 = (VS_32, VGPR_32)\t\toperands+=VCC\n"
+)
+
+
+def _lift_report(tmp_path, name, text, live_out):
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    names = tmp_path / "ops.tsv"
+    names.write_text(GAP_OPS)
+    listing = tmp_path / f"{name}.lst"
+    listing.write_text(text)
+    out = tmp_path / name
+    argv = [str(listing), "--out", str(out), "--name", name, "--oplist", str(names), "--live-out", live_out]
+    assert tool.main(argv) == 0
+    report = json.loads((out / f"{name}_report.json").read_text())
+    return out, report
+
+
+def test_lines_an_unwritten_line_reads_are_written_and_exported(tmp_path):
+    """No compile: the lines that compute what an unwritten line reads are not "read only by control flow"; the
+    fragment is cut at the unwritten lines, and the region in front of each one returns what it reads, so the
+    author's code for it runs between the regions on the right values. Here a compare whose flag only a line
+    reading a half of VCC takes, with written lines in front of, between and behind the two."""
+    out, report = _lift_report(
+        tmp_path,
+        "feed",
+        "v_not_b32_e32 v4, v12\n"
+        "v_add_u32_e32 v23, -9, v4\n"
+        "v_lshlrev_b32_e32 v17, 11, v6\n"
+        "v_cmp_ne_u32_e32 vcc, v23, v17\n"
+        "v_and_b32_e32 v8, 63, v17\n"
+        "v_add_u32_e32 v8, -21, v8\n"
+        "v_and_b32_e32 v19, vcc_lo, v8\n"
+        "v_xor_b32_e32 v30, v19, v30\n",
+        "v30",
+    )
+    assert [(g["k"], g["reason"]) for g in report["gaps"]] == [(3, "flag-only-result"), (6, "register-half")]
+    # the compare whose flag only the unwritten line reads: the instruction, its flag in the register file
+    assert (
+        'G.put(R, "vcc", fx.rocdl.mir("V_CMP_NE_U32_e32", G.get(R, "v23"), G.get(R, "v17"), type=fx.Boolean))'
+        in report["gaps"][0]["rewrite"]
+    )
+    assert 'G.ballot(G.mask(R, "vcc")).to(fx.Int32)' in report["gaps"][1]["rewrite"]
+    assert [(p["first_line"], p["last_line"], p["instructions"]) for p in report["pieces"]] == [
+        (0, 2, 3),
+        (4, 5, 2),
+        (7, 7, 1),
+    ]
+    sources = [(out / f"feed_p{i}_region.py").read_text() for i in range(3)]
+    assert not any("read only by control flow" in s for s in sources)
+    p0 = _load(out / "feed_p0_region.py", "feed_p0_region")
+    assert sorted(regs for _key, regs, _n, _inside in p0.LIVE_OUT) == ["v17", "v23"]  # what v_cmp reads
+    p1 = _load(out / "feed_p1_region.py", "feed_p1_region")
+    assert [regs for _key, regs, _n, _inside in p1.LIVE_OUT] == ["v8"]  # what the line on vcc_lo reads
+    p2 = _load(out / "feed_p2_region.py", "feed_p2_region")
+    assert ("in_v19", "v19", 1) in p2.LIVE_IN  # what that line wrote, from the register file
+
+    # Unwritten lines behind the last written one: what they read of the region's results is a live-out, as
+    # it was in front of them (the two on the halves of VCC overwrite v10 and v11 themselves).
+    out, report = _lift_report(
+        tmp_path,
+        "tail",
+        "v_lshl_add_u64 v[10:11], v[14:15], 2, v[4:5]\n"
+        "v_not_b32_e32 v7, v14\n"
+        "v_cmp_ne_u32_e32 vcc, v7, v11\n"
+        "v_and_b32_e32 v10, vcc_lo, v10\n"
+        "v_add_u32_e32 v11, vcc_hi, v11\n",
+        "v10,v11",
+    )
+    assert "pieces" not in report
+    tail = _load(out / "tail_region.py", "tail_region")
+    assert [(key, regs) for key, regs, _n, _inside in tail.LIVE_OUT] == [("v10_1", "v[10:11]"), ("v7_1", "v7")]
+
+
+def test_a_lane_mask_read_as_a_scalar_and_m0_as_a_writelane_lane_select(tmp_path):
+    """No compile: s_cmp_lg_u64 of the carry-out a vector add wrote to VCC, and v_writelane_b32 with an SGPR
+    value and M0 as the lane select, are unwritten lines with a rewrite; the lines that depend on them through
+    SCC and M0 follow as register-carry rewrites. The two chains are interleaved."""
+    _out, report = _lift_report(
+        tmp_path,
+        "carry",
+        "s_ff1_i32_b64 s20, s[16:17]\n"
+        "v_add_co_u32_e32 v12, vcc, v5, v12\n"
+        "s_mov_b32 m0, s20\n"
+        "s_cmp_lg_u64 vcc, s[22:23]\n"
+        "v_writelane_b32 v21, s28, m0\n"
+        "s_subb_u32 s30, s30, s9\n",
+        "s30,v12,v21",
+    )
+    gaps = {g["k"]: g for g in report["gaps"]}
+    assert {k: g["reason"] for k, g in gaps.items()} == {
+        2: "register-carry",
+        3: "mask-as-scalar",
+        4: "m0-operand",
+        5: "register-carry",
+    }
+    assert (
+        'G.put(R, "scc", fx.rocdl.mir("S_CMP_LG_U64", G.ballot(G.mask(R, "vcc")), G.get(R, "s[22:23]"), '
+        "type=fx.Boolean" in gaps[3]["rewrite"]
+    )
+    assert 'scc=G.get(R, "scc")' in gaps[5]["rewrite"]
+    assert 'G.put(R, "m0", fx.rocdl.mir("S_MOV_B32", G.get(R, "s20")' in gaps[2]["rewrite"]
+    assert (
+        'G.put(R, "v21", fx.rocdl.mir("V_WRITELANE_B32", G.get(R, "s28"), G.get(R, "m0"), G.get(R, "v21"), '
+        "type=fx.Int32))" in gaps[4]["rewrite"]
+    )
+
+
+def test_a_carry_out_sgpr_pair_read_as_a_scalar(tmp_path):
+    """No compile: the carry-out a vector subtract wrote to an SGPR pair is per lane for LLVM (the instruction
+    also writes a VGPR), and a scalar operand refuses it: s_and_b64 and s_cmp_lg_u64 of the pair are unwritten
+    lines whose rewrite takes the ballot of its lanes. The mask of v_cmp_*_e64, whose results are all scalar, is
+    one value: s_and_b64 reads it as it stands, and s_ff1_i32_b64 of it stays in the region."""
+    out, report = _lift_report(
+        tmp_path,
+        "pair",
+        "v_cmp_gt_u32_e64 s[12:13], v6, s31\n"
+        "s_ff1_i32_b64 s3, s[12:13]\n"
+        "v_subrev_co_u32_e64 v9, s[18:19], s31, v4\n"
+        "s_and_b64 s[26:27], s[18:19], s[12:13]\n"
+        "s_cmp_lg_u64 s[18:19], 0\n"
+        "s_addc_u32 s20, s20, s5\n",
+        "v9,s3,s20,s[26:27]",
+    )
+    gaps = {g["k"]: g for g in report["gaps"]}
+    assert {k: g["reason"] for k, g in gaps.items()} == {3: "mask-as-scalar", 4: "mask-as-scalar", 5: "register-carry"}
+    assert "S_CMP_LG_U64 reads s[18:19] as a 64-bit value; V_SUBREV_CO_U32_e64 wrote it" in gaps[4]["detail"]
+    assert (
+        'G.put(R, "scc", fx.rocdl.mir("S_CMP_LG_U64", G.ballot(G.mask(R, "s[18:19]")), fx.Int64(0), type=fx.Boolean'
+        in gaps[4]["rewrite"]
+    )
+    assert 'fx.rocdl.mir("S_AND_B64", G.ballot(G.mask(R, "s[18:19]")), G.get(R, "s[12:13]"),' in gaps[3]["rewrite"]
+    assert 'fx.rocdl.mir("S_FF1_I32_B64", s12_1,' in (out / "pair_region.py").read_text()
+
+
+def test_what_an_unwritten_line_touches_is_guessed_without_hiding_a_value(tmp_path):
+    """No compile: a line the tool cannot read (here v_swap_b32, which this list lacks) reads every register its
+    text names, and the first one (both of a swap) is a result as well; a guessed result does not end the value
+    that was there. VCC, or a half of it, is a register of the file R."""
+    out, report = _lift_report(
+        tmp_path,
+        "swap",
+        "v_add_u32_e32 v4, 7, v1\nv_add_u32_e32 v6, 7, v1\nv_swap_b32 v4, v6\nv_lshlrev_b32_e32 v2, 2, v0\n",
+        "v2,v4,v6",
+    )
+    assert [g["k"] for g in report["gaps"]] == [2]
+    text = (out / "swap_report.txt").read_text()
+    assert "v_swap_b32 v4, v6   reads v4, v6; writes v4, v6" in text
+    assert "read only by control flow" not in text
+    p0 = _load(out / "swap_p0_region.py", "swap_p0_region")
+    assert sorted(regs for _key, regs, _n, _inside in p0.LIVE_OUT) == ["v4", "v6"]  # both v_add are kept
+    assert "v_add_u32_e32 v4, 7, v1" in (out / "swap_p0.expected.lst").read_text()
+
+    out, report = _lift_report(
+        tmp_path,
+        "half",
+        "v_lshlrev_b32_e32 v14, 5, v3\n"
+        "s_mov_b32 vcc_hi, 9\n"
+        "v_add_u32_e32 v20, 6, v14\n"
+        "s_mov_b32 vcc_lo, -4\n"
+        "v_cndmask_b32_e32 v14, v20, v14, vcc\n"
+        "v_xor_b32_e32 v27, s40, v27\n",
+        "v14,v27",
+    )
+    assert [(g["k"], g["reason"]) for g in report["gaps"]] == [
+        (1, "register-half"),
+        (3, "register-half"),
+        (4, "register-carry"),
+    ]
+    text = (out / "half_report.txt").read_text()
+    assert "s_mov_b32 vcc_lo, -4   reads vcc; writes vcc" in text
+    assert "v_cndmask_b32_e32 v14, v20, v14, vcc   reads v20, v14, vcc; writes v14" in text
+    p1 = _load(out / "half_p1_region.py", "half_p1_region")
+    assert [regs for _key, regs, _n, _inside in p1.LIVE_OUT] == ["v20"]  # what v_cndmask reads of it
+
+
+def test_a_line_the_tool_trips_over_is_a_gap_not_the_end_of_the_lift(monkeypatch, tmp_path):
+    """No compile (an IndexError in lift_generic does not abort the whole lift): an exception while
+    one line is read makes that line a gap of its own; the lines around it are lifted."""
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_trip")
+    real = tool.lift_generic
+
+    def trip(inst, mnemonic, ops, mods, oplist):
+        if mnemonic == "v_not_b32_e32":
+            raise IndexError("list index out of range")
+        return real(inst, mnemonic, ops, mods, oplist)
+
+    monkeypatch.setattr(tool, "lift_generic", trip)
+    names = tmp_path / "ops.tsv"
+    names.write_text(GAP_OPS)
+    listing = tmp_path / "trip.lst"
+    listing.write_text("v_mov_b32_e32 v1, v0\nv_not_b32_e32 v2, v1\nv_xor_b32_e32 v3, v1, v0\n")
+    out = tmp_path / "trip"
+    argv = [str(listing), "--out", str(out), "--name", "trip", "--oplist", str(names), "--live-out", "v2,v3"]
+    assert tool.main(argv) == 0
+    report = json.loads((out / "trip_report.json").read_text())
+    assert [(g["k"], g["reason"]) for g in report["gaps"]] == [(1, "lifter")]
+    assert "the tool cannot read the line (IndexError: list index out of range)" in report["gaps"][0]["detail"]
+    source = "".join(p.read_text() for p in sorted(out.glob("trip*_region.py")))
+    assert source.count("fx.rocdl.mir(") == 2  # v_mov_b32 and v_xor_b32
+
+
+# The three instructions of PROLOGUE the lifter writes, in the list's format.
+PROLOGUE_OPS = (
+    "S_ADD_U32\tok\tSReg_32 = (SReg_32, SReg_32)\t\tresults+=SCC\n"
+    "S_MOV_B32\tok\tSReg_32 = (SReg_32)\t\n"
+    "S_LOAD_DWORDX8_IMM\tok\tSReg_256 = (SReg_64, imm, imm)\tside-effects\n"
+)
+
+
+def _lift_prologue(tmp_path, out, *options):
+    """No compile: PROLOGUE lifted with the asm2region ``options``; the region's source and its test kernel's."""
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    names = tmp_path / "ops.tsv"
+    names.write_text(PROLOGUE_OPS)
+    listing = tmp_path / "pro.lst"
+    listing.write_text(PROLOGUE)
+    argv = [str(listing), "--out", str(tmp_path / out), "--name", "pro", "--oplist", str(names), "--test-kernel"]
+    assert tool.main(argv + list(options)) == 0
+    return (tmp_path / out / "pro_region.py").read_text(), (tmp_path / out / "pro_test.py").read_text()
+
+
+def _region_line(source):
+    (line,) = [line.strip() for line in source.splitlines() if "fx.region(name" in line]
+    return line
+
+
+def test_the_level_is_written_in_the_region_call_and_is_no_parameter(tmp_path):
+    """The generated function takes the live-ins, name and lock; the level (compiler= and hazards=) is written
+    literally into its fx.region call, and the default hazards="warn" is not written."""
+    source, test = _lift_prologue(tmp_path, "default")
+    (fn,) = [f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name == "pro"]
+    assert [arg.arg for arg in fn.args.kwonlyargs] == ["name", "lock"]
+    assert _region_line(source) == 'with fx.region(name, mode="manual", compiler="check", lock=lock):'
+    assert "padding" not in source and "hazards" not in source
+    # the test kernel calls the region with its live-ins only
+    assert "out = lifted.pro(**ins)" in test and "PADDING" not in test and "padding" not in test
+    assert _lift_prologue(tmp_path, "warn", "--hazards", "warn")[0] == source
+    for hazards in ("error", "fix"):
+        line = _region_line(_lift_prologue(tmp_path, hazards, "--hazards", hazards)[0])
+        assert line == f'with fx.region(name, mode="manual", compiler="check", hazards="{hazards}", lock=lock):'
+
+
+def test_compiler_assist_writes_the_kept_form_and_takes_no_hazards(tmp_path, capsys):
+    """--compiler assist: a manual region with every fx.rocdl.mir kept as written; --hazards (a check region's) is
+    refused with it, whatever its value. The driver's --plain-manual leaves kept_as_written out."""
+    source, _test = _lift_prologue(tmp_path, "assist", "--compiler", "assist")
+    assert "\nfrom flydsl.expr.rocdl.mir import kept_as_written\n" in source
+    assert _region_line(source) == 'with fx.region(name, mode="manual", lock=lock), kept_as_written():'
+    plain, _test = _lift_prologue(tmp_path, "plain", "--compiler", "assist", "--plain-manual")
+    assert _region_line(plain) == 'with fx.region(name, mode="manual", lock=lock):' and "kept_as_written" not in plain
+    for hazards in ("warn", "error", "fix"):
+        with pytest.raises(SystemExit) as refused:
+            _lift_prologue(tmp_path, f"assist_{hazards}", "--compiler", "assist", "--hazards", hazards)
+        assert refused.value.code == 2 and "--hazards" in capsys.readouterr().err
+        assert not (tmp_path / f"assist_{hazards}").exists()
+
+
+def test_the_mode_option_is_gone(tmp_path, capsys):
+    for mode in ("exact", "manual"):
+        with pytest.raises(SystemExit) as refused:
+            _lift_prologue(tmp_path, f"mode_{mode}", "--mode", mode)
+        assert refused.value.code == 2 and "unrecognized arguments: --mode" in capsys.readouterr().err
+
+
+def test_a_lift_with_compiler_assist_compiles_to_a_manual_region(monkeypatch, tmp_path):
+    source, case = _lift(monkeypatch, tmp_path, "gfx942", FRAGMENT, "frag_assist", "--compiler", "assist")
+    assert "kept_as_written():" in source
+    region = _compile(case, "frag_assist", level=("manual", "assist"))
+    lines = rr.lock_lines(region, kind="literal")
+    assert [line for line in lines if not line.startswith(("~", "s_waitcnt"))] == [
+        line for line in FRAGMENT.splitlines() if not line.startswith(("#", "~"))
+    ]
+
+
+# An LDS read whose result the next line reads, with no wait between them: the compiler needs one.
+LATE = """\
+ds_read_b128 v[80:83], v66 offset:16384
+v_mfma_f32_16x16x16_f16 v[60:63], v[80:81], v[116:117], v[60:63]
+"""
+
+
+def test_a_wait_the_region_does_not_hold_warns_by_default_and_is_the_compilers_with_hazards_fix(monkeypatch, tmp_path):
+    """Lifted with the defaults, a fragment whose compile needs a wait compiles with a flydsl.RegionWarning, which
+    fails the compile when warnings of that category are errors; lifted with --hazards fix it compiles with no
+    warning and the report lists the wait as the compiler's."""
+    source, case = _lift(monkeypatch, tmp_path, "gfx942", LATE, "late")
+    assert "hazards" not in source
+    with pytest.warns(flydsl.RegionWarning, match="s_waitcnt"):
+        _compile(case, "late")
+
+    _source, case = _lift(monkeypatch, tmp_path, "gfx942", LATE, "late_error")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", flydsl.RegionWarning)
+        with pytest.raises(flydsl.RegionWarning):
+            flyc.compile(case.JIT, *case.make_inputs()["args"], compile_only=True)
+
+    source, case = _lift(monkeypatch, tmp_path, "gfx942", LATE, "late_fix", "--hazards", "fix")
+    assert 'hazards="fix"' in source
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        region = _compile(case, "late_fix")
+    assert not [w for w in seen if issubclass(w.category, flydsl.RegionWarning)]
+    assert any(pad["origin"] == "compiler" and pad["asm"].startswith("s_waitcnt") for pad in region["padding"])
+
+
+def test_the_generated_files_name_the_listing_without_its_directory(tmp_path):
+    """No compile: the files a lift writes name the listing (and the instruction list) by file name; the
+    directory, here given as the absolute path, is the machine's and stays out of what a user keeps. Covered:
+    a whole fragment with its test kernel, a fragment cut into pieces, and a census."""
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    deep = tmp_path / "in" / "deep"
+    deep.mkdir(parents=True)
+    names = deep / "ops.tsv"
+    names.write_text(GAP_OPS)
+    whole = "v_lshl_add_u64 v[0:1], v[8:9], 0, -1\nv_cmp_ne_u32_e32 vcc, 0, v8\n"
+    cut = "v_lshlrev_b32_e32 v1, 30, v2\nv_mov_b32_e32 v0, v9\nv_cmp_gt_i64_e32 vcc, 0, v[0:1]\nv_not_b32_e32 v0, v1\n"
+    runs = (("whole", whole, ["--test-kernel"]), ("cut", cut, ["--live-out", "v0"]), ("count", whole, ["--census"]))
+    for name, text, options in runs:
+        listing = deep / f"{name}.lst"
+        listing.write_text(text)
+        out = tmp_path / "out" / name
+        assert tool.main([str(listing), "--out", str(out), "--name", name, "--oplist", str(names), *options]) == 0
+        written = sorted(out.iterdir())
+        assert written, name
+        for p in written:
+            content = p.read_text()
+            assert str(deep) not in content and "deep" not in content, p
+            assert str(tmp_path) not in content, p
+        reports = [p for p in written if p.name.endswith((".json", ".txt"))]
+        assert reports and all(f"{name}.lst" in p.read_text() for p in reports), reports
+        for p in written:
+            if p.name.endswith("_region.py"):
+                assert f" lifted from {name}.lst" in p.read_text().splitlines()[0], p
+            if p.name.endswith(".expected.lst"):
+                assert f", from {name}.lst:" in p.read_text().splitlines()[0], p
+        if name != "count":
+            assert any(p.name.endswith("_region.py") for p in written) and any(
+                p.name.endswith(".expected.lst") for p in written
+            ), written
+    assert (tmp_path / "out" / "cut" / "cut_p1_region.py").exists()  # the cut run did write pieces
+    assert json.loads((tmp_path / "out" / "whole" / "whole_report.json").read_text())["oplist"] == "ops.tsv"
