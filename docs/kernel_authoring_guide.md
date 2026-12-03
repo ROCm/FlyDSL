@@ -19,7 +19,7 @@ This guide covers writing GPU kernels with FlyDSL: the `@flyc.jit` and `@flyc.ke
 | **Constants** | `fx.Int32` / `fx.Int64` / `fx.Float32` | Create typed DSL constants (`fx.Int64` for index/offset values; `fx.Index` is deprecated) |
 | **Range loop** | `range_constexpr(n)` | Compile-time unrolled loop |
 | **Buffer load** | `buffer_ops.buffer_load(rsrc, off)` | AMD buffer load intrinsic |
-| **Scalar buffer load** | `fx.rocdl.s_buffer_load(rsrc, off, count=1)` | Wave-uniform AMD buffer load from a buffer-descriptor pointer or raw `!llvm.ptr<8>` resource; `off` is in i32 elements and the result is `fx.Int32` (or an `fx.Vector` of `count` = 2, 4, 8 or 16 words). Lowers to `llvm.amdgcn.ptr.s.buffer.load`, so it does not wait on in-flight LDS DMA |
+| **Scalar buffer load** | `fx.rocdl.s_buffer_load(rsrc, off, count=1)` | Wave-uniform AMD buffer load from a buffer-descriptor pointer; `off` is in i32 elements and the result is `fx.Int32` (or an `fx.Vector` of `count` = 2, 4, 8 or 16 words). Lowers to `llvm.amdgcn.ptr.s.buffer.load`, so it does not wait on in-flight LDS DMA |
 
 ---
 

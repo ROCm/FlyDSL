@@ -7,7 +7,7 @@ from ..._mlir._mlir_libs._mlirDialectsFlyROCDL import (
     MmaOpGFX120X_WMMAType,
     MmaOpGFX1250_WMMAType,
 )
-from ..._mlir.dialects import fly_rocdl, llvm
+from ..._mlir.dialects import fly_rocdl
 from ..._mlir.dialects import rocdl as mlir_rocdl
 from ..._mlir.dialects.fly import AtomicOp, PointerType
 from ..._mlir.dialects.fly_rocdl import (
@@ -338,21 +338,11 @@ def get_buffer_rsrc(ptr: Pointer):
 
 
 _S_BUFFER_LOAD_COUNTS = (1, 2, 4, 8, 16)
-# LLVM AMDGPU address space of a raw buffer resource (``!llvm.ptr<8>``).
-_BUFFER_RSRC_ADDRESS_SPACE = 8
-
-
-def _is_buffer_rsrc(value) -> bool:
-    return (
-        isinstance(value, ir.Value)
-        and isinstance(value.type, llvm.PointerType)
-        and llvm.PointerType(value.type).address_space == _BUFFER_RSRC_ADDRESS_SPACE
-    )
 
 
 @dsl_loc_tracing
 def s_buffer_load(
-    ptr: Pointer | ir.Value,
+    ptr: Pointer,
     offset,
     *,
     count: int = 1,
@@ -375,9 +365,8 @@ def s_buffer_load(
     not be written while the kernel runs.
 
     Args:
-        ptr: Buffer-descriptor pointer from :func:`make_buffer_ptr` or the
-            iterator of a :func:`make_buffer_tensor`, or a raw buffer resource
-            (``!llvm.ptr<8>``) such as :func:`get_buffer_rsrc` returns.
+        ptr: Buffer-descriptor pointer from :func:`make_buffer_ptr`, or the
+            iterator of a :func:`make_buffer_tensor`.
         offset: i32 element offset from the descriptor base.
         count: Number of i32 words to load (1, 2, 4, 8 or 16).
         cache_modifier: AMD cache-policy operand (0 by default).
@@ -387,21 +376,15 @@ def s_buffer_load(
         ``fx.Int32`` words.
 
     Raises:
-        TypeError: If ``ptr`` is neither an ``fx.Pointer`` nor an ``!llvm.ptr<8>`` value.
+        TypeError: If ``ptr`` is not an ``fx.Pointer``.
         ValueError: If ``ptr`` is not a buffer descriptor or ``count`` is unsupported.
     """
     if not isinstance(count, int) or isinstance(count, bool) or count not in _S_BUFFER_LOAD_COUNTS:
         raise ValueError(f"s_buffer_load count must be one of {_S_BUFFER_LOAD_COUNTS}, got {count}")
-    if isinstance(ptr, Pointer):
-        rsrc = get_buffer_rsrc(ptr)
-    elif _is_buffer_rsrc(ptr):
-        rsrc = ptr
-    else:
-        raise TypeError(
-            "s_buffer_load requires a buffer-descriptor pointer or an !llvm.ptr<8> buffer resource, "
-            f"got {type(ptr).__name__}"
-        )
+    if not isinstance(ptr, Pointer):
+        raise TypeError(f"s_buffer_load requires a buffer-descriptor pointer, got {type(ptr).__name__}")
 
+    rsrc = get_buffer_rsrc(ptr)
     i32 = ir.IntegerType.get_signless(32)
     result_type = i32 if count == 1 else ir.VectorType.get([count], i32)
     byte_offset = (Int32(offset) * Int32(4)).ir_value()
