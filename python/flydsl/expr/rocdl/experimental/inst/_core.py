@@ -232,7 +232,7 @@ def _enum_attr(kind, value, what):
             if value not in by_value:
                 raise ValueError(f"{what}: {value} is not a {mnemonic} value; expected one of {sorted(by_value)}")
             names = [by_value[value]]
-    return ir.Attribute.parse(f"#rocdl<{mnemonic} {'|'.join(names)}>")
+    return ir.Attribute.parse(f"#rocdl.{mnemonic}<{'|'.join(names)}>")
 
 
 def _immediate(spec: Imm, value, what):

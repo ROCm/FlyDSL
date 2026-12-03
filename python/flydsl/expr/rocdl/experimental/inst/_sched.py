@@ -72,7 +72,7 @@ _open = None  # the open ScheduleRegion
 
 
 def _mask(names):
-    return ir.Attribute.parse(f"#rocdl<sched_group_mask {names}>")
+    return ir.Attribute.parse(f"#rocdl.sched_group_mask<{names}>")
 
 
 class ScheduleRegion:
