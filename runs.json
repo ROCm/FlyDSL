@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-03T19:49:05Z",
+ "updated": "2026-12-03T19:51:26Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -25,11 +25,11 @@
    "branch": "pr/fix-pass-error-diagnostics",
    "event": "pull_request",
    "title": "[Bugfix] Raise the errors a pass reports without failing",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754",
    "created_at": "2026-12-03T18:13:18Z",
-   "updated_at": "2026-12-03T18:48:17Z",
+   "updated_at": "2026-12-03T19:49:03Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -44,10 +44,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-03T18:48:16Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T19:49:02Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754/job/144499353340"
     },
     {
@@ -81,9 +81,9 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-03T19:38:05Z",
+     "started_at": "2026-12-03T19:49:28Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47161161706/job/144542180990"
     },
