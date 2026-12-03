@@ -1,0 +1,1371 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+index 7bc26d069..57a5512b4 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -16,12 +16,16 @@
+ #include "AMDGPUFlyRegion.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+ #include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/MapVector.h"
++#include "llvm/ADT/PostOrderIterator.h"
+ #include "llvm/ADT/SmallPtrSet.h"
+ #include "llvm/Analysis/LoopInfo.h"
++#include "llvm/Analysis/PostDominators.h"
+ #include "llvm/CodeGen/MachineBasicBlock.h"
+ #include "llvm/CodeGen/MachineFunction.h"
+ #include "llvm/CodeGen/MachineInstr.h"
+ #include "llvm/CodeGen/ScheduleDAGInstrs.h"
++#include "llvm/IR/CFG.h"
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DIBuilder.h"
+ #include "llvm/IR/DebugInfoMetadata.h"
+@@ -34,6 +38,7 @@
+ #include "llvm/Pass.h"
+ #include "llvm/Support/CommandLine.h"
+ #include "llvm/Support/raw_ostream.h"
++#include <functional>
+ 
+ using namespace llvm;
+ 
+@@ -59,9 +64,16 @@ static cl::opt<bool> FlyRegionTags(
+              "so that the region checker can tell them apart (for testing "
+              "that tags do not change the code)"));
+ 
++static cl::opt<bool> FlyRegionSpans(
++    "amdgpu-fly-region-spans", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: a region may span several basic blocks and regions may "
++             "nest; the preparation pass turns such a region into one marked "
++             "span per block"));
++
+ static const char *const ModeAttr = "amdgpu-fly-region-mode";
+ static const char *const RegionsAttr = "amdgpu-fly-regions";
+ static const char *const TagsMD = "amdgpu.fly.tags";
++static const char *const PartsMD = "amdgpu.fly.parts";
+ static const char *const FencedMD = "amdgpu.fly.fenced";
+ 
+ bool AMDGPU::flyRegionModesEnabled() { return EnableFlyRegionModes; }
+@@ -289,11 +301,221 @@ static void tagInstructions(Function &F, LoopInfo &LI) {
+   F.setMetadata(TagsMD, MDTuple::get(Ctx, Table));
+ }
+ 
++/// A region that spans several basic blocks, or that holds another region,
++/// becomes one marked span per block: a part. Every part is the stretch of one
++/// block whose innermost region is the same, bracketed by its own begin and
++/// end marker with the id (region | part << 16) and the flags of that region,
++/// so that an inner region overrides the outer one. After this, a region
++/// marker pair is always in one block and never nested, which is all the rest
++/// of the extension knows about. The markers are calls that must not be
++/// duplicated and have side effects: a block that carries them is not copied
++/// (loop rotation, tail duplication), and the same instruction written in two
++/// arms of a branch is not merged into one before or after the branch.
++///
++/// The parts are named by the control structure the author wrote, relative to
++/// the region's entry: "0", "1", ... along a sequence, "<n>.then.<m>" and
++/// "<n>.else.<m>" for the arms of the branch that ends part <n>,
++/// "<n>.loop.<m>" for the blocks of a loop that is element <n> of a sequence,
++/// and "+<k>" for the k-th stretch of a block that a nested region
++/// interrupts. The names and the parent of each part are kept in the function
++/// metadata "amdgpu.fly.parts" as tuples (id, name, parent region).
++///
++/// A region that is not single-entry single-exit is left as it is; the
++/// checker reports its markers.
++static bool spanRegions(Function &F, const LoopInfo &LI) {
++  struct RegionDecl {
++    unsigned Flags = 0;
++    unsigned Parent = 0;
++    BasicBlock *Entry = nullptr;
++    unsigned NumParts = 0;
++  };
++  using Stack = SmallVector<unsigned, 2>;
++  DenseMap<const BasicBlock *, Stack> In, Out;
++  MapVector<unsigned, RegionDecl> Regions;
++  bool Needed = false;
++
++  // The regions open at the entry and the exit of every block.
++  ReversePostOrderTraversal<Function *> RPOT(&F);
++  for (BasicBlock *BB : RPOT) {
++    Stack Open;
++    bool First = true;
++    for (const BasicBlock *Pred : predecessors(BB)) {
++      auto It = Out.find(Pred);
++      if (It == Out.end())
++        continue; // A back edge: compared below.
++      if (First)
++        Open = It->second;
++      else if (Open != It->second)
++        return false;
++      First = false;
++    }
++    In[BB] = Open;
++    for (Instruction &I : *BB) {
++      unsigned Flags = 0;
++      int Marker = regionMarker(I, Flags);
++      if (Marker > 0) {
++        RegionDecl &R = Regions[Marker];
++        if (R.Entry)
++          return false;
++        R.Flags = Flags;
++        R.Parent = Open.empty() ? 0 : Open.back();
++        R.Entry = BB;
++        Needed |= !Open.empty();
++        Open.push_back(Marker);
++      } else if (Marker < 0) {
++        if (Open.empty() || Open.back() != unsigned(-Marker))
++          return false;
++        Needed |= Regions[unsigned(-Marker)].Entry != BB;
++        Open.pop_back();
++      }
++    }
++    Out[BB] = Open;
++  }
++  for (const BasicBlock &BB : F) {
++    auto It = Out.find(&BB);
++    if (It == Out.end())
++      continue;
++    if (succ_empty(&BB) && !It->second.empty())
++      return false;
++    for (const BasicBlock *Succ : successors(&BB))
++      if (In.lookup(Succ) != It->second)
++        return false;
++  }
++  if (!Needed)
++    return false;
++
++  // Names of the blocks of each region, by the structure of its control flow.
++  PostDominatorTree PDT(F);
++  DenseMap<std::pair<unsigned, const BasicBlock *>, std::string> Names;
++  std::function<void(unsigned, BasicBlock *, BasicBlock *, const std::string &,
++                     const Loop *)>
++      NameSequence = [&](unsigned R, BasicBlock *BB, BasicBlock *Stop,
++                         const std::string &Prefix, const Loop *Within) {
++        for (unsigned Idx = 0; BB && BB != Stop; ++Idx) {
++          bool Holds = Regions[R].Entry == BB || is_contained(In[BB], R);
++          if (!Holds || (Within && !Within->contains(BB)))
++            return;
++          // A loop is one element of the sequence; what follows it is next.
++          const Loop *L = LI.getLoopFor(BB);
++          if (L && L != Within && L->getHeader() == BB &&
++              !Names.count({R, BB})) {
++            NameSequence(R, BB, nullptr,
++                         Prefix + std::to_string(Idx) + ".loop.", L);
++            BB = L->getUniqueExitBlock();
++            continue;
++          }
++          if (!Names.try_emplace({R, BB}, Prefix + std::to_string(Idx)).second)
++            return;
++          std::string Name = Names[{R, BB}];
++          const Instruction *Br = BB->getTerminator();
++          if (!(isa<UncondBrInst>(Br) || isa<CondBrInst>(Br)) ||
++              !is_contained(Out[BB], R))
++            return;
++          if (Br->getNumSuccessors() == 1 ||
++              Br->getSuccessor(0) == Br->getSuccessor(1)) {
++            BB = Br->getSuccessor(0);
++            continue;
++          }
++          // The test that leaves the loop is not a branch of the body.
++          bool Stays0 = !Within || Within->contains(Br->getSuccessor(0));
++          bool Stays1 = !Within || Within->contains(Br->getSuccessor(1));
++          if (Stays0 != Stays1) {
++            BB = Br->getSuccessor(Stays0 ? 0 : 1);
++            continue;
++          }
++          DomTreeNode *Node = PDT.getNode(BB);
++          BasicBlock *Join =
++              Node && Node->getIDom() ? Node->getIDom()->getBlock() : nullptr;
++          if (Br->getSuccessor(0) != Join)
++            NameSequence(R, Br->getSuccessor(0), Join, Name + ".then.", Within);
++          if (Br->getSuccessor(1) != Join)
++            NameSequence(R, Br->getSuccessor(1), Join, Name + ".else.", Within);
++          BB = Join;
++        }
++      };
++  for (auto &[Id, R] : Regions)
++    NameSequence(Id, R.Entry, nullptr, "", LI.getLoopFor(R.Entry));
++
++  // One marker pair per stretch.
++  Module &M = *F.getParent();
++  LLVMContext &Ctx = F.getContext();
++  Type *I32 = Type::getInt32Ty(Ctx);
++  Function *Begin =
++      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::amdgcn_fly_region_begin);
++  Function *End =
++      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::amdgcn_fly_region_end);
++  SmallVector<Metadata *, 16> Parts;
++  DenseMap<std::pair<unsigned, const BasicBlock *>, unsigned> Stretches;
++  auto NewPart = [&](unsigned R, const BasicBlock *BB) {
++    RegionDecl &Decl = Regions[R];
++    unsigned Id = R | (Decl.NumParts++ << 16);
++    std::string Name = Names.lookup({R, BB});
++    // A block the written structure has no name for; the checker refuses it.
++    if (Name.empty())
++      Name = "?" + std::to_string(Id >> 16);
++    if (unsigned Nth = Stretches[{R, BB}]++)
++      Name += "+" + std::to_string(Nth);
++    Metadata *Entry[] = {
++        ConstantAsMetadata::get(ConstantInt::get(I32, Id)),
++        MDString::get(Ctx, Name),
++        ConstantAsMetadata::get(ConstantInt::get(I32, Decl.Parent))};
++    Parts.push_back(MDTuple::get(Ctx, Entry));
++    return Id;
++  };
++  SmallPtrSet<const Instruction *, 16> Added;
++  auto Open = [&](unsigned R, const BasicBlock *BB,
++                  BasicBlock::iterator Before) {
++    unsigned Id = NewPart(R, BB);
++    Added.insert(CallInst::Create(
++        Begin,
++        {ConstantInt::get(I32, Id), ConstantInt::get(I32, Regions[R].Flags)},
++        "", Before));
++    return Id;
++  };
++  auto Close = [&](unsigned Id, BasicBlock::iterator Before) {
++    Added.insert(
++        CallInst::Create(End, {ConstantInt::get(I32, Id)}, "", Before));
++  };
++  for (BasicBlock &BB : F) {
++    if (!In.count(&BB))
++      continue;
++    Stack Regs = In[&BB];
++    unsigned Part = 0; // The open part of the innermost region.
++    if (!Regs.empty())
++      Part = Open(Regs.back(), &BB, BB.getFirstInsertionPt());
++    for (Instruction &I : make_early_inc_range(BB)) {
++      if (Added.count(&I))
++        continue;
++      unsigned Flags = 0;
++      int Marker = regionMarker(I, Flags);
++      if (Marker > 0) {
++        if (!Regs.empty())
++          Close(Part, I.getIterator());
++        Regs.push_back(Marker);
++        Part = NewPart(Marker, &BB);
++        cast<CallInst>(I).setArgOperand(0, ConstantInt::get(I32, Part));
++      } else if (Marker < 0) {
++        cast<CallInst>(I).setArgOperand(0, ConstantInt::get(I32, Part));
++        Regs.pop_back();
++        if (!Regs.empty())
++          Part = Open(Regs.back(), &BB, std::next(I.getIterator()));
++      }
++    }
++    if (!Regs.empty())
++      Close(Part, BB.getTerminator()->getIterator());
++  }
++  F.setMetadata(PartsMD, MDTuple::get(Ctx, Parts));
++  return true;
++}
++
+ static bool prepare(Function &F, LoopInfo &LI) {
+   if (!EnableFlyRegionModes ||
+       (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
+     return false;
+   bool Changed = false;
++  // First: the fences and the tags below see one marker pair per block.
++  if (FlyRegionSpans)
++    Changed |= spanRegions(F, LI);
+   if (FlyManualFences & AMDGPU::FlyFenceLoops)
+     Changed |= fenceLoops(F, LI);
+   if (FlyRegionTags && !F.hasMetadata(TagsMD)) {
+@@ -308,7 +530,14 @@ PreservedAnalyses AMDGPUFlyRegionPreparePass::run(Function &F,
+   if (!EnableFlyRegionModes ||
+       (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
+     return PreservedAnalyses::all();
++  bool HadParts = F.hasMetadata(PartsMD);
+   prepare(F, AM.getResult<LoopAnalysis>(F));
++  if (!HadParts && F.hasMetadata(PartsMD)) {
++    // Marker calls were added; the control flow graph is as it was.
++    PreservedAnalyses PA;
++    PA.preserveSet<CFGAnalyses>();
++    return PA;
++  }
+   // Only metadata changed.
+   return PreservedAnalyses::all();
+ }
+@@ -327,6 +556,8 @@ public:
+ 
+   void getAnalysisUsage(AnalysisUsage &AU) const override {
+     AU.addRequired<LoopInfoWrapperPass>();
++    // Metadata, and marker calls for a region that spans blocks: calls
++    // without operands or memory effects, which no analysis depends on.
+     AU.setPreservesAll();
+   }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+index ba422b1b5..aeb156c50 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+@@ -21,6 +21,11 @@
+ ///   created     an instruction without a tag (reported; a violation only in
+ ///               an exact region)
+ ///
++/// Before selection the IR passes run, and the snapshot cannot show what they
++/// did. So it also compares the selected IR with what was written: a memory
++/// access or a target intrinsic of manual-mode code that is in another place
++/// (violation "moved") or in no instruction at all (violation "removed").
++///
+ /// Waits and nops are listed apart with their origin. Nothing here aborts or
+ /// reports through the diagnostic handler: the front end reads the report.
+ //
+@@ -29,6 +34,7 @@
+ #include "AMDGPUFlyRegPlan.h"
+ #include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
++#include "MCTargetDesc/AMDGPUInstPrinter.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+ #include "SIInstrInfo.h"
+ #include "SIRegisterInfo.h"
+@@ -39,6 +45,7 @@
+ #include "llvm/CodeGen/MachineFunctionPass.h"
+ #include "llvm/CodeGen/MachineLoopInfo.h"
+ #include "llvm/Config/llvm-config.h"
++#include "llvm/IR/Constants.h"
+ #include "llvm/IR/DebugInfoMetadata.h"
+ #include "llvm/IR/Metadata.h"
+ #include "llvm/InitializePasses.h"
+@@ -130,6 +137,30 @@ StringRef tagDescription(const MDTuple *Table, unsigned K) {
+   return S ? S->getString() : "";
+ }
+ 
++/// A region that spans blocks, or holds another region, is marked as parts:
++/// the id of a marker is (region | part << 16). The name of part \p Id, by
++/// the control structure it was written in, and the region around its region
++/// (0: none); an empty name for a region that is one part.
++std::pair<StringRef, unsigned> partInfo(const Function &F, unsigned Id) {
++  if (const MDNode *Parts = F.getMetadata("amdgpu.fly.parts"))
++    for (const MDOperand &Op : Parts->operands()) {
++      const auto *Part = cast<MDTuple>(Op);
++      if (mdconst::extract<ConstantInt>(Part->getOperand(0))->getZExtValue() ==
++          Id)
++        return {
++            cast<MDString>(Part->getOperand(1))->getString(),
++            mdconst::extract<ConstantInt>(Part->getOperand(2))->getZExtValue()};
++    }
++  return {"", 0};
++}
++
++/// "region 7", or "part 0.then.0 of region 7".
++std::string regionText(const Function &F, unsigned Id) {
++  std::string Text = "region " + std::to_string(Id & 0xffff);
++  StringRef Part = partInfo(F, Id).first;
++  return Part.empty() ? Text : ("part " + Part + " of " + Text).str();
++}
++
+ /// The opcode of an instruction with its encoding form taken out, so that an
+ /// instruction is recognized after it was shrunk.
+ unsigned familyOpcode(unsigned Opc) {
+@@ -161,6 +192,9 @@ struct Item {
+   int Pos = -1;
+   unsigned K = 0;
+   std::string Asm, By;
++  /// The registers the instruction writes, as the emitter names them. A lock
++  /// names the values of a region by them, not by register numbers.
++  std::vector<std::string> Defs;
+ };
+ 
+ struct Pad {
+@@ -227,6 +261,7 @@ bool isSchedHint(const MachineInstr &MI) {
+ /// Split every block at the region markers.
+ void collectSpans(MachineFunction &MF, std::vector<Span> &Spans,
+                   std::vector<Problem> &Problems) {
++  const Function &F = MF.getFunction();
+   DenseSet<unsigned> SeenIds;
+   for (MachineBasicBlock &MBB : MF) {
+     Span Cur;
+@@ -243,20 +278,19 @@ void collectSpans(MachineFunction &MF, std::vector<Span> &Spans,
+       if (MI.getOpcode() == AMDGPU::FLY_REGION_BEGIN) {
+         unsigned Id = MI.getOperand(0).getImm();
+         if (Cur.Region)
+-          Problems.push_back({"one-block", "region " + std::to_string(Id) +
+-                                               " begins inside region " +
+-                                               std::to_string(Cur.Region)});
++          Problems.push_back({"one-block", regionText(F, Id) +
++                                               " begins inside " +
++                                               regionText(F, Cur.Region)});
+         if (!SeenIds.insert(Id).second)
+-          Problems.push_back({"duplicated", "region " + std::to_string(Id) +
+-                                                " is in the code twice"});
++          Problems.push_back(
++              {"duplicated", regionText(F, Id) + " is in the code twice"});
+         Flush(Id, MI.getOperand(1).getImm());
+         continue;
+       }
+       if (MI.getOpcode() == AMDGPU::FLY_REGION_END) {
+         unsigned Id = MI.getOperand(0).getImm();
+         if (Cur.Region != Id)
+-          Problems.push_back({"one-block", "region " + std::to_string(Id) +
+-                                               " ends in bb." +
++          Problems.push_back({"one-block", regionText(F, Id) + " ends in bb." +
+                                                std::to_string(MBB.getNumber()) +
+                                                " without its begin"});
+         Flush(0, 0);
+@@ -271,7 +305,7 @@ void collectSpans(MachineFunction &MF, std::vector<Span> &Spans,
+       Cur.Insts.push_back(&MI);
+     }
+     if (Cur.Region)
+-      Problems.push_back({"one-block", "region " + std::to_string(Cur.Region) +
++      Problems.push_back({"one-block", regionText(F, Cur.Region) +
+                                            " begins in bb." +
+                                            std::to_string(MBB.getNumber()) +
+                                            " and does not end there"});
+@@ -338,11 +372,11 @@ void findDisplaced(const MachineFunction &MF, const std::vector<Span> &Spans,
+     bool Manual = S.Region ? S.Flags & AMDGPU::FlyRegionManual : Default;
+     unsigned Region = tagRegion(Table, Tag);
+     if (Region != S.Region) {
++      const Function &F = MF.getFunction();
+       if (RegionFlags.lookup(Region) & AMDGPU::FlyRegionManual)
+-        return "was written in region " + std::to_string(Region) +
+-               " and is outside it";
++        return "was written in " + regionText(F, Region) + " and is outside it";
+       if (!Region && Manual)
+-        return "was written outside region " + std::to_string(S.Region) +
++        return "was written outside " + regionText(F, S.Region) +
+                " and is inside it";
+       return "";
+     }
+@@ -382,6 +416,83 @@ void findDisplaced(const MachineFunction &MF, const std::vector<Span> &Spans,
+       Snap.Displaced.emplace_back(Tag, State[Tag]);
+ }
+ 
++const DILocation *tagOriginal(const MDTuple *Table, unsigned K);
++
++/// True for an op that cannot be merged with an identical one, or dropped,
++/// without changing what the kernel does or what the author wrote as an
++/// instruction: a memory access that is not of a stack variable; a target
++/// intrinsic of the families below (buffer, LDS and tensor loads and stores,
++/// atomics, llvm.amdgcn.s.*); a matrix multiply-accumulate; a named
++/// machine instruction. Any other target intrinsic is arithmetic to this
++/// check, as a thread index or a register placement is: two may become one.
++bool mustBeEmitted(StringRef Desc) {
++  if (Desc.starts_with("load.as") || Desc.starts_with("store.as"))
++    return !Desc.ends_with(".as" + std::to_string(AMDGPUAS::PRIVATE_ADDRESS));
++  if (!Desc.consume_front("llvm.amdgcn."))
++    return false;
++  for (StringRef Family :
++       {"raw.", "struct.", "s.", "atomic.", "global.load.lds", "load.to.lds",
++        "tensor.", "mfma.", "smfmac.", "wmma.", "swmmac.", "fly.mir"})
++    if (Desc.starts_with(Family))
++      return true;
++  return false;
++}
++
++/// Instruction-level ops of manual-mode code that are not in the IR that was
++/// selected: an IR pass merged one with an identical op (two loads of one
++/// address become one), removed it, or moved it and dropped its tag on the
++/// way. What the author wrote as an instruction is to be emitted, once;
++/// arithmetic is the compiler's to fold, and a stack variable is not an
++/// instruction the author wrote.
++void findLost(const MachineFunction &MF, const std::vector<Span> &Spans,
++              bool Default, Snapshot &Snap) {
++  const Function &F = MF.getFunction();
++  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
++  if (!Table)
++    return;
++  DenseMap<unsigned, unsigned> RegionFlags;
++  for (const Span &S : Spans)
++    if (S.Region)
++      RegionFlags[S.Region] = S.Flags;
++  DenseSet<unsigned> Present;
++  for (const BasicBlock &BB : F)
++    for (const Instruction &I : BB) {
++      const DebugLoc &DL = I.getDebugLoc();
++      if (DL && !DL.getInlinedAt() &&
++          DL.getScope() == Table->getOperand(0).get())
++        Present.insert(DL.getLine());
++    }
++  for (unsigned K = 1, E = Table->getNumOperands(); K != E; ++K) {
++    if (Present.count(K) || !tagIsInstructionLevel(Table, K))
++      continue;
++    StringRef Desc = tagDescription(Table, K);
++    if (!mustBeEmitted(Desc))
++      continue;
++    unsigned Region = tagRegion(Table, K);
++    auto Flags = RegionFlags.find(Region);
++    if (Region ? Flags == RegionFlags.end() ||
++                     !(Flags->second & AMDGPU::FlyRegionManual)
++               : !Default)
++      continue;
++    std::string What = "'" + Desc.str() + "'";
++    if (const DILocation *Loc = tagOriginal(Table, K))
++      What +=
++          (" (" + Loc->getFilename() + ":" + Twine(Loc->getLine()) + ")").str();
++    Problem P = {
++        "removed",
++        What + " was written in " +
++            (Region ? regionText(F, Region) : std::string("manual-mode code")) +
++            " and is in no emitted instruction: a pass merged it "
++            "with an identical one, removed it, or moved it out of "
++            "sight. In manual-mode code a memory access or a target "
++            "intrinsic that is written is emitted, once"};
++    if (Region)
++      Snap.RegionProblems[Region].push_back(std::move(P));
++    else
++      Snap.Problems.push_back(std::move(P));
++  }
++}
++
+ class AMDGPUFlyRegionSnapshot : public MachineFunctionPass {
+ public:
+   static char ID;
+@@ -422,10 +533,15 @@ public:
+     const MachineLoopInfo &MLI =
+         getAnalysis<MachineLoopInfoWrapperPass>().getLI();
+     findDisplaced(MF, Spans, MLI, Default, Snap);
++    findLost(MF, Spans, Default, Snap);
+ 
+     // A pass that drops the tag of what it moves is not seen by that. IR LICM
+     // does, and against it stands the loop fence, so the fence must still be
+-    // on every loop that holds manual-mode code.
++    // on every loop that holds manual-mode code. The loop of a per-lane
++    // condition has no metadata left at all: structurizing the control flow
++    // rewrote its branch, after the last IR pass that moves code. Such a loop
++    // passes if the preparation pass set fences in this function.
++    bool WasFenced = MF.getFunction().hasMetadata("amdgpu.fly.fenced");
+     DenseSet<const MachineLoop *> Unfenced;
+     for (const Span &S : Spans) {
+       if (!(S.Region ? S.Flags & AMDGPU::FlyRegionManual : Default))
+@@ -433,7 +549,7 @@ public:
+       for (const MachineLoop *L = MLI.getLoopFor(S.MBB); L;
+            L = L->getParentLoop()) {
+         if (findOptionMDForLoopID(L->getLoopID(), "llvm.licm.disable") ||
+-            !Unfenced.insert(L).second)
++            (WasFenced && !L->getLoopID()) || !Unfenced.insert(L).second)
+           continue;
+         Snap.Problems.push_back(
+             {"loop-fence",
+@@ -504,7 +620,10 @@ public:
+         Problems.push_back({"unassigned", U.Message});
+     }
+     sys::ScopedLock Guard(snapshotLock());
+-    snapshots()[&MF].RegionProblems = std::move(Found);
++    // After what the snapshot found in the same regions.
++    auto &Known = snapshots()[&MF].RegionProblems;
++    for (auto &[Region, Problems] : Found)
++      append_range(Known[Region], Problems);
+     return false;
+   }
+ 
+@@ -569,6 +688,20 @@ public:
+     }
+     return TII.getName(MI.getOpcode()).lower();
+   }
++
++  /// The registers \p MI writes, by the names print() uses.
++  std::vector<std::string> defs(const MachineInstr &MI) {
++    std::vector<std::string> Names;
++    for (const MachineOperand &MO : MI.operands()) {
++      if (!MO.isReg() || !MO.isDef() || !MO.getReg().isPhysical())
++        continue;
++      std::string Name = AMDGPUInstPrinter::getRegisterName(
++          AMDGPU::getMCReg(MO.getReg().asMCReg(), ST));
++      if (!is_contained(Names, Name))
++        Names.push_back(Name);
++    }
++    return Names;
++  }
+ };
+ 
+ class AMDGPUFlyRegionCheck : public MachineFunctionPass {
+@@ -618,6 +751,11 @@ void writeItems(json::OStream &J, StringRef Key, const std::vector<Item> &Items,
+         J.attribute("asm", I.Asm);
+         if (!I.By.empty())
+           J.attribute("by", I.By);
++        if (!I.Defs.empty())
++          J.attributeArray("defs", [&] {
++            for (const std::string &Reg : I.Defs)
++              J.value(Reg);
++          });
+         StringRef IR = tagDescription(Table, I.K);
+         if (!IR.empty())
+           J.attribute("ir", IR);
+@@ -711,6 +849,12 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+         continue;
+       What = "'" + Asm.print(**It) + "' in bb." +
+              std::to_string(S.MBB->getNumber());
++      // The block it is in now, by the part of the region that block holds.
++      for (const Span &Other : Spans)
++        if (Other.MBB == S.MBB && Other.Region) {
++          What += ", the block of " + regionText(F, Other.Region);
++          break;
++        }
+       break;
+     }
+     What += " (" + tagDescription(Table, Tag).str();
+@@ -803,17 +947,28 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+                                                   : "auto";
+     E.Checked = Manual;
+     if (S.Region) {
+-      // What the check before register allocation found for this region.
++      // What the snapshot and the check before register allocation found for
++      // this region.
+       auto Early = Snap.RegionProblems.find(S.Region);
+       if (Early != Snap.RegionProblems.end())
+         append_range(E.Violations, Early->second);
++      // A block that the written structure has no name for: the region holds
++      // control flow that is not a sequence of branches and one-exit loops.
++      if (partInfo(F, S.Region).first.starts_with("?"))
++        E.Violations.push_back(
++            {"shape",
++             "the code of region " + std::to_string(S.Region & 0xffff) +
++                 " in bb." + std::to_string(Block) +
++                 " has no place in the control structure of the region: a "
++                 "region may hold if / else and loops with one exit, nothing "
++                 "else (a loop with a second exit, a switch)"});
+     }
+     {
+       // The registers the span uses, by the same count as the register plan,
+       // and the instructions over the region's cap.
+       std::vector<const MachineInstr *> Insts(S.Insts.begin(), S.Insts.end());
+       SmallVector<const MachineInstr *, 8> Above;
+-      auto Cap = Caps.find(S.Region);
++      auto Cap = Caps.find(S.Region & 0xffff);
+       if (S.Region && Cap != Caps.end()) {
+         E.HasCap = true;
+         E.VGPRCap = Cap->second.first;
+@@ -881,7 +1036,7 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+         continue;
+       }
+       ++Pos;
+-      E.Listing.push_back({Pos, Tag, Text, ""});
++      E.Listing.push_back({Pos, Tag, Text, "", Asm.defs(*MI)});
+       // An exact region holds instruction-level ops only: arithmetic, and
+       // anything the compiler added, defines registers nobody assigned.
+       if ((S.Flags & AMDGPU::FlyRegionExact) &&
+@@ -965,10 +1120,10 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+       auto RE = RegionEntry.find(HR->second);
+       if (RE == RegionEntry.end())
+         KernelProblems.push_back(
+-            {"moved-out",
+-             "an instruction of region " + std::to_string(HR->second) +
+-                 ", which is no longer in the code, is in bb." +
+-                 std::to_string(S.MBB->getNumber()) + ": " + Asm.print(*MI)});
++            {"moved-out", "an instruction of " + regionText(F, HR->second) +
++                              ", which is no longer in the code, is in bb." +
++                              std::to_string(S.MBB->getNumber()) + ": " +
++                              Asm.print(*MI)});
+       else
+         Entries[RE->second].MovedOut.push_back(
+             {-1, Tag, Asm.print(*MI),
+@@ -1016,10 +1171,25 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+         J.attributeArray("regions", [&] {
+           for (const Entry &E : Entries)
+             J.object([&] {
+-              if (E.Id)
+-                J.attribute("id", E.Id);
++              if (E.Id) {
++                J.attribute("id", E.Id & 0xffff);
++                // A region of several blocks is reported part by part.
++                auto [Part, Parent] = partInfo(F, E.Id);
++                if (!Part.empty())
++                  J.attribute("part", Part);
++                if (Parent)
++                  J.attribute("parent", Parent);
++              }
+               J.attribute("mode", E.Mode);
+               J.attribute("block", E.Block);
++              // A block that branches back to itself is a loop of its own: a
++              // wait or nop in front of a region there is paid on every
++              // iteration, whatever it is needed for.
++              unsigned Number = 0;
++              if (!StringRef(E.Block).drop_front(3).getAsInteger(10, Number) &&
++                  MF.getBlockNumbered(Number)->isSuccessor(
++                      MF.getBlockNumbered(Number)))
++                J.attribute("loop_block", true);
+               J.attribute("status", E.violated() ? "violation" : "ok");
+               J.attributeObject("order", [&] {
+                 J.attribute("result", !E.Checked     ? "unchecked"
+diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
+index 6464d6d07..0b40e5474 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -669,6 +669,7 @@ def FLY_REGION_BEGIN : SPseudoInstSI<(outs), (ins i32imm:$id, i32imm:$flags),
+   let SchedRW = [];
+   let hasNoSchedulingInfo = 1;
+   let hasSideEffects = 1;
++  let isNotDuplicable = 1;
+   let mayLoad = 0;
+   let mayStore = 0;
+   let isConvergent = 1;
+@@ -682,6 +683,8 @@ def FLY_REGION_END : SPseudoInstSI<(outs), (ins i32imm:$id),
+   let SchedRW = [];
+   let hasNoSchedulingInfo = 1;
+   let hasSideEffects = 1;
++  // A block of a region is emitted once: tail duplication does not copy it.
++  let isNotDuplicable = 1;
+   let mayLoad = 0;
+   let mayStore = 0;
+   let isConvergent = 1;
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-removed.ll b/llvm/test/CodeGen/AMDGPU/fly-region-check-removed.ll
+new file mode 100644
+index 000000000..a69177dee
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-check-removed.ll
+@@ -0,0 +1,124 @@
++; FlyDSL region modes: what is written as an instruction in manual-mode code
++; is emitted, once. The same load written twice is one load after common
++; subexpression elimination, and a load whose value is not used is deleted;
++; the checker reports both. In an auto region both stay the compiler's.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s \
++; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null
++; RUN: FileCheck --check-prefixes=TWICE %s < %t/twice.json
++; RUN: FileCheck --check-prefixes=UNUSED %s < %t/unused.json
++; RUN: FileCheck --check-prefixes=KERNEL %s < %t/kernel.json
++; RUN: FileCheck --check-prefixes=AUTO %s < %t/auto.json
++; RUN: FileCheck --check-prefixes=WIDE %s < %t/wide.json
++;
++; Written once and kept: nothing is reported.
++; RUN: FileCheck --check-prefixes=ONCE %s < %t/once.json
++
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++
++; TWICE:       "id": 3
++; TWICE:       "status": "violation"
++; TWICE:         "check": "removed"
++; TWICE-NEXT:    "message": "'load.as1' was written in region 3 and is in no emitted instruction: a pass merged it with an identical one, removed it, or moved it out of sight.
++; TWICE:       "listing": [
++; TWICE:         "asm": "global_load_dword
++; TWICE-NOT:     "asm": "global_load_dword
++; TWICE:       "padding": [
++define amdgpu_kernel void @twice(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
++  %a = load i32, ptr addrspace(1) %p
++  %b = load i32, ptr addrspace(1) %p
++  %s = add i32 %a, %b
++  store i32 %s, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 3)
++  ret void
++}
++
++; UNUSED:      "id": 3
++; UNUSED:      "status": "violation"
++; UNUSED:        "check": "removed"
++; UNUSED-NEXT:   "message": "'load.as1' was written in region 3 and is in no emitted instruction
++define amdgpu_kernel void @unused(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
++  %a = load i32, ptr addrspace(1) %p
++  store i32 %x, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 3)
++  ret void
++}
++
++; A manual kernel without regions: the violation is the kernel's.
++;
++; KERNEL:      "kernel_mode": "manual"
++; KERNEL:      "status": "violation"
++; KERNEL:        "check": "removed"
++; KERNEL-NEXT:   "message": "'load.as1' was written in manual-mode code and is in no emitted instruction
++define amdgpu_kernel void @kernel(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #2 {
++entry:
++  %a = load i32, ptr addrspace(1) %p
++  %b = load i32, ptr addrspace(1) %p
++  %s = add i32 %a, %b
++  store i32 %s, ptr addrspace(1) %q
++  ret void
++}
++
++; AUTO:        "status": "ok"
++; AUTO-NEXT:   "violations": []
++; AUTO:        "id": 3
++; AUTO-NEXT:   "mode": "auto"
++; AUTO:        "status": "ok"
++; AUTO:        "violations": []
++define amdgpu_kernel void @auto(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #1 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 0)
++  %a = load i32, ptr addrspace(1) %p
++  %b = load i32, ptr addrspace(1) %p
++  %s = add i32 %a, %b
++  store i32 %s, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 3)
++  ret void
++}
++
++; ONCE:        "status": "ok"
++; ONCE-NEXT:   "violations": []
++; ONCE:        "id": 3
++; ONCE-NEXT:   "mode": "manual"
++; ONCE:        "status": "ok"
++; ONCE:        "violations": []
++define amdgpu_kernel void @once(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
++  %a = load i32, ptr addrspace(1) %p
++  %b = load i32, ptr addrspace(1) %r
++  %s = add i32 %a, %b
++  store i32 %s, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 3)
++  ret void
++}
++
++; Two loads of neighbouring addresses become one wide load in the vectorizer:
++; one instruction where two were written.
++;
++; WIDE:        "id": 3
++; WIDE:        "status": "violation"
++; WIDE:          "check": "removed"
++; WIDE-NEXT:     "message": "'load.as1' was written in region 3 and is in no emitted instruction
++; WIDE:            "asm": "global_load_dwordx2
++define amdgpu_kernel void @wide(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
++  %a = load i32, ptr addrspace(1) %p
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 1
++  %b = load i32, ptr addrspace(1) %g
++  %s = add i32 %a, %b
++  store i32 %s, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 3)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="auto" }
++attributes #2 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
+new file mode 100644
+index 000000000..7c789c08c
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
+@@ -0,0 +1,221 @@
++; FlyDSL region modes: a manual region around a whole loop, and around a
++; branch and a loop whose condition differs per lane. Every block of the
++; region carries its own markers, so the loop is emitted in the shape it was
++; written: what is written once in it is emitted once, its exit test included.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-spans < %s > %t/o2.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-report=%t/ < %t/o2.ll | FileCheck --check-prefixes=ASM %s
++; RUN: FileCheck --check-prefixes=TOP %s < %t/for_top.json
++; RUN: FileCheck --check-prefixes=BOTTOM %s < %t/for_bottom.json
++; RUN: FileCheck --check-prefixes=LANE-IF %s < %t/lane_if.json
++; RUN: FileCheck --check-prefixes=LANE-LOOP %s < %t/lane_loop.json
++; RUN: not grep loop_block %t/for_top.json
++
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; The loop as "for i in range(n)" is lowered, with the test at the top. It
++; stays there: one compare, and a branch back at the end of the body.
++;
++; ASM-LABEL: for_top:
++; ASM:       global_load_dword
++; ASM:       s_cmp_
++; ASM-NOT:   s_cmp_
++; ASM:       s_cbranch_scc
++; ASM-NOT:   s_cmp_
++; ASM:       global_load_dword
++; ASM-NOT:   global_load_dword
++; ASM:       global_store_dword
++; ASM-NOT:   s_cmp_
++; ASM:       s_branch
++; ASM-NOT:   s_cmp_
++; ASM:       s_endpgm
++;
++; TOP:         "status": "ok"
++; TOP-NEXT:    "violations": []
++; TOP:           "id": 4
++; TOP-NEXT:      "part": "0"
++; TOP:           "status": "ok"
++; TOP:           "id": 4
++; TOP-NEXT:      "part": "1.loop.0"
++; TOP:           "status": "ok"
++; TOP:           "id": 4
++; TOP-NEXT:      "part": "1.loop.1"
++; TOP:           "status": "ok"
++; TOP:             "asm": "global_load_dword
++; TOP:             "asm": "global_store_dword
++; TOP:           "id": 4
++; TOP-NEXT:      "part": "2"
++; TOP:           "status": "ok"
++define amdgpu_kernel void @for_top(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
++  %x = load i32, ptr addrspace(1) %p
++  br label %head
++
++head:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
++  %c = icmp slt i32 %i, %n
++  br i1 %c, label %body, label %exit
++
++body:
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %a = load i32, ptr addrspace(1) %g
++  %s = add i32 %a, %x
++  %h = getelementptr i32, ptr addrspace(1) %q, i32 %i
++  store i32 %s, ptr addrspace(1) %h
++  %i.next = add i32 %i, 1
++  br label %head
++
++exit:
++  store i32 %x, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++; The same loop outside a region is the compiler's: it is rotated, and its
++; test is in the code twice.
++;
++; ASM-LABEL: for_free:
++; ASM:       s_cmp_
++; ASM:       s_cmp_
++; ASM:       s_endpgm
++define amdgpu_kernel void @for_free(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
++entry:
++  %x = load i32, ptr addrspace(1) %p
++  br label %head
++
++head:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
++  %c = icmp slt i32 %i, %n
++  br i1 %c, label %body, label %exit
++
++body:
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %a = load i32, ptr addrspace(1) %g
++  %s = add i32 %a, %x
++  %h = getelementptr i32, ptr addrspace(1) %q, i32 %i
++  store i32 %s, ptr addrspace(1) %h
++  %i.next = add i32 %i, 1
++  br label %head
++
++exit:
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
++  store i32 %x, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++; Written rotated, a guard and the test at the bottom, it is emitted rotated.
++; Its body is one block that branches back to itself, which the report says:
++; padding in front of a region there is paid on every iteration.
++;
++; BOTTOM:      "status": "ok"
++; BOTTOM-NEXT: "violations": []
++; BOTTOM:        "id": 4
++; BOTTOM-NEXT:   "part": "0"
++; BOTTOM:        "id": 4
++; BOTTOM-NEXT:   "part": "0.then.0.loop.0"
++; BOTTOM-NEXT:   "mode": "manual"
++; BOTTOM-NEXT:   "block": "bb.{{[0-9]+}}"
++; BOTTOM-NEXT:   "loop_block": true
++; BOTTOM:        "status": "ok"
++; BOTTOM:          "asm": "global_load_dword
++; BOTTOM:          "asm": "global_store_dword
++; BOTTOM:        "id": 4
++; BOTTOM-NEXT:   "part": "1"
++define amdgpu_kernel void @for_bottom(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
++  %x = load i32, ptr addrspace(1) %p
++  %c0 = icmp sgt i32 %n, 0
++  br i1 %c0, label %body, label %exit
++
++body:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %a = load i32, ptr addrspace(1) %g
++  %s = add i32 %a, %x
++  %h = getelementptr i32, ptr addrspace(1) %q, i32 %i
++  store i32 %s, ptr addrspace(1) %h
++  %i.next = add i32 %i, 1
++  %c = icmp slt i32 %i.next, %n
++  br i1 %c, label %body, label %exit
++
++exit:
++  store i32 %x, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++; A branch on a per-lane condition: the instructions that switch the lanes
++; off and on are between the parts, in no listing.
++;
++; LANE-IF:      "status": "ok"
++; LANE-IF-NEXT: "violations": []
++; LANE-IF:        "part": "0"
++; LANE-IF:        "status": "ok"
++; LANE-IF-NOT:      "asm": "s_{{.*}}exec
++; LANE-IF:        "part": "0.then.0"
++; LANE-IF:        "status": "ok"
++; LANE-IF:          "asm": "global_load_dword
++; LANE-IF:          "asm": "global_store_dword
++; LANE-IF-NOT:      "asm": "s_{{.*}}exec
++; LANE-IF:        "part": "1"
++; LANE-IF:        "status": "ok"
++; LANE-IF-NOT:      "asm": "s_{{.*}}exec
++define amdgpu_kernel void @lane_if(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 5, i32 1)
++  %c = icmp sgt i32 %tid, 5
++  br i1 %c, label %then, label %join
++
++then:
++  %a = load i32, ptr addrspace(1) %p
++  %a2 = add i32 %a, 1
++  store i32 %a2, ptr addrspace(1) %q
++  br label %join
++
++join:
++  store i32 %x, ptr addrspace(1) %r
++  call void @llvm.amdgcn.fly.region.end(i32 5)
++  ret void
++}
++
++; A loop with a per-lane trip count. Structurizing its control flow removes
++; the loop's metadata, after the fence has done its work: no finding.
++;
++; LANE-LOOP:      "status": "ok"
++; LANE-LOOP-NEXT: "violations": []
++; LANE-LOOP:        "part": "0.then.0.loop.0"
++; LANE-LOOP:        "status": "ok"
++; LANE-LOOP:          "asm": "global_load_dword
++; LANE-LOOP:          "asm": "global_store_dword
++define amdgpu_kernel void @lane_loop(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
++  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %c0 = icmp sgt i32 %tid, 0
++  br i1 %c0, label %body, label %exit
++
++body:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %a = load i32, ptr addrspace(1) %g
++  %s = add i32 %a, %x
++  store i32 %s, ptr addrspace(1) %gq
++  %i.next = add i32 %i, 1
++  %c = icmp slt i32 %i.next, %tid
++  br i1 %c, label %body, label %exit
++
++exit:
++  store i32 %x, ptr addrspace(1) %gq
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll
+new file mode 100644
+index 000000000..c51103195
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll
+@@ -0,0 +1,94 @@
++; FlyDSL region modes: the control flow a region may hold. A loop inside a
++; loop is named and checked like any other; a loop with a second exit has no
++; place in the written structure and is refused, with the reason.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-spans < %s \
++; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-report=%t/ -o /dev/null
++; RUN: FileCheck --check-prefixes=NEST %s < %t/nest.json
++; RUN: FileCheck --check-prefixes=EXITS %s < %t/exits.json
++
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++
++; NEST:        "status": "ok"
++; NEST-NEXT:   "violations": []
++; NEST:          "part": "0"
++; NEST:          "status": "ok"
++; NEST:          "part": "1.loop.0"
++; NEST:          "status": "ok"
++; NEST:            "asm": "global_load_dword
++; NEST:          "part": "1.loop.1.loop.0"
++; NEST:          "status": "ok"
++; NEST:            "asm": "global_load_dword
++; NEST:            "asm": "global_store_dword
++; NEST:          "part": "1.loop.2"
++; NEST:          "status": "ok"
++; NEST:            "asm": "global_store_dword
++; NEST:          "part": "2"
++; NEST:          "status": "ok"
++define amdgpu_kernel void @nest(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %n, i32 %m) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
++  br label %outer
++
++outer:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %gi = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %x = load i32, ptr addrspace(1) %gi
++  br label %inner
++
++inner:
++  %j = phi i32 [ 0, %outer ], [ %j.next, %inner ]
++  %gj = getelementptr i32, ptr addrspace(1) %q, i32 %j
++  %a = load i32, ptr addrspace(1) %gj
++  %s = add i32 %a, %x
++  store i32 %s, ptr addrspace(1) %gj
++  %j.next = add i32 %j, 1
++  %cj = icmp slt i32 %j.next, %m
++  br i1 %cj, label %inner, label %latch
++
++latch:
++  %gr = getelementptr i32, ptr addrspace(1) %r, i32 %i
++  store i32 %x, ptr addrspace(1) %gr
++  %i.next = add i32 %i, 1
++  %ci = icmp slt i32 %i.next, %n
++  br i1 %ci, label %outer, label %exit
++
++exit:
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++; EXITS:       "check": "shape"
++; EXITS-NEXT:  "message": "the code of region 4 in bb.{{[0-9]+}} has no place in the control structure of the region: a region may hold if / else and loops with one exit, nothing else (a loop with a second exit, a switch)"
++define amdgpu_kernel void @exits(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
++  br label %body
++
++body:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %cont ]
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %a = load i32, ptr addrspace(1) %g
++  %early = icmp eq i32 %a, 0
++  br i1 %early, label %found, label %cont
++
++cont:
++  %h = getelementptr i32, ptr addrspace(1) %q, i32 %i
++  store i32 %a, ptr addrspace(1) %h
++  %i.next = add i32 %i, 1
++  %c = icmp slt i32 %i.next, %n
++  br i1 %c, label %body, label %done
++
++found:
++  store i32 %i, ptr addrspace(1) %q
++  br label %done
++
++done:
++  store i32 %n, ptr addrspace(1) %p
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
+new file mode 100644
+index 000000000..ebaed447f
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
+@@ -0,0 +1,212 @@
++; FlyDSL region modes: a region that spans several basic blocks, and a region
++; inside a region. With -amdgpu-fly-region-spans the preparation pass turns
++; such a region into one marked span per block, a part, named by the control
++; structure it was written in; the report has one entry per part.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-spans < %s > %t/o2.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-report=%t/ -o /dev/null < %t/o2.ll
++; RUN: FileCheck --check-prefixes=BRANCH %s < %t/branch.json
++; RUN: FileCheck --check-prefixes=NESTED %s < %t/nested.json
++; RUN: FileCheck --check-prefixes=LOST %s < %t/moved.json
++;
++; The checker is what catches a mover inside a block of the region: with the
++; chain fence dropped (mask 62) the scheduler reorders the then arm, and the
++; report says so for that part only.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-fences=62 -amdgpu-fly-region-report=%t/nochain. -o /dev/null < %t/o2.ll
++; RUN: FileCheck --check-prefixes=REORDERED %s < %t/nochain.branch.json
++;
++; An op that is in another block of its region than it was written in: the
++; code generator's sinking pass takes it there.
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -amdgpu-fly-region-modes -amdgpu-fly-region-spans < %s \
++; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-report=%t/prep. -o /dev/null
++; RUN: FileCheck --check-prefixes=MOVED %s < %t/prep.moved.json
++; RUN: FileCheck --check-prefixes=INPLACE %s < %t/prep.branch.json
++; RUN: FileCheck --check-prefixes=SPLIT %s < %t/prep.split.json
++;
++; Without the switch a region is one block: a region that leaves
++; its block, and a region inside a region, are violations.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/off. -o /dev/null < %s
++; RUN: FileCheck --check-prefixes=OFF-BRANCH %s < %t/off.branch.json
++; RUN: FileCheck --check-prefixes=OFF-NESTED %s < %t/off.nested.json
++
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare float @llvm.amdgcn.rsq.f32(float)
++
++; A manual region around an if / else. Both arms begin with the same load and
++; end with the same store: each arm keeps its own, in the order written, and
++; each block of the region is reported under the name of its place in the
++; source. A listed instruction says which registers it writes.
++;
++; BRANCH:      "status": "ok"
++; BRANCH:        "id": 5
++; BRANCH-NEXT:   "part": "0"
++; BRANCH-NEXT:   "mode": "manual"
++; BRANCH:        "status": "ok"
++; BRANCH:        "id": 5
++; BRANCH-NEXT:   "part": "0.then.0"
++; BRANCH:        "status": "ok"
++; BRANCH:          "result": "ok"
++; BRANCH:          "asm": "global_load_dword v[[DST:[0-9]+]],
++; BRANCH-NEXT:     "defs": [
++; BRANCH-NEXT:       "v[[DST]]"
++; BRANCH-NEXT:     ],
++; BRANCH:          "asm": "global_load_dword
++; BRANCH:          "asm": "v_add_u32_e32
++; BRANCH:          "asm": "global_store_dword
++; BRANCH:        "id": 5
++; BRANCH-NEXT:   "part": "0.else.0"
++; BRANCH:        "status": "ok"
++; BRANCH:          "asm": "global_load_dword
++; BRANCH:          "asm": "v_mul_lo_u32
++; BRANCH:          "asm": "global_store_dword
++; BRANCH:        "id": 5
++; BRANCH-NEXT:   "part": "1"
++; BRANCH:        "status": "ok"
++; BRANCH:          "asm": "global_store_dword
++;
++; REORDERED:     "id": 5
++; REORDERED-NEXT: "part": "0"
++; REORDERED:     "status": "ok"
++; REORDERED:     "id": 5
++; REORDERED-NEXT: "part": "0.then.0"
++; REORDERED:     "status": "violation"
++; REORDERED:       "result": "violated"
++; REORDERED:         "asm": "global_load_dword
++; REORDERED:     "id": 5
++; REORDERED-NEXT: "part": "0.else.0"
++; REORDERED:     "status": "ok"
++;
++; INPLACE:     "status": "ok"
++; INPLACE-NEXT: "violations": []
++;
++; OFF-BRANCH:    "status": "violation"
++; OFF-BRANCH:      "check": "one-block"
++; OFF-BRANCH-NEXT: "message": "region 5 begins in bb.0 and does not end there"
++define amdgpu_kernel void @branch(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 5, i32 1)
++  %c = icmp sgt i32 %x, 5
++  br i1 %c, label %then, label %else
++
++then:
++  %a = load i32, ptr addrspace(1) %p
++  %y = xor i32 %x, 5
++  %gb = getelementptr i32, ptr addrspace(1) %r, i32 %y
++  %b = load i32, ptr addrspace(1) %gb
++  %a2 = add i32 %a, %b
++  %z = shl i32 %y, 3
++  %a3 = add i32 %a2, %z
++  store i32 %a3, ptr addrspace(1) %q
++  br label %join
++
++else:
++  %e = load i32, ptr addrspace(1) %p
++  %e2 = mul i32 %e, 3
++  store i32 %e2, ptr addrspace(1) %q
++  br label %join
++
++join:
++  store i32 %x, ptr addrspace(1) %r
++  call void @llvm.amdgcn.fly.region.end(i32 5)
++  ret void
++}
++
++; An instruction-level op written before the branch and used in one arm only
++; is taken into that arm. That is a violation that names the block it is in
++; and the part it was written in.
++;
++; MOVED:       "status": "violation"
++; MOVED:         "check": "moved"
++; MOVED-NEXT:    "message": "'v_rsq_f32_e32 v{{[0-9]+}}, v{{[0-9]+}}' in bb.1, the block of part 0.then.0 of region 6 (llvm.amdgcn.rsq.f32) was written in part 0 of region 6 and is outside it: a pass moved it before selection.
++;
++; In the whole pipeline an earlier pass takes it there and drops its tag on
++; the way. That is not seen: an intrinsic without a memory or side effect is
++; arithmetic to the check that what is written is emitted (two of them may
++; become one), so nothing says that this one is not where it was written.
++;
++; LOST:          "status": "ok"
++; LOST-NEXT:     "violations": []
++; LOST:          "id": 6
++; LOST-NEXT:     "part": "0"
++; LOST:          "status": "ok"
++; LOST:            "violations": []
++define amdgpu_kernel void @moved(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 6, i32 1)
++  %f = load float, ptr addrspace(1) %p
++  %g = call float @llvm.amdgcn.rsq.f32(float %f)
++  %c = icmp sgt i32 %x, 5
++  br i1 %c, label %then, label %join
++
++then:
++  store float %g, ptr addrspace(1) %q
++  br label %join
++
++join:
++  store i32 %x, ptr addrspace(1) %r
++  call void @llvm.amdgcn.fly.region.end(i32 6)
++  ret void
++}
++
++; A region inside a region: the inner one is reported on its own, with its
++; parent, and the outer one as the stretches before and after it.
++;
++; NESTED:      "status": "ok"
++; NESTED:        "id": 7
++; NESTED-NEXT:   "part": "0"
++; NESTED-NEXT:   "mode": "manual"
++; NESTED:          "asm": "global_store_dword
++; NESTED:        "id": 8
++; NESTED-NEXT:   "part": "0"
++; NESTED-NEXT:   "parent": 7
++; NESTED-NEXT:   "mode": "manual"
++; NESTED:          "asm": "global_store_dword
++; NESTED:        "id": 7
++; NESTED-NEXT:   "part": "0+1"
++; NESTED:          "asm": "global_store_dword
++;
++; OFF-NESTED:    "status": "violation"
++; OFF-NESTED:      "check": "one-block"
++; OFF-NESTED-NEXT: "message": "region 8 begins inside region 7"
++define amdgpu_kernel void @nested(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 7, i32 1)
++  store volatile i32 %x, ptr addrspace(1) %p
++  call void @llvm.amdgcn.fly.region.begin(i32 8, i32 1)
++  store volatile i32 %x, ptr addrspace(1) %q
++  call void @llvm.amdgcn.fly.region.end(i32 8)
++  store volatile i32 %x, ptr addrspace(1) %r
++  call void @llvm.amdgcn.fly.region.end(i32 7)
++  ret void
++}
++
++; A part that selection splits: the element of a vector at an index that is in a
++; vector register is read in a loop, which is a block of its own, so the part
++; begins in one block and ends in another. The messages name the part, not the
++; marker id.
++;
++; SPLIT:      "check": "one-block"
++; SPLIT-NEXT: "message": "part 0.then.0 of region 9 begins in bb.{{[0-9]+}} and does not end there"
++; SPLIT:      "check": "one-block"
++; SPLIT-NEXT: "message": "part 0.then.0 of region 9 ends in bb.{{[0-9]+}} without its begin"
++define amdgpu_kernel void @split(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 9, i32 1)
++  %c = icmp sgt i32 %x, 5
++  br i1 %c, label %then, label %join
++
++then:
++  %v = load <16 x i32>, ptr addrspace(1) %p
++  %i = load volatile i32, ptr addrspace(1) %q
++  %e = extractelement <16 x i32> %v, i32 %i
++  store i32 %e, ptr addrspace(1) %q
++  br label %join
++
++join:
++  call void @llvm.amdgcn.fly.region.end(i32 9)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }

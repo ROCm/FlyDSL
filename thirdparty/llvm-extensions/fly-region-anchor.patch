@@ -1,0 +1,175 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+index 57a5512b4..507e07bd5 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -64,6 +64,11 @@ static cl::opt<bool> FlyRegionTags(
+              "so that the region checker can tell them apart (for testing "
+              "that tags do not change the code)"));
+ 
++static cl::opt<bool> FlyRegionAnchorPlacements(
++    "amdgpu-fly-region-anchor-placements", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: a register placement written in manual-mode code stays "
++             "where it was written (for testing)"));
++
+ static cl::opt<bool> FlyRegionSpans(
+     "amdgpu-fly-region-spans", cl::Hidden, cl::init(false),
+     cl::desc("FlyDSL: a region may span several basic blocks and regions may "
+@@ -508,6 +513,45 @@ static bool spanRegions(Function &F, const LoopInfo &LI) {
+   return true;
+ }
+ 
++/// A register placement (llvm.amdgcn.sched.vgpr / .sgpr / .agpr) of
++/// manual-mode code is where its value has to be in the register: at the end
++/// of the region that computes it, for the next region to read it there. As a
++/// call without memory effects it is free to move, and when its only reader
++/// is behind a branch, in a later block or in a loop, instruction combining
++/// sinks it to that reader (out of a loop, LICM would): the placement leaves
++/// the region and the checker reports it as moved. A convergent call stays
++/// where it is written relative to control flow, which is what these passes
++/// test before they sink or hoist a call; it does not stop the merging of
++/// two identical placements, nor change the code otherwise.
++static bool anchorPlacements(Function &F) {
++  bool Default = isDefaultManual(F);
++  bool Changed = false;
++  for (BasicBlock &BB : F) {
++    bool Manual = Default;
++    for (Instruction &I : BB) {
++      unsigned Flags = 0;
++      if (int Marker = regionMarker(I, Flags)) {
++        Manual = Marker > 0 ? (Flags & AMDGPU::FlyRegionManual) != 0 : Default;
++        continue;
++      }
++      auto *II = dyn_cast<IntrinsicInst>(&I);
++      if (!Manual || !II || II->isConvergent())
++        continue;
++      switch (II->getIntrinsicID()) {
++      case Intrinsic::amdgcn_sched_vgpr:
++      case Intrinsic::amdgcn_sched_sgpr:
++      case Intrinsic::amdgcn_sched_agpr:
++        II->setConvergent();
++        Changed = true;
++        break;
++      default:
++        break;
++      }
++    }
++  }
++  return Changed;
++}
++
+ static bool prepare(Function &F, LoopInfo &LI) {
+   if (!EnableFlyRegionModes ||
+       (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
+@@ -518,6 +562,8 @@ static bool prepare(Function &F, LoopInfo &LI) {
+     Changed |= spanRegions(F, LI);
+   if (FlyManualFences & AMDGPU::FlyFenceLoops)
+     Changed |= fenceLoops(F, LI);
++  if (FlyRegionAnchorPlacements)
++    Changed |= anchorPlacements(F);
+   if (FlyRegionTags && !F.hasMetadata(TagsMD)) {
+     tagInstructions(F, LI);
+     Changed = true;
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll b/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll
+new file mode 100644
+index 000000000..4ff8e139a
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll
+@@ -0,0 +1,98 @@
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-machine-op < %s -S -o %t/o2.ll
++; RUN: FileCheck --check-prefix=IR %s < %t/o2.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-machine-op -amdgpu-fly-region-report=%t/ -o /dev/null < %t/o2.ll
++; RUN: FileCheck --check-prefix=LOOP %s < %t/read_in_loop.json
++; RUN: FileCheck --check-prefix=SGPR %s < %t/scalar_read_in_loop.json
++; The positive control: without the anchor the placements are sunk out of
++; their regions and the checker reports them.
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-machine-op -amdgpu-fly-region-anchor-placements=0 < %s -S -o %t/free.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-machine-op -amdgpu-fly-region-report=%t/free. -o /dev/null < %t/free.ll
++; RUN: FileCheck --check-prefix=FREE %s < %t/free.read_in_loop.json
++
++; A register placement (llvm.amdgcn.sched.vgpr / .sgpr) at the end of a
++; region whose value is read only in a loop behind it. Without the anchor (the
++; FREE run), instruction combining sinks the placement to its reader in the loop
++; preheader, and the checker reports it as "moved". The preparation pass
++; makes the placements of manual-mode code convergent calls, which stay where
++; they are written relative to control flow.
++
++; IR-LABEL: define amdgpu_kernel void @read_in_loop(
++; IR: call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++; IR-NEXT: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(
++; IR-NEXT: call i32 @llvm.amdgcn.sched.vgpr.i32({{.*}}, i32 5, i32 1) #[[CONV:[0-9]+]]
++; IR-NEXT: call void @llvm.amdgcn.fly.region.end(i32 1)
++; IR: attributes #[[CONV]] = { convergent }
++
++; LOOP: "status": "ok",
++; LOOP-NEXT: "violations": [],
++; LOOP: "got": "v5",
++; LOOP: "result": "honoured",
++; FREE: "status": "violation",
++; FREE-NEXT: "violations": [
++; FREE-NEXT: {
++; FREE-NEXT: "check": "moved",
++; FREE-NEXT: "message": "an instruction (llvm.amdgcn.sched.vgpr.i32) was written in region 1 and is outside it
++define amdgpu_kernel void @read_in_loop(ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %tid = call range(i32 0, 256) i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !2, i32 1, i32 %tid)
++  %vp = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %v, i32 5, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  br label %head
++head:
++  %i = phi i32 [ 0, %entry ], [ %i1, %body ]
++  %acc = phi i32 [ 0, %entry ], [ %acc1, %body ]
++  %c = icmp slt i32 %i, %n
++  br i1 %c, label %body, label %exit
++body:
++  %acc1 = add i32 %acc, %vp
++  %i1 = add i32 %i, 1
++  br label %head
++exit:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %acc, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; The same with a scalar register.
++; SGPR: "status": "ok",
++; SGPR-NEXT: "violations": [],
++; SGPR: "got": "s16",
++; SGPR: "result": "honoured",
++define amdgpu_kernel void @scalar_read_in_loop(ptr addrspace(1) %out, i32 %n, i32 %s) #0 {
++entry:
++  %tid = call range(i32 0, 256) i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !3, i32 %s, i32 3)
++  %vp = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %v, i32 16, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  br label %head
++head:
++  %i = phi i32 [ 0, %entry ], [ %i1, %body ]
++  %acc = phi i32 [ 0, %entry ], [ %acc1, %body ]
++  %c = icmp slt i32 %i, %n
++  br i1 %c, label %body, label %exit
++body:
++  %acc1 = add i32 %acc, %vp
++  %i1 = add i32 %i, 1
++  br label %head
++exit:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %acc, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32 immarg, i32 immarg)
++declare i32 @llvm.amdgcn.sched.sgpr.i32(i32, i32 immarg, i32 immarg)
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
++
++!llvm.module.flags = !{!0}
++!0 = !{i32 2, !"Debug Info Version", i32 3}
++!2 = !{!"V_ADD_U32_e32", !"keep"}
++!3 = !{!"S_ADD_I32", !"keep"}

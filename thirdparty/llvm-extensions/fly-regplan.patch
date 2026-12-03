@@ -1,0 +1,3896 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+index 493c94cd6..137c05bd4 100644
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -4500,6 +4500,18 @@ def int_amdgcn_sched_bank : DefaultAttrsIntrinsic<
+   [llvm_any_ty], [LLVMMatchType<0>, llvm_i32_ty],
+   [IntrNoMem, IntrSpeculatable, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
+ 
++// FlyDSL register plans: tag a value as a member of a group. An identity
++// function. The tag packs the kind (bits 31-28: 0 name, 1 share, 2 separate,
++// 3 ring), the group (bits 27-12) and the member (bits 11-0); see
++// AMDGPUFlyRegPlan.h. With -amdgpu-fly-regplan the members of a share group
++// are hinted to one register and the members of a separate or ring group are
++// anti-hinted against each other when they are in vector registers (SGPR
++// members are only checked after allocation); without it the tag is dropped at
++// selection.
++def int_amdgcn_fly_reg_tag : DefaultAttrsIntrinsic<
++  [llvm_any_ty], [LLVMMatchType<0>, llvm_i32_ty],
++  [IntrNoMem, IntrSpeculatable, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
++
+ // Hint the register allocator to place the result in a specific VGPR/SGPR/AGPR
+ // register number. These are identity functions at the IR level; the register
+ // number and strict flag arguments are consumed by the pre-RA AMDGPUSchedBank
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegPlan.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegPlan.cpp
+new file mode 100644
+index 000000000..8f2443128
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegPlan.cpp
+@@ -0,0 +1,1828 @@
++//===- AMDGPUFlyRegPlan.cpp - FlyDSL register plans -----------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++/// \file
++/// Validation and steering of FlyDSL register plans. See AMDGPUFlyRegPlan.h.
++///
++/// The pass runs at four points:
++///
++///   Entry    before AMDGPUSchedBank. Resets the plan of the function and runs
++///            the machine verifier without aborting.
++///   PreRA    before the first register allocator, on the registers the
++///            allocator will see. A strict pin is a hint AMDGPUSchedBank set
++///            on the SSA register of the pinned value. The pin pseudo follows
++///            the value through coalescing, the hint does not always:
++///            RenameIndependentSubregs gives a fresh register, with no hint,
++///            to each independent part of a wide register. This stage
++///            puts the hint of every remaining pin pseudo on the register that
++///            carries it, takes the hint off the value a pin was made from
++///            when that value is live beside the pinned one, extends the hint
++///            through full copies and MFMA accumulators to registers of the
++///            same variable that are not live at the same time, records every
++///            request that cannot be met, and turns llvm.amdgcn.fly.reg.tag
++///            groups into hints and anti-hints.
++///   PostRA   after the last rewrite. Records the register each request holds
++///            where it is stated, and the register it is copied from there,
++///            and removes the tag pseudos.
++///   PreEmit  after pseudo expansion. Runs the machine verifier again.
++//
++//===----------------------------------------------------------------------===//
++
++#include "AMDGPUFlyRegPlan.h"
++#include "AMDGPU.h"
++#include "GCNSubtarget.h"
++#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
++#include "SIInstrInfo.h"
++#include "SIMachineFunctionInfo.h"
++#include "SIRegisterInfo.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/DenseSet.h"
++#include "llvm/ADT/MapVector.h"
++#include "llvm/ADT/SmallVector.h"
++#include "llvm/CodeGen/LiveIntervals.h"
++#include "llvm/CodeGen/MachineFunctionPass.h"
++#include "llvm/CodeGen/MachineRegisterInfo.h"
++#include "llvm/IR/DebugInfoMetadata.h"
++#include "llvm/InitializePasses.h"
++#include "llvm/Support/CommandLine.h"
++#include "llvm/Support/raw_ostream.h"
++#include <map>
++#include <optional>
++#include <set>
++#include <tuple>
++
++using namespace llvm;
++using namespace llvm::AMDGPU;
++
++#define DEBUG_TYPE "amdgpu-fly-regplan"
++
++static cl::opt<bool> EnableFlyRegPlan(
++    "amdgpu-fly-regplan", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: validate register plans, keep strict pins on every "
++             "register of a planned variable, steer fly.reg.tag groups"));
++
++static cl::opt<bool> FlyRegPlanChain(
++    "amdgpu-fly-regplan-chain", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL register plans: give the strict hint to every register "
++             "of a planned variable. Off: only report a pin without its hint"));
++
++static cl::opt<bool> FlyRegPlanVerify(
++    "amdgpu-fly-regplan-verify", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL register plans: run the machine verifier, without "
++             "aborting, before AMDGPUSchedBank and after pseudo expansion"));
++
++// Tied strict pins are known to fail the verifier between AMDGPUSchedBank and
++// their expansion, which is why the two default points avoid that span. This
++// adds a point inside it: a positive control for the recording, and a way to
++// see what else the verifier says there.
++static cl::opt<bool> FlyRegPlanVerifyPreRA(
++    "amdgpu-fly-regplan-verify-pre-ra", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL register plans: also run the machine verifier before "
++             "register allocation, where tied strict pins fail it"));
++
++static cl::opt<bool> FlyRegPlanPrint(
++    "amdgpu-fly-regplan-print", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL register plans: print the plan diagnostics to stderr"));
++
++// Drives the checks a region checker calls (flyRegPlanFindUnassigned,
++// flyRegPlanUse, flyRegPlanToJSON) without a region: each function is taken as
++// one region and what they return is printed.
++static cl::opt<std::string> FlyRegPlanTest(
++    "amdgpu-fly-regplan-test", cl::Hidden,
++    cl::desc("FlyDSL register plans, for tests: with the whole function as "
++             "one region, print to stderr, comma-separated: 'exact' (the "
++             "definitions without a placement), 'cap=N' (the vector registers "
++             "used and the instructions at or above vN), 'json' (the plan)"));
++
++bool AMDGPU::flyRegPlanEnabled() { return EnableFlyRegPlan; }
++
++namespace {
++
++/// The plan with the bookkeeping the stages share.
++struct PlanState : FlyRegPlanInfo {
++  /// Request instruction to its entry, from PreRA to PostRA.
++  DenseMap<const MachineInstr *, unsigned> InstEntry;
++  /// Planned virtual register to its entry, from PreRA to PostRA.
++  DenseMap<Register, unsigned> RegEntry;
++  /// The virtual registers of the entries are those of the function: after
++  /// PreRA, before allocation.
++  bool VRegsValid = false;
++  /// Diagnostics already printed.
++  size_t Printed = 0;
++  bool BudgetPrinted = false;
++
++  /// Note that diagnostic \p Diag is about \p Entry.
++  void mark(int Entry, size_t Diag) {
++    if (Entry >= 0 && Entries[Entry].Diag < 0)
++      Entries[Entry].Diag = Diag;
++  }
++};
++
++} // end anonymous namespace
++
++static PlanState &getState(MachineFunction &MF, bool Reset = false) {
++  auto *MFI = MF.getInfo<SIMachineFunctionInfo>();
++  if (Reset || !MFI->FlyRegPlan)
++    MFI->FlyRegPlan = std::make_shared<PlanState>();
++  return *static_cast<PlanState *>(MFI->FlyRegPlan.get());
++}
++
++const FlyRegPlanInfo *AMDGPU::getFlyRegPlanInfo(const MachineFunction &MF) {
++  return static_cast<const PlanState *>(
++      MF.getInfo<SIMachineFunctionInfo>()->FlyRegPlan.get());
++}
++
++static const char *fileName(FlyRegFile File) {
++  switch (File) {
++  case FlyRegFile::VGPR:
++    return "VGPR";
++  case FlyRegFile::SGPR:
++    return "SGPR";
++  case FlyRegFile::AGPR:
++    return "AGPR";
++  }
++  llvm_unreachable("unknown register file");
++}
++
++/// "v64" or "v64-v67".
++static std::string rangeName(FlyRegFile File, unsigned First, unsigned Num) {
++  char Prefix = File == FlyRegFile::VGPR   ? 'v'
++                : File == FlyRegFile::SGPR ? 's'
++                                           : 'a';
++  std::string S;
++  raw_string_ostream OS(S);
++  OS << Prefix << First;
++  if (Num > 1)
++    OS << '-' << Prefix << First + Num - 1;
++  return S;
++}
++
++static const char *diagName(FlyRegPlanDiag::DiagKind Kind) {
++  switch (Kind) {
++  case FlyRegPlanDiag::PastBudget:
++    return "past-budget";
++  case FlyRegPlanDiag::Reserved:
++    return "reserved";
++  case FlyRegPlanDiag::PastFile:
++    return "past-file";
++  case FlyRegPlanDiag::BadStart:
++    return "bad-start";
++  case FlyRegPlanDiag::Overlap:
++    return "overlap";
++  case FlyRegPlanDiag::TwoPlaces:
++    return "two-places";
++  case FlyRegPlanDiag::LostHint:
++    return "lost-hint";
++  case FlyRegPlanDiag::SeparatePins:
++    return "separate-pins";
++  case FlyRegPlanDiag::SeparateShare:
++    return "separate-share";
++  case FlyRegPlanDiag::PinNotMet:
++    return "pin-not-met";
++  case FlyRegPlanDiag::Verifier:
++    return "verifier";
++  }
++  llvm_unreachable("unknown diagnostic kind");
++}
++
++static const char *tagKindName(FlyRegTagKind Kind) {
++  switch (Kind) {
++  case FlyRegTagKind::Name:
++    return "name";
++  case FlyRegTagKind::Share:
++    return "share";
++  case FlyRegTagKind::Separate:
++    return "separate";
++  case FlyRegTagKind::Ring:
++    return "ring";
++  }
++  return "unknown";
++}
++
++static void printBudgets(raw_ostream &OS, const FlyRegPlanInfo &Info,
++                         const MachineFunction &MF) {
++  unsigned Pins = 0, Rehinted = 0, Extended = 0, Tags = 0;
++  for (const FlyRegPlanEntry &E : Info.Entries) {
++    ++(E.Kind == FlyRegPlanEntry::Pin ? Pins : Tags);
++    Rehinted += E.Rehinted;
++    Extended += E.Extended;
++  }
++  OS << "fly-regplan: " << MF.getName() << ": VGPR budget " << Info.VGPRBudget
++     << ", SGPR budget " << Info.SGPRBudget << ", AGPR budget "
++     << Info.AGPRBudget << "; " << Pins << " planned registers (" << Rehinted
++     << " got their hint back, " << Extended << " reached by extension), "
++     << Tags << " tags\n";
++}
++
++static void printDiag(raw_ostream &OS, const FlyRegPlanDiag &D,
++                      const MachineFunction &MF) {
++  OS << "fly-regplan: " << MF.getName() << ": " << D.Message;
++  if (D.Repeats)
++    OS << " (and " << D.Repeats << " more with this request)";
++  OS << '\n';
++}
++
++void FlyRegPlanInfo::print(raw_ostream &OS, const MachineFunction &MF) const {
++  printBudgets(OS, *this, MF);
++  for (const FlyRegPlanDiag &D : Diags)
++    printDiag(OS, D, MF);
++}
++
++static void printNew(PlanState &State, const MachineFunction &MF,
++                     bool WithBudgets) {
++  if (!FlyRegPlanPrint)
++    return;
++  if (WithBudgets && !State.BudgetPrinted) {
++    printBudgets(errs(), State, MF);
++    State.BudgetPrinted = true;
++  }
++  for (; State.Printed < State.Diags.size(); ++State.Printed)
++    printDiag(errs(), State.Diags[State.Printed], MF);
++}
++
++bool AMDGPU::flyRegPlanVerify(MachineFunction &MF, const char *Where) {
++  std::string Text;
++  raw_string_ostream OS(Text);
++  if (MF.verify(nullptr, Where, &OS, /*AbortOnError=*/false))
++    return true;
++
++  // Keep the first error; the count tells whether there are more.
++  StringRef Rest(Text);
++  unsigned NumErrors = Rest.count("*** Bad machine code:");
++  size_t Begin = Rest.find("*** Bad machine code:");
++  StringRef First = Begin == StringRef::npos ? Rest : Rest.substr(Begin);
++  size_t End = First.find("\n\n");
++  First = First.substr(0, End).trim();
++  std::string OneLine;
++  for (char C : First)
++    OneLine += C == '\n' ? ' ' : C;
++
++  FlyRegPlanDiag D;
++  D.Kind = FlyRegPlanDiag::Verifier;
++  raw_string_ostream MS(D.Message);
++  MS << diagName(D.Kind) << ": " << NumErrors << " machine verifier error"
++     << (NumErrors == 1 ? "" : "s") << ' ' << Where << "; first: " << OneLine;
++  getState(MF).Diags.push_back(std::move(D));
++  return false;
++}
++
++namespace {
++
++struct PinDesc {
++  FlyRegFile File;
++  unsigned NumRegs;
++};
++
++/// The strict pin pseudos that AMDGPUSchedBank keeps until
++/// expandPostRAPseudo. Operands: result, source, register number, strict.
++std::optional<PinDesc> getPinDesc(unsigned Opcode) {
++  switch (Opcode) {
++  case AMDGPU::V_SCHEDULE_VGPR_B32:
++    return PinDesc{FlyRegFile::VGPR, 1};
++  case AMDGPU::V_SCHEDULE_VGPR_B64:
++    return PinDesc{FlyRegFile::VGPR, 2};
++  case AMDGPU::V_SCHEDULE_VGPR_B128:
++    return PinDesc{FlyRegFile::VGPR, 4};
++  case AMDGPU::V_SCHEDULE_VGPR_B256:
++    return PinDesc{FlyRegFile::VGPR, 8};
++  case AMDGPU::V_SCHEDULE_VGPR_B512:
++    return PinDesc{FlyRegFile::VGPR, 16};
++  case AMDGPU::S_SCHEDULE_SGPR_B32:
++    return PinDesc{FlyRegFile::SGPR, 1};
++  case AMDGPU::S_SCHEDULE_SGPR_B64:
++    return PinDesc{FlyRegFile::SGPR, 2};
++  case AMDGPU::S_SCHEDULE_SGPR_B128:
++    return PinDesc{FlyRegFile::SGPR, 4};
++  case AMDGPU::S_SCHEDULE_SGPR_B256:
++    return PinDesc{FlyRegFile::SGPR, 8};
++  case AMDGPU::S_SCHEDULE_SGPR_B512:
++    return PinDesc{FlyRegFile::SGPR, 16};
++  case AMDGPU::A_SCHEDULE_AGPR_B32:
++    return PinDesc{FlyRegFile::AGPR, 1};
++  case AMDGPU::A_SCHEDULE_AGPR_B64:
++    return PinDesc{FlyRegFile::AGPR, 2};
++  case AMDGPU::A_SCHEDULE_AGPR_B128:
++    return PinDesc{FlyRegFile::AGPR, 4};
++  case AMDGPU::A_SCHEDULE_AGPR_B256:
++    return PinDesc{FlyRegFile::AGPR, 8};
++  case AMDGPU::A_SCHEDULE_AGPR_B512:
++    return PinDesc{FlyRegFile::AGPR, 16};
++  default:
++    return std::nullopt;
++  }
++}
++
++/// A strict pin with a register number: the only pins that name a place.
++bool isPlacedPin(const MachineInstr &MI) {
++  return getPinDesc(MI.getOpcode()) && MI.getOperand(3).getImm() != 0 &&
++         static_cast<unsigned>(MI.getOperand(2).getImm()) != ~0u;
++}
++
++unsigned strictHintKind(FlyRegFile File) {
++  switch (File) {
++  case FlyRegFile::VGPR:
++    return AMDGPURI::StrictVGPRRegHint;
++  case FlyRegFile::SGPR:
++    return AMDGPURI::StrictSGPRRegHint;
++  case FlyRegFile::AGPR:
++    return AMDGPURI::StrictAGPRRegHint;
++  }
++  llvm_unreachable("unknown register file");
++}
++
++std::optional<FlyRegFile> fileOfStrictHint(unsigned Kind) {
++  switch (Kind) {
++  case AMDGPURI::StrictVGPRRegHint:
++    return FlyRegFile::VGPR;
++  case AMDGPURI::StrictSGPRRegHint:
++    return FlyRegFile::SGPR;
++  case AMDGPURI::StrictAGPRRegHint:
++    return FlyRegFile::AGPR;
++  default:
++    return std::nullopt;
++  }
++}
++
++std::string regName(Register Reg) {
++  std::string S;
++  raw_string_ostream OS(S);
++  OS << printReg(Reg);
++  return S;
++}
++
++std::string instText(const MachineInstr &MI) {
++  std::string S;
++  raw_string_ostream OS(S);
++  MI.print(OS, /*IsStandalone=*/true, /*SkipOpers=*/false,
++           /*SkipDebugLoc=*/true, /*AddNewLine=*/false);
++  return S;
++}
++
++std::string locText(const MachineInstr &MI) {
++  const DebugLoc &DL = MI.getDebugLoc();
++  if (!DL)
++    return "";
++  std::string S;
++  raw_string_ostream OS(S);
++  OS << DL->getFilename() << ':' << DL.getLine();
++  return S;
++}
++
++class AMDGPUFlyRegPlan : public MachineFunctionPass {
++public:
++  static char ID;
++
++  AMDGPUFlyRegPlan(AMDGPUFlyRegPlanStage Stage = AMDGPUFlyRegPlanStage::PreRA)
++      : MachineFunctionPass(ID), Stage(Stage) {}
++
++  bool runOnMachineFunction(MachineFunction &MF) override;
++
++  StringRef getPassName() const override {
++    return "AMDGPU FlyDSL Register Plan";
++  }
++
++  void getAnalysisUsage(AnalysisUsage &AU) const override {
++    if (Stage == AMDGPUFlyRegPlanStage::PreRA)
++      AU.addRequired<LiveIntervalsWrapperPass>();
++    // PostRA removes the tag pseudos; every other stage only reads the code
++    // and sets allocation hints.
++    if (Stage == AMDGPUFlyRegPlanStage::PostRA)
++      AU.setPreservesCFG();
++    else
++      AU.setPreservesAll();
++    MachineFunctionPass::getAnalysisUsage(AU);
++  }
++
++private:
++  AMDGPUFlyRegPlanStage Stage;
++};
++
++/// The PreRA stage.
++class PlanBuilder {
++public:
++  PlanBuilder(MachineFunction &MF, LiveIntervals &LIS, PlanState &State)
++      : MF(MF), MRI(MF.getRegInfo()), ST(MF.getSubtarget<GCNSubtarget>()),
++        TII(*ST.getInstrInfo()), TRI(*ST.getRegisterInfo()), LIS(LIS),
++        State(State) {}
++
++  void run();
++
++private:
++  /// A register with a place: asked for by a pin on it, already hinted by
++  /// AMDGPUSchedBank, or reached by extension.
++  struct Planned {
++    FlyRegFile File;
++    unsigned Want;
++    unsigned NumRegs;
++    const MachineInstr *MI;
++    /// Carries a pin pseudo, as opposed to only a strict hint.
++    bool HasPin;
++    /// Passed the checks that do not depend on other values.
++    bool Legal = true;
++    int Entry = -1;
++    /// The request as the first pin on the register states it: first
++    /// register, width in 32-bit registers (0 without a pin) and the index in
++    /// the register of the first 32-bit register the pin covers.
++    unsigned PinWant = 0;
++    unsigned PinRegs = 0;
++    unsigned PinPart = 0;
++
++    /// The pin is on a part of a wider register.
++    bool merged() const { return PinRegs && PinRegs != NumRegs; }
++  };
++
++  MachineFunction &MF;
++  MachineRegisterInfo &MRI;
++  const GCNSubtarget &ST;
++  const SIInstrInfo &TII;
++  const SIRegisterInfo &TRI;
++  LiveIntervals &LIS;
++  PlanState &State;
++
++  MapVector<Register, Planned> Plan;
++  SmallVector<MachineInstr *, 8> Tags;
++  /// Planned registers by file and 32-bit register.
++  DenseMap<unsigned, SmallVector<Register, 4>> Slots;
++  /// 32-bit registers of each file by index.
++  SmallVector<MCRegister, 0> Units[3];
++  unsigned Budget[3] = {0, 0, 0};
++  unsigned FileSize[3] = {0, 0, 0};
++
++  static unsigned slotKey(FlyRegFile File, unsigned Idx) {
++    return (static_cast<unsigned>(File) << 16) | Idx;
++  }
++  unsigned numRegs(Register Reg) const {
++    return TRI.getRegSizeInBits(*MRI.getRegClass(Reg)) / 32;
++  }
++  bool inFile(MCRegister Reg, FlyRegFile File) const {
++    const TargetRegisterClass *Base = TRI.getPhysRegBaseClass(Reg);
++    if (!Base)
++      return false;
++    switch (File) {
++    case FlyRegFile::VGPR:
++      return SIRegisterInfo::isVGPRClass(Base);
++    case FlyRegFile::SGPR:
++      return SIRegisterInfo::isSGPRClass(Base);
++    case FlyRegFile::AGPR:
++      return SIRegisterInfo::isAGPRClass(Base);
++    }
++    llvm_unreachable("unknown register file");
++  }
++  /// The register of the class of \p Reg that starts at \p Idx of \p File.
++  MCRegister classRegAt(Register Reg, FlyRegFile File, unsigned Idx) const {
++    for (MCPhysReg Phys : *MRI.getRegClass(Reg))
++      if (TRI.getHWRegIndex(Phys) == Idx && inFile(Phys, File))
++        return Phys;
++    return MCRegister();
++  }
++  /// The live ranges of the 32-bit part \p Part of \p Reg.
++  void partRanges(Register Reg, unsigned Part,
++                  SmallVectorImpl<const LiveRange *> &Ranges) const {
++    const LiveInterval &LI = LIS.getInterval(Reg);
++    if (!LI.hasSubRanges()) {
++      Ranges.push_back(&LI);
++      return;
++    }
++    LaneBitmask Mask =
++        TRI.getSubRegIndexLaneMask(SIRegisterInfo::getSubRegFromChannel(Part));
++    for (const LiveInterval::SubRange &SR : LI.subranges())
++      if ((SR.LaneMask & Mask).any())
++        Ranges.push_back(&SR);
++  }
++  /// Whether part \p PartA of \p A and part \p PartB of \p B are live at
++  /// the same time. The parts of a wide register live independently: an
++  /// accumulator held in one part is dead while its next value is computed
++  /// into another register.
++  bool liveTogether(Register A, unsigned PartA, Register B,
++                    unsigned PartB) const {
++    if (!LIS.hasInterval(A) || !LIS.hasInterval(B))
++      return false;
++    SmallVector<const LiveRange *, 4> RangesA, RangesB;
++    partRanges(A, PartA, RangesA);
++    partRanges(B, PartB, RangesB);
++    for (const LiveRange *RA : RangesA)
++      for (const LiveRange *RB : RangesB)
++        if (RA->overlaps(*RB))
++          return true;
++    return false;
++  }
++  std::string valueName(Register Reg, const Planned &P) const {
++    std::string S;
++    raw_string_ostream OS(S);
++    OS << printReg(Reg) << " (" << P.NumRegs * 32 << " bits";
++    if (P.MI) {
++      std::string Loc = locText(*P.MI);
++      if (!Loc.empty())
++        OS << ", " << Loc;
++    }
++    OS << ")";
++    if (P.MI)
++      OS << " '" << instText(*P.MI) << "'";
++    return S;
++  }
++  /// "word 3" or "words 2-5".
++  static std::string wordsName(unsigned First, unsigned Num) {
++    std::string S = Num > 1 ? "words " : "word ";
++    S += std::to_string(First);
++    if (Num > 1)
++      S += "-" + std::to_string(First + Num - 1);
++    return S;
++  }
++  /// For a pin on a part of a wider register, what was asked and what the
++  /// compiler made of it; the author wrote the first and sees only the second
++  /// in the checks. Empty for a pin on a whole register.
++  std::string mergedText(Register Reg, const Planned &P) const {
++    if (!P.merged())
++      return "";
++    std::string S;
++    raw_string_ostream OS(S);
++    OS << rangeName(P.File, P.PinWant, P.PinRegs) << " was asked for a "
++       << P.PinRegs * 32 << "-bit value, which the compiler holds as "
++       << wordsName(P.PinPart, P.PinRegs) << " of the " << P.NumRegs * 32
++       << "-bit register " << printReg(Reg)
++       << " (the value is a part of a wider one: an element of a vector, the "
++          "low half of a zero-extended index, a constant shared with a wider "
++          "one, or a slot of register memory carried around a loop), so the "
++          "whole register is asked to be at "
++       << rangeName(P.File, P.Want, P.NumRegs) << ": ";
++    return S;
++  }
++  /// What to do about a request the wider register cannot meet.
++  static const char *mergedFix(const Planned &P) {
++    return P.merged() ? "; place the wider value instead, or leave this one "
++                        "unplaced"
++                      : "";
++  }
++  /// Where a register of the class of \p Reg can start around \p Want.
++  std::string startsText(Register Reg, const Planned &P) const {
++    SmallVector<unsigned, 64> Starts;
++    for (MCPhysReg Phys : *MRI.getRegClass(Reg))
++      if (inFile(Phys, P.File))
++        Starts.push_back(TRI.getHWRegIndex(Phys));
++    llvm::sort(Starts);
++    unsigned Step = Starts.size() > 1 ? Starts[1] - Starts[0] : 0;
++    for (unsigned I = 1, E = Starts.size(); I < E; ++I)
++      if (Starts[I] - Starts[I - 1] != Step)
++        Step = 0;
++    std::optional<unsigned> Below, Above;
++    for (unsigned Start : Starts) {
++      if (Start < P.Want)
++        Below = Start;
++      else if (Start > P.Want && !Above)
++        Above = Start;
++    }
++    std::string S;
++    raw_string_ostream OS(S);
++    OS << "a " << P.NumRegs * 32 << "-bit " << fileName(P.File)
++       << " register starts at ";
++    if (Step > 1 && Starts.front() % Step == 0)
++      OS << "a multiple of " << Step;
++    else
++      OS << "one of the registers of class "
++         << TRI.getRegClassName(MRI.getRegClass(Reg));
++    if (Below || Above) {
++      OS << ", the nearest places are ";
++      if (Below)
++        OS << rangeName(P.File, *Below, P.NumRegs);
++      if (Below && Above)
++        OS << " and ";
++      if (Above)
++        OS << rangeName(P.File, *Above, P.NumRegs);
++    }
++    return S;
++  }
++  /// Why the 32-bit register \p Unit is reserved, if the function says.
++  const char *reservedFor(MCRegister Unit) const {
++    const SIMachineFunctionInfo *Info = MF.getInfo<SIMachineFunctionInfo>();
++    auto Covers = [&](Register Reg) {
++      return Reg.isPhysical() && TRI.regsOverlap(Reg, Unit);
++    };
++    if (Covers(Info->getStackPtrOffsetReg()))
++      return " (the stack pointer)";
++    if (Covers(Info->getFrameOffsetReg()))
++      return " (the frame pointer)";
++    if (TRI.hasBasePointer(MF) && Covers(TRI.getBaseRegister()))
++      return " (the base pointer)";
++    if (Covers(Info->getScratchRSrcReg()))
++      return " (the scratch buffer resource)";
++    if (Covers(Info->getLongBranchReservedReg()))
++      return " (kept for long branches)";
++    if (Covers(Info->getSGPRForEXECCopy()))
++      return " (kept for copies of EXEC)";
++    return "";
++  }
++  /// The reserved registers of \p File below its budget, as ranges.
++  std::string reservedList(FlyRegFile File) const {
++    unsigned F = static_cast<unsigned>(File);
++    std::string S;
++    unsigned End = std::min<unsigned>(Budget[F], Units[F].size());
++    for (unsigned I = 0; I < End; ++I) {
++      if (Units[F][I] && !MRI.isReserved(Units[F][I]))
++        continue;
++      unsigned First = I;
++      while (I + 1 < End &&
++             (!Units[F][I + 1] || MRI.isReserved(Units[F][I + 1])))
++        ++I;
++      if (!S.empty())
++        S += ", ";
++      S += rangeName(File, First, I - First + 1);
++    }
++    return S;
++  }
++
++  int addEntry(Register Reg, const Planned &P) {
++    FlyRegPlanEntry E;
++    E.Kind = FlyRegPlanEntry::Pin;
++    E.File = P.File;
++    E.Want = P.Want;
++    E.NumRegs = P.NumRegs;
++    E.PinWant = P.PinWant;
++    E.PinRegs = P.PinRegs;
++    E.PinPart = P.PinPart;
++    E.VReg = Reg;
++    if (P.MI) {
++      E.Inst = instText(*P.MI);
++      E.Loc = locText(*P.MI);
++    }
++    State.Entries.push_back(std::move(E));
++    State.RegEntry[Reg] = State.Entries.size() - 1;
++    return State.Entries.size() - 1;
++  }
++  void diag(FlyRegPlanDiag::DiagKind Kind, const Twine &Message, int Entry) {
++    FlyRegPlanDiag D;
++    D.Kind = Kind;
++    D.Message = (Twine(diagName(Kind)) + ": " + Message).str();
++    D.Entry = Entry;
++    State.Diags.push_back(std::move(D));
++    State.mark(Entry, State.Diags.size() - 1);
++  }
++  /// One more planned register with the request and problem of diagnostic
++  /// \p Diag.
++  void repeat(size_t Diag, int Entry) {
++    ++State.Diags[Diag].Repeats;
++    State.mark(Entry, Diag);
++  }
++
++  void initFiles();
++  void collect();
++  void addPin(Register Reg, FlyRegFile File, unsigned PinWant, unsigned PinRegs,
++              unsigned PinPart, const MachineInstr &MI);
++  void checkPlaces();
++  void applyHints();
++  void releaseSources();
++  void checkOverlaps();
++  void extend();
++  void steerTags();
++  void addShareHint(Register Reg, Register Partner);
++};
++
++} // end anonymous namespace
++
++void PlanBuilder::initFiles() {
++  const Function &F = MF.getFunction();
++  auto [MaxVGPRs, MaxAGPRs] = ST.getMaxNumVectorRegs(F);
++  if (!ST.hasMAIInsts())
++    MaxAGPRs = 0;
++  Budget[static_cast<unsigned>(FlyRegFile::VGPR)] = MaxVGPRs;
++  Budget[static_cast<unsigned>(FlyRegFile::SGPR)] = ST.getMaxNumSGPRs(MF);
++  Budget[static_cast<unsigned>(FlyRegFile::AGPR)] = MaxAGPRs;
++  State.VGPRBudget = MaxVGPRs;
++  State.SGPRBudget = ST.getMaxNumSGPRs(MF);
++  State.AGPRBudget = MaxAGPRs;
++
++  auto Fill = [&](FlyRegFile File, const TargetRegisterClass &RC,
++                  unsigned Size) {
++    auto &U = Units[static_cast<unsigned>(File)];
++    U.assign(Size, MCRegister());
++    for (MCPhysReg Phys : RC) {
++      unsigned Idx = TRI.getHWRegIndex(Phys);
++      if (Idx < Size)
++        U[Idx] = Phys;
++    }
++    FileSize[static_cast<unsigned>(File)] = Size;
++  };
++  // v0-v255 are encodable; the VGPR MSB extension makes it v0-v1023.
++  Fill(FlyRegFile::VGPR, AMDGPU::VGPR_32RegClass,
++       ST.has1024AddressableVGPRs() ? 1024 : 256);
++  Fill(FlyRegFile::SGPR, AMDGPU::SGPR_32RegClass, ST.getAddressableNumSGPRs());
++  Fill(FlyRegFile::AGPR, AMDGPU::AGPR_32RegClass,
++       ST.hasMAIInsts() ? AMDGPU::AGPR_32RegClass.getNumRegs() : 0);
++}
++
++void PlanBuilder::addPin(Register Reg, FlyRegFile File, unsigned PinWant,
++                         unsigned PinRegs, unsigned PinPart,
++                         const MachineInstr &MI) {
++  // A pin on a part of a wider register is a place for the whole one.
++  unsigned Want = PinWant - PinPart;
++  Planned New{File, Want, numRegs(Reg), &MI, /*HasPin=*/true};
++  New.PinWant = PinWant;
++  New.PinRegs = PinRegs;
++  New.PinPart = PinPart;
++  auto [It, Inserted] = Plan.try_emplace(Reg, New);
++  Planned &P = It->second;
++  if (Inserted) {
++    P.Entry = addEntry(Reg, P);
++  } else if (P.File != File || P.Want != Want) {
++    if (P.Legal) {
++      // Two placed values in one register, when the pins are on parts: the
++      // coalescer joined them, which it may do through lanes that are dead.
++      std::string S;
++      raw_string_ostream OS(S);
++      OS << regName(Reg) << " (" << P.NumRegs * 32 << " bits) is asked to be ";
++      if (P.merged() || New.merged())
++        OS << "in two places: " << rangeName(P.File, P.PinWant, P.PinRegs)
++           << " for its " << wordsName(P.PinPart, P.PinRegs) << " by '"
++           << instText(*P.MI) << "', which puts the register at "
++           << rangeName(P.File, P.Want, P.NumRegs) << ", and "
++           << rangeName(File, PinWant, PinRegs) << " for its "
++           << wordsName(PinPart, PinRegs) << " by '" << instText(MI)
++           << "', which puts it at " << rangeName(File, Want, P.NumRegs)
++           << "; the compiler holds two placed values in this one register"
++           << (P.merged() != New.merged()
++                   ? ", and a part of a placed value cannot have a place of "
++                     "its own: leave the part unplaced"
++                   : "");
++      else
++        OS << "in " << rangeName(P.File, P.Want, P.NumRegs) << " by '"
++           << instText(*P.MI) << "' and in " << rangeName(File, Want, P.NumRegs)
++           << " by '" << instText(MI) << "'";
++      diag(FlyRegPlanDiag::TwoPlaces, S, P.Entry);
++    }
++    P.Legal = false;
++  }
++  State.InstEntry[&MI] = P.Entry;
++}
++
++void PlanBuilder::collect() {
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : MBB) {
++      if (MI.getOpcode() == AMDGPU::FLY_REG_TAG) {
++        Tags.push_back(&MI);
++        continue;
++      }
++      if (!isPlacedPin(MI))
++        continue;
++      PinDesc Desc = *getPinDesc(MI.getOpcode());
++      unsigned RegNum = MI.getOperand(2).getImm();
++      // Result and source are one register when the pin is tied, which is
++      // the default; untied, both are meant to be in the place.
++      for (unsigned OpIdx : {0u, 1u}) {
++        const MachineOperand &MO = MI.getOperand(OpIdx);
++        Register Reg = MO.getReg();
++        if (!Reg.isVirtual())
++          continue;
++        unsigned Offset = 0;
++        if (unsigned Sub = MO.getSubReg()) {
++          unsigned Bits = TRI.getSubRegIdxOffset(Sub);
++          if (Bits == ~0u || Bits % 32 ||
++              TRI.getSubRegIdxSize(Sub) != Desc.NumRegs * 32)
++            continue;
++          Offset = Bits / 32;
++        }
++        if (Offset > RegNum)
++          continue;
++        addPin(Reg, Desc.File, RegNum, Desc.NumRegs, Offset, MI);
++      }
++    }
++  }
++
++  // The source of a tied pin that stays live after it is a register of its
++  // own. It carries the strict hint AMDGPUSchedBank set and competes for the
++  // place: releaseSources gives it back to the allocator.
++  for (unsigned I = 0, E = MRI.getNumVirtRegs(); I != E; ++I) {
++    Register Reg = Register::index2VirtReg(I);
++    if (MRI.reg_nodbg_empty(Reg) || Plan.count(Reg))
++      continue;
++    std::pair<unsigned, Register> Hint = MRI.getRegAllocationHint(Reg);
++    std::optional<FlyRegFile> File = fileOfStrictHint(Hint.first);
++    if (!File || Hint.second.id() == AMDGPURI::AnyRegHintIdx)
++      continue;
++    const MachineInstr *Def = MRI.getUniqueVRegDef(Reg);
++    if (!Def && !MRI.def_empty(Reg))
++      Def = &*MRI.def_instr_begin(Reg);
++    Plan.try_emplace(Reg,
++                     Planned{*File, static_cast<unsigned>(Hint.second.id()),
++                             numRegs(Reg), Def, /*HasPin=*/false});
++  }
++}
++
++void PlanBuilder::checkPlaces() {
++  // One diagnostic per request: registers with the same request share it.
++  std::map<std::tuple<unsigned, unsigned, unsigned, unsigned, unsigned>, size_t>
++      Seen;
++  for (auto &[Reg, P] : Plan) {
++    if (!P.Legal)
++      continue;
++    unsigned F = static_cast<unsigned>(P.File);
++    std::string Range = rangeName(P.File, P.Want, P.NumRegs);
++    std::string Budgets =
++        (Twine(fileName(P.File)) + " budget " + Twine(Budget[F])).str();
++    std::optional<FlyRegPlanDiag::DiagKind> Kind;
++    std::string Why;
++    if (P.Want + P.NumRegs > FileSize[F]) {
++      Kind = FlyRegPlanDiag::PastFile;
++      Why = (Twine(Range) + " runs past the " + fileName(P.File) + " file of " +
++             Twine(FileSize[F]) + " registers (" + Budgets + ")")
++                .str();
++    } else if (P.Want + P.NumRegs > Budget[F]) {
++      Kind = FlyRegPlanDiag::PastBudget;
++      Why = (Twine(Range) + " is past the " + fileName(P.File) + " budget of " +
++             Twine(Budget[F]) + " of this function")
++                .str();
++    } else {
++      for (unsigned I = P.Want, E = P.Want + P.NumRegs; I != E && !Kind; ++I) {
++        MCRegister Unit = Units[F][I];
++        if (Unit && !MRI.isReserved(Unit))
++          continue;
++        Kind = FlyRegPlanDiag::Reserved;
++        Why =
++            (Twine(rangeName(P.File, I, 1)) + " is reserved in this function" +
++             (Unit ? reservedFor(Unit) : "") + "; reserved below the " +
++             fileName(P.File) + " budget: " + reservedList(P.File) +
++             " (request " + Range + ", " + Budgets + ")")
++                .str();
++      }
++      if (!Kind && !classRegAt(Reg, P.File, P.Want)) {
++        Kind = FlyRegPlanDiag::BadStart;
++        Why = (Twine(Range) + " is not a place for a " + Twine(P.NumRegs * 32) +
++               "-bit value: " + startsText(Reg, P) + " (" + Budgets + ")")
++                  .str();
++      }
++    }
++    if (!Kind)
++      continue;
++    P.Legal = false;
++    // The value a pin was made from has the pin's hint and no request of its
++    // own: nothing to report, applyHints takes the hint off.
++    if (!P.HasPin)
++      continue;
++    // Merged requests differ in what was asked, so each gets its own line.
++    auto [It, Inserted] = Seen.try_emplace(
++        std::make_tuple(static_cast<unsigned>(*Kind), F, P.Want, P.NumRegs,
++                        P.merged() ? P.PinPart + 1 : 0),
++        State.Diags.size());
++    if (Inserted)
++      diag(*Kind,
++           Twine(mergedText(Reg, P)) + Why + mergedFix(P) + ", for " +
++               valueName(Reg, P),
++           P.Entry);
++    else
++      repeat(It->second, P.Entry);
++  }
++}
++
++void PlanBuilder::applyHints() {
++  std::map<std::tuple<unsigned, unsigned, unsigned>, size_t> Seen;
++  for (auto &[Reg, P] : Plan) {
++    if (!P.Legal) {
++      // A strict hint on a register the allocator may not use ends the
++      // compilation ("ran out of registers"). The request is refused here,
++      // with its reason, and the value is allocated like any other.
++      if (FlyRegPlanChain) {
++        MRI.setRegAllocationHint(Reg, 0, Register());
++        MRI.clearSimpleHint(Reg);
++      }
++      continue;
++    }
++    if (!P.HasPin)
++      continue;
++    std::pair<unsigned, Register> Hint = MRI.getRegAllocationHint(Reg);
++    if (Hint.first == strictHintKind(P.File) && Hint.second.id() == P.Want)
++      continue;
++    if (FlyRegPlanChain) {
++      MRI.setRegAllocationHint(Reg, strictHintKind(P.File), P.Want);
++      State.Entries[P.Entry].Rehinted = true;
++      continue;
++    }
++    unsigned F = static_cast<unsigned>(P.File);
++    auto [It, Inserted] = Seen.try_emplace(
++        std::make_tuple(F, P.Want, P.NumRegs), State.Diags.size());
++    if (Inserted)
++      diag(FlyRegPlanDiag::LostHint,
++           Twine(rangeName(P.File, P.Want, P.NumRegs)) +
++               " is not a hint on the register the pin is on, so the "
++               "allocator is free to place it (" +
++               fileName(P.File) + " budget " + Twine(Budget[F]) + "), for " +
++               valueName(Reg, P),
++           P.Entry);
++    else
++      repeat(It->second, P.Entry);
++  }
++
++  for (auto &[Reg, P] : Plan)
++    if (P.Legal)
++      for (unsigned I = P.Want, E = P.Want + P.NumRegs; I != E; ++I)
++        Slots[slotKey(P.File, I)].push_back(Reg);
++}
++
++void PlanBuilder::releaseSources() {
++  // A register with the hint of a place and no pin of its own holds the value
++  // a pin was made from: AMDGPUSchedBank hints the source of a pin as well.
++  // It is still a register of its own when that value is used after the pin,
++  // by the author or by the compiler, which finds the same value in another
++  // computation, in an induction variable or in a shared constant. Only the
++  // result of the pin was asked to be in the place, and the two cannot both
++  // be there, so the source goes back to the allocator. The pin then costs
++  // the copy between the two, which the PostRA stage records.
++  SmallVector<Register, 8> Sources;
++  for (auto &[Reg, P] : Plan) {
++    // A source whose hint is no place for it, such as the hint of an SGPR
++    // pin on a register of a VGPR class, has lost the hint already.
++    if (P.HasPin || !P.Legal)
++      continue;
++    bool Clash = false;
++    for (unsigned I = P.Want, E = P.Want + P.NumRegs; I != E && !Clash; ++I) {
++      auto It = Slots.find(slotKey(P.File, I));
++      if (It == Slots.end())
++        continue;
++      for (Register Other : It->second) {
++        const Planned &PO = Plan.find(Other)->second;
++        if (PO.HasPin && liveTogether(Reg, I - P.Want, Other, I - PO.Want)) {
++          Clash = true;
++          break;
++        }
++      }
++    }
++    if (Clash)
++      Sources.push_back(Reg);
++  }
++  for (Register Reg : Sources) {
++    Planned P = Plan.find(Reg)->second;
++    MRI.setRegAllocationHint(Reg, 0, Register());
++    MRI.clearSimpleHint(Reg);
++    for (unsigned I = P.Want, E = P.Want + P.NumRegs; I != E; ++I)
++      llvm::erase(Slots[slotKey(P.File, I)], Reg);
++    Plan.erase(Reg);
++    ++State.Released;
++    if (FlyRegPlanPrint)
++      errs() << "fly-regplan: " << MF.getName() << ": released "
++             << valueName(Reg, P) << ": it is live beside the value placed at "
++             << rangeName(P.File, P.Want, P.NumRegs)
++             << " and may be anywhere; the placed value is a copy of it\n";
++  }
++}
++
++void PlanBuilder::checkOverlaps() {
++  using Request = std::tuple<unsigned, unsigned, unsigned>;
++  std::map<std::pair<Request, Request>, size_t> Seen;
++  DenseSet<std::pair<Register, Register>> Reported;
++  for (auto &[Key, Regs] : Slots) {
++    unsigned Idx = Key & 0xFFFF;
++    for (unsigned I = 0, E = Regs.size(); I != E; ++I) {
++      for (unsigned J = I + 1; J != E; ++J) {
++        Register A = Regs[I], B = Regs[J];
++        if (A == B || Reported.count({A, B}))
++          continue;
++        const Planned &PA = Plan.find(A)->second;
++        const Planned &PB = Plan.find(B)->second;
++        if (!PA.HasPin && !PB.HasPin)
++          continue;
++        if (!liveTogether(A, Idx - PA.Want, B, Idx - PB.Want))
++          continue;
++        Reported.insert({A, B});
++        unsigned F = static_cast<unsigned>(PA.File);
++        Request RA{F, PA.Want, PA.NumRegs}, RB{F, PB.Want, PB.NumRegs};
++        if (RB < RA)
++          std::swap(RA, RB);
++        auto [It, Inserted] = Seen.try_emplace({RA, RB}, State.Diags.size());
++        // Both registers are in the conflict.
++        State.mark(PA.Entry, It->second);
++        State.mark(PB.Entry, It->second);
++        if (!Inserted) {
++          ++State.Diags[It->second].Repeats;
++          continue;
++        }
++        // With -amdgpu-fly-regplan-chain=0 no hint is changed, and the value
++        // a pin was made from still competes with the pinned value.
++        const char *Before =
++            " [the value this pin was made from, still used after the pin: "
++            "use only the placed value after placing it]";
++        auto Merged = [&](Register Reg, const Planned &P) {
++          std::string S = mergedText(Reg, P);
++          return S.empty() ? S : " [" + S.substr(0, S.size() - 2) + "]";
++        };
++        // Two pins with one request are usually two values of one variable:
++        // the old and the new content of a slot of placed register memory.
++        const char *OneVariable =
++            PA.HasPin && PB.HasPin && RA == RB
++                ? "; both are asked to be there, so they are two values of "
++                  "one placed variable, such as a slot of register memory "
++                  "that is written while its previous value is still in "
++                  "use, and one of them gets another register"
++                : "";
++        diag(FlyRegPlanDiag::Overlap,
++             Twine(rangeName(PA.File, PA.Want, PA.NumRegs)) + " and " +
++                 rangeName(PB.File, PB.Want, PB.NumRegs) +
++                 " share a register and both values are live at once (" +
++                 fileName(PA.File) + " budget " + Twine(Budget[F]) +
++                 "): " + valueName(A, PA) + (PA.HasPin ? "" : Before) +
++                 Merged(A, PA) + " and " + valueName(B, PB) +
++                 (PB.HasPin ? "" : Before) + Merged(B, PB) + OneVariable,
++             PA.HasPin ? PA.Entry : PB.Entry);
++      }
++    }
++  }
++}
++
++void PlanBuilder::extend() {
++  // A variable passes from one register to another through a full copy, as
++  // PHI elimination leaves on a path the coalescer could not join, and from
++  // the accumulator input of an MFMA to its result.
++  DenseMap<Register, SmallVector<Register, 2>> Links;
++  auto Link = [&](const MachineOperand &A, const MachineOperand &B) {
++    if (!A.isReg() || !B.isReg() || A.getSubReg() || B.getSubReg())
++      return;
++    Register RA = A.getReg(), RB = B.getReg();
++    if (!RA.isVirtual() || !RB.isVirtual() || RA == RB ||
++        numRegs(RA) != numRegs(RB))
++      return;
++    Links[RA].push_back(RB);
++    Links[RB].push_back(RA);
++  };
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : MBB) {
++      if (MI.isCopy()) {
++        Link(MI.getOperand(0), MI.getOperand(1));
++      } else if (SIInstrInfo::isMAI(MI)) {
++        const MachineOperand *Src2 =
++            TII.getNamedOperand(MI, AMDGPU::OpName::src2);
++        if (Src2 && MI.getNumExplicitDefs() == 1)
++          Link(MI.getOperand(0), *Src2);
++      }
++    }
++  }
++
++  SmallVector<Register, 32> Worklist;
++  for (auto &[Reg, P] : Plan)
++    if (P.HasPin && P.Legal)
++      Worklist.push_back(Reg);
++  while (!Worklist.empty()) {
++    Register Reg = Worklist.pop_back_val();
++    // Copy: Plan grows below.
++    Planned P = Plan.find(Reg)->second;
++    auto It = Links.find(Reg);
++    if (It == Links.end())
++      continue;
++    for (Register Next : It->second) {
++      // A register with a request or a target hint of its own is left alone.
++      if (Plan.count(Next) || MRI.getRegAllocationHint(Next).first != 0 ||
++          !LIS.hasInterval(Next) || !classRegAt(Next, P.File, P.Want))
++        continue;
++      // Only a register that is never live together with one already in the
++      // place can be the same variable there.
++      bool Free = true;
++      for (unsigned I = P.Want, E = P.Want + P.NumRegs; I != E && Free; ++I)
++        for (Register Other : Slots[slotKey(P.File, I)])
++          if (liveTogether(Next, I - P.Want, Other,
++                           I - Plan.find(Other)->second.Want)) {
++            Free = false;
++            break;
++          }
++      if (!Free)
++        continue;
++      MRI.setRegAllocationHint(Next, strictHintKind(P.File), P.Want);
++      Planned NP{P.File, P.Want, P.NumRegs, P.MI, /*HasPin=*/true};
++      NP.Entry = addEntry(Next, NP);
++      State.Entries[NP.Entry].Extended = true;
++      Plan.try_emplace(Next, NP);
++      for (unsigned I = P.Want, E = P.Want + P.NumRegs; I != E; ++I)
++        Slots[slotKey(P.File, I)].push_back(Next);
++      Worklist.push_back(Next);
++    }
++  }
++}
++
++/// Make \p Reg prefer the register \p Partner gets. A generic hint would be
++/// dropped when the allocator recomputes copy hints, so this uses the soft
++/// any-register hint (AMDGPURI::AnyRegHintIdx), for which
++/// SIRegisterInfo::getRegAllocationHints lists the partners' registers first.
++void PlanBuilder::addShareHint(Register Reg, Register Partner) {
++  const TargetRegisterClass *RC = MRI.getRegClass(Reg);
++  unsigned Kind = SIRegisterInfo::isSGPRClass(RC)   ? AMDGPURI::SGPRRegHint
++                  : SIRegisterInfo::isAGPRClass(RC) ? AMDGPURI::AGPRRegHint
++                                                    : AMDGPURI::VGPRRegHint;
++  std::pair<unsigned, Register> Hint = MRI.getRegAllocationHint(Reg);
++  if (Hint.first == 0)
++    MRI.setRegAllocationHint(Reg, Kind, AMDGPURI::AnyRegHintIdx);
++  else if (Hint.first != Kind || Hint.second.id() != AMDGPURI::AnyRegHintIdx)
++    return; // Pinned, or hinted by the target for another reason.
++  MRI.addRegAllocationHint(Reg, Partner);
++}
++
++void PlanBuilder::steerTags() {
++  struct Member {
++    Register Reg;
++    LaneBitmask Lanes;
++    int Entry;
++  };
++  MapVector<unsigned, SmallVector<Member, 4>> Groups;
++  for (MachineInstr *MI : Tags) {
++    Register Reg = MI->getOperand(0).getReg();
++    if (!Reg.isVirtual())
++      continue;
++    uint32_t Tag = MI->getOperand(2).getImm();
++    // A tagged value may be a part of a wider register, as when two loads
++    // were merged into one.
++    unsigned Sub = MI->getOperand(0).getSubReg();
++    LaneBitmask Lanes =
++        Sub ? TRI.getSubRegIndexLaneMask(Sub) : LaneBitmask::getAll();
++    FlyRegPlanEntry E;
++    E.Kind = FlyRegPlanEntry::Tag;
++    E.File =
++        SIRegisterInfo::isSGPRClass(MRI.getRegClass(Reg))   ? FlyRegFile::SGPR
++        : SIRegisterInfo::isAGPRClass(MRI.getRegClass(Reg)) ? FlyRegFile::AGPR
++                                                            : FlyRegFile::VGPR;
++    E.NumRegs = Sub ? TRI.getSubRegIdxSize(Sub) / 32 : numRegs(Reg);
++    E.TagValue = Tag;
++    E.VReg = Reg;
++    E.Inst = instText(*MI);
++    E.Loc = locText(*MI);
++    State.Entries.push_back(std::move(E));
++    int Entry = State.Entries.size() - 1;
++    State.InstEntry[MI] = Entry;
++    if (flyRegTagKind(Tag) != FlyRegTagKind::Name)
++      Groups[Tag >> 12].push_back({Reg, Lanes, Entry});
++  }
++
++  // A member is every register its value passes through, each tagged where
++  // it is read: one diagnostic per kind and pair of members.
++  std::map<std::tuple<unsigned, uint32_t, uint32_t>, size_t> Seen;
++  auto PairDiag = [&](FlyRegPlanDiag::DiagKind DiagKind, const Member &A,
++                      uint32_t TagA, const Member &B, uint32_t TagB,
++                      const Twine &Message) {
++    auto [It, Inserted] = Seen.try_emplace(
++        std::make_tuple(static_cast<unsigned>(DiagKind), std::min(TagA, TagB),
++                        std::max(TagA, TagB)),
++        State.Diags.size());
++    State.mark(A.Entry, It->second);
++    State.mark(B.Entry, It->second);
++    if (Inserted)
++      diag(DiagKind, Message, A.Entry);
++    else
++      ++State.Diags[It->second].Repeats;
++  };
++
++  for (auto &[Key, Members] : Groups) {
++    FlyRegTagKind Kind = flyRegTagKind(Key << 12);
++    unsigned Group = Key & 0xFFFF;
++    for (unsigned I = 0, E = Members.size(); I != E; ++I) {
++      for (unsigned J = I + 1; J != E; ++J) {
++        Register A = Members[I].Reg, B = Members[J].Reg;
++        uint32_t TagA = State.Entries[Members[I].Entry].TagValue;
++        uint32_t TagB = State.Entries[Members[J].Entry].TagValue;
++        if (TagA == TagB)
++          continue; // One member, tagged at several places.
++        if (Kind == FlyRegTagKind::Share) {
++          if (A != B) {
++            addShareHint(A, B);
++            addShareHint(B, A);
++          }
++          continue;
++        }
++        std::string Who = (Twine(tagKindName(Kind)) + " group " + Twine(Group) +
++                           ": members " + Twine(flyRegTagMember(TagA)) +
++                           " and " + Twine(flyRegTagMember(TagB)))
++                              .str();
++        if (A == B) {
++          // Different parts of one register are different registers.
++          if ((Members[I].Lanes & Members[J].Lanes).none())
++            continue;
++          PairDiag(FlyRegPlanDiag::SeparateShare, Members[I], TagA, Members[J],
++                   TagB,
++                   Twine(Who) + " are one register, " + regName(A) +
++                       ": one is a copy of the other, '" +
++                       State.Entries[Members[I].Entry].Inst + "'");
++          continue;
++        }
++        // The allocation order of this LLVM handles anti-hints for vector
++        // registers only; SGPR members are checked after allocation.
++        if (SIRegisterInfo::hasVectorRegisters(MRI.getRegClass(A)) &&
++            SIRegisterInfo::hasVectorRegisters(MRI.getRegClass(B))) {
++          MRI.addRegAllocationAntiHint(A, B);
++          MRI.addRegAllocationAntiHint(B, A);
++        }
++        auto PA = Plan.find(A), PB = Plan.find(B);
++        if (PA == Plan.end() || PB == Plan.end() ||
++            PA->second.File != PB->second.File)
++          continue;
++        const Planned &X = PA->second, &Y = PB->second;
++        if (X.Want < Y.Want + Y.NumRegs && Y.Want < X.Want + X.NumRegs)
++          PairDiag(FlyRegPlanDiag::SeparatePins, Members[I], TagA, Members[J],
++                   TagB,
++                   Twine(Who) + " are pinned to " +
++                       rangeName(X.File, X.Want, X.NumRegs) + " and " +
++                       rangeName(Y.File, Y.Want, Y.NumRegs) +
++                       ", which share a register: " + valueName(A, X) +
++                       " and " + valueName(B, Y));
++      }
++    }
++  }
++}
++
++void PlanBuilder::run() {
++  initFiles();
++  collect();
++  checkPlaces();
++  applyHints();
++  if (FlyRegPlanChain)
++    releaseSources();
++  checkOverlaps();
++  if (FlyRegPlanChain)
++    extend();
++  steerTags();
++  State.VRegsValid = true;
++}
++
++/// The register the value of pin \p MI is copied from: the last write of the
++/// pin's register before it in the block, if that is a copy of the whole
++/// register from another one.
++static MCRegister copySource(const MachineInstr &MI,
++                             const SIRegisterInfo &TRI) {
++  Register Dst = MI.getOperand(0).getReg();
++  const MachineBasicBlock &MBB = *MI.getParent();
++  for (MachineBasicBlock::const_reverse_iterator
++           It = std::next(MI.getReverseIterator()),
++           E = MBB.rend();
++       It != E; ++It) {
++    if (!It->modifiesRegister(Dst, &TRI))
++      continue;
++    if (!It->isCopy() || It->getOperand(0).getReg() != Dst)
++      break;
++    Register Src = It->getOperand(1).getReg();
++    return Src.isPhysical() && Src != Dst ? Src.asMCReg() : MCRegister();
++  }
++  return MCRegister();
++}
++
++/// Whether \p Reg is read from \p From on, before it is written again or the
++/// block ends with it live.
++static bool usedFrom(MachineBasicBlock::const_iterator From,
++                     const MachineBasicBlock &MBB, MCRegister Reg,
++                     const SIRegisterInfo &TRI) {
++  for (MachineBasicBlock::const_iterator It = From, E = MBB.end(); It != E;
++       ++It) {
++    if (It->readsRegister(Reg, &TRI))
++      return true;
++    if (It->modifiesRegister(Reg, &TRI))
++      return false;
++  }
++  for (const MachineBasicBlock *Succ : MBB.successors())
++    for (const MachineBasicBlock::RegisterMaskPair &LI : Succ->liveins())
++      if (TRI.regsOverlap(LI.PhysReg, Reg))
++        return true;
++  return false;
++}
++
++/// What holds the place of pin \p MI, which the allocator gave another
++/// register, as far as the pin's block shows: the value in one of the asked
++/// registers at the pin, or the instruction that writes one while the pinned
++/// value is in use. Empty if the block does not show it.
++static std::string occupantText(const MachineInstr &MI, FlyRegFile File,
++                                unsigned RegNum, unsigned NumRegs,
++                                const std::set<unsigned> &LaunchRegs,
++                                const SIRegisterInfo &TRI) {
++  const TargetRegisterClass &RC =
++      File == FlyRegFile::SGPR   ? AMDGPU::SGPR_32RegClass
++      : File == FlyRegFile::AGPR ? AMDGPU::AGPR_32RegClass
++                                 : AMDGPU::VGPR_32RegClass;
++  const MachineBasicBlock &MBB = *MI.getParent();
++  MCRegister Given = MI.getOperand(0).getReg().asMCReg();
++  std::string S;
++  raw_string_ostream OS(S);
++  for (unsigned I = RegNum, End = RegNum + NumRegs; I != End; ++I) {
++    MCRegister Unit;
++    for (MCPhysReg Phys : RC)
++      if (TRI.getHWRegIndex(Phys) == I)
++        Unit = Phys;
++    if (!Unit)
++      continue;
++    std::string Name = rangeName(File, I, 1);
++    if (usedFrom(std::next(MI.getIterator()), MBB, Unit, TRI)) {
++      OS << "; " << Name << " is in use at this point: it holds ";
++      const MachineInstr *Def = nullptr;
++      for (MachineBasicBlock::const_reverse_iterator
++               It = std::next(MI.getReverseIterator()),
++               E = MBB.rend();
++           It != E && !Def; ++It)
++        if (It->modifiesRegister(Unit, &TRI))
++          Def = &*It;
++      if (Def)
++        OS << "the result of '" << instText(*Def) << "'";
++      else
++        OS << "a value from before this block";
++      // The launch value itself, or that value updated in its register.
++      if (LaunchRegs.count(I) && (!Def || Def->readsRegister(Unit, &TRI)))
++        OS << " (the kernel is launched with a value in " << Name << ")";
++      OS << "; place that value elsewhere first and use only the placed one";
++      return S;
++    }
++    // Free at the pin and written while the pinned value is in use.
++    for (MachineBasicBlock::const_iterator It = std::next(MI.getIterator()),
++                                           E = MBB.end();
++         It != E; ++It) {
++      if (!It->modifiesRegister(Unit, &TRI))
++        continue;
++      if (usedFrom(std::next(It), MBB, Given, TRI)) {
++        OS << "; " << Name << " is written by '" << instText(*It)
++           << "' while the placed value is in use: the allocator gave the "
++              "register to that value; place it as well, away from here";
++        return S;
++      }
++      break;
++    }
++  }
++  return S;
++}
++
++/// The PostRA stage: every register is physical and the pin and tag pseudos
++/// still stand where the request was stated.
++static bool runPostRA(MachineFunction &MF, PlanState &State) {
++  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  bool Changed = false;
++  State.VRegsValid = false;
++  State.RegEntry.clear();
++
++  auto EntryOf = [&](const MachineInstr &MI) -> FlyRegPlanEntry * {
++    auto It = State.InstEntry.find(&MI);
++    return It == State.InstEntry.end() ? nullptr : &State.Entries[It->second];
++  };
++  auto PhysRange = [&](MCRegister Reg, unsigned NumRegs) {
++    FlyRegFile File = TRI.isSGPRReg(MF.getRegInfo(), Reg) ? FlyRegFile::SGPR
++                      : TRI.isAGPR(MF.getRegInfo(), Reg)  ? FlyRegFile::AGPR
++                                                          : FlyRegFile::VGPR;
++    return rangeName(File, TRI.getHWRegIndex(Reg), NumRegs);
++  };
++
++  // The 32-bit registers the function is entered with a value in, by file.
++  std::set<unsigned> LaunchRegs[3];
++  for (auto [Phys, VReg] : MF.getRegInfo().liveins()) {
++    const TargetRegisterClass *RC = TRI.getPhysRegBaseClass(Phys);
++    if (!RC ||
++        !(SIRegisterInfo::isSGPRClass(RC) || SIRegisterInfo::isVGPRClass(RC) ||
++          SIRegisterInfo::isAGPRClass(RC)))
++      continue;
++    FlyRegFile File = SIRegisterInfo::isSGPRClass(RC)   ? FlyRegFile::SGPR
++                      : SIRegisterInfo::isAGPRClass(RC) ? FlyRegFile::AGPR
++                                                        : FlyRegFile::VGPR;
++    unsigned First = TRI.getHWRegIndex(Phys);
++    for (unsigned I = 0, E = divideCeil(TRI.getRegSizeInBits(*RC), 32); I != E;
++         ++I)
++      LaunchRegs[static_cast<unsigned>(File)].insert(First + I);
++  }
++
++  std::map<std::tuple<unsigned, unsigned, unsigned>, size_t> Seen;
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : make_early_inc_range(MBB)) {
++      bool IsTag = MI.getOpcode() == AMDGPU::FLY_REG_TAG;
++      if (!IsTag && !isPlacedPin(MI))
++        continue;
++      Register Dst = MI.getOperand(0).getReg();
++      Register Src = MI.getOperand(1).getReg();
++      FlyRegPlanEntry *E = EntryOf(MI);
++      // Of the pins on one register, the one whose request the entry states.
++      if (Dst.isPhysical() && E && !E->Got &&
++          (IsTag || !E->PinRegs || MI.getOperand(2).getImm() == E->PinWant)) {
++        E->Got = Dst.asMCReg();
++        if (!IsTag)
++          E->CopyOf = copySource(MI, TRI);
++      }
++
++      if (IsTag) {
++        // An identity: tied, so the registers match.
++        if (Dst.isPhysical() && Src.isPhysical() && Dst != Src)
++          TII.copyPhysReg(MBB, MI, MI.getDebugLoc(), Dst, Src,
++                          MI.getOperand(1).isKill());
++        MI.eraseFromParent();
++        Changed = true;
++        continue;
++      }
++
++      // The pin as it is stated: a part of a wider planned register was
++      // rewritten to the physical register of that part.
++      if (!Dst.isPhysical())
++        continue;
++      PinDesc Desc = *getPinDesc(MI.getOpcode());
++      unsigned RegNum = MI.getOperand(2).getImm();
++      bool InFile =
++          Desc.File == FlyRegFile::SGPR   ? TRI.isSGPRReg(MF.getRegInfo(), Dst)
++          : Desc.File == FlyRegFile::AGPR ? TRI.isAGPR(MF.getRegInfo(), Dst)
++                                          : TRI.isVGPR(MF.getRegInfo(), Dst);
++      if (InFile && TRI.getHWRegIndex(Dst.asMCReg()) == RegNum)
++        continue;
++      // A request that was refused before allocation has its reason.
++      if (E && E->Diag >= 0) {
++        FlyRegPlanDiag::DiagKind First = State.Diags[E->Diag].Kind;
++        if (First == FlyRegPlanDiag::Reserved ||
++            First == FlyRegPlanDiag::PastBudget ||
++            First == FlyRegPlanDiag::PastFile ||
++            First == FlyRegPlanDiag::BadStart ||
++            First == FlyRegPlanDiag::TwoPlaces)
++          continue;
++      }
++      auto [It, Inserted] =
++          Seen.try_emplace(std::make_tuple(static_cast<unsigned>(Desc.File),
++                                           RegNum, Desc.NumRegs),
++                           State.Diags.size());
++      int EntryIdx = E ? E - State.Entries.data() : -1;
++      State.mark(EntryIdx, It->second);
++      if (!Inserted) {
++        ++State.Diags[It->second].Repeats;
++        continue;
++      }
++      FlyRegPlanDiag D;
++      D.Kind = FlyRegPlanDiag::PinNotMet;
++      D.Entry = EntryIdx;
++      raw_string_ostream OS(D.Message);
++      OS << diagName(D.Kind) << ": "
++         << rangeName(Desc.File, RegNum, Desc.NumRegs) << " was asked for, "
++         << PhysRange(Dst.asMCReg(), Desc.NumRegs) << " was given, at '"
++         << instText(MI) << "'";
++      std::string Loc = locText(MI);
++      if (!Loc.empty())
++        OS << " (" << Loc << ")";
++      OS << occupantText(MI, Desc.File, RegNum, Desc.NumRegs,
++                         LaunchRegs[static_cast<unsigned>(Desc.File)], TRI);
++      State.Diags.push_back(std::move(D));
++    }
++  }
++  State.InstEntry.clear();
++
++  // Separate and ring groups: no two members in one register.
++  MapVector<unsigned, SmallVector<unsigned, 4>> Groups;
++  for (unsigned I = 0, E = State.Entries.size(); I != E; ++I) {
++    const FlyRegPlanEntry &Entry = State.Entries[I];
++    if (Entry.Kind != FlyRegPlanEntry::Tag || !Entry.Got)
++      continue;
++    FlyRegTagKind Kind = flyRegTagKind(Entry.TagValue);
++    if (Kind == FlyRegTagKind::Separate || Kind == FlyRegTagKind::Ring)
++      Groups[Entry.TagValue >> 12].push_back(I);
++  }
++  // One diagnostic per pair of members, however many registers they hold.
++  std::map<std::pair<uint32_t, uint32_t>, size_t> SeenPair;
++  for (auto &[Key, Members] : Groups) {
++    for (unsigned I = 0, E = Members.size(); I != E; ++I) {
++      for (unsigned J = I + 1; J != E; ++J) {
++        const FlyRegPlanEntry &A = State.Entries[Members[I]];
++        const FlyRegPlanEntry &B = State.Entries[Members[J]];
++        if (A.TagValue == B.TagValue || !TRI.regsOverlap(A.Got, B.Got))
++          continue;
++        auto [It, Inserted] = SeenPair.try_emplace(
++            std::make_pair(std::min(A.TagValue, B.TagValue),
++                           std::max(A.TagValue, B.TagValue)),
++            State.Diags.size());
++        State.mark(Members[I], It->second);
++        State.mark(Members[J], It->second);
++        if (!Inserted) {
++          ++State.Diags[It->second].Repeats;
++          continue;
++        }
++        FlyRegPlanDiag D;
++        D.Kind = FlyRegPlanDiag::SeparateShare;
++        D.Entry = Members[I];
++        raw_string_ostream OS(D.Message);
++        OS << diagName(D.Kind) << ": " << tagKindName(flyRegTagKind(A.TagValue))
++           << " group " << flyRegTagGroup(A.TagValue) << ": members "
++           << flyRegTagMember(A.TagValue) << " and "
++           << flyRegTagMember(B.TagValue) << " were given "
++           << PhysRange(A.Got, A.NumRegs) << " and "
++           << PhysRange(B.Got, B.NumRegs) << ", which share a register";
++        State.Diags.push_back(std::move(D));
++      }
++    }
++  }
++
++  if (FlyRegPlanPrint) {
++    // A member read at several places is printed once per register.
++    DenseSet<std::pair<uint32_t, unsigned>> Printed;
++    for (const FlyRegPlanEntry &Entry : State.Entries) {
++      if (Entry.Kind != FlyRegPlanEntry::Tag || !Entry.Got ||
++          !Printed.insert({Entry.TagValue, Entry.Got.id()}).second)
++        continue;
++      errs() << "fly-regplan: " << MF.getName() << ": tag "
++             << tagKindName(flyRegTagKind(Entry.TagValue)) << " group "
++             << flyRegTagGroup(Entry.TagValue) << " member "
++             << flyRegTagMember(Entry.TagValue) << ": "
++             << PhysRange(Entry.Got, Entry.NumRegs) << '\n';
++    }
++    for (const FlyRegPlanEntry &Entry : State.Entries) {
++      if (Entry.Kind != FlyRegPlanEntry::Pin || !Entry.CopyOf)
++        continue;
++      errs() << "fly-regplan: " << MF.getName()
++             << ": copy: " << PhysRange(Entry.Got, Entry.PinRegs)
++             << " is a copy of " << PhysRange(Entry.CopyOf, Entry.PinRegs)
++             << " at '" << Entry.Inst << "'";
++      if (!Entry.Loc.empty())
++        errs() << " (" << Entry.Loc << ")";
++      errs() << '\n';
++    }
++  }
++  return Changed;
++}
++
++bool AMDGPU::flyRegPlanFindUnassigned(
++    const MachineFunction &MF, ArrayRef<const MachineInstr *> Insts,
++    SmallVectorImpl<FlyRegPlanUnassigned> &Unassigned) {
++  const auto *State = static_cast<const PlanState *>(getFlyRegPlanInfo(MF));
++  if (!State || !State->VRegsValid)
++    return false;
++  const MachineRegisterInfo &MRI = MF.getRegInfo();
++  const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
++  for (const MachineInstr *MI : Insts) {
++    if (MI->isDebugInstr() || MI->isMetaInstruction() ||
++        MI->getOpcode() == AMDGPU::FLY_REG_TAG || getPinDesc(MI->getOpcode()))
++      continue;
++    for (const MachineOperand &MO : MI->all_defs()) {
++      Register Reg = MO.getReg();
++      if (!Reg.isVirtual() || State->RegEntry.count(Reg))
++        continue;
++      FlyRegPlanUnassigned U;
++      U.MI = MI;
++      U.Reg = Reg;
++      U.SubReg = MO.getSubReg();
++      unsigned Bits = U.SubReg ? TRI.getSubRegIdxSize(U.SubReg)
++                               : TRI.getRegSizeInBits(*MRI.getRegClass(Reg));
++      raw_string_ostream OS(U.Message);
++      OS << '\'' << instText(*MI) << '\'';
++      std::string Loc = locText(*MI);
++      if (!Loc.empty())
++        OS << " (" << Loc << ')';
++      OS << " defines " << printReg(Reg, &TRI, U.SubReg) << " (" << Bits
++         << " bits), which has no placement";
++      Unassigned.push_back(std::move(U));
++    }
++  }
++  return true;
++}
++
++FlyRegPlanUse
++AMDGPU::flyRegPlanUse(const MachineFunction &MF,
++                      ArrayRef<const MachineInstr *> Insts, unsigned VGPRCap,
++                      unsigned AGPRCap,
++                      SmallVectorImpl<const MachineInstr *> *Above) {
++  const SIRegisterInfo &TRI =
++      *MF.getSubtarget<GCNSubtarget>().getRegisterInfo();
++  FlyRegPlanUse Use;
++  for (const MachineInstr *MI : Insts) {
++    if (MI->isDebugInstr() || MI->isMetaInstruction())
++      continue;
++    bool Over = false;
++    for (const MachineOperand &MO : MI->operands()) {
++      if (!MO.isReg() || !MO.getReg().isPhysical())
++        continue;
++      const TargetRegisterClass *RC = TRI.getPhysRegBaseClass(MO.getReg());
++      bool IsVGPR = RC && SIRegisterInfo::isVGPRClass(RC);
++      if (!IsVGPR && !(RC && SIRegisterInfo::isAGPRClass(RC)))
++        continue;
++      unsigned End = TRI.getHWRegIndex(MO.getReg().asMCReg()) +
++                     divideCeil(TRI.getRegSizeInBits(*RC), 32);
++      unsigned &Peak = IsVGPR ? Use.VGPRs : Use.AGPRs;
++      Peak = std::max(Peak, End);
++      Over |= End > (IsVGPR ? VGPRCap : AGPRCap);
++    }
++    if (Over && Above)
++      Above->push_back(MI);
++  }
++  return Use;
++}
++
++json::Object AMDGPU::flyRegPlanToJSON(const MachineFunction &MF) {
++  json::Object Root;
++  const FlyRegPlanInfo *Info = getFlyRegPlanInfo(MF);
++  if (!Info)
++    return Root;
++  const SIRegisterInfo &TRI =
++      *MF.getSubtarget<GCNSubtarget>().getRegisterInfo();
++  // The registers \p Reg covers; \p NumRegs if it is a part of a wider value.
++  auto FileOf = [&](MCRegister Reg) {
++    const TargetRegisterClass *RC = TRI.getPhysRegBaseClass(Reg);
++    return RC && SIRegisterInfo::isSGPRClass(RC)   ? FlyRegFile::SGPR
++           : RC && SIRegisterInfo::isAGPRClass(RC) ? FlyRegFile::AGPR
++                                                   : FlyRegFile::VGPR;
++  };
++  auto GotName = [&](MCRegister Reg, unsigned NumRegs = 0) {
++    const TargetRegisterClass *RC = TRI.getPhysRegBaseClass(Reg);
++    if (!NumRegs)
++      NumRegs = RC ? divideCeil(TRI.getRegSizeInBits(*RC), 32) : 1;
++    return rangeName(FileOf(Reg), TRI.getHWRegIndex(Reg), NumRegs);
++  };
++
++  Root["vgpr_budget"] = Info->VGPRBudget;
++  Root["sgpr_budget"] = Info->SGPRBudget;
++  Root["agpr_budget"] = Info->AGPRBudget;
++  Root["released"] = Info->Released;
++
++  json::Array Plan;
++  // Group number with its kind, to the entries of its members.
++  MapVector<unsigned, SmallVector<unsigned, 4>> Groups;
++  for (unsigned I = 0, E = Info->Entries.size(); I != E; ++I) {
++    const FlyRegPlanEntry &Entry = Info->Entries[I];
++    if (Entry.Kind == FlyRegPlanEntry::Tag) {
++      if (flyRegTagKind(Entry.TagValue) != FlyRegTagKind::Name)
++        Groups[Entry.TagValue >> 12].push_back(I);
++      continue;
++    }
++    // The request as the pin states it; the whole register goes in "merged".
++    unsigned PinWant = Entry.PinRegs ? Entry.PinWant : Entry.Want;
++    unsigned PinRegs = Entry.PinRegs ? Entry.PinRegs : Entry.NumRegs;
++    json::Object Pin{
++        {"kind", "pin"},
++        {"entry", I},
++        {"file", fileName(Entry.File)},
++        {"want", rangeName(Entry.File, PinWant, PinRegs)},
++        {"bits", PinRegs * 32},
++        {"register", regName(Entry.VReg)},
++        {"inst", Entry.Inst},
++        {"rehinted", Entry.Rehinted},
++        {"extended", Entry.Extended},
++    };
++    if (!Entry.Loc.empty())
++      Pin["loc"] = Entry.Loc;
++    if (Entry.Got)
++      Pin["got"] = GotName(Entry.Got, PinRegs);
++    if (PinRegs != Entry.NumRegs) {
++      json::Object Merged{
++          {"bits", Entry.NumRegs * 32},
++          {"word", Entry.PinPart},
++          {"want", rangeName(Entry.File, Entry.Want, Entry.NumRegs)},
++      };
++      if (Entry.Got && TRI.getHWRegIndex(Entry.Got) >= Entry.PinPart)
++        Merged["got"] = rangeName(FileOf(Entry.Got),
++                                  TRI.getHWRegIndex(Entry.Got) - Entry.PinPart,
++                                  Entry.NumRegs);
++      Pin["merged"] = std::move(Merged);
++    }
++    if (Entry.CopyOf)
++      Pin["copy_of"] = GotName(Entry.CopyOf, PinRegs);
++    if (Entry.Diag >= 0) {
++      Pin["result"] = "violated";
++      Pin["why"] = Info->Diags[Entry.Diag].Message;
++    } else {
++      Pin["result"] = Entry.Got ? "honoured" : "unchecked";
++      if (Entry.CopyOf)
++        Pin["why"] = "copied from " + GotName(Entry.CopyOf, PinRegs) +
++                     " where it is placed: the value it was made from is "
++                     "there";
++    }
++    Plan.push_back(std::move(Pin));
++  }
++
++  for (auto &[Key, Entries] : Groups) {
++    FlyRegTagKind Kind = flyRegTagKind(Key << 12);
++    // Each member with the registers it was read in, in order of appearance.
++    MapVector<uint32_t, std::vector<std::string>> Members;
++    DenseSet<unsigned> AllGot;
++    int Diag = -1;
++    bool Checked = true;
++    for (unsigned I : Entries) {
++      const FlyRegPlanEntry &Entry = Info->Entries[I];
++      std::vector<std::string> &Got = Members[Entry.TagValue];
++      if (Diag < 0)
++        Diag = Entry.Diag;
++      if (!Entry.Got) {
++        Checked = false;
++        continue;
++      }
++      AllGot.insert(Entry.Got.id());
++      std::string Name = GotName(Entry.Got, Entry.NumRegs);
++      if (!is_contained(Got, Name))
++        Got.push_back(std::move(Name));
++    }
++    json::Array MemberList;
++    for (auto &[Tag, Got] : Members)
++      MemberList.push_back(json::Object{{"tag", Tag}, {"got", Got}});
++    json::Object Group{
++        {"kind", tagKindName(Kind)},
++        {"group", Key & 0xFFFF},
++        {"members", std::move(MemberList)},
++    };
++    if (Diag >= 0) {
++      Group["result"] = "violated";
++      Group["why"] = Info->Diags[Diag].Message;
++    } else if (!Checked) {
++      Group["result"] = "unchecked";
++    } else if (Kind == FlyRegTagKind::Share) {
++      Group["result"] = AllGot.size() == 1 ? "shared" : "not shared";
++    } else {
++      Group["result"] = "honoured";
++    }
++    Plan.push_back(std::move(Group));
++  }
++  Root["plan"] = std::move(Plan);
++
++  json::Array Diags;
++  for (const FlyRegPlanDiag &D : Info->Diags)
++    Diags.push_back(json::Object{{"kind", diagName(D.Kind)},
++                                 {"message", D.Message},
++                                 {"entry", D.Entry},
++                                 {"repeats", D.Repeats}});
++  Root["diagnostics"] = std::move(Diags);
++  return Root;
++}
++
++/// -amdgpu-fly-regplan-test: whether \p What, or "What=N" with its number in
++/// \p Value, is among the comma-separated items.
++static bool testWants(StringRef What, unsigned *Value = nullptr) {
++  SmallVector<StringRef, 4> Items;
++  StringRef(FlyRegPlanTest).split(Items, ',', -1, /*KeepEmpty=*/false);
++  for (StringRef Item : Items) {
++    auto [Name, Number] = Item.split('=');
++    if (Name != What)
++      continue;
++    if (Value && Number.getAsInteger(10, *Value))
++      continue;
++    return true;
++  }
++  return false;
++}
++
++static SmallVector<const MachineInstr *, 0>
++allInstructions(const MachineFunction &MF) {
++  SmallVector<const MachineInstr *, 0> Insts;
++  for (const MachineBasicBlock &MBB : MF)
++    for (const MachineInstr &MI : MBB)
++      Insts.push_back(&MI);
++  return Insts;
++}
++
++bool AMDGPUFlyRegPlan::runOnMachineFunction(MachineFunction &MF) {
++  if (!EnableFlyRegPlan)
++    return false;
++
++  switch (Stage) {
++  case AMDGPUFlyRegPlanStage::Entry: {
++    PlanState &State = getState(MF, /*Reset=*/true);
++    if (FlyRegPlanVerify)
++      flyRegPlanVerify(MF, "before AMDGPUSchedBank");
++    printNew(State, MF, /*WithBudgets=*/false);
++    return false;
++  }
++  case AMDGPUFlyRegPlanStage::PreRA: {
++    PlanState &State = getState(MF);
++    LiveIntervals &LIS = getAnalysis<LiveIntervalsWrapperPass>().getLIS();
++    PlanBuilder(MF, LIS, State).run();
++    if (FlyRegPlanVerify && FlyRegPlanVerifyPreRA)
++      flyRegPlanVerify(MF, "before register allocation");
++    printNew(State, MF, /*WithBudgets=*/true);
++    if (testWants("exact")) {
++      SmallVector<FlyRegPlanUnassigned, 8> Unassigned;
++      flyRegPlanFindUnassigned(MF, allInstructions(MF), Unassigned);
++      for (const FlyRegPlanUnassigned &U : Unassigned)
++        errs() << "fly-regplan: " << MF.getName()
++               << ": unassigned: " << U.Message << '\n';
++    }
++    return false;
++  }
++  case AMDGPUFlyRegPlanStage::PostRA: {
++    PlanState &State = getState(MF);
++    bool Changed = runPostRA(MF, State);
++    printNew(State, MF, /*WithBudgets=*/false);
++    return Changed;
++  }
++  case AMDGPUFlyRegPlanStage::PreEmit: {
++    PlanState &State = getState(MF);
++    if (FlyRegPlanVerify)
++      flyRegPlanVerify(MF, "after pseudo expansion");
++    printNew(State, MF, /*WithBudgets=*/false);
++    unsigned Cap = 0;
++    if (testWants("cap", &Cap)) {
++      SmallVector<const MachineInstr *, 8> Above;
++      FlyRegPlanUse Use =
++          flyRegPlanUse(MF, allInstructions(MF), Cap, ~0u, &Above);
++      errs() << "fly-regplan: " << MF.getName() << ": use: " << Use.VGPRs
++             << " VGPRs, " << Use.AGPRs << " AGPRs; cap " << Cap << " VGPRs, "
++             << Above.size() << " instructions above it\n";
++      for (const MachineInstr *MI : Above)
++        errs() << "fly-regplan: " << MF.getName() << ": over-cap: '"
++               << instText(*MI) << "'\n";
++    }
++    if (testWants("json"))
++      errs() << "fly-regplan-json: " << MF.getName() << ": "
++             << json::Value(flyRegPlanToJSON(MF)) << '\n';
++    return false;
++  }
++  }
++  llvm_unreachable("unknown stage");
++}
++
++char AMDGPUFlyRegPlan::ID = 0;
++
++// Not DEBUG_TYPE: opt registers every pass argument as an option, and
++// -amdgpu-fly-regplan is the switch of the extension.
++INITIALIZE_PASS_BEGIN(AMDGPUFlyRegPlan, "amdgpu-fly-regplan-pass",
++                      "AMDGPU FlyDSL Register Plan", false, false)
++INITIALIZE_PASS_DEPENDENCY(LiveIntervalsWrapperPass)
++INITIALIZE_PASS_END(AMDGPUFlyRegPlan, "amdgpu-fly-regplan-pass",
++                    "AMDGPU FlyDSL Register Plan", false, false)
++
++char &llvm::AMDGPUFlyRegPlanID = AMDGPUFlyRegPlan::ID;
++
++FunctionPass *llvm::createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage Stage) {
++  return new AMDGPUFlyRegPlan(Stage);
++}
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegPlan.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegPlan.h
+new file mode 100644
+index 000000000..419ddc9d1
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegPlan.h
+@@ -0,0 +1,260 @@
++//===- AMDGPUFlyRegPlan.h - FlyDSL register plans ---------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++/// \file
++/// FlyDSL register plans. A plan is what the kernel author asked of the
++/// register allocator: strict llvm.amdgcn.sched.{vgpr,sgpr,agpr} pins with a
++/// register number, and llvm.amdgcn.fly.reg.tag groups (share, separate,
++/// ring). The strict pins stay the mechanism that places a value; this
++/// extension records every request that cannot be met, carries the pin to
++/// every register of the planned variable, and steers the tag groups.
++///
++/// Nothing here aborts or emits an LLVM diagnostic: the default handler exits
++/// the process on an error. Problems are recorded in FlyRegPlanInfo, which a
++/// later pass or the embedding compiler reads.
++///
++/// Everything is off unless -amdgpu-fly-regplan is set.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGPLAN_H
++#define LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGPLAN_H
++
++#include "llvm/ADT/ArrayRef.h"
++#include "llvm/ADT/SmallVector.h"
++#include "llvm/CodeGen/Register.h"
++#include "llvm/MC/MCRegister.h"
++#include "llvm/Support/JSON.h"
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace llvm {
++
++class FunctionPass;
++class MachineFunction;
++class MachineInstr;
++class PassRegistry;
++class raw_ostream;
++
++namespace AMDGPU {
++
++/// True if -amdgpu-fly-regplan is set. With the switch off no pass of this
++/// extension is added and llvm.amdgcn.fly.reg.tag is selected to its operand.
++bool flyRegPlanEnabled();
++
++/// The i32 operand of llvm.amdgcn.fly.reg.tag packs what the back end needs
++/// to know about a tagged value: kind in bits 31-28, group in bits 27-12,
++/// member in bits 11-0. Values with the same kind and group form one group.
++/// Names stay in the front end, which maps a tag back to them.
++enum class FlyRegTagKind : unsigned {
++  Name = 0,     ///< Names a value for reports; no steering.
++  Share = 1,    ///< Members prefer one register (hint).
++  Separate = 2, ///< Members avoid each other's registers (anti-hint; vector
++                ///< registers only).
++  Ring = 3,     ///< As Separate; each member's register is reported.
++};
++
++inline FlyRegTagKind flyRegTagKind(uint32_t Tag) {
++  return static_cast<FlyRegTagKind>(Tag >> 28);
++}
++inline unsigned flyRegTagGroup(uint32_t Tag) { return (Tag >> 12) & 0xFFFF; }
++inline unsigned flyRegTagMember(uint32_t Tag) { return Tag & 0xFFF; }
++
++enum class FlyRegFile : unsigned { VGPR, SGPR, AGPR };
++
++/// One planned value: a virtual register that carries a strict pin with a
++/// register number, or a tag, as allocation starts.
++struct FlyRegPlanEntry {
++  enum EntryKind : unsigned { Pin, Tag };
++  EntryKind Kind = Pin;
++  FlyRegFile File = FlyRegFile::VGPR;
++  /// Pin: first requested register of the file, for the whole virtual
++  /// register. Unused for a tag.
++  unsigned Want = 0;
++  /// Width of the planned register in 32-bit registers.
++  unsigned NumRegs = 0;
++  /// Tag: the packed tag. Pin: 0.
++  uint32_t TagValue = 0;
++  /// The virtual register before allocation.
++  Register VReg;
++  /// The instruction that states the request, printed without its function.
++  std::string Inst;
++  /// Source location of that instruction (file:line), empty without debug
++  /// info.
++  std::string Loc;
++  /// Pin: the hint was missing when allocation was about to start and this
++  /// extension set it (chain extension).
++  bool Rehinted = false;
++  /// Pin: not requested by a pin on this register; reached through a copy or
++  /// an MFMA accumulator from a planned register.
++  bool Extended = false;
++  /// First register the value holds where its request is stated, after
++  /// allocation; 0 before the post-allocation stage has run or if the request
++  /// was removed. This is the placement at one program point, not a check of
++  /// the value's whole life.
++  MCRegister Got;
++  /// Index into FlyRegPlanInfo::Diags of the first diagnostic about this
++  /// entry, or -1 if none was recorded.
++  int Diag = -1;
++  /// Pin: the request as the first pin instruction on this register states
++  /// it: its first register and its width in 32-bit registers (0 for an entry
++  /// without a pin instruction of its own), and the index in the virtual
++  /// register of the first 32-bit register it covers. The request is narrower
++  /// than the register when the compiler holds the pinned value as a part of
++  /// a wider one; Want and NumRegs then describe the whole register.
++  unsigned PinWant = 0;
++  unsigned PinRegs = 0;
++  unsigned PinPart = 0;
++  /// Pin: the register the pinned value is copied from where the request is
++  /// stated, if the last write of the place before the pin is a copy of the
++  /// whole value; set after allocation. Only the result of a pin is placed:
++  /// the value it was made from may stay live elsewhere, and this copy is the
++  /// price.
++  MCRegister CopyOf;
++};
++
++struct FlyRegPlanDiag {
++  enum DiagKind : unsigned {
++    PastBudget,    ///< Register past the function's VGPR/SGPR/AGPR budget.
++    Reserved,      ///< Register is reserved in this function.
++    PastFile,      ///< Range runs past the end of the register file.
++    BadStart,      ///< The value's register class has no register there.
++    Overlap,       ///< Two planned values, live at once, want one register.
++    TwoPlaces,     ///< One value is asked to be in two places.
++    LostHint,      ///< A pin reached allocation without its hint.
++    SeparatePins,  ///< Members of a separate/ring group pinned together.
++    SeparateShare, ///< Members of a separate/ring group got one register.
++    PinNotMet,     ///< A pin does not hold where it is stated.
++    Verifier,      ///< The machine verifier reported errors.
++  };
++  DiagKind Kind;
++  /// One line, starting with the kind's name; states the budget where one
++  /// limits the request.
++  std::string Message;
++  /// Index into FlyRegPlanInfo::Entries of the first value concerned, or -1.
++  int Entry = -1;
++  /// Number of further planned values with the same request and problem.
++  unsigned Repeats = 0;
++};
++
++/// The register plan of one function and what was found about it. Owned by
++/// the function's SIMachineFunctionInfo.
++struct FlyRegPlanInfo {
++  unsigned VGPRBudget = 0;
++  unsigned SGPRBudget = 0;
++  unsigned AGPRBudget = 0;
++  std::vector<FlyRegPlanEntry> Entries;
++  std::vector<FlyRegPlanDiag> Diags;
++  /// Number of values a pin was made from that are live beside the pinned
++  /// value and were given back to the allocator (see FlyRegPlanEntry::CopyOf).
++  unsigned Released = 0;
++
++  /// Print the budgets, then one line per diagnostic, in the format the
++  /// -amdgpu-fly-regplan-print output uses.
++  void print(raw_ostream &OS, const MachineFunction &MF) const;
++};
++
++/// The plan recorded for \p MF, or null if the extension is off or has not
++/// run on it yet.
++const FlyRegPlanInfo *getFlyRegPlanInfo(const MachineFunction &MF);
++
++/// Run the machine verifier on \p MF without aborting. On failure records a
++/// Verifier diagnostic that names \p Where and returns false. For points of
++/// the pipeline where no tied strict pin exists (the pins fail the verifier
++/// between AMDGPUSchedBank and their expansion).
++bool flyRegPlanVerify(MachineFunction &MF, const char *Where);
++
++/// The plan of \p MF as JSON, for a report; nothing is printed. An empty
++/// object if no plan was recorded. Members:
++///   "vgpr_budget", "sgpr_budget", "agpr_budget", "released"
++///   "plan": one object per planned register,
++///       {"kind": "pin", "entry", "file", "want", "bits", "register", "inst",
++///        "loc"?, "got"?, "rehinted", "extended",
++///        "merged"?: {"bits", "word", "want", "got"?}, "copy_of"?,
++///        "result": "honoured" | "violated" | "unchecked", "why"?}
++///     and one per group,
++///       {"kind": "share" | "separate" | "ring", "group",
++///        "members": [{"tag", "got": [registers]}],
++///        "result": "honoured" | "violated" | "shared" | "not shared" |
++///                  "unchecked", "why"?}
++///   "diagnostics": [{"kind", "message", "entry", "repeats"}]
++/// "want" and "bits" are the request as the pin states it and "got" is the
++/// register held where it is stated, known after the PostRA stage. "merged"
++/// is present when the compiler holds the pinned value as a part of a wider
++/// register: the width of that register, the index of the pinned part's first
++/// 32-bit register in it, and the place the whole register is asked to be in
++/// and got. "copy_of" is the register the pinned value is copied from at the
++/// pin, when the value it was made from stays live elsewhere; an honoured pin
++/// then says so in "why" as well. "released" counts those values.
++/// "unchecked": nothing looked at the register after allocation (before
++/// PostRA, or a register reached by extension, which has no pin of its own).
++json::Object flyRegPlanToJSON(const MachineFunction &MF);
++
++/// A register definition without a placement, for the fully-assigned check of
++/// a region.
++struct FlyRegPlanUnassigned {
++  const MachineInstr *MI = nullptr;
++  Register Reg;
++  unsigned SubReg = 0;
++  /// "'<instruction>' (<file:line>) defines %5 (32 bits), which has no
++  /// placement"; the location only with debug info.
++  std::string Message;
++};
++
++/// The fully-assigned check of a region whose instructions are \p Insts:
++/// appends to \p Unassigned every definition of a virtual register that is not
++/// planned. A register is planned if it carries a strict pin with a register
++/// number, or was reached from such a register by chain extension. A physical
++/// register is placed by definition. Debug and meta instructions and the pin
++/// and tag pseudos, which define nothing new, are skipped.
++///
++/// The plan is recorded for the virtual registers the allocators see, so this
++/// has to be called after the PreRA stage and before the first allocator.
++/// \returns false, appending nothing, before the PreRA stage, from the PostRA
++/// stage on, or with the extension off: the caller must not take that for
++/// "fully assigned". Between the first allocator and PostRA it is not guarded:
++/// do not call it there.
++bool flyRegPlanFindUnassigned(
++    const MachineFunction &MF, ArrayRef<const MachineInstr *> Insts,
++    SmallVectorImpl<FlyRegPlanUnassigned> &Unassigned);
++
++/// The vector registers a set of instructions uses.
++struct FlyRegPlanUse {
++  unsigned VGPRs = 0; ///< Highest VGPR used plus one: all are below v<VGPRs>.
++  unsigned AGPRs = 0; ///< Highest AGPR used plus one.
++};
++
++/// For the cap of a region whose instructions are \p Insts, after allocation:
++/// the VGPRs and AGPRs they use, over every register operand, explicit or
++/// implicit, defined or used. With \p Above, each instruction that uses a
++/// VGPR at or above v<VGPRCap> or an AGPR at or above a<AGPRCap> is appended
++/// to it; ~0u bounds nothing. A cap (vgprs=V, agprs=A) is met when the result
++/// has VGPRs <= V and AGPRs <= A, that is when \p Above stays empty.
++FlyRegPlanUse
++flyRegPlanUse(const MachineFunction &MF, ArrayRef<const MachineInstr *> Insts,
++              unsigned VGPRCap = ~0u, unsigned AGPRCap = ~0u,
++              SmallVectorImpl<const MachineInstr *> *Above = nullptr);
++
++} // namespace AMDGPU
++
++/// The stages of the pass, in pipeline order.
++enum class AMDGPUFlyRegPlanStage : unsigned {
++  Entry,   ///< Before AMDGPUSchedBank: reset the plan, run the verifier.
++  PreRA,   ///< Before the first allocator: validate, extend, steer.
++  PostRA,  ///< After the last rewrite: record placements, drop the tags.
++  PreEmit, ///< After pseudo expansion: run the verifier.
++};
++
++FunctionPass *createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage Stage);
++void initializeAMDGPUFlyRegPlanPass(PassRegistry &);
++extern char &AMDGPUFlyRegPlanID;
++
++} // namespace llvm
++
++#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGPLAN_H
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+index 40d893b68..cb18ae05c 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "AMDGPUISelDAGToDAG.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegPlan.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPUSubtarget.h"
+ #include "MCTargetDesc/R600MCTargetDesc.h"
+@@ -3354,6 +3355,24 @@ void AMDGPUDAGToDAGISel::SelectINTRINSIC_WO_CHAIN(SDNode *N) {
+   case Intrinsic::amdgcn_interp_p1_f16:
+     SelectInterpP1F16(N);
+     return;
++  case Intrinsic::amdgcn_fly_reg_tag: {
++    // FlyDSL register plans: the tag stays on the value until its register is
++    // assigned. Without the extension, or for a width other than 32, 64, 128,
++    // 256 or 512 bits, the value is forwarded unchanged.
++    SDValue Src = N->getOperand(1);
++    auto *TagC = dyn_cast<ConstantSDNode>(N->getOperand(2));
++    unsigned Bits = N->getValueType(0).getSizeInBits();
++    if (!AMDGPU::flyRegPlanEnabled() || !TagC || Bits < 32 || Bits > 512 ||
++        !isPowerOf2_32(Bits)) {
++      ReplaceUses(SDValue(N, 0), Src);
++      CurDAG->RemoveDeadNode(N);
++      return;
++    }
++    SDValue TagImm =
++        CurDAG->getTargetConstant(TagC->getZExtValue(), SDLoc(N), MVT::i32);
++    CurDAG->SelectNodeTo(N, AMDGPU::FLY_REG_TAG, N->getVTList(), {Src, TagImm});
++    return;
++  }
+   case Intrinsic::amdgcn_sched_bank: {
+     SDValue Src = N->getOperand(1);
+     auto *BankC = dyn_cast<ConstantSDNode>(N->getOperand(2));
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+index 43ef8b415..be8fc836b 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+@@ -38,6 +38,7 @@
+ #include "AMDGPUReserveWWMRegs.h"
+ #include "AMDGPUResourceUsageAnalysis.h"
+ #include "AMDGPUSchedBank.h"
++#include "AMDGPUFlyRegPlan.h"
+ #include "AMDGPUSplitModule.h"
+ #include "AMDGPUTargetObjectFile.h"
+ #include "AMDGPUTargetTransformInfo.h"
+@@ -697,6 +698,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeAMDGPUTarget() {
+   initializeAMDGPUDAGToDAGISelLegacyPass(*PR);
+   initializeAMDGPUPrepareAGPRAllocLegacyPass(*PR);
+   initializeAMDGPUSchedBankPass(*PR);
++  initializeAMDGPUFlyRegPlanPass(*PR);
+   initializeGCNDPPCombineLegacyPass(*PR);
+   initializeSILowerI1CopiesLegacyPass(*PR);
+   initializeAMDGPUGlobalISelDivergenceLoweringLegacyPass(*PR);
+@@ -1888,6 +1890,9 @@ void GCNPassConfig::addFastRegAlloc() {
+ }
+ 
+ void GCNPassConfig::addPreRegAlloc() {
++  // FlyDSL register plans: verify while no strict pin is tied yet.
++  if (AMDGPU::flyRegPlanEnabled())
++    addPass(createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage::Entry));
+   addPass(&AMDGPUSchedBankID);
+   if (getOptLevel() != CodeGenOptLevel::None)
+     addPass(&AMDGPUPrepareAGPRAllocLegacyID);
+@@ -2025,6 +2030,10 @@ bool GCNPassConfig::addRegAssignAndRewriteOptimized() {
+ 
+   addPass(&GCNPreRALongBranchRegID);
+ 
++  // FlyDSL register plans: on the registers the allocators are about to see.
++  if (AMDGPU::flyRegPlanEnabled())
++    addPass(createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage::PreRA));
++
+   addPass(createSGPRAllocPass(true));
+ 
+   // Commit allocated register changes. This is mostly necessary because too
+@@ -2062,6 +2071,9 @@ bool GCNPassConfig::addRegAssignAndRewriteOptimized() {
+ }
+ 
+ void GCNPassConfig::addPostRegAlloc() {
++  // FlyDSL register plans: record the placements, drop the tag pseudos.
++  if (AMDGPU::flyRegPlanEnabled())
++    addPass(createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage::PostRA));
+   addPass(&SIFixVGPRCopiesID);
+   if (getOptLevel() > CodeGenOptLevel::None)
+     addPass(&SIOptimizeExecMaskingLegacyID);
+@@ -2075,6 +2087,9 @@ void GCNPassConfig::addPreSched2() {
+ }
+ 
+ void GCNPassConfig::addPreEmitPass() {
++  // FlyDSL register plans: verify once the strict pins are expanded.
++  if (AMDGPU::flyRegPlanEnabled())
++    addPass(createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage::PreEmit));
+   if (isPassEnabled(EnableVOPD, CodeGenOptLevel::Less))
+     addPass(&GCNCreateVOPDID);
+   addPass(createSIMemoryLegalizerPass());
+diff --git a/llvm/lib/Target/AMDGPU/CMakeLists.txt b/llvm/lib/Target/AMDGPU/CMakeLists.txt
+index 1e4394309..a41c49b5f 100644
+--- a/llvm/lib/Target/AMDGPU/CMakeLists.txt
++++ b/llvm/lib/Target/AMDGPU/CMakeLists.txt
+@@ -83,6 +83,7 @@ add_llvm_target(AMDGPUCodeGen
+   AMDGPULowerModuleLDSPass.cpp
+   AMDGPUPrepareAGPRAlloc.cpp
+   AMDGPUSchedBank.cpp
++  AMDGPUFlyRegPlan.cpp
+   AMDGPULowerExecSync.cpp
+   AMDGPUSwLowerLDS.cpp
+   AMDGPUMachineFunctionInfo.cpp
+diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
+index 0cec7971c..6464d6d07 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -282,6 +282,21 @@ let isAsCheapAsAMove = 1, isReMaterializable = 1, hasSideEffects = 0,
+                                             (ins AReg_512:$src, i32imm:$regnum, i32imm:$strict)>;
+ }
+ 
++// FlyDSL register plans: the value of llvm.amdgcn.fly.reg.tag. An identity
++// with the result tied to the source, kept until the registers are assigned
++// so that AMDGPUFlyRegPlan finds the register that carries the tagged value;
++// that pass removes it after allocation. Selected only with
++// -amdgpu-fly-regplan.
++def FLY_REG_TAG : SPseudoInstSI <
++  (outs unknown:$dst), (ins unknown:$src, i32imm:$tag)> {
++  let Constraints = "$dst = $src";
++  let hasSideEffects = 0;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let isAsCheapAsAMove = 1;
++  let Size = 0;
++}
++
+ def WWM_COPY : SPseudoInstSI <
+   (outs unknown:$dst), (ins unknown:$src)> {
+   let hasSideEffects = 0;
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+index 359fc36db..a6f012c02 100644
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+@@ -25,6 +25,7 @@
+ #include "llvm/CodeGen/MIRYamlMapping.h"
+ #include "llvm/CodeGen/PseudoSourceValue.h"
+ #include "llvm/Support/raw_ostream.h"
++#include <memory>
+ #include <optional>
+ 
+ namespace llvm {
+@@ -679,6 +680,10 @@ public:
+                            : WWMReservedRegs.contains(Reg);
+   }
+ 
++  // FlyDSL register plan of this function, owned here so that it lives as
++  // long as the function. Type-erased: see AMDGPUFlyRegPlan.h for the type.
++  std::shared_ptr<void> FlyRegPlan;
++
+   void updatePerLaneVGPRMask(BitVector &RegMask) { PerLaneVGPRMask = RegMask; }
+   BitVector getPerLaneVGPRMask() const { return PerLaneVGPRMask; }
+   void clearPerLaneVGPRAllocMask() { PerLaneVGPRMask.clear(); }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-cap.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-cap.ll
+new file mode 100644
+index 000000000..f772f5575
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-cap.ll
+@@ -0,0 +1,73 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=cap=128 < %s 2>&1 >/dev/null | FileCheck -check-prefix=CAP128 %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=cap=72 < %s 2>&1 >/dev/null | FileCheck -check-prefix=CAP72 %s
++
++; FlyDSL register plans: flyRegPlanUse, what a region checker compares with
++; the cap of a region. The test switch takes each function as one region:
++; the vector registers its instructions use after allocation, and the
++; instructions at or above the cap. VGPR budget 256.
++
++; The accumulator is pinned to v64-v67 and the operand to v70-v71, so the
++; function uses VGPRs up to v71: a cap of 128 holds, a cap of 72 holds, and
++; the function with the operand in v72-v73 breaks a cap of 72.
++
++; CAP128: fly-regplan: below: use: 72 VGPRs, 0 AGPRs; cap 128 VGPRs, 0 instructions above it
++; CAP128-NEXT: fly-regplan: above: use: 74 VGPRs, 0 AGPRs; cap 128 VGPRs, 0 instructions above it
++; CAP128-NEXT: fly-regplan: agprs: use: {{[0-9]+}} VGPRs, 12 AGPRs; cap 128 VGPRs, 0 instructions above it
++; CAP128-NOT: fly-regplan
++
++; CAP72: fly-regplan: below: use: 72 VGPRs, 0 AGPRs; cap 72 VGPRs, 0 instructions above it
++; CAP72-NEXT: fly-regplan: above: use: 74 VGPRs, 0 AGPRs; cap 72 VGPRs, 2 instructions above it
++; CAP72-NEXT: fly-regplan: above: over-cap: 'renamable $vgpr72_vgpr73 = GLOBAL_LOAD_DWORDX2_SADDR {{.*}}'
++; CAP72-NEXT: fly-regplan: above: over-cap: 'renamable $vgpr64_vgpr65_vgpr66_vgpr67 = V_MFMA_F32_16X16X16F16_vgprcd_e64 killed $vgpr72_vgpr73, {{.*}}'
++; CAP72-NEXT: fly-regplan: agprs: use: {{[0-9]+}} VGPRs, 12 AGPRs; cap 72 VGPRs, 0 instructions above it
++; CAP72-NOT: fly-regplan
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half>, <4 x half>, <4 x float>, i32, i32, i32)
++declare <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float>, i32, i32)
++declare <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float>, i32, i32)
++declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32, i32)
++
++define amdgpu_kernel void @below(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 70, i32 1)
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  ret void
++}
++
++define amdgpu_kernel void @above(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 72, i32 1)
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  ret void
++}
++
++; The accumulator in a8-a11: AGPRs are counted on their own.
++define amdgpu_kernel void @agprs(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float> %c.l, i32 8, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-chain.mir b/llvm/test/CodeGen/AMDGPU/fly-regplan-chain.mir
+new file mode 100644
+index 000000000..6d1732ce5
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-chain.mir
+@@ -0,0 +1,169 @@
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-strict-pin-tie-src-dst=0 -start-after=amdgpu-pre-ra-long-branch-reg -amdgpu-fly-regplan -amdgpu-fly-regplan-print -o - %s 2>&1 | FileCheck -check-prefix=ON %s
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-strict-pin-tie-src-dst=0 -start-after=amdgpu-pre-ra-long-branch-reg -amdgpu-fly-regplan -amdgpu-fly-regplan-print -amdgpu-fly-regplan-chain=0 -o - %s 2>&1 | FileCheck -check-prefix=NOCHAIN %s
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-strict-pin-tie-src-dst=0 -start-after=amdgpu-pre-ra-long-branch-reg -o - %s 2>&1 | FileCheck -check-prefix=OFF %s
++
++# FlyDSL register plans: a strict pin is a pseudo on the pinned register plus
++# an allocation hint AMDGPUSchedBank set when the function was in SSA form.
++# The pseudo follows the value; the hint is lost when a later pass gives the
++# value a fresh register (RenameIndependentSubregs and GCNRewritePartialRegUses
++# do, for the accumulators a tiled GEMM carries around its loop in one wide
++# register). This file is the function as the allocator is about to see it. MIR
++# does not carry target hints, so every pin below is in that state: pseudo
++# present, hint absent. The pins are untied because the MIR parser rejects a
++# tied one (the verifier error of strict pins).
++#
++# With the extension every pin gets its hint back and is met. With chain
++# extension off each lost hint is one diagnostic, and the placement check after
++# allocation names what was given instead. Without the extension the values
++# go wherever the allocator likes. VGPR budget 256.
++
++# ON: fly-regplan: lost: VGPR budget 256, SGPR budget 102, AGPR budget 256; 6 planned registers (6 got their hint back, 0 reached by extension), 0 tags
++# ON-NOT: fly-regplan
++# ON: global_load_dwordx2 v[30:31],
++# ON: global_load_dwordx4 v[64:67],
++# ON: v_mfma_f32_16x16x16_f16 v[64:67], v[30:31], v[30:31], v[64:67]
++
++# NOCHAIN: fly-regplan: lost: VGPR budget 256, SGPR budget 102, AGPR budget 256; 6 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++# NOCHAIN-NEXT: fly-regplan: lost: lost-hint: v30-v31 is not a hint on the register the pin is on, so the allocator is free to place it (VGPR budget 256), for %{{[0-9]+}} (64 bits) '%{{[0-9]+}}:vreg_64_align2 = V_SCHEDULE_VGPR_B64 %{{[0-9]+}}:vreg_64_align2, 30, 1, implicit $exec' (and 1 more with this request)
++# NOCHAIN-NEXT: fly-regplan: lost: lost-hint: v64-v67 is not a hint on the register the pin is on, so the allocator is free to place it (VGPR budget 256), for %{{[0-9]+}} (128 bits) '%{{[0-9]+}}:vreg_128_align2 = V_SCHEDULE_VGPR_B128 %{{[0-9]+}}:vreg_128_align2, 64, 1, implicit $exec' (and 3 more with this request)
++# NOCHAIN-NEXT: fly-regplan: lost: pin-not-met: v30-v31 was asked for, v4-v5 was given, at 'renamable $vgpr4_vgpr5 = V_SCHEDULE_VGPR_B64 killed $vgpr4_vgpr5, 30, 1, implicit $exec'
++# NOCHAIN-NEXT: fly-regplan: lost: pin-not-met: v64-v67 was asked for, v0-v3 was given, at 'renamable $vgpr0_vgpr1_vgpr2_vgpr3 = V_SCHEDULE_VGPR_B128 killed $vgpr0_vgpr1_vgpr2_vgpr3, 64, 1, implicit $exec' (and 1 more with this request)
++# NOCHAIN-NOT: fly-regplan
++# NOCHAIN: v_mfma_f32_16x16x16_f16 v[0:3], v[4:5], v[4:5], v[0:3]
++
++# OFF-NOT: fly-regplan
++# OFF: v_mfma_f32_16x16x16_f16 v[0:3], v[4:5], v[4:5], v[0:3]
++
++--- |
++  ; ModuleID = 'lost.ll'
++  source_filename = "lost.ll"
++  target datalayout = "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32-p11:32:32-p12:32:32-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"
++  target triple = "amdgcn-amd-amdhsa"
++
++  ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
++  declare noundef range(i32 0, 1024) i32 @llvm.amdgcn.workitem.id.x() #0
++
++  ; Function Attrs: convergent nocallback nocreateundeforpoison nofree nosync nounwind willreturn memory(none)
++  declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half>, <4 x half>, <4 x float>, i32 immarg, i32 immarg, i32 immarg) #1
++
++  ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
++  declare <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float>, i32 immarg, i32 immarg) #0
++
++  ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
++  declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32 immarg, i32 immarg) #0
++
++  define amdgpu_kernel void @lost(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #2 {
++  entry:
++    %lost.kernarg.segment = call nonnull align 16 dereferenceable(272) ptr addrspace(4) @llvm.amdgcn.kernarg.segment.ptr()
++    %pa.kernarg.offset2 = bitcast ptr addrspace(4) %lost.kernarg.segment to ptr addrspace(4), !amdgpu.uniform !0
++    %0 = load <2 x i64>, ptr addrspace(4) %pa.kernarg.offset2, align 16, !invariant.load !0
++    %pa.load3 = extractelement <2 x i64> %0, i64 0
++    %1 = inttoptr i64 %pa.load3 to ptr addrspace(1)
++    %pc.load4 = extractelement <2 x i64> %0, i64 1
++    %2 = inttoptr i64 %pc.load4 to ptr addrspace(1)
++    %tid = call i32 @llvm.amdgcn.workitem.id.x()
++    %idxprom1 = sext i32 %tid to i64
++    %ga = getelementptr <4 x half>, ptr addrspace(1) %1, i64 %idxprom1
++    %a.l = load <4 x half>, ptr addrspace(1) %ga, align 8
++    %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++    %gc = getelementptr <4 x float>, ptr addrspace(1) %2, i64 %idxprom1
++    %c.l = load <4 x float>, ptr addrspace(1) %gc, align 16
++    %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++    %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++    %3 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %d, i32 64, i32 1)
++    store <4 x float> %3, ptr addrspace(1) %gc, align 16
++    ret void
++  }
++
++  ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
++  declare nofreeobj noundef align 4 ptr addrspace(4) @llvm.amdgcn.kernarg.segment.ptr() #3
++
++  attributes #0 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) "target-cpu"="gfx942" }
++  attributes #1 = { convergent nocallback nocreateundeforpoison nofree nosync nounwind willreturn memory(none) "target-cpu"="gfx942" }
++  attributes #2 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-memory-bound"="true" "amdgpu-wave-limiter"="true" "target-cpu"="gfx942" }
++  attributes #3 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
++
++  !0 = !{}
++...
++---
++name:            lost
++alignment:       4
++tracksRegLiveness: true
++noPhis:          true
++isSSA:           false
++noVRegs:         false
++hasFakeUses:     false
++registers:
++  - { id: 0, class: vgpr_32 }
++  - { id: 1, class: sgpr_64 }
++  - { id: 2, class: sgpr_64 }
++  - { id: 3, class: sgpr_64 }
++  - { id: 4, class: sgpr_64 }
++  - { id: 5, class: sgpr_32 }
++  - { id: 6, class: sgpr_32 }
++  - { id: 7, class: sgpr_32 }
++  - { id: 8, class: sgpr_128 }
++  - { id: 9, class: sreg_32 }
++  - { id: 10, class: sreg_32 }
++  - { id: 11, class: sreg_64_xexec_xnull }
++  - { id: 12, class: sreg_32 }
++  - { id: 13, class: sreg_32 }
++  - { id: 14, class: sreg_64_xexec_xnull }
++  - { id: 15, class: sreg_32 }
++  - { id: 16, class: vgpr_32 }
++  - { id: 17, class: sreg_32 }
++  - { id: 18, class: vgpr_32 }
++  - { id: 19, class: vreg_64_align2 }
++  - { id: 20, class: vreg_64_align2 }
++  - { id: 21, class: sreg_32 }
++  - { id: 22, class: vgpr_32 }
++  - { id: 23, class: vreg_128_align2 }
++  - { id: 24, class: vreg_128_align2 }
++  - { id: 25, class: vreg_128_align2 }
++  - { id: 26, class: vreg_128_align2 }
++liveins:
++  - { reg: '$vgpr0', virtual-reg: '%0' }
++  - { reg: '$sgpr4_sgpr5', virtual-reg: '%3' }
++frameInfo:
++  maxAlignment:    1
++  framePointerPolicy: none
++machineFunctionInfo:
++  explicitKernArgSize: 16
++  maxKernArgAlign: 8
++  isEntryFunction: true
++  memoryBound:     true
++  waveLimiter:     true
++  stackPtrOffsetReg: '$sgpr32'
++  argumentInfo:
++    dispatchPtr:     { reg: '$sgpr0_sgpr1' }
++    queuePtr:        { reg: '$sgpr2_sgpr3' }
++    kernargSegmentPtr: { reg: '$sgpr4_sgpr5' }
++    dispatchID:      { reg: '$sgpr6_sgpr7' }
++    workGroupIDX:    { reg: '$sgpr8' }
++    workGroupIDY:    { reg: '$sgpr9' }
++    workGroupIDZ:    { reg: '$sgpr10' }
++    workItemIDX:     { reg: '$vgpr0', mask: 1023 }
++    workItemIDY:     { reg: '$vgpr0', mask: 1047552 }
++    workItemIDZ:     { reg: '$vgpr0', mask: 1072693248 }
++  occupancy:       8
++  sgprForEXECCopy: '$sgpr100_sgpr101'
++  dynamicVGPRBlockSize: 0
++body:             |
++  bb.0.entry:
++    liveins: $vgpr0, $sgpr4_sgpr5
++
++    %3:sgpr_64(p4) = COPY $sgpr4_sgpr5
++    %0:vgpr_32(i32) = COPY $vgpr0
++    %8:sgpr_128 = S_LOAD_DWORDX4_IMM %3(p4), 0, 0 :: (dereferenceable invariant load (s128) from %ir.pa.kernarg.offset2, addrspace 4)
++    %16:vgpr_32 = V_AND_B32_e32 1023, %0(i32), implicit $exec
++    %18:vgpr_32 = nuw nsw V_LSHLREV_B32_e32 3, %16, implicit $exec
++    %19:vreg_64_align2 = GLOBAL_LOAD_DWORDX2_SADDR %8.sub0_sub1, %18, 0, 0, implicit $exec :: (load (s64) from %ir.ga, addrspace 1)
++    %22:vgpr_32 = nuw nsw V_LSHLREV_B32_e32 4, %16, implicit $exec
++    %23:vreg_128_align2 = GLOBAL_LOAD_DWORDX4_SADDR %8.sub2_sub3, %22, 0, 0, implicit $exec :: (load (s128) from %ir.gc, addrspace 1)
++    %20:vreg_64_align2 = V_SCHEDULE_VGPR_B64 %19, 30, 1, implicit $exec
++    %24:vreg_128_align2 = V_SCHEDULE_VGPR_B128 %23, 64, 1, implicit $exec
++    %25:vreg_128_align2 = V_MFMA_F32_16X16X16F16_vgprcd_e64 %20, %20, %24, 0, 0, 0, implicit $mode, implicit $exec
++    %26:vreg_128_align2 = V_SCHEDULE_VGPR_B128 %25, 64, 1, implicit $exec
++    GLOBAL_STORE_DWORDX4_SADDR %22, %26, %8.sub2_sub3, 0, 0, implicit $exec :: (store (s128) into %ir.gc, addrspace 1)
++    S_ENDPGM 0
++...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-crossfile.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-crossfile.ll
+new file mode 100644
+index 000000000..b63177c0c
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-crossfile.ll
+@@ -0,0 +1,38 @@
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-chain=0 -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++
++; FlyDSL register plans: the hint of a pin on a register of another register
++; file. An SGPR pin on a value that is computed per lane leaves the SGPR hint
++; of the pin on a register of a VGPR class. That register is no request for
++; s20 and takes no part in the overlap check, with or without
++; -amdgpu-fly-regplan-chain. The pin itself is a mistake of the kernel: LLVM
++; ends the compilation with "illegal VGPR to SGPR copy", and the plan records
++; the instruction the machine verifier rejects. The function sets its
++; work-group size; the SGPR budget of 102 does not depend on it.
++
++; CHECK: fly-regplan: per_lane_in_sgpr: verifier: 1 machine verifier error before AMDGPUSchedBank; first: *** Bad machine code: Illegal virtual register for instruction ***{{.*}}S_SCHEDULE_SGPR_B32 %{{[0-9]+}}:vgpr_32, 20, 1{{.*}}Expected a SGPR_32 register, but got a VGPR_32 register
++; CHECK-NOT: overlap
++; CHECK: fly-regplan: per_lane_in_sgpr: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NOT: overlap
++; CHECK: illegal VGPR to SGPR copy
++
++declare ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1), i16, i64, i32)
++declare i32 @llvm.amdgcn.sched.sgpr.i32(i32, i32, i32)
++declare i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8), i32, i32, i32)
++declare void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32, ptr addrspace(8), i32, i32, i32)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++define amdgpu_kernel void @per_lane_in_sgpr(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %rsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %orsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %out, i16 0, i64 4294967295, i32 159744)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = shl i32 %tid, 4
++  %p = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 20, i32 1)
++  %v = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %rsrc, i32 %p, i32 %n, i32 0)
++  %w = add i32 %v, %x
++  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %w, ptr addrspace(8) %orsrc, i32 %x, i32 0, i32 0)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-exact.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-exact.ll
+new file mode 100644
+index 000000000..b21200074
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-exact.ll
+@@ -0,0 +1,64 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=exact < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan-test=exact < %s 2>&1 >/dev/null | FileCheck -check-prefix=OFF -allow-empty %s
++
++; FlyDSL register plans: flyRegPlanFindUnassigned, the fully-assigned check a
++; region checker runs on the instructions of an "exact" region. The test
++; switch takes each function as one region and prints what the function
++; returns: every definition of a register that has no placement, with its
++; instruction. VGPR budget 256.
++
++; OFF-NOT: fly-regplan
++
++; Both MFMA operands and the accumulator are pinned, and the pin of the
++; accumulator covers the MFMA result. What is left is the code around them:
++; the kernel arguments and the address arithmetic.
++; CHECK: fly-regplan: pinned: unassigned: '%{{[0-9]+}}:sgpr_64(p4) = COPY $sgpr4_sgpr5' defines %{{[0-9]+}} (64 bits), which has no placement
++; CHECK-NEXT: fly-regplan: pinned: unassigned: '%{{[0-9]+}}:vgpr_32(i32) = COPY $vgpr0' defines %{{[0-9]+}} (32 bits), which has no placement
++; CHECK-NEXT: fly-regplan: pinned: unassigned: '%{{[0-9]+}}:sgpr_128 = S_LOAD_DWORDX4_IMM {{.*}}' defines %{{[0-9]+}} (128 bits), which has no placement
++; CHECK-NEXT: fly-regplan: pinned: unassigned: '%{{[0-9]+}}:vgpr_32 = V_AND_B32_e32 {{.*}}' defines %{{[0-9]+}} (32 bits), which has no placement
++; CHECK-NEXT: fly-regplan: pinned: unassigned: '%{{[0-9]+}}:vgpr_32 = nuw nsw V_LSHLREV_B32_e32 3, {{.*}}' defines %{{[0-9]+}} (32 bits), which has no placement
++; CHECK-NEXT: fly-regplan: pinned: unassigned: '%{{[0-9]+}}:vgpr_32 = nuw nsw V_LSHLREV_B32_e32 4, {{.*}}' defines %{{[0-9]+}} (32 bits), which has no placement
++
++; The same function without the pin of the operand: its load is reported too.
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%{{[0-9]+}}:sgpr_64(p4) = COPY $sgpr4_sgpr5'
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%{{[0-9]+}}:vgpr_32(i32) = COPY $vgpr0'
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%{{[0-9]+}}:sgpr_128 = S_LOAD_DWORDX4_IMM
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%{{[0-9]+}}:vgpr_32 = V_AND_B32_e32
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%{{[0-9]+}}:vgpr_32 = nuw nsw V_LSHLREV_B32_e32 3,
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%[[A:[0-9]+]]:av_64_align2 = GLOBAL_LOAD_DWORDX2_SADDR {{.*}}' defines %[[A]] (64 bits), which has no placement
++; CHECK-NEXT: fly-regplan: operand_unpinned: unassigned: '%{{[0-9]+}}:vgpr_32 = nuw nsw V_LSHLREV_B32_e32 4,
++; CHECK-NOT: fly-regplan
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half>, <4 x half>, <4 x float>, i32, i32, i32)
++declare <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float>, i32, i32)
++declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32, i32)
++
++define amdgpu_kernel void @pinned(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  ret void
++}
++
++define amdgpu_kernel void @operand_unpinned(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-extend.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-extend.ll
+new file mode 100644
+index 000000000..8c0496d05
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-extend.ll
+@@ -0,0 +1,48 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>%t.on.err | FileCheck -check-prefixes=GCN,ON %s
++; RUN: FileCheck -check-prefix=ON-DIAG %s < %t.on.err
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print -amdgpu-fly-regplan-chain=0 < %s 2>%t.nochain.err | FileCheck -check-prefixes=GCN,NOCHAIN %s
++; RUN: FileCheck -check-prefix=NOCHAIN-DIAG %s < %t.nochain.err
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 < %s 2>%t.off.err | FileCheck -check-prefixes=GCN,OFF %s
++; RUN: FileCheck -check-prefix=OFF-DIAG -allow-empty %s < %t.off.err
++
++; FlyDSL register plans: a strict pin reaches the registers its variable
++; passes through. Here: from the accumulator input of an MFMA to its result,
++; when the input is not live past the MFMA. VGPR budget 256.
++
++; ON-DIAG: fly-regplan: two_readers: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers (0 got their hint back, 1 reached by extension), 0 tags
++; NOCHAIN-DIAG: fly-regplan: two_readers: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++; OFF-DIAG-NOT: fly-regplan
++
++; GCN-LABEL: two_readers:
++; The first MFMA cannot write v64-v67: the second one still reads them.
++; GCN: v_mfma_f32_16x16x16_f16 v[0:3], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[64:67]
++; ON: v_mfma_f32_16x16x16_f16 v[64:67], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[64:67]
++; NOCHAIN: v_mfma_f32_16x16x16_f16 v[4:7], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[64:67]
++; OFF: v_mfma_f32_16x16x16_f16 v[4:7], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[64:67]
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half>, <4 x half>, <4 x float>, i32, i32, i32)
++declare <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float>, i32, i32)
++
++; One pinned value is the accumulator input of two MFMAs, so the pin is not
++; given to either result before selection. The second MFMA is the last use of
++; the pinned value: its result is the same variable from there on.
++define amdgpu_kernel void @two_readers(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %tid
++  %b = load <4 x half>, ptr addrspace(1) %gb
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d1 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %b, <4 x float> %c, i32 0, i32 0, i32 0)
++  %d2 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %b, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d1, ptr addrspace(1) %gc
++  %gc1 = getelementptr <4 x float>, ptr addrspace(1) %gc, i32 1
++  store <4 x float> %d2, ptr addrspace(1) %gc1
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-json.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-json.ll
+new file mode 100644
+index 000000000..dca5c10cc
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-json.ll
+@@ -0,0 +1,91 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=json < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan < %s 2>&1 >/dev/null | FileCheck -check-prefix=QUIET -allow-empty %s
++
++; FlyDSL register plans: flyRegPlanToJSON, the plan and its diagnostics in the
++; form a report takes. The test switch prints what the function returns for
++; each function. Without it, and without -amdgpu-fly-regplan-print, the
++; extension prints nothing.
++
++; QUIET-NOT: fly-regplan
++
++; One pin that holds and one past the VGPR budget of 128.
++; CHECK: fly-regplan-json: pins: {"agpr_budget":128,
++; CHECK-SAME: "diagnostics":[{"entry":1,"kind":"past-budget","message":"past-budget: v130-v131 is past the VGPR budget of 128 of this function, for %{{[0-9]+}} (64 bits) '{{.*}}'","repeats":0}],
++; CHECK-SAME: "plan":[{"bits":64,"entry":0,"extended":false,"file":"VGPR","got":"v30-v31","inst":"{{[^"]*}}, 30, 1, implicit $exec","kind":"pin","register":"%{{[0-9]+}}","rehinted":false,"result":"honoured","want":"v30-v31"},
++; CHECK-SAME: {"bits":64,"entry":1,"extended":false,"file":"VGPR","got":"v{{[0-9]+}}-v{{[0-9]+}}","inst":"{{[^"]*}}, 130, 1, implicit $exec","kind":"pin","register":"%{{[0-9]+}}","rehinted":false,"result":"violated","want":"v130-v131","why":"past-budget: v130-v131 is past the VGPR budget of 128 of this function, for {{[^"]*}}"}],
++; CHECK-SAME: "released":0,"sgpr_budget":102,"vgpr_budget":128}
++
++; A separate group whose members got v1 and v2, and one whose members are
++; pinned to one register.
++; CHECK: fly-regplan-json: groups: {"agpr_budget":256,"diagnostics":[],"plan":[{"group":1,"kind":"separate","members":[{"got":["v1"],"tag":536875008},{"got":["v2"],"tag":536875009}],"result":"honoured"}],"released":0,"sgpr_budget":102,"vgpr_budget":256}
++; CHECK: fly-regplan-json: groups_pinned: {"agpr_budget":256,"diagnostics":[{"entry":2,"kind":"separate-pins","message":"separate-pins: separate group 1: members 0 and 1 are pinned to v20 and v20, which share a register:
++; CHECK-SAME: {"entry":2,"kind":"separate-share","message":"separate-share: separate group 1: members 0 and 1 were given v20 and v20, which share a register","repeats":0}],
++; CHECK-SAME: {"group":1,"kind":"separate","members":[{"got":["v20"],"tag":536875008},{"got":["v20"],"tag":536875009}],"result":"violated","why":"separate-pins: separate group 1: members 0 and 1 are pinned to v20 and v20, which share a register: {{[^"]*}}"}],
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half>, <4 x half>, <16 x float>, i32, i32, i32)
++declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32, i32)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
++declare i32 @llvm.amdgcn.fly.reg.tag.i32(i32, i32)
++
++define amdgpu_kernel void @pins(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #1 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [zeroinitializer, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 130, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; separate group 1, members 0 and 1: 0x20001000, 0x20001001.
++define amdgpu_kernel void @groups(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %x.l = load i32, ptr addrspace(1) %g0
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.l, i32 536875008)
++  %x2 = mul i32 %x, %x
++  store i32 %x2, ptr addrspace(1) %g0
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %y.l = load i32, ptr addrspace(1) %g1
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.l, i32 536875009)
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++define amdgpu_kernel void @groups_pinned(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %x.l = load i32, ptr addrspace(1) %g0
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x.l, i32 20, i32 1)
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.p, i32 536875008)
++  %x2 = mul i32 %x, %x
++  store i32 %x2, ptr addrspace(1) %g0
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %y.l = load i32, ptr addrspace(1) %g1
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y.l, i32 20, i32 1)
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.p, i32 536875009)
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,512" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-launch.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-launch.ll
+new file mode 100644
+index 000000000..8d5712489
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-launch.ll
+@@ -0,0 +1,85 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan < %s 2>&1 | FileCheck -check-prefix=ASM %s
++
++; FlyDSL register plans: a placement that the allocator does not meet names
++; the value that holds the place. The thread id arrives in v0 and is used in
++; the loop, so it keeps v0 and the value placed at v0-v3 gets other registers.
++; In the second function the thread id and the offset made from it are placed
++; elsewhere first, only the placed values are used, and v0-v3 is free. Each
++; function sets its work-group size: VGPR budget 256.
++
++; CHECK: fly-regplan: thread_id_in_use: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: thread_id_in_use: pin-not-met: v0-v3 was asked for, v{{[0-9]+}}-v{{[0-9]+}} was given, at '{{.*}}'; v0 is in use at this point: it holds the result of 'renamable $vgpr0 = V_AND_B32_e32 1023, killed $vgpr0, implicit $exec' (the kernel is launched with a value in v0); place that value elsewhere first and use only the placed one
++; CHECK-NEXT: fly-regplan: thread_id_moved: VGPR budget 256, SGPR budget 102, AGPR budget 256; 3 planned registers
++; CHECK-NOT: pin-not-met
++
++; ASM-LABEL: thread_id_moved:
++; ASM: buffer_load_dwordx4 v[0:3], off, s[{{[0-9:]+}}], s{{[0-9]+}}
++; ASM: v_and_b32_e32 v8, 0x3ff, v{{[0-9]+}}
++; ASM: v_lshlrev_b32_e32 v9, 4, v8
++; ASM: buffer_store_dwordx4 v[0:3], off, s[{{[0-9:]+}}], 0
++
++declare ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1), i16, i64, i32)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
++declare <4 x i32> @llvm.amdgcn.sched.vgpr.v4i32(<4 x i32>, i32, i32)
++declare <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8), i32, i32, i32)
++declare void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32>, ptr addrspace(8), i32, i32, i32)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++define amdgpu_kernel void @thread_id_in_use(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %rsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %orsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %out, i16 0, i64 4294967295, i32 159744)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %v = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %rsrc, i32 0, i32 %n, i32 0)
++  %pv = call <4 x i32> @llvm.amdgcn.sched.vgpr.v4i32(<4 x i32> %v, i32 0, i32 1)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32> %pv, ptr addrspace(8) %orsrc, i32 0, i32 0, i32 0)
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %so = shl i32 %i, 6
++  %off = shl i32 %tid, 4
++  %w = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %rsrc, i32 %off, i32 %so, i32 0)
++  %t0 = insertelement <4 x i32> poison, i32 %tid, i32 0
++  %t = shufflevector <4 x i32> %t0, <4 x i32> poison, <4 x i32> zeroinitializer
++  %x = add <4 x i32> %w, %t
++  call void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32> %x, ptr addrspace(8) %orsrc, i32 %off, i32 %so, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++define amdgpu_kernel void @thread_id_moved(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %rsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %orsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %out, i16 0, i64 4294967295, i32 159744)
++  %tid0 = call i32 @llvm.amdgcn.workitem.id.x()
++  %tid = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %tid0, i32 8, i32 1)
++  %off0 = shl i32 %tid, 4
++  %off = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %off0, i32 9, i32 1)
++  %v = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %rsrc, i32 0, i32 %n, i32 0)
++  %pv = call <4 x i32> @llvm.amdgcn.sched.vgpr.v4i32(<4 x i32> %v, i32 0, i32 1)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32> %pv, ptr addrspace(8) %orsrc, i32 0, i32 0, i32 0)
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %so = shl i32 %i, 6
++  %w = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %rsrc, i32 %off, i32 %so, i32 0)
++  %t0 = insertelement <4 x i32> poison, i32 %tid, i32 0
++  %t = shufflevector <4 x i32> %t0, <4 x i32> poison, <4 x i32> zeroinitializer
++  %x = add <4 x i32> %w, %t
++  call void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32> %x, ptr addrspace(8) %orsrc, i32 %off, i32 %so, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-rsrc.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-rsrc.ll
+new file mode 100644
+index 000000000..19eff1804
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-rsrc.ll
+@@ -0,0 +1,109 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=json < %s 2>&1 >/dev/null | FileCheck -check-prefix=JSON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan < %s 2>&1 | FileCheck -check-prefix=ASM %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 < %s 2>&1 | FileCheck -check-prefix=ASM %s
++
++; FlyDSL register plans: a buffer resource in four chosen SGPRs. A resource
++; is a ptr addrspace(8), which a pin does not take; FlyDSL pins its four words
++; and makes the pointer again, and the loads and the store of the loop then
++; name the placed registers. The two functions create the resources in
++; opposite orders in front of the loop, and the loop is the same. Each function
++; sets its work-group size; the SGPR budget of 102 does not depend on it.
++;
++; The two resources share their constant words. In order_ba the compiler
++; keeps the words of the first one for the second, so the value the first pin
++; was made from is live beside the pinned value: it is released, and nothing
++; is reported.
++
++; CHECK: fly-regplan: order_ab: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++; CHECK: fly-regplan: order_ba: released %{{[0-9]+}} (128 bits) '{{.*}}': it is live beside the value placed at s40-s43 and may be anywhere; the placed value is a copy of it
++; CHECK-NEXT: fly-regplan: order_ba: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++
++; JSON: fly-regplan-json: order_ab: {"agpr_budget":256,"diagnostics":[],
++; JSON-SAME: "got":"s36-s39",{{[^}]*}}"result":"honoured","want":"s36-s39"
++; JSON-SAME: "got":"s40-s43",{{[^}]*}}"result":"honoured","want":"s40-s43"
++; JSON: fly-regplan-json: order_ba: {"agpr_budget":256,"diagnostics":[],
++; JSON-SAME: "got":"s40-s43",{{[^}]*}}"result":"honoured","want":"s40-s43"
++; JSON-SAME: "got":"s36-s39",{{[^}]*}}"result":"honoured","want":"s36-s39"
++; JSON-SAME: "released":1,
++
++; ASM-LABEL: order_ab:
++; ASM: buffer_load_dwordx4 v[{{[0-9:]+}}], v{{[0-9]+}}, s[36:39], s{{[0-9]+}} offen
++; ASM: buffer_store_dwordx4 v[{{[0-9:]+}}], v{{[0-9]+}}, s[40:43], 0 offen
++; ASM-LABEL: order_ba:
++; ASM: buffer_load_dwordx4 v[{{[0-9:]+}}], v{{[0-9]+}}, s[36:39], s{{[0-9]+}} offen
++; ASM: buffer_store_dwordx4 v[{{[0-9:]+}}], v{{[0-9]+}}, s[40:43], 0 offen
++
++declare ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1), i16, i64, i32)
++declare <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32>, i32, i32)
++declare <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8), i32, i32, i32)
++declare void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32>, ptr addrspace(8), i32, i32, i32)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++define amdgpu_kernel void @order_ab(ptr addrspace(1) %a, ptr addrspace(1) %b, i32 %n) #0 {
++entry:
++  %ra = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %ia = ptrtoint ptr addrspace(8) %ra to i128
++  %wa = bitcast i128 %ia to <4 x i32>
++  %pwa = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %wa, i32 36, i32 1)
++  %pia = bitcast <4 x i32> %pwa to i128
++  %pa = inttoptr i128 %pia to ptr addrspace(8)
++  %rb = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %b, i16 0, i64 4294967295, i32 159744)
++  %ib = ptrtoint ptr addrspace(8) %rb to i128
++  %wb = bitcast i128 %ib to <4 x i32>
++  %pwb = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %wb, i32 40, i32 1)
++  %pib = bitcast <4 x i32> %pwb to i128
++  %pb = inttoptr i128 %pib to ptr addrspace(8)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 4
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %so = shl i32 %i, 12
++  %v = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %pa, i32 %off, i32 %so, i32 0)
++  %w = add <4 x i32> %v, splat (i32 1)
++  %voff = add i32 %off, %so
++  call void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32> %w, ptr addrspace(8) %pb, i32 %voff, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++define amdgpu_kernel void @order_ba(ptr addrspace(1) %a, ptr addrspace(1) %b, i32 %n) #0 {
++entry:
++  %rb = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %b, i16 0, i64 4294967295, i32 159744)
++  %ib = ptrtoint ptr addrspace(8) %rb to i128
++  %wb = bitcast i128 %ib to <4 x i32>
++  %pwb = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %wb, i32 40, i32 1)
++  %pib = bitcast <4 x i32> %pwb to i128
++  %pb = inttoptr i128 %pib to ptr addrspace(8)
++  %ra = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %ia = ptrtoint ptr addrspace(8) %ra to i128
++  %wa = bitcast i128 %ia to <4 x i32>
++  %pwa = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %wa, i32 36, i32 1)
++  %pia = bitcast <4 x i32> %pwa to i128
++  %pa = inttoptr i128 %pia to ptr addrspace(8)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 4
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %so = shl i32 %i, 12
++  %v = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %pa, i32 %off, i32 %so, i32 0)
++  %w = add <4 x i32> %v, splat (i32 1)
++  %voff = add i32 %off, %so
++  call void @llvm.amdgcn.raw.ptr.buffer.store.v4i32(<4 x i32> %w, ptr addrspace(8) %pb, i32 %voff, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-sgpr.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-sgpr.ll
+new file mode 100644
+index 000000000..66e357b5b
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-sgpr.ll
+@@ -0,0 +1,169 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=json < %s 2>&1 >/dev/null | FileCheck -check-prefix=JSON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan < %s 2>&1 | FileCheck -check-prefix=ASM %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 < %s 2>&1 | FileCheck -check-prefix=OFF %s
++
++; FlyDSL register plans: SGPR requests that cannot be met, said in terms of
++; what was asked. A request on a register the allocator may not use (the stack
++; pointer s32, s100 and s101 here) is refused with its reason and loses its
++; hint; without the extension the same request ends the compilation. A request
++; for a value that the compiler holds as a part of a wider register is stated
++; as written, with what became of it. Each function sets its work-group size;
++; the SGPR budget of 102 does not depend on it.
++
++; OFF: ran out of registers during register allocation in function 'reserved_s32'
++; ASM-NOT: ran out of registers
++; ASM-LABEL: reserved_s32:
++; ASM-LABEL: merged_index:
++
++; CHECK: fly-regplan: reserved_s32: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: reserved_s32: reserved: s32 is reserved in this function (the stack pointer); reserved below the SGPR budget: s32, s100-s101 (request s32, SGPR budget 102), for %{{[0-9]+}} (32 bits) '{{.*}}S_SCHEDULE_SGPR_B32 {{.*}}, 32, 1'
++; CHECK-NEXT: fly-regplan: reserved_s100: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: reserved_s100: reserved: s100 is reserved in this function (kept for copies of EXEC); reserved below the SGPR budget: s32, s100-s101 (request s100, SGPR budget 102), for
++; CHECK-NEXT: fly-regplan: reserved_quad: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: reserved_quad: reserved: s32 is reserved in this function (the stack pointer); reserved below the SGPR budget: s32, s100-s101 (request s32-s35, SGPR budget 102), for %{{[0-9]+}} (128 bits) '{{.*}}S_SCHEDULE_SGPR_B128 {{.*}}, 32, 1'
++; CHECK-NEXT: fly-regplan: misaligned: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: misaligned: bad-start: s45-s48 is not a place for a 128-bit value: a 128-bit SGPR register starts at a multiple of 4, the nearest places are s44-s47 and s48-s51 (SGPR budget 102), for %{{[0-9]+}} (128 bits) '{{.*}}S_SCHEDULE_SGPR_B128 {{.*}}, 45, 1'
++; CHECK-NEXT: fly-regplan: merged: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: merged: bad-start: s46 was asked for a 32-bit value, which the compiler holds as word 3 of the 128-bit register %[[W:[0-9]+]] (the value is a part of a wider one: an element of a vector, the low half of a zero-extended index, a constant shared with a wider one, or a slot of register memory carried around a loop), so the whole register is asked to be at s43-s46: s43-s46 is not a place for a 128-bit value: a 128-bit SGPR register starts at a multiple of 4, the nearest places are s40-s43 and s44-s47 (SGPR budget 102); place the wider value instead, or leave this one unplaced, for %[[W]] (128 bits) '%[[W]].sub3:sgpr_128 = S_SCHEDULE_SGPR_B32 %[[W]].sub3:sgpr_128(tied-def 0), 46, 1'
++; CHECK-NEXT: fly-regplan: merged_placed: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: merged_placed: two-places: %[[W:[0-9]+]] (128 bits) is asked to be in two places: s46 for its word 3 by '{{.*}}S_SCHEDULE_SGPR_B32 {{.*}}, 46, 1', which puts the register at s43-s46, and s36-s39 for its words 0-3 by '{{.*}}S_SCHEDULE_SGPR_B128 {{.*}}, 36, 1', which puts it at s36-s39; the compiler holds two placed values in this one register, and a part of a placed value cannot have a place of its own: leave the part unplaced
++; CHECK-NEXT: fly-regplan: merged_index: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: merged_index: bad-start: v75 was asked for a 32-bit value, which the compiler holds as word 0 of the 64-bit register %{{[0-9]+}} ({{.*}}), so the whole register is asked to be at v75-v76: v75-v76 is not a place for a 64-bit value: a 64-bit VGPR register starts at a multiple of 2, the nearest places are v74-v75 and v76-v77 (VGPR budget 256); place the wider value instead, or leave this one unplaced, for
++; CHECK-NOT: fly-regplan
++
++; The request as written, what was given, and the wider register.
++; JSON: fly-regplan-json: reserved_s32: {{.*}}"got":"s{{[0-9]+}}",{{.*}}"result":"violated","want":"s32","why":"reserved: s32 is reserved in this function (the stack pointer);
++; JSON: fly-regplan-json: merged: {{.*}}"plan":[{"bits":32,{{.*}}"got":"s[[G:[0-9]+]]",{{.*}}"merged":{"bits":128,"got":"s{{[0-9]+}}-s[[G]]","want":"s43-s46","word":3},{{.*}}"result":"violated","want":"s46","why":"bad-start: s46 was asked for a 32-bit value,
++
++declare ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1), i16, i64, i32)
++declare i32 @llvm.amdgcn.sched.sgpr.i32(i32, i32, i32)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
++declare <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32>, i32, i32)
++declare <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32>, i32, i32, i32)
++declare <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8), i32, i32, i32)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; One SGPR on the stack pointer.
++define amdgpu_kernel void @reserved_s32(ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = mul i32 %n, 7
++  %p = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %m, i32 32, i32 1)
++  %q = add i32 %p, 1
++  %idx = zext i32 %tid to i64
++  %a = getelementptr i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %q, ptr addrspace(1) %a
++  ret void
++}
++
++; One SGPR below the budget that is kept for another use.
++define amdgpu_kernel void @reserved_s100(ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = mul i32 %n, 7
++  %p = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %m, i32 100, i32 1)
++  %q = add i32 %p, 1
++  %idx = zext i32 %tid to i64
++  %a = getelementptr i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %q, ptr addrspace(1) %a
++  ret void
++}
++
++; A buffer resource on s32-s35.
++define amdgpu_kernel void @reserved_quad(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %p = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %i = ptrtoint ptr addrspace(8) %p to i128
++  %w = bitcast i128 %i to <4 x i32>
++  %pw = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %w, i32 32, i32 1)
++  %pi = bitcast <4 x i32> %pw to i128
++  %pp = inttoptr i128 %pi to ptr addrspace(8)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 4
++  %v = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %pp, i32 %off, i32 %n, i32 0)
++  %idx = zext i32 %tid to i64
++  %q = getelementptr <4 x i32>, ptr addrspace(1) %out, i64 %idx
++  store <4 x i32> %v, ptr addrspace(1) %q
++  ret void
++}
++
++; A buffer resource that does not start at a multiple of 4.
++define amdgpu_kernel void @misaligned(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %p = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %i = ptrtoint ptr addrspace(8) %p to i128
++  %w = bitcast i128 %i to <4 x i32>
++  %pw = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %w, i32 45, i32 1)
++  %pi = bitcast <4 x i32> %pw to i128
++  %pp = inttoptr i128 %pi to ptr addrspace(8)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 4
++  %v = call <4 x i32> @llvm.amdgcn.raw.ptr.buffer.load.v4i32(ptr addrspace(8) %pp, i32 %off, i32 %n, i32 0)
++  %idx = zext i32 %tid to i64
++  %q = getelementptr <4 x i32>, ptr addrspace(1) %out, i64 %idx
++  store <4 x i32> %v, ptr addrspace(1) %q
++  ret void
++}
++
++; A placed scalar that is only an element of a vector.
++define amdgpu_kernel void @merged(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n, i32 %m) #0 {
++entry:
++  %flags = mul i32 %m, 3
++  %pf = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %flags, i32 46, i32 1)
++  %ai = ptrtoint ptr addrspace(1) %a to i64
++  %lo = trunc i64 %ai to i32
++  %his = lshr i64 %ai, 32
++  %hi = trunc i64 %his to i32
++  %v0 = insertelement <4 x i32> poison, i32 %lo, i32 0
++  %v1 = insertelement <4 x i32> %v0, i32 %hi, i32 1
++  %v2 = insertelement <4 x i32> %v1, i32 -1, i32 2
++  %v3 = insertelement <4 x i32> %v2, i32 %pf, i32 3
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 4
++  %v = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %v3, i32 %off, i32 %n, i32 0)
++  %idx = zext i32 %tid to i64
++  %q = getelementptr <4 x i32>, ptr addrspace(1) %out, i64 %idx
++  store <4 x i32> %v, ptr addrspace(1) %q
++  ret void
++}
++
++; The same with the vector placed as well.
++define amdgpu_kernel void @merged_placed(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n, i32 %m) #0 {
++entry:
++  %flags = mul i32 %m, 3
++  %pf = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %flags, i32 46, i32 1)
++  %ai = ptrtoint ptr addrspace(1) %a to i64
++  %lo = trunc i64 %ai to i32
++  %his = lshr i64 %ai, 32
++  %hi = trunc i64 %his to i32
++  %v0 = insertelement <4 x i32> poison, i32 %lo, i32 0
++  %v1 = insertelement <4 x i32> %v0, i32 %hi, i32 1
++  %v2 = insertelement <4 x i32> %v1, i32 -1, i32 2
++  %v3 = insertelement <4 x i32> %v2, i32 %pf, i32 3
++  %pv = call <4 x i32> @llvm.amdgcn.sched.sgpr.v4i32(<4 x i32> %v3, i32 36, i32 1)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 4
++  %v = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %pv, i32 %off, i32 %n, i32 0)
++  %idx = zext i32 %tid to i64
++  %q = getelementptr <4 x i32>, ptr addrspace(1) %out, i64 %idx
++  store <4 x i32> %v, ptr addrspace(1) %q
++  ret void
++}
++
++; A placed per-lane value that is only the low half of a 64-bit index.
++define amdgpu_kernel void @merged_index(ptr addrspace(1) %a, ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = shl i32 %tid, 4
++  %p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 75, i32 1)
++  %idx = zext i32 %p to i64
++  %q = getelementptr i32, ptr addrspace(1) %a, i64 %idx
++  %v = load i32, ptr addrspace(1) %q
++  %idx2 = zext i32 %tid to i64
++  %q2 = getelementptr i32, ptr addrspace(1) %out, i64 %idx2
++  store i32 %v, ptr addrspace(1) %q2
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-source.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-source.ll
+new file mode 100644
+index 000000000..c54bba567
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-source.ll
+@@ -0,0 +1,79 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-test=json < %s 2>&1 >/dev/null | FileCheck -check-prefix=JSON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan < %s 2>&1 | FileCheck -check-prefix=ASM %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-chain=0 -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck -check-prefix=KEEP %s
++
++; FlyDSL register plans: only the result of a pin is placed. The value the
++; pin was made from carries the hint of the place too (AMDGPUSchedBank sets it
++; on the source), and when it is used after the pin it is a register of its
++; own that competes with the pinned value. The plan takes its hint off: it
++; lives where the allocator puts it, the pinned value is a copy of it in the
++; place, and the plan records the copy. Each function sets its work-group
++; size: VGPR budget 256, SGPR budget 102.
++
++; CHECK: fly-regplan: used_again: released %{{[0-9]+}} (32 bits) '{{.*}}': it is live beside the value placed at v75 and may be anywhere; the placed value is a copy of it
++; CHECK-NEXT: fly-regplan: used_again: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++; CHECK-NEXT: fly-regplan: used_again: copy: v75 is a copy of v[[SRC:[0-9]+]] at '%{{[0-9]+}}:vgpr_32 = V_SCHEDULE_VGPR_B32 %{{[0-9]+}}:vgpr_32(tied-def 0), 75, 1, implicit $exec'
++; CHECK-NEXT: fly-regplan: used_again_sgpr: released %{{[0-9]+}} (32 bits) '{{.*}}': it is live beside the value placed at s40 and may be anywhere; the placed value is a copy of it
++; CHECK-NEXT: fly-regplan: used_again_sgpr: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++; CHECK-NEXT: fly-regplan: used_again_sgpr: copy: s40 is a copy of s{{[0-9]+}} at
++; CHECK-NOT: fly-regplan
++
++; JSON: fly-regplan-json: used_again: {"agpr_budget":256,"diagnostics":[],"plan":[{"bits":32,"copy_of":"v[[SRC:[0-9]+]]",
++; JSON-SAME: "got":"v75",{{.*}}"result":"honoured","want":"v75","why":"copied from v[[SRC]] where it is placed: the value it was made from is there"}],"released":1,
++; JSON: fly-regplan-json: used_again_sgpr: {"agpr_budget":256,"diagnostics":[],"plan":[{"bits":32,"copy_of":"s[[SRC:[0-9]+]]",
++; JSON-SAME: "got":"s40",{{.*}}"result":"honoured","want":"s40","why":"copied from s[[SRC]] where it is placed: the value it was made from is there"}],"released":1,
++
++; The load reads the placed copy, the store the value it was made from.
++; ASM-LABEL: used_again:
++; ASM: v_mov_b32_e32 v75, v[[SRC:[0-9]+]]
++; ASM: buffer_load_dword v{{[0-9]+}}, v75, s[{{[0-9:]+}}], s{{[0-9]+}} offen
++; ASM: buffer_store_dword v{{[0-9]+}}, v[[SRC]], s[{{[0-9:]+}}], 0 offen
++; ASM-LABEL: used_again_sgpr:
++; ASM: s_mov_b32 s40, s[[SSRC:[0-9]+]]
++; ASM: buffer_load_dword v{{[0-9]+}}, v{{[0-9]+}}, s[{{[0-9:]+}}], s40 offen
++; ASM: buffer_store_dword v{{[0-9]+}}, v{{[0-9]+}}, s[{{[0-9:]+}}], s[[SSRC]] offen
++
++; With -amdgpu-fly-regplan-chain=0 the plan changes no hint, and the two
++; values are reported as competing for the place.
++; KEEP: fly-regplan: used_again: overlap: v75 and v75 share a register and both values are live at once (VGPR budget 256): %{{[0-9]+}} (32 bits) '{{.*}}V_SCHEDULE_VGPR_B32 {{.*}}, 75, 1, implicit $exec' and %{{[0-9]+}} (32 bits) '{{.*}}' [the value this pin was made from, still used after the pin: use only the placed value after placing it]
++; KEEP: fly-regplan: used_again_sgpr: overlap: s40 and s40 share a register and both values are live at once (SGPR budget 102): %{{[0-9]+}} (32 bits) '{{.*}}S_SCHEDULE_SGPR_B32 {{.*}}, 40, 1' and %{{[0-9]+}} (32 bits) '{{.*}}' [the value this pin was made from, still used after the pin: use only the placed value after placing it]
++; KEEP-NOT: released
++
++declare ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1), i16, i64, i32)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
++declare i32 @llvm.amdgcn.sched.sgpr.i32(i32, i32, i32)
++declare i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8), i32, i32, i32)
++declare void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32, ptr addrspace(8), i32, i32, i32)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; Per lane: tid * 16 is placed in v75 and used again after the placement.
++define amdgpu_kernel void @used_again(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %rsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %orsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %out, i16 0, i64 4294967295, i32 159744)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = shl i32 %tid, 4
++  %p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 75, i32 1)
++  %v = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %rsrc, i32 %p, i32 %n, i32 0)
++  %w = add i32 %v, %x
++  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %w, ptr addrspace(8) %orsrc, i32 %x, i32 0, i32 0)
++  ret void
++}
++
++; Uniform: n * 7 is placed in s40 and used again after the placement.
++define amdgpu_kernel void @used_again_sgpr(ptr addrspace(1) %a, ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  %rsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %orsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1(ptr addrspace(1) %out, i16 0, i64 4294967295, i32 159744)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %tid, 2
++  %x = mul i32 %n, 7
++  %p = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 40, i32 1)
++  %v = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %rsrc, i32 %off, i32 %p, i32 0)
++  %w = add i32 %v, %x
++  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %w, ptr addrspace(8) %orsrc, i32 %off, i32 %x, i32 0)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-tag.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-tag.ll
+new file mode 100644
+index 000000000..59e8f07a9
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-tag.ll
+@@ -0,0 +1,176 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>%t.err | FileCheck -check-prefixes=GCN,ON %s
++; RUN: FileCheck -check-prefix=DIAG %s < %t.err
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 < %s 2>&1 | FileCheck -check-prefixes=GCN,OFF %s
++
++; FlyDSL register plans: llvm.amdgcn.fly.reg.tag groups. The members of a
++; separate or ring group are anti-hinted against each other, the members of a
++; share group are hinted to one register. Without -amdgpu-fly-regplan the tag
++; is dropped at selection and the code is the code of the untagged function.
++
++; GCN-LABEL: untagged:
++; GCN: global_load_dword v1,
++; GCN: global_load_dword v1,
++
++; GCN-LABEL: separate:
++; GCN: global_load_dword v1,
++; ON: global_load_dword v2,
++; OFF: global_load_dword v1,
++
++; GCN-LABEL: ring:
++; GCN: global_load_dword v1,
++; ON: global_load_dword v2,
++; OFF: global_load_dword v1,
++
++; Pins win over the anti-hint; the conflict is recorded before allocation and
++; found again after it.
++; GCN-LABEL: separate_pinned:
++; GCN: global_load_dword v20,
++; GCN: global_load_dword v20,
++
++; x is the third value loaded. y is loaded after x is dead and takes the
++; lowest free register unless it shares x's.
++; GCN-LABEL: share:
++; OFF: global_load_dword v1,
++; OFF: global_load_dword v2,
++; OFF: global_load_dword v3,
++; OFF: global_load_dword v1,
++; ON: global_load_dword v2,
++; ON: global_load_dword v0,
++; ON: global_load_dword v3,
++; ON: v_mul_lo_u32 v0, v2, v0
++; ON: global_load_dword v0,
++
++; The allocation order of this LLVM takes anti-hints for vector registers
++; only: SGPR members are recorded and reported, not steered.
++; GCN-LABEL: separate_sgpr:
++; GCN: s_mul_i32 s2, s2, 13
++; GCN: s_mul_i32 s3, s3, 17
++
++; DIAG-NOT: fly-regplan: untagged: {{[a-z-]+}}:
++; DIAG: fly-regplan: separate: VGPR budget 256, SGPR budget 102, AGPR budget 256; 0 planned registers (0 got their hint back, 0 reached by extension), 2 tags
++; DIAG-NEXT: fly-regplan: separate: tag separate group 1 member 0: v1
++; DIAG-NEXT: fly-regplan: separate: tag separate group 1 member 1: v2
++; DIAG-NEXT: fly-regplan: ring: VGPR budget 256
++; DIAG-NEXT: fly-regplan: ring: tag ring group 3 member 0: v1
++; DIAG-NEXT: fly-regplan: ring: tag ring group 3 member 1: v2
++; DIAG-NEXT: fly-regplan: separate_pinned: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers (0 got their hint back, 0 reached by extension), 2 tags
++; DIAG-NEXT: fly-regplan: separate_pinned: separate-pins: separate group 1: members 0 and 1 are pinned to v20 and v20, which share a register: %{{[0-9]+}} (32 bits) '{{.*}}V_SCHEDULE_VGPR_B32{{.*}}, 20, 1, implicit $exec' and %{{[0-9]+}} (32 bits) '{{.*}}V_SCHEDULE_VGPR_B32{{.*}}, 20, 1, implicit $exec'
++; DIAG-NEXT: fly-regplan: separate_pinned: tag separate group 1 member 0: v20
++; DIAG-NEXT: fly-regplan: separate_pinned: tag separate group 1 member 1: v20
++; DIAG-NEXT: fly-regplan: separate_pinned: separate-share: separate group 1: members 0 and 1 were given v20 and v20, which share a register
++; DIAG-NEXT: fly-regplan: share: VGPR budget 256
++; DIAG-NEXT: fly-regplan: share: tag share group 2 member 0: v0
++; DIAG-NEXT: fly-regplan: share: tag share group 2 member 1: v0
++; DIAG-NEXT: fly-regplan: separate_sgpr: VGPR budget 256
++; DIAG-NEXT: fly-regplan: separate_sgpr: tag separate group 2 member 0: s2
++; DIAG-NEXT: fly-regplan: separate_sgpr: tag separate group 2 member 1: s3
++; DIAG-NOT: fly-regplan
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare i32 @llvm.amdgcn.fly.reg.tag.i32(i32, i32)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
++
++; x and y are never live together, so by default they get one register.
++define amdgpu_kernel void @untagged(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %x = load i32, ptr addrspace(1) %g0
++  %x2 = mul i32 %x, %x
++  store i32 %x2, ptr addrspace(1) %g0
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %y = load i32, ptr addrspace(1) %g1
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++; separate group 1, members 0 and 1: 0x20001000, 0x20001001.
++define amdgpu_kernel void @separate(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %x.l = load i32, ptr addrspace(1) %g0
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.l, i32 536875008)
++  %x2 = mul i32 %x, %x
++  store i32 %x2, ptr addrspace(1) %g0
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %y.l = load i32, ptr addrspace(1) %g1
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.l, i32 536875009)
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++; ring group 3, members 0 and 1: 0x30003000, 0x30003001.
++define amdgpu_kernel void @ring(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %x.l = load i32, ptr addrspace(1) %g0
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.l, i32 805318656)
++  %x2 = mul i32 %x, %x
++  store i32 %x2, ptr addrspace(1) %g0
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %y.l = load i32, ptr addrspace(1) %g1
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.l, i32 805318657)
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++; Members of a separate group pinned to one register.
++define amdgpu_kernel void @separate_pinned(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %x.l = load i32, ptr addrspace(1) %g0
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x.l, i32 20, i32 1)
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.p, i32 536875008)
++  %x2 = mul i32 %x, %x
++  store i32 %x2, ptr addrspace(1) %g0
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %y.l = load i32, ptr addrspace(1) %g1
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y.l, i32 20, i32 1)
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.p, i32 536875009)
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++
++; share group 2, members 0 and 1: 0x10002000, 0x10002001. x is loaded third
++; and y after x is dead: alone, y takes the lowest free register.
++define amdgpu_kernel void @share(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g0 = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %g1 = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %g2 = getelementptr i32, ptr addrspace(1) %r, i32 %tid
++  %u = load i32, ptr addrspace(1) %g0
++  %v = load i32, ptr addrspace(1) %g1
++  %x.l = load i32, ptr addrspace(1) %g2
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.l, i32 268443648)
++  %s = mul i32 %u, %v
++  %s2 = mul i32 %s, %x
++  store i32 %s2, ptr addrspace(1) %g0
++  %y.l = load i32, ptr addrspace(1) %g1
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.l, i32 268443649)
++  %y2 = mul i32 %y, %y
++  store i32 %y2, ptr addrspace(1) %g1
++  ret void
++}
++
++; Uniform values live in SGPRs; the tag follows them there.
++define amdgpu_kernel void @separate_sgpr(ptr addrspace(1) %p, i32 %a, i32 %b) #0 {
++entry:
++  %x.m = mul i32 %a, 13
++  %x = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %x.m, i32 536879104)
++  store i32 %x, ptr addrspace(1) %p
++  %q = getelementptr i32, ptr addrspace(1) %p, i32 1
++  %y.m = mul i32 %b, 17
++  %y = call i32 @llvm.amdgcn.fly.reg.tag.i32(i32 %y.m, i32 536879105)
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-validate.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-validate.ll
+new file mode 100644
+index 000000000..38e8a03f9
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-validate.ll
+@@ -0,0 +1,216 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan < %s 2>&1 | FileCheck -check-prefix=ASM %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan-print < %s 2>&1 >/dev/null | FileCheck -check-prefix=OFF -allow-empty %s
++
++; FlyDSL register plans: every request the allocator cannot meet is recorded
++; before allocation, one diagnostic per request, and a legal plan yields none.
++; Each function sets its work-group size, which fixes its VGPR budget, and
++; every diagnostic states the budget. A request that is refused before
++; allocation (past the budget or the file, a start the class does not have, two
++; places) loses its hint and is not reported a second time as a pin that was
++; not met. Nothing is recorded or printed without -amdgpu-fly-regplan.
++
++; OFF-NOT: fly-regplan
++
++; The budgets line of a function is followed directly by its diagnostics, so
++; the -NEXT checks also show that there are no others.
++
++; CHECK: fly-regplan: legal: VGPR budget 256, SGPR budget 102, AGPR budget 256; 3 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++; CHECK-NEXT: fly-regplan: past_budget: VGPR budget 128, SGPR budget 102, AGPR budget 128; 2 planned registers
++; CHECK-NEXT: fly-regplan: past_budget: past-budget: v130-v131 is past the VGPR budget of 128 of this function, for %{{[0-9]+}} (64 bits) '%{{[0-9]+}}:vreg_64_align2 = V_SCHEDULE_VGPR_B64 %{{[0-9]+}}:vreg_64_align2(tied-def 0), 130, 1, implicit $exec'
++; CHECK-NEXT: fly-regplan: past_file: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers
++; CHECK-NEXT: fly-regplan: past_file: past-file: v248-v263 runs past the VGPR file of 256 registers (VGPR budget 256), for %{{[0-9]+}} (512 bits) '%{{[0-9]+}}:vreg_512_align2 = V_SCHEDULE_VGPR_B512 {{.*}}, 248, 1, implicit $exec'
++; CHECK-NEXT: fly-regplan: past_file: past-file: v300-v301 runs past the VGPR file of 256 registers (VGPR budget 256), for %{{[0-9]+}} (64 bits) '%{{[0-9]+}}:vreg_64_align2 = V_SCHEDULE_VGPR_B64 {{.*}}, 300, 1, implicit $exec'
++; CHECK-NEXT: fly-regplan: odd_start: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers
++; CHECK-NEXT: fly-regplan: odd_start: bad-start: v33-v34 is not a place for a 64-bit value: a 64-bit VGPR register starts at a multiple of 2, the nearest places are v32-v33 and v34-v35 (VGPR budget 256), for %{{[0-9]+}} (64 bits) '%{{[0-9]+}}:vreg_64_align2 = V_SCHEDULE_VGPR_B64 {{.*}}, 33, 1, implicit $exec'
++; CHECK-NEXT: fly-regplan: overlap_operands: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers
++; CHECK-NEXT: fly-regplan: overlap_operands: overlap: v30-v31 and v30-v31 share a register and both values are live at once (VGPR budget 256): %[[A:[0-9]+]] (64 bits) '%[[A]]:vreg_64_align2 = V_SCHEDULE_VGPR_B64 {{.*}}, 30, 1, implicit $exec' and %[[B:[0-9]+]] (64 bits) '%[[B]]:vreg_64_align2 = V_SCHEDULE_VGPR_B64 {{.*}}, 30, 1, implicit $exec'; both are asked to be there, so they are two values of one placed variable, such as a slot of register memory that is written while its previous value is still in use, and one of them gets another register
++; CHECK-NEXT: fly-regplan: overlap_operands: copy:
++; CHECK-NEXT: fly-regplan: overlap_operands: pin-not-met: v30-v31 was asked for, v{{[0-9]+}}-v{{[0-9]+}} was given, at
++; CHECK-NEXT: fly-regplan: overlap_accumulators: VGPR budget 256, SGPR budget 102, AGPR budget 256; 2 planned registers
++; CHECK-NEXT: fly-regplan: overlap_accumulators: overlap: v64-v79 and v72-v87 share a register and both values are live at once (VGPR budget 256): %{{[0-9]+}} (512 bits) '{{.*}}, 64, 1, implicit $exec' and %{{[0-9]+}} (512 bits) '{{.*}}, 72, 1, implicit $exec'
++; CHECK-NEXT: fly-regplan: overlap_accumulators: copy:
++; CHECK-NEXT: fly-regplan: overlap_accumulators: copy:
++; CHECK-NEXT: fly-regplan: overlap_accumulators: pin-not-met: v{{[0-9]+}}-v{{[0-9]+}} was asked for, v{{[0-9]+}}-v{{[0-9]+}} was given, at
++; CHECK-NEXT: fly-regplan: two_places: VGPR budget 256, SGPR budget 102, AGPR budget 256; 1 planned registers
++; CHECK-NEXT: fly-regplan: two_places: two-places: %[[R:[0-9]+]] (32 bits) is asked to be in s40 by '%[[R]]:sgpr_32 = S_SCHEDULE_SGPR_B32 %[[R]]:sgpr_32(tied-def 0), 40, 1' and in s44 by '%[[R]]:sgpr_32 = S_SCHEDULE_SGPR_B32 %[[R]]:sgpr_32(tied-def 0), 44, 1'
++; CHECK-NOT: fly-regplan
++
++; The legal plan is met as before.
++; ASM-LABEL: legal:
++; ASM: v_mfma_f32_32x32x8_f16 v[64:79], v[30:31], v[32:33], v[64:79]
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half>, <4 x half>, <16 x float>, i32, i32, i32)
++declare <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float>, i32, i32)
++declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32, i32)
++declare i32 @llvm.amdgcn.sched.sgpr.i32(i32, i32, i32)
++
++; A legal plan: accumulator in v64-v79, operands in v30-v31 and v32-v33.
++define amdgpu_kernel void @legal(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %acc.0 = call <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float> zeroinitializer, i32 64, i32 1)
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [%acc.0, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 32, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; v130-v131 exists, but this function may use 128 VGPRs.
++define amdgpu_kernel void @past_budget(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #1 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [zeroinitializer, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 130, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; A 16-register accumulator at v248 would end at v263; an operand at v300.
++define amdgpu_kernel void @past_file(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %acc.0 = call <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float> zeroinitializer, i32 248, i32 1)
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [%acc.0, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 300, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a.l, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; An MFMA operand is a 64-bit value that starts at an even register.
++define amdgpu_kernel void @odd_start(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [zeroinitializer, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 33, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; Both operands of one MFMA in v30-v31.
++define amdgpu_kernel void @overlap_operands(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [zeroinitializer, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 30, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; Two loop-carried accumulators in v64-v79 and v72-v87.
++define amdgpu_kernel void @overlap_accumulators(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %acc0.0 = call <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float> zeroinitializer, i32 64, i32 1)
++  %acc1.0 = call <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float> zeroinitializer, i32 72, i32 1)
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc0 = phi <16 x float> [%acc0.0, %entry], [%acc0.next, %loop]
++  %acc1 = phi <16 x float> [%acc1.0, %entry], [%acc1.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b = load <4 x half>, ptr addrspace(1) %gb
++  %acc0.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc0, i32 0, i32 0, i32 0)
++  %acc1.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %b, <4 x half> %a, <16 x float> %acc1, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc0.next, ptr addrspace(1) %pc
++  %pc1 = getelementptr <16 x float>, ptr addrspace(1) %pc, i32 1
++  store <16 x float> %acc1.next, ptr addrspace(1) %pc1
++  ret void
++}
++
++; One value asked to be in s40 and in s44.
++define amdgpu_kernel void @two_places(ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %m = mul i32 %n, 7
++  %p0 = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %m, i32 40, i32 1)
++  %p1 = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %p0, i32 44, i32 1)
++  store i32 %p1, ptr addrspace(1) %pc
++  ret void
++}
++
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,512" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-verify.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-verify.ll
+new file mode 100644
+index 000000000..cb6922e2c
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-verify.ll
+@@ -0,0 +1,61 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>%t.clean.err | FileCheck -check-prefix=GCN %s
++; RUN: FileCheck -check-prefix=CLEAN %s < %t.clean.err
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print -amdgpu-fly-regplan-verify-pre-ra < %s 2>%t.prera.err | FileCheck -check-prefix=GCN %s
++; RUN: FileCheck -check-prefix=PRERA %s < %t.prera.err
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-regplan -amdgpu-fly-regplan-print -amdgpu-fly-regplan-verify-pre-ra -amdgpu-fly-regplan-verify=0 < %s 2>%t.noverify.err | FileCheck -check-prefix=GCN %s
++; RUN: FileCheck -check-prefix=CLEAN %s < %t.noverify.err
++; RUN: not --crash llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs < %s 2>&1 | FileCheck -check-prefix=ABORT %s
++
++; FlyDSL register plans: the machine verifier is run without aborting, and a
++; failure is recorded. The two default points, before AMDGPUSchedBank and
++; after pseudo expansion, have no tied strict pin and report nothing here.
++; -amdgpu-fly-regplan-verify-pre-ra adds a point where the tied pins are known
++; to fail (the reason -verify-machineinstrs cannot be used on a kernel that
++; pins): the errors are recorded and the code is still produced.
++
++; CLEAN: fly-regplan: legal: VGPR budget 256, SGPR budget 102, AGPR budget 256; 3 planned registers
++; CLEAN-NOT: fly-regplan
++
++; PRERA: fly-regplan: legal: VGPR budget 256, SGPR budget 102, AGPR budget 256; 3 planned registers
++; PRERA-NEXT: fly-regplan: legal: verifier: 8 machine verifier errors before register allocation; first: *** Bad machine code: Explicit def tied to explicit use without tie constraint *** - function: legal - basic block: %bb.0 entry ({{.*}}) - instruction: %{{[0-9]+}}:vreg_512_align2 = V_SCHEDULE_VGPR_B512 %{{[0-9]+}}:vreg_512_align2(tied-def 0), 64, 1, implicit $exec
++; PRERA-NOT: fly-regplan
++
++; ABORT: Bad machine code: Explicit def tied to explicit use without tie constraint
++; ABORT: LLVM ERROR: Found {{[0-9]+}} machine code errors.
++
++; GCN-LABEL: legal:
++; GCN: v_mfma_f32_32x32x8_f16 v[64:79], v[30:31], v[32:33], v[64:79]
++
++; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half>, <4 x half>, <16 x float>, i32, i32, i32)
++declare <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float>, i32, i32)
++declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32, i32)
++
++; A legal plan: accumulator in v64-v79, operands in v30-v31 and v32-v33.
++define amdgpu_kernel void @legal(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %acc.0 = call <16 x float> @llvm.amdgcn.sched.vgpr.v16f32(<16 x float> zeroinitializer, i32 64, i32 1)
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <16 x float> [%acc.0, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b.l = load <4 x half>, ptr addrspace(1) %gb
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %b = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %b.l, i32 32, i32 1)
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-regplan-wide.ll b/llvm/test/CodeGen/AMDGPU/fly-regplan-wide.ll
+new file mode 100644
+index 000000000..53c147371
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-regplan-wide.ll
+@@ -0,0 +1,72 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-codegenprepare-break-large-phis=0 -amdgpu-fly-regplan -amdgpu-fly-regplan-print < %s 2>%t.err | FileCheck %s
++; RUN: FileCheck -check-prefix=DIAG %s < %t.err
++
++; FlyDSL register plans: accumulators carried around a loop as the parts of
++; one wide register, the shape a placed MMA fragment has. A pin on a part is a
++; place for the whole register, and two planned registers conflict only where
++; the parts that share a register are live at once: while an accumulator is
++; updated through other registers its part of the wide register is dead. No
++; diagnostic, and every MFMA accumulates in place. VGPR budget 256.
++
++; DIAG: fly-regplan: wide_carried: VGPR budget 256, SGPR budget 102, AGPR budget 256; 3 planned registers (0 got their hint back, 0 reached by extension), 0 tags
++; DIAG-NOT: fly-regplan
++; CHECK-LABEL: wide_carried:
++; CHECK: v_mfma_f32_16x16x16_f16 v[64:67], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[64:67]
++; CHECK: v_mfma_f32_16x16x16_f16 v[68:71], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[68:71]
++; CHECK: v_mfma_f32_16x16x16_f16 v[64:67], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[64:67]
++; CHECK: v_mfma_f32_16x16x16_f16 v[68:71], v[{{[0-9:]+}}], v[{{[0-9:]+}}], v[68:71]
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half>, <4 x half>, <4 x float>, i32, i32, i32)
++declare <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float>, i32, i32)
++
++define amdgpu_kernel void @wide_carried(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%i.next, %loop]
++  %acc = phi <8 x float> [zeroinitializer, %entry], [%acc.next, %loop]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b = load <4 x half>, ptr addrspace(1) %gb
++  %c.k0j0 = shufflevector <8 x float> %acc, <8 x float> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  %p.k0j0 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.k0j0, i32 64, i32 1)
++  %m.k0j0 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %b, <4 x float> %p.k0j0, i32 0, i32 0, i32 0)
++  %w.k0j0 = shufflevector <4 x float> %m.k0j0, <4 x float> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0>
++  %n.k0j0 = shufflevector <8 x float> %acc, <8 x float> %w.k0j0, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 4, i32 5, i32 6, i32 7>
++  %c.k0j1 = shufflevector <8 x float> %n.k0j0, <8 x float> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
++  %p.k0j1 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.k0j1, i32 68, i32 1)
++  %m.k0j1 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %b, <4 x half> %a, <4 x float> %p.k0j1, i32 0, i32 0, i32 0)
++  %w.k0j1 = shufflevector <4 x float> %m.k0j1, <4 x float> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0>
++  %n.k0j1 = shufflevector <8 x float> %n.k0j0, <8 x float> %w.k0j1, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 10, i32 11>
++  %c.k1j0 = shufflevector <8 x float> %n.k0j1, <8 x float> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  %p.k1j0 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.k1j0, i32 64, i32 1)
++  %m.k1j0 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %b, <4 x half> %a, <4 x float> %p.k1j0, i32 0, i32 0, i32 0)
++  %w.k1j0 = shufflevector <4 x float> %m.k1j0, <4 x float> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0>
++  %n.k1j0 = shufflevector <8 x float> %n.k0j1, <8 x float> %w.k1j0, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 4, i32 5, i32 6, i32 7>
++  %c.k1j1 = shufflevector <8 x float> %n.k1j0, <8 x float> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
++  %p.k1j1 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.k1j1, i32 68, i32 1)
++  %m.k1j1 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %b, <4 x float> %p.k1j1, i32 0, i32 0, i32 0)
++  %w.k1j1 = shufflevector <4 x float> %m.k1j1, <4 x float> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0>
++  %n.k1j1 = shufflevector <8 x float> %n.k1j0, <8 x float> %w.k1j1, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 10, i32 11>
++  %acc.next = bitcast <8 x float> %n.k1j1 to <8 x float>
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++exit:
++  %e.0 = shufflevector <8 x float> %acc.next, <8 x float> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  %ep.0 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %e.0, i32 64, i32 1)
++  %g.0 = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 0
++  store <4 x float> %ep.0, ptr addrspace(1) %g.0
++  %e.1 = shufflevector <8 x float> %acc.next, <8 x float> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
++  %ep.1 = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %e.1, i32 68, i32 1)
++  %g.1 = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 1
++  store <4 x float> %ep.1, ptr addrspace(1) %g.1
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+index 0e20c6307..23ebe8afd 100644
+--- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+@@ -960,6 +960,43 @@ def ROCDL_ScheduleAGPROp : ROCDL_ScheduleGPROp<"sched.agpr", "agpr", "AGPR"> {
+   }];
+ }
+ 
++def ROCDL_FlyRegTagOp : ROCDL_IntrOp<"fly.reg.tag", [], [0],
++    [AllTypesMatch<["res", "value"]>], 1, 0, 0, 0, [], []>,
++  Arguments<(ins LLVM_Type:$value, I32Attr:$tag)> {
++  let results = (outs LLVM_Type:$res);
++  let assemblyFormat = [{
++    $value `,` $tag attr-dict `:` type($value)
++  }];
++  string llvmBuilder = [{
++    auto tagOp = cast<ROCDL::FlyRegTagOp>(opInst);
++    auto *value = moduleTranslation.lookupValue(tagOp.getValue());
++    auto *fn = llvm::Intrinsic::getOrInsertDeclaration(
++        moduleTranslation.getLLVMModule(),
++        llvm::Intrinsic::amdgcn_fly_reg_tag,
++        {value->getType()});
++    auto *inst = builder.CreateCall(fn,
++        {value, builder.getInt32(tagOp.getTag())});
++    moduleTranslation.mapValue(opInst.getResult(0), inst);
++  }];
++  let description = [{
++    FlyDSL register plans: tags `value` as a member of a register group.
++    Identity at runtime. `tag` packs the kind in bits 31-28 (0 name, 1 share,
++    2 separate, 3 ring), the group in bits 27-12 and the member in bits 11-0.
++    With the LLVM switch -amdgpu-fly-regplan the members of a share group are
++    hinted to one register and the members of a separate or ring group are
++    anti-hinted against each other when they are in vector registers (SGPR
++    members are only checked after allocation); without it the tag has no
++    effect. Only the result carries the tag.
++
++    Example:
++    ```mlir
++    // separate group 1, members 0 and 1
++    %0 = rocdl.fly.reg.tag %a, 536875008 : i32
++    %1 = rocdl.fly.reg.tag %b, 536875009 : i32
++    ```
++  }];
++}
++
+ //===---------------------------------------------------------------------===//
+ // Xdlops intrinsics
+ 
+diff --git a/mlir/test/Dialect/LLVMIR/rocdl-fly-reg-tag.mlir b/mlir/test/Dialect/LLVMIR/rocdl-fly-reg-tag.mlir
+new file mode 100644
+index 000000000..50aa44584
+--- /dev/null
++++ b/mlir/test/Dialect/LLVMIR/rocdl-fly-reg-tag.mlir
+@@ -0,0 +1,10 @@
++// RUN: mlir-opt %s | FileCheck %s
++
++// CHECK-LABEL: func.func @rocdl_fly_reg_tag
++func.func @rocdl_fly_reg_tag(%val : f32, %vec : vector<4xi32>) -> f32 {
++  // CHECK: rocdl.fly.reg.tag %{{.*}}, 536875008 : f32
++  %0 = rocdl.fly.reg.tag %val, 536875008 : f32
++  // CHECK: rocdl.fly.reg.tag %{{.*}}, 268443649 : vector<4xi32>
++  %1 = rocdl.fly.reg.tag %vec, 268443649 : vector<4xi32>
++  llvm.return %0 : f32
++}
+diff --git a/mlir/test/Target/LLVMIR/rocdl-fly-reg-tag.mlir b/mlir/test/Target/LLVMIR/rocdl-fly-reg-tag.mlir
+new file mode 100644
+index 000000000..f23781949
+--- /dev/null
++++ b/mlir/test/Target/LLVMIR/rocdl-fly-reg-tag.mlir
+@@ -0,0 +1,10 @@
++// RUN: mlir-translate -mlir-to-llvmir %s | FileCheck %s
++
++llvm.func @rocdl.fly.reg.tag(%val : f32, %vec : vector<4xi32>) -> f32 {
++  // CHECK-LABEL: rocdl.fly.reg.tag
++  // CHECK: call float @llvm.amdgcn.fly.reg.tag.f32(float %{{.*}}, i32 536875008)
++  %0 = rocdl.fly.reg.tag %val, 536875008 : f32
++  // CHECK: call <4 x i32> @llvm.amdgcn.fly.reg.tag.v4i32(<4 x i32> %{{.*}}, i32 268443649)
++  %1 = rocdl.fly.reg.tag %vec, 268443649 : vector<4xi32>
++  llvm.return %0 : f32
++}

@@ -1,0 +1,513 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+index 58a0d51ac..7107f3686 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+@@ -102,8 +102,16 @@ void initializeAMDGPUFlyRegionPrepareLegacyPass(PassRegistry &);
+ FunctionPass *createAMDGPUFlyRegionSnapshotPass();
+ void initializeAMDGPUFlyRegionSnapshotPass(PassRegistry &);
+ 
++/// Right before the first register allocator, after the register plan has
++/// been taken for the registers the allocators see: records, for every exact
++/// region, the registers it defines that have no placement.
++FunctionPass *createAMDGPUFlyRegionPreRAPass();
++void initializeAMDGPUFlyRegionPreRAPass(PassRegistry &);
++
+ /// Last pass before emission: compares the final code with the snapshot and
+-/// writes the report named by -amdgpu-fly-region-report.
++/// writes the report named by -amdgpu-fly-region-report. With the register
++/// plan on, the plan, what became of it and the caps of regions are in the
++/// report too.
+ FunctionPass *createAMDGPUFlyRegionCheckPass();
+ void initializeAMDGPUFlyRegionCheckPass(PassRegistry &);
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+index dcdf732cd..ba422b1b5 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+@@ -26,6 +26,7 @@
+ //
+ //===----------------------------------------------------------------------===//
+ 
++#include "AMDGPUFlyRegPlan.h"
+ #include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+@@ -88,6 +89,8 @@ struct Snapshot {
+   std::vector<Problem> Problems;
+   /// Tags of instructions that are not where they were written, and how.
+   std::vector<std::pair<unsigned, std::string>> Displaced;
++  /// Region id -> what was wrong with the region before register allocation.
++  DenseMap<unsigned, std::vector<Problem>> RegionProblems;
+ };
+ 
+ /// Operand \p Index of the entry the preparation pass kept for tag \p K.
+@@ -177,9 +180,14 @@ struct Entry {
+   std::vector<Pad> Padding;
+   std::vector<Problem> Violations;
+   unsigned Waits = 0, Nops = 0, VGPRs = 0, AGPRs = 0;
++  /// The register cap of the region, ~0u for no bound, and the instructions
++  /// that use a register at or above it.
++  bool HasCap = false;
++  unsigned VGPRCap = ~0u, AGPRCap = ~0u;
++  std::vector<std::string> OverCap;
+ 
+   bool violated() const {
+-    return !Violations.empty() ||
++    return !Violations.empty() || !OverCap.empty() ||
+            (Checked &&
+             (!MovedOut.empty() || !Reordered.empty() || !Duplicated.empty()));
+   }
+@@ -452,6 +460,64 @@ public:
+   }
+ };
+ 
++/// The checks of this file that need the register plan.
++cl::opt<bool> FlyRegionPlan(
++    "amdgpu-fly-region-plan", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: the region checker reads the register plan: the plan "
++             "goes into the report, and an exact region is checked to be "
++             "fully assigned"));
++
++/// An exact region is fully assigned: every register an instruction between
++/// its markers defines has a placement from the author. The register plan
++/// knows that only for the registers the allocators see, so this runs right
++/// after its PreRA stage.
++class AMDGPUFlyRegionPreRA : public MachineFunctionPass {
++public:
++  static char ID;
++
++  AMDGPUFlyRegionPreRA() : MachineFunctionPass(ID) {}
++
++  bool runOnMachineFunction(MachineFunction &MF) override {
++    if (!AMDGPU::flyRegionModesEnabled() || !hasRegionCode(MF.getFunction()))
++      return false;
++    std::vector<Span> Spans;
++    std::vector<Problem> Unused;
++    collectSpans(MF, Spans, Unused);
++
++    DenseMap<unsigned, std::vector<Problem>> Found;
++    for (const Span &S : Spans) {
++      if (!(S.Flags & AMDGPU::FlyRegionExact))
++        continue;
++      std::vector<const MachineInstr *> Insts(S.Insts.begin(), S.Insts.end());
++      SmallVector<AMDGPU::FlyRegPlanUnassigned, 8> Unassigned;
++      std::vector<Problem> &Problems = Found[S.Region];
++      if (!FlyRegionPlan ||
++          !AMDGPU::flyRegPlanFindUnassigned(MF, Insts, Unassigned)) {
++        Problems.push_back({"unassigned",
++                            "the register plan of this function is not "
++                            "available (-amdgpu-fly-regplan, "
++                            "-amdgpu-fly-region-plan), so the region "
++                            "cannot be shown to be fully assigned"});
++        continue;
++      }
++      for (const AMDGPU::FlyRegPlanUnassigned &U : Unassigned)
++        Problems.push_back({"unassigned", U.Message});
++    }
++    sys::ScopedLock Guard(snapshotLock());
++    snapshots()[&MF].RegionProblems = std::move(Found);
++    return false;
++  }
++
++  void getAnalysisUsage(AnalysisUsage &AU) const override {
++    AU.setPreservesAll();
++    MachineFunctionPass::getAnalysisUsage(AU);
++  }
++
++  StringRef getPassName() const override {
++    return "AMDGPU FlyDSL region check before register allocation";
++  }
++};
++
+ /// Assembly text of a machine instruction, as the emitter would print it.
+ class AsmText {
+   std::unique_ptr<MCInstPrinter> IP;
+@@ -591,7 +657,6 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+     return false;
+ 
+   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
+-  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+   const MDTuple *Table = AMDGPU::getFlyTagTable(F);
+   bool Default = isDefaultManual(F);
+   AsmText Asm(MF);
+@@ -600,6 +665,38 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+   std::vector<Problem> KernelProblems = std::move(Snap.Problems);
+   collectSpans(MF, Spans, KernelProblems);
+ 
++  // The register plan, if the function has one: its requests with what became
++  // of them. A request that was not met is a violation of the kernel.
++  json::Object PlanJSON;
++  if (FlyRegionPlan && AMDGPU::flyRegPlanEnabled())
++    PlanJSON = AMDGPU::flyRegPlanToJSON(MF);
++  bool PlanViolated = false;
++  if (const json::Array *Plan = PlanJSON.getArray("plan"))
++    for (const json::Value &Item : *Plan)
++      if (const json::Object *O = Item.getAsObject())
++        PlanViolated |= O->getString("result") == StringRef("violated");
++
++  // The register caps of regions: "<region id>:<vgprs>:<agprs>,...", -1 for
++  // no bound.
++  DenseMap<unsigned, std::pair<unsigned, unsigned>> Caps;
++  {
++    SmallVector<StringRef, 4> Items;
++    F.getFnAttribute("amdgpu-fly-region-caps")
++        .getValueAsString()
++        .split(Items, ',', -1, /*KeepEmpty=*/false);
++    for (StringRef Item : Items) {
++      SmallVector<StringRef, 3> Parts;
++      Item.split(Parts, ':');
++      unsigned Id = 0;
++      int VGPRs = -1, AGPRs = -1;
++      if (Parts.size() == 3 && !Parts[0].getAsInteger(10, Id) &&
++          !Parts[1].getAsInteger(10, VGPRs) &&
++          !Parts[2].getAsInteger(10, AGPRs))
++        Caps[Id] = {VGPRs < 0 ? ~0u : unsigned(VGPRs),
++                    AGPRs < 0 ? ~0u : unsigned(AGPRs)};
++    }
++  }
++
+   // What was moved before selection, named as it was emitted. For an
+   // instruction-level op that is a violation; arithmetic is only listed.
+   std::vector<std::string> MovedArithmetic;
+@@ -705,6 +802,30 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+              : Manual                             ? "manual"
+                                                   : "auto";
+     E.Checked = Manual;
++    if (S.Region) {
++      // What the check before register allocation found for this region.
++      auto Early = Snap.RegionProblems.find(S.Region);
++      if (Early != Snap.RegionProblems.end())
++        append_range(E.Violations, Early->second);
++    }
++    {
++      // The registers the span uses, by the same count as the register plan,
++      // and the instructions over the region's cap.
++      std::vector<const MachineInstr *> Insts(S.Insts.begin(), S.Insts.end());
++      SmallVector<const MachineInstr *, 8> Above;
++      auto Cap = Caps.find(S.Region);
++      if (S.Region && Cap != Caps.end()) {
++        E.HasCap = true;
++        E.VGPRCap = Cap->second.first;
++        E.AGPRCap = Cap->second.second;
++      }
++      AMDGPU::FlyRegPlanUse Use =
++          AMDGPU::flyRegPlanUse(MF, Insts, E.VGPRCap, E.AGPRCap, &Above);
++      E.VGPRs = std::max(E.VGPRs, Use.VGPRs);
++      E.AGPRs = std::max(E.AGPRs, Use.AGPRs);
++      for (const MachineInstr *MI : Above)
++        E.OverCap.push_back(Asm.print(*MI));
++    }
+     if (Manual && S.Hint)
+       E.Violations.push_back(
+           {"sched-hint", "a scheduling hint is inside manual-mode code: " +
+@@ -761,16 +882,16 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+       }
+       ++Pos;
+       E.Listing.push_back({Pos, Tag, Text, ""});
+-      for (const MachineOperand &MO : MI->operands()) {
+-        if (!MO.isReg() || !MO.getReg().isPhysical())
+-          continue;
+-        for (MCPhysReg Sub : TRI.subregs_inclusive(MO.getReg().asMCReg())) {
+-          if (AMDGPU::VGPR_32RegClass.contains(Sub))
+-            E.VGPRs = std::max(E.VGPRs, TRI.getHWRegIndex(Sub) + 1);
+-          else if (AMDGPU::AGPR_32RegClass.contains(Sub))
+-            E.AGPRs = std::max(E.AGPRs, TRI.getHWRegIndex(Sub) + 1);
+-        }
+-      }
++      // An exact region holds instruction-level ops only: arithmetic, and
++      // anything the compiler added, defines registers nobody assigned.
++      if ((S.Flags & AMDGPU::FlyRegionExact) &&
++          !tagIsInstructionLevel(Table, Tag))
++        E.Violations.push_back(
++            {"exact", "'" + Text + "' (" +
++                          (Tag ? tagDescription(Table, Tag).str()
++                               : std::string("added by the compiler")) +
++                          ") is not an instruction-level op: an exact region "
++                          "holds only ops that are one instruction"});
+       if (!Tag) {
+         auto Lost = LostByOpcode.find(familyOpcode(MI->getOpcode()));
+         // A tag selected to several instructions is in several lists.
+@@ -864,20 +985,34 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+         J.attribute("arch", ST.getCPU());
+         J.attribute("llvm", LLVM_VERSION_STRING "+fly");
+         J.attribute("kernel_mode", Default ? "manual" : "auto");
+-        J.attribute("vgpr_budget", ST.getMaxNumVGPRs(MF));
++        // The register plan knows the budget of the function; without it this
++        // is the subtarget's limit for the function (getMaxNumVGPRs).
++        J.attribute(
++            "vgpr_budget",
++            PlanJSON.getInteger("vgpr_budget").value_or(ST.getMaxNumVGPRs(MF)));
++        for (const char *Key : {"sgpr_budget", "agpr_budget"})
++          if (std::optional<int64_t> Budget = PlanJSON.getInteger(Key))
++            J.attribute(Key, *Budget);
+         J.attribute("tagged", Table != nullptr);
+         J.attributeArray("fenced_loops", [&] {
+           if (const MDNode *Fenced = F.getMetadata("amdgpu.fly.fenced"))
+             for (const MDOperand &Op : Fenced->operands())
+               J.value(cast<MDString>(Op)->getString());
+         });
+-        J.attribute("status", KernelProblems.empty() ? "ok" : "violation");
++        J.attribute("status", KernelProblems.empty() && !PlanViolated
++                                  ? "ok"
++                                  : "violation");
+         writeProblems(J, KernelProblems);
+         J.attributeArray("relocated", [&] {
+           for (const std::string &Text : MovedArithmetic)
+             J.value(Text);
+         });
+-        J.attributeArray("plan", [] {});
++        // The register plan of the kernel and what became of it.
++        J.attributeArray("plan", [&] {
++          if (const json::Array *Plan = PlanJSON.getArray("plan"))
++            for (const json::Value &Item : *Plan)
++              J.value(Item);
++        });
+         J.attributeArray("regions", [&] {
+           for (const Entry &E : Entries)
+             J.object([&] {
+@@ -897,7 +1032,29 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+                 writeItems(J, "created", E.Created, Table);
+               });
+               writeProblems(J, E.Violations);
+-              J.attributeArray("plan", [] {});
++              J.attributeArray("plan", [&] {
++                if (!E.HasCap)
++                  return;
++                J.object([&] {
++                  J.attribute("kind", "cap");
++                  if (E.VGPRCap != ~0u)
++                    J.attribute("vgprs", E.VGPRCap);
++                  if (E.AGPRCap != ~0u)
++                    J.attribute("agprs", E.AGPRCap);
++                  J.attribute("got", "v" + std::to_string(E.VGPRs) + " a" +
++                                         std::to_string(E.AGPRs));
++                  J.attribute("result",
++                              E.OverCap.empty() ? "honoured" : "violated");
++                  if (!E.OverCap.empty())
++                    J.attribute("why", std::to_string(E.OverCap.size()) +
++                                           " instructions use a register at or "
++                                           "above the cap");
++                  J.attributeArray("at", [&] {
++                    for (const std::string &Text : E.OverCap)
++                      J.object([&] { J.attribute("asm", Text); });
++                  });
++                });
++              });
+               J.attribute("instructions", E.Listing.size());
+               J.attribute("waits", E.Waits);
+               J.attribute("nops", E.Nops);
+@@ -931,6 +1088,7 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+ }
+ 
+ char AMDGPUFlyRegionSnapshot::ID = 0;
++char AMDGPUFlyRegionPreRA::ID = 0;
+ char AMDGPUFlyRegionCheck::ID = 0;
+ 
+ INITIALIZE_PASS_BEGIN(AMDGPUFlyRegionSnapshot, "amdgpu-fly-region-snapshot",
+@@ -938,9 +1096,16 @@ INITIALIZE_PASS_BEGIN(AMDGPUFlyRegionSnapshot, "amdgpu-fly-region-snapshot",
+ INITIALIZE_PASS_DEPENDENCY(MachineLoopInfoWrapperPass)
+ INITIALIZE_PASS_END(AMDGPUFlyRegionSnapshot, "amdgpu-fly-region-snapshot",
+                     "AMDGPU FlyDSL region snapshot", false, false)
++INITIALIZE_PASS(AMDGPUFlyRegionPreRA, "amdgpu-fly-region-pre-ra",
++                "AMDGPU FlyDSL region check before register allocation", false,
++                false)
+ INITIALIZE_PASS(AMDGPUFlyRegionCheck, "amdgpu-fly-region-check",
+                 "AMDGPU FlyDSL region check", false, false)
+ 
++FunctionPass *llvm::createAMDGPUFlyRegionPreRAPass() {
++  return new AMDGPUFlyRegionPreRA();
++}
++
+ FunctionPass *llvm::createAMDGPUFlyRegionSnapshotPass() {
+   return new AMDGPUFlyRegionSnapshot();
+ }
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+index be8fc836b..808aa9d9a 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+@@ -735,6 +735,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeAMDGPUTarget() {
+   initializeAMDGPULateCodeGenPrepareLegacyPass(*PR);
+   initializeAMDGPUFlyRegionPrepareLegacyPass(*PR);
+   initializeAMDGPUFlyRegionSnapshotPass(*PR);
++  initializeAMDGPUFlyRegionPreRAPass(*PR);
+   initializeAMDGPUFlyRegionCheckPass(*PR);
+   initializeAMDGPURemoveIncompatibleFunctionsLegacyPass(*PR);
+   initializeAMDGPULowerModuleLDSLegacyPass(*PR);
+@@ -2033,6 +2034,10 @@ bool GCNPassConfig::addRegAssignAndRewriteOptimized() {
+   // FlyDSL register plans: on the registers the allocators are about to see.
+   if (AMDGPU::flyRegPlanEnabled())
+     addPass(createAMDGPUFlyRegPlanPass(AMDGPUFlyRegPlanStage::PreRA));
++  // FlyDSL region modes: the fully-assigned check of exact regions needs the
++  // plan as it is here, between its PreRA stage and the first allocator.
++  if (AMDGPU::flyRegionModesEnabled())
++    addPass(createAMDGPUFlyRegionPreRAPass());
+ 
+   addPass(createSGPRAllocPass(true));
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-plan.ll b/llvm/test/CodeGen/AMDGPU/fly-region-check-plan.ll
+new file mode 100644
+index 000000000..5208eaf7b
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-check-plan.ll
+@@ -0,0 +1,161 @@
++; FlyDSL region modes with the register plan: the report carries the plan of
++; the kernel and what became of it, the cap of a region, and for an exact
++; region the registers without a placement and the instructions that are not
++; instruction-level ops. VGPR budget 256 (128 for @past_budget).
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-report=%t/ -o /dev/null < %s
++; RUN: FileCheck --check-prefixes=BELOW %s < %t/below.json
++; RUN: FileCheck --check-prefixes=ABOVE %s < %t/above.json
++; RUN: FileCheck --check-prefixes=BUDGET %s < %t/past_budget.json
++; RUN: FileCheck --check-prefixes=EXACT %s < %t/exact.json
++; RUN: FileCheck --check-prefixes=LOOSE %s < %t/exact_loose.json
++;
++; Without -amdgpu-fly-region-plan the report has no plan, the budget is the size
++; of the register file, and an exact region cannot be shown to be fully assigned.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-report=%t/noplan. -o /dev/null < %s
++; RUN: FileCheck --check-prefixes=NOPLAN %s < %t/noplan.exact.json
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half>, <4 x half>, <4 x float>, i32, i32, i32)
++declare <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float>, i32, i32)
++declare <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half>, i32, i32)
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++
++; The accumulator in v64-v67 and the operand in v70-v71: the region uses the
++; registers below v72, so its cap of 72 holds.
++; BELOW:      "vgpr_budget": 256
++; BELOW:      "status": "ok"
++; BELOW:      "plan": [
++; BELOW:        "got": "v70-v71"
++; BELOW:        "kind": "pin"
++; BELOW:        "result": "honoured"
++; BELOW:        "want": "v70-v71"
++; BELOW:      "regions": [
++; BELOW:        "status": "ok"
++; BELOW:          "kind": "cap"
++; BELOW-NEXT:     "vgprs": 72
++; BELOW-NEXT:     "got": "v72 a0"
++; BELOW-NEXT:     "result": "honoured"
++; BELOW:        "vgpr_footprint": 72
++define amdgpu_kernel void @below(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 70, i32 1)
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; The operand in v72-v73: two instructions of the region are over the cap.
++; ABOVE:      "status": "ok"
++; ABOVE:      "regions": [
++; ABOVE:        "status": "violation"
++; ABOVE:          "kind": "cap"
++; ABOVE-NEXT:     "vgprs": 72
++; ABOVE-NEXT:     "got": "v74 a0"
++; ABOVE-NEXT:     "result": "violated"
++; ABOVE-NEXT:     "why": "2 instructions use a register at or above the cap"
++; ABOVE-NEXT:     "at": [
++; ABOVE:            "asm": "global_load_dwordx2 v[72:73],
++; ABOVE:            "asm": "v_mfma_f32_16x16x16_f16 v[64:67], v[72:73], v[72:73], v[64:67]"
++define amdgpu_kernel void @above(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 72, i32 1)
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; A pin the function's budget does not allow is a violation of the kernel.
++; BUDGET:      "vgpr_budget": 128
++; BUDGET:      "status": "violation"
++; BUDGET:      "plan": [
++; BUDGET:        "result": "violated"
++; BUDGET:        "want": "v130-v131"
++; BUDGET-NEXT:   "why": "past-budget: v130-v131 is past the VGPR budget of 128 of this function
++define amdgpu_kernel void @past_budget(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #1 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 130, i32 1)
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c.l, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; An exact region whose two loads and whose MFMA are placed: every register
++; it defines has a placement and every instruction is an instruction-level op.
++; EXACT:      "mode": "exact"
++; EXACT-NEXT: "block":
++; EXACT-NEXT: "status": "ok"
++;
++; NOPLAN:     "vgpr_budget": 512
++; NOPLAN:     "plan": []
++; NOPLAN:       "mode": "exact"
++; NOPLAN:       "status": "violation"
++; NOPLAN:         "check": "unassigned"
++; NOPLAN-NEXT:    "message": "the register plan of this function is not available
++define amdgpu_kernel void @exact(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #2 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %a.l = load <4 x half>, ptr addrspace(1) %ga
++  %a = call <4 x half> @llvm.amdgcn.sched.vgpr.v4f16(<4 x half> %a.l, i32 30, i32 1)
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; The same region with the operand's load left without a placement and with
++; the address arithmetic written inside it.
++; LOOSE:        "mode": "exact"
++; LOOSE:        "status": "violation"
++; LOOSE:          "check": "unassigned"
++; LOOSE:          "message": "'%{{[0-9]+}}:av_64_align2 = GLOBAL_LOAD_DWORDX2_SADDR {{.*}} defines %{{[0-9]+}} (64 bits), which has no placement"
++; LOOSE:          "check": "exact"
++; LOOSE-NEXT:     "message": "'v_lshlrev_b32_e32 v{{[0-9]+}}, 3, v{{[0-9]+}}' (getelementptr) is not an instruction-level op: an exact region holds only ops that are one instruction"
++define amdgpu_kernel void @exact_loose(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #2 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %pc, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %tid
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %c.l = load <4 x float>, ptr addrspace(1) %gc
++  %c = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %c.l, i32 64, i32 1)
++  %d = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a, <4 x half> %a, <4 x float> %c, i32 0, i32 0, i32 0)
++  store <4 x float> %d, ptr addrspace(1) %gc
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" "amdgpu-fly-region-caps"="1:72:-1" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,512" "amdgpu-fly-regions"="manual" }
++attributes #2 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }

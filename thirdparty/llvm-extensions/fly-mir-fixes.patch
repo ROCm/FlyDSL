@@ -1,0 +1,1147 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+index dd1e59856..8733e16e6 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+@@ -33,6 +33,7 @@
+ 
+ #include "AMDGPUFlyRegPlan.h"
+ #include "AMDGPUFlyRegion.h"
++#include "AMDGPUISelFlyMachineOp.h"
+ #include "GCNSubtarget.h"
+ #include "MCTargetDesc/AMDGPUInstPrinter.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+@@ -198,6 +199,20 @@ bool isMove(const MachineInstr &MI) {
+   }
+ }
+ 
++/// A move of VCC or SCC that nobody wrote: the flag a named instruction wrote
++/// there, taken as a result, saved in another register because the flag
++/// register is written again before the flag is read. It carries the tag of
++/// the op that wrote the flag. A named move of a flag is kept as written in
++/// an exact region and has the mark.
++bool isFlagCopy(const MachineInstr &MI) {
++  if (!isMove(MI) || MI.getNumOperands() < 2 || SIInstrInfo::isKeptAsWritten(MI))
++    return false;
++  const MachineOperand &Src = MI.getOperand(1);
++  return Src.isReg() &&
++         (Src.getReg() == AMDGPU::VCC || Src.getReg() == AMDGPU::VCC_LO ||
++          Src.getReg() == AMDGPU::SCC);
++}
++
+ struct Item {
+   int Pos = -1;
+   unsigned K = 0;
+@@ -773,7 +788,19 @@ public:
+     for (const Span &S : Spans) {
+       if (!(S.Flags & AMDGPU::FlyRegionExact))
+         continue;
+-      std::vector<const MachineInstr *> Insts(S.Insts.begin(), S.Insts.end());
++      // The flag a named instruction writes to VCC or SCC, taken as a result,
++      // is copied out of that register behind it. The copy has no placement:
++      // the register is the instruction's own. Where the flag is read from
++      // there (a per-lane branch on a compare), allocation gives the copy
++      // that register and it is no instruction; where it is not, the copy
++      // is an instruction the listing reports as one the compiler added.
++      std::vector<const MachineInstr *> Insts;
++      for (const MachineInstr *MI : S.Insts)
++        if (!AMDGPU::flyMIRFixesEnabled() || !MI->isCopy() ||
++            MI->getOperand(1).getSubReg() ||
++            (MI->getOperand(1).getReg() != AMDGPU::VCC &&
++             MI->getOperand(1).getReg() != AMDGPU::SCC))
++          Insts.push_back(MI);
+       SmallVector<AMDGPU::FlyRegPlanUnassigned, 8> Unassigned;
+       std::vector<Problem> &Problems = Found[S.Region];
+       if (!FlyRegionPlan ||
+@@ -1216,6 +1243,13 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+                                : std::string("added by the compiler")) +
+                           ") is not an instruction-level op: an exact region "
+                           "holds only ops that are one instruction"});
++      else if (AMDGPU::flyMIRFixesEnabled() &&
++               (S.Flags & AMDGPU::FlyRegionExact) && isFlagCopy(*MI))
++        E.Violations.push_back(
++            {"exact", "'" + Text + "' (" + tagDescription(Table, Tag).str() +
++                          ") is a copy the compiler added: the flag the op "
++                          "wrote is read after its register is written "
++                          "again"});
+       if (!Tag) {
+         auto Lost = LostByOpcode.find(familyOpcode(MI->getOpcode()));
+         // A tag selected to several instructions is in several lists.
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+index 7e9e3b654..5fb2f4ee7 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+@@ -378,6 +378,9 @@ bool AMDGPUDAGToDAGISel::widenRegionLoad16(SDNode *N) const {
+ }
+ 
+ void AMDGPUDAGToDAGISel::PreprocessISelDAG() {
++  // The DAG of a new block: forget the nodes of named instructions selected
++  // in the previous one.
++  AMDGPU::resetFlyMachineNodes();
+   SelectionDAG::allnodes_iterator Position = CurDAG->allnodes_end();
+ 
+   bool MadeChange = false;
+@@ -2894,6 +2897,11 @@ bool AMDGPUDAGToDAGISel::isCBranchSCC(const SDNode *N) const {
+   if (Cond.getOpcode() == ISD::CopyToReg)
+     Cond = Cond.getOperand(2);
+ 
++  // The SCC a named instruction writes (llvm.amdgcn.fly.mir.*, S_CMP_LG_U32),
++  // taken as a result: one bit for the wave, already in SCC.
++  if (AMDGPU::isFlyMachineOpSCCResult(Cond, *Subtarget))
++    return true;
++
+   if (Cond.getOpcode() != ISD::SETCC || !Cond.hasOneUse())
+     return false;
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+index c062a08f7..a28c0c9fc 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+@@ -79,10 +79,12 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPUISelFlyMachineOp.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+ #include "SIInstrInfo.h"
+ #include "SIRegisterInfo.h"
++#include "llvm/ADT/DenseMap.h"
+ #include "llvm/ADT/STLExtras.h"
+ #include "llvm/ADT/StringExtras.h"
+ #include "llvm/ADT/StringMap.h"
+@@ -92,6 +94,7 @@
+ #include "llvm/CodeGen/SelectionDAG.h"
+ #include "llvm/CodeGen/SelectionDAGNodes.h"
+ #include "llvm/CodeGen/TargetOpcodes.h"
++#include "llvm/IR/DebugInfoMetadata.h"
+ #include "llvm/IR/DiagnosticInfo.h"
+ #include "llvm/IR/IRBuilder.h"
+ #include "llvm/IR/InstIterator.h"
+@@ -129,6 +132,16 @@ static cl::opt<bool> FlyMachineOpWarn(
+              "diagnostic and raises its own error from the warning"),
+     cl::init(false), cl::Hidden);
+ 
++static cl::opt<bool> EnableFlyMIRFixes(
++    "amdgpu-fly-mir-fixes", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: fixes of named machine instructions (a VCC flag as a "
++             "per-lane branch condition, divergence of named nodes, words of "
++             "a per-lane vector, op_sel fields, invariant scalar loads, SCC "
++             "branches, VCC as an explicit operand and destination, the "
++             "region in messages)"));
++
++bool AMDGPU::flyMIRFixesEnabled() { return EnableFlyMIRFixes; }
++
+ static cl::opt<std::string> FlyMachineOpList(
+     "amdgpu-fly-machine-op-list",
+     cl::desc("Write every instruction name, and whether llvm.amdgcn.fly.mir.* "
+@@ -268,11 +281,41 @@ static std::optional<Flavour> getFlavour(unsigned IID) {
+   }
+ }
+ 
++/// Where an instruction of a region was written, from the tag its location
++/// is (AMDGPUFlyRegion.cpp): " (region 2, op k=131 of the region report, at
++/// kernel.py:40)", the source line where the code had one. A host that shows
++/// the message without its location still says where. Empty for an untagged
++/// location.
++static std::string regionPosition(const Function &F, const DebugLoc &Loc) {
++  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
++  if (!Loc || Loc.getInlinedAt() || !Table ||
++      Loc.getScope() != Table->getOperand(0).get() ||
++      Loc.getLine() >= Table->getNumOperands())
++    return {};
++  const auto *Entry = dyn_cast<MDTuple>(Table->getOperand(Loc.getLine()).get());
++  if (!Entry || Entry->getNumOperands() < 4)
++    return {};
++  uint64_t Region = mdconst::extract<ConstantInt>(Entry->getOperand(1))
++                        ->getZExtValue();
++  std::string Str = " (";
++  if (Region)
++    Str += "region " + std::to_string(Region & 0xffff) +
++           (Region >> 16 ? " part " + std::to_string(Region >> 16) : "") +
++           ", ";
++  Str += "op k=" + std::to_string(Loc.getLine()) + " of the region report";
++  if (const auto *Orig =
++          dyn_cast_or_null<DILocation>(Entry->getOperand(3).get()))
++    Str += (", at " + Orig->getFilename() + ":" + Twine(Orig->getLine())).str();
++  return Str + ")";
++}
++
+ /// Report a rejected call. The caller replaces what it rejected, so code
+ /// generation goes on and one run reports every rejected call.
+ static void reportRejected(const Function &F, const DebugLoc &Loc,
+                            const Twine &Why) {
+   std::string Msg = ("fly.mir: " + Why).str();
++  if (EnableFlyMIRFixes)
++    Msg += regionPosition(F, Loc);
+   F.getContext().diagnose(DiagnosticInfoUnsupported(
+       F, Msg, Loc, FlyMachineOpWarn ? DS_Warning : DS_Error));
+ }
+@@ -620,6 +663,34 @@ static std::string checkImmRange(const NamedInst &Inst, unsigned OpIdx,
+     if (IsField(F.Name))
+       return Imm.getActiveBits() <= F.Bits ? std::string() : Reject(F.Field);
+ 
++  // The op_sel, op_sel_hi, neg_lo and neg_hi fields of a code generation
++  // instruction are not encoded: the encoding takes these bits from the
++  // source modifiers, and so do the printer and every pass. A value given
++  // there would be dropped without a diagnostic (for V_CVT_PK_FP8_F32_e64 the
++  // destination half is bit 3 of src0_modifiers, not op_sel).
++  static const struct {
++    AMDGPU::OpName Name;
++    const char *Field;
++    const char *Where;
++  } NotEncoded[] = {
++      {AMDGPU::OpName::op_sel, "op_sel",
++       "bit 2 (4) of srcN_modifiers selects the high half of source N, bit "
++       "3 (8) of src0_modifiers the high half of the destination"},
++      {AMDGPU::OpName::op_sel_hi, "op_sel_hi",
++       "it is bit 3 (8) of srcN_modifiers"},
++      {AMDGPU::OpName::neg_lo, "neg_lo", "it is bit 0 (1) of srcN_modifiers"},
++      {AMDGPU::OpName::neg_hi, "neg_hi", "it is bit 1 (2) of srcN_modifiers"}};
++  for (const auto &F : NotEncoded)
++    if (EnableFlyMIRFixes && IsField(F.Name))
++      return Imm.isZero()
++                 ? std::string()
++                 : (What + " of '" + Name + "' is the " + F.Field +
++                    " field, which the instruction does not encode: give "
++                    "it in the source modifiers (" +
++                    F.Where + "), and 0 here; got " +
++                    toString(Imm, 10, /*Signed=*/true))
++                       .str();
++
+   if (IsField(AMDGPU::OpName::simm16))
+     return Imm.getActiveBits() <= 16 || Imm.getSignificantBits() <= 16
+                ? std::string()
+@@ -709,10 +780,12 @@ static std::string checkKeptConstant(const NamedInst &Inst, unsigned OpIdx,
+ /// Check one call against the instruction it names. Returns the error text,
+ /// or an empty string if the call can be selected; \p Connects then says
+ /// whether the call passes the value of a register its instruction reads
+-/// implicitly.
++/// implicitly, and \p TakesVCC whether it takes the VCC its instruction
++/// writes implicitly as a result.
+ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+-                             bool &Connects) {
++                             bool &Connects, bool &TakesVCC) {
+   Connects = false;
++  TakesVCC = false;
+   if (!EnableFlyMachineOp)
+     return "machine-instruction ops are disabled; enable them with "
+            "-amdgpu-fly-machine-op";
+@@ -824,17 +897,31 @@ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+   Connects = NumNamed != 0;
+ 
+   // "def<k>=<file><n>": result k, an explicit definition, and a register.
++  // "def<k>=vcc": result k is written to VCC, used or not.
+   for (StringRef Prop : NameAndKeep.Dead) {
+     auto [Result, Reg] = Prop.drop_front(3).split('=');
+     unsigned ResultNo = 0, RegNo = 0;
++    bool IsVCC = EnableFlyMIRFixes && Reg == "vcc";
+     if (Result.getAsInteger(10, ResultNo) || !ResultNo ||
+-        ResultNo > Desc.getNumDefs() || Reg.size() < 2 ||
+-        !StringRef("sva").contains(Reg[0]) ||
+-        Reg.drop_front().getAsInteger(10, RegNo))
++        ResultNo > Desc.getNumDefs() ||
++        (!IsVCC &&
++         (Reg.size() < 2 || !StringRef("sva").contains(Reg[0]) ||
++          Reg.drop_front().getAsInteger(10, RegNo))))
+       return ("property '" + Prop + "' of '" + Name +
+               "' has to name a register the instruction defines, from 1, and "
+               "a register by its file (s, v or a) and number, as in "
+-              "\"def1=s4\"")
++              "\"def1=s4\"" +
++              (EnableFlyMIRFixes ? ", or vcc" : ""))
++          .str();
++    const TargetRegisterClass *DefRC = TII.getRegClass(Desc, ResultNo - 1);
++    if (IsVCC && (ST.isWave32() || !DefRC || !DefRC->contains(AMDGPU::VCC)))
++      return ("result " + Twine(ResultNo) + " of '" + Name +
++              "' cannot be VCC: " +
++              (ST.isWave32() ? "VCC is not connected on a wave32 target"
++                             : "its register class " +
++                                   std::string(DefRC ? TRI.getRegClassName(DefRC)
++                                                     : "(none)") +
++                                   " does not have it"))
+           .str();
+   }
+ 
+@@ -866,6 +953,7 @@ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+                 ST.getRegisterInfo()->getName(Reg) +
+                 ", which is one bit (i1), got " + typeName(Ty))
+             .str();
++      TakesVCC |= EnableFlyMIRFixes && Reg == AMDGPU::VCC;
+       continue;
+     }
+     const TargetRegisterClass *RC = TII.getRegClass(Desc, I);
+@@ -1010,8 +1098,8 @@ bool AMDGPU::validateFlyMachineOps(Function &F, const GCNSubtarget &ST) {
+     if (!II || !getFlavour(II->getIntrinsicID()))
+       continue;
+ 
+-    bool Connects = false;
+-    std::string Err = checkCall(*II, ST, Connects);
++    bool Connects = false, TakesVCC = false;
++    std::string Err = checkCall(*II, ST, Connects, TakesVCC);
+     if (!Err.empty()) {
+       auto *Same = find_if(Rejections, [&](const Rejection &R) {
+         return R.Loc == II->getDebugLoc() && R.Why == Err;
+@@ -1029,8 +1117,10 @@ bool AMDGPU::validateFlyMachineOps(Function &F, const GCNSubtarget &ST) {
+     if (isa<MDString>(MD))
+       II->setArgOperand(0, MetadataAsValue::get(Ctx, MDNode::get(Ctx, MD)));
+     NameArg Parsed = parseNameArg(MD);
+-    Finish |= Connects || Parsed.Keep || !Parsed.Dead.empty();
+-    AnyConnects |= Connects;
++    Finish |= Connects || TakesVCC || Parsed.Keep || !Parsed.Dead.empty();
++    // A VCC result may be read from VCC by a named instruction, which needs
++    // the mark that tells a named instruction from one a pattern selected.
++    AnyConnects |= Connects || TakesVCC;
+ 
+     // Selection sees the call as a node without its metadata: the alias
+     // scopes go into the name node, for the memory operand.
+@@ -1186,12 +1276,39 @@ static void createMemOperands(const NamedInst &Inst, MachineFunction &MF,
+     Flags |= MachineMemOperand::MOLoad;
+   if (Desc.mayStore())
+     Flags |= MachineMemOperand::MOStore;
++  // A scalar load reads memory the kernel does not write (the kernel
++  // arguments, a constant table), as its address space says. Without that,
++  // wait insertion keeps the load's unknown pointer as an address a later
++  // store may overwrite while the load is in flight, and every store or LDS
++  // write behind it, whose pointer is just as unknown, waits for all scalar
++  // loads (s_waitcnt lgkmcnt(0)) until a store post-dominates the load. Only
++  // invariant, not dereferenceable: nothing may hoist or rematerialize it.
++  if (EnableFlyMIRFixes && SIInstrFlags::isSMRD(Desc) && Desc.mayLoad() &&
++      !Desc.mayStore())
++    Flags |= MachineMemOperand::MOInvariant;
+   if (HasGiven && SIInstrFlags::isDS(Desc))
+     MMOs.push_back(Create(AS, Flags, Given, 2));
+   else
+     MMOs.push_back(Create(AS, Flags, AAMDNodes()));
+ }
+ 
++/// The machine nodes selected on this thread for calls that were divergent,
++/// with their opcodes, in the DAG of the block being selected. A machine node
++/// is not a source of divergence of its own, so the DAG would compute its
++/// divergence from its operands alone (isFlyMachineOpSourceOfDivergence()
++/// answers for these). Cleared before each block (resetFlyMachineNodes()),
++/// because the DAG recycles the memory of its nodes; the opcode guards a node
++/// made at the address of one that was deleted in the same block.
++static DenseMap<const SDNode *, unsigned> &perLaneNodes() {
++  static thread_local DenseMap<const SDNode *, unsigned> Nodes;
++  return Nodes;
++}
++
++void AMDGPU::resetFlyMachineNodes() {
++  if (!perLaneNodes().empty())
++    perLaneNodes().clear();
++}
++
+ /// The immediate a constant node is as a machine operand, as getImmOf().
+ static std::optional<int64_t> getImmOf(SDValue V) {
+   if (const auto *C = dyn_cast<ConstantSDNode>(V)) {
+@@ -1315,6 +1432,28 @@ MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+                                        Arg.getValueType()),
+                     0);
+     }
++    // A per-lane value put together from words by a two-word insertion or a
++    // pair is selected into scalar registers whatever its divergence (the
++    // patterns of insertelt into v2i32 and of build_pair), and only
++    // SIFixSGPRCopies moves it to vector registers, after selection. In
++    // between, the operand legalization of the instruction takes it as a
++    // scalar source and copies another scalar source into vector registers:
++    // V_LSHL_ADD_U64_e64 reading a 64-bit value made of a new low word and
++    // an old high word, and a scalar pair, would be refused as "needs a copy
++    // between register files". Such a value goes into vector registers here.
++    if (EnableFlyMIRFixes && !SIRegisterInfo::isSGPRClass(RC) &&
++        Arg->isDivergent() &&
++        (Arg.getOpcode() == ISD::INSERT_VECTOR_ELT ||
++         Arg.getOpcode() == ISD::BUILD_PAIR)) {
++      const TargetRegisterClass *VRC =
++          TRI.getVGPRClassForBitWidth(TRI.getRegSizeInBits(*RC));
++      if (VRC)
++        Arg = SDValue(
++            DAG.getMachineNode(
++                TargetOpcode::COPY_TO_REGCLASS, DL, Arg.getValueType(), Arg,
++                DAG.getTargetConstant(VRC->getID(), DL, MVT::i32)),
++            0);
++    }
+     Ops.push_back(Arg);
+   }
+ 
+@@ -1347,6 +1486,14 @@ MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+   // instruction writes implicitly: the emitter copies it out of the register
+   // right behind the instruction.
+   MachineSDNode *MI = DAG.getMachineNode(Inst.Opc, DL, N->getVTList(), Ops);
++  // The new node takes the divergence of the call. Its own would be computed
++  // from its operands only, and replacing the call by it would then make the
++  // nodes already selected for its users uniform: the words of a per-lane load
++  // from one address for all lanes would be copied into scalar registers.
++  if (EnableFlyMIRFixes && N->isDivergent() && !MI->isDivergent()) {
++    perLaneNodes()[MI] = Inst.Opc;
++    DAG.updateDivergence(MI);
++  }
+   if (Desc.mayLoad() || Desc.mayStore()) {
+     SmallVector<MachineMemOperand *, 2> MMOs;
+     createMemOperands(Inst, DAG.getMachineFunction(), ST, Keep,
+@@ -1414,6 +1561,9 @@ static MachineInstr *findCopyInto(MachineInstr &MI, MCRegister Reg,
+   return nullptr;
+ }
+ 
++static std::string writeResultTo(MachineInstr &DefMI, Register Value,
++                                 MCRegister Reg, const GCNSubtarget &ST);
++
+ /// \p Copy puts a value into \p Reg in front of a named instruction that reads
+ /// the register implicitly. Remove it if the register can carry the value from
+ /// the instruction that computes it:
+@@ -1474,6 +1624,37 @@ static std::string connectRegister(MachineInstr &Copy, MCRegister Reg,
+     return {};
+   }
+ 
++  return writeResultTo(*Def, Value, Reg, ST);
++}
++
++/// \p Value is a result of \p Def. If \p Def is a named instruction that can
++/// have \p Reg as the destination of that result, every use of the value is in
++/// its block and can read \p Reg instead (a copy into it in front of a reader,
++/// or an operand of a named instruction whose class has it), and nothing
++/// writes \p Reg from \p Def to the last use, \p Def writes \p Reg and the uses
++/// read it there. Returns an empty string if so, else why not.
++static std::string writeResultTo(MachineInstr &DefMI, Register Value,
++                                 MCRegister Reg, const GCNSubtarget &ST) {
++  MachineInstr *Def = &DefMI;
++  MachineBasicBlock &MBB = *Def->getParent();
++  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  StringRef RegName = TRI.getName(Reg);
++  auto IsCopyOfValue = [&](const MachineInstr &MI) {
++    return MI.isCopy() && MI.getOperand(0).getReg() == Reg &&
++           MI.getOperand(1).getReg() == Value;
++  };
++  auto Between = [&](const MachineInstr &MI, const char *What) {
++    std::string Who =
++        MI.isCopy()
++            ? "another value is put into " + RegName.str()
++            : ("'" + TII.getName(MI.getOpcode()) + "' " + What + " " + RegName)
++                  .str();
++    return Who + " between the instruction that computes the value and the "
++                 "one that reads it";
++  };
++
+   bool Kept = false;
+   StringRef DefName = getMarkedName(*Def, Kept);
+   if (DefName.empty() || TII.getName(Def->getOpcode()) != DefName)
+@@ -1581,6 +1762,93 @@ static void connectRegisters(MachineFunction &MF, const GCNSubtarget &ST) {
+     }
+   }
+ 
++  // A used result the call asks to be in VCC ("def<k>=vcc", out="vcc" in
++  // FlyDSL): the instruction writes VCC and the readers read it there, an
++  // explicit operand as well as an implicit one (s_or_b64 vcc, vcc, s[4:5]
++  // and then s_and_b64 s[6:7], s[6:7], vcc). An unused one gets VCC from
++  // placeUnusedResults(), a result an implicit reader connected above has
++  // it already. This and the next step: -amdgpu-fly-mir-fixes.
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++  ArrayRef<MachineInstr *> Fixable =
++      EnableFlyMIRFixes ? ArrayRef<MachineInstr *>(Named)
++                       : ArrayRef<MachineInstr *>();
++  for (MachineInstr *MI : Fixable) {
++    bool Kept = false;
++    StringRef Name = getMarkedName(*MI, Kept);
++    for (const auto &[Prefix, Suffix] : getTags(MI->getMMRAMetadata())) {
++      auto [Result, RegStr] = Suffix.split('=');
++      unsigned ResultNo = 0;
++      if (Prefix != DefTag || RegStr != "vcc" ||
++          Result.getAsInteger(10, ResultNo) || !ResultNo ||
++          ResultNo > MI->getNumExplicitDefs())
++        continue;
++      Register Value = MI->getOperand(ResultNo - 1).getReg();
++      if (!Value.isVirtual())
++        continue;
++      std::string Why = writeResultTo(*MI, Value, AMDGPU::VCC, ST);
++      if (!Why.empty())
++        reportRejected(F, MI->getDebugLoc(),
++                       "result " + Twine(ResultNo) + " of '" + Name +
++                           "' is to be in VCC, but " + Why);
++    }
++  }
++
++  // A lane mask an earlier named instruction wrote to VCC implicitly, taken
++  // as a result (V_CMP_LT_I32_e32), read by a named instruction as an
++  // explicit operand whose class has VCC (S_AND_B64, V_CNDMASK_B32_e64): the
++  // operand reads VCC, where nothing in between writes it, as the assembly
++  // line "s_and_b64 s[0:1], vcc, exec" does, and the copy out of VCC goes.
++  // Otherwise the copy stays: in an exact region the checker reports it.
++  SmallPtrSet<MachineInstr *, 8> FlagCopies;
++  for (MachineInstr *MI : Fixable) {
++    for (unsigned OpNo = MI->getNumExplicitDefs(),
++                  E = MI->getNumExplicitOperands();
++         OpNo != E; ++OpNo) {
++      MachineOperand &MO = MI->getOperand(OpNo);
++      if (!MO.isReg() || !MO.getReg().isVirtual() || MO.getSubReg() ||
++          MI->isRegTiedToDefOperand(OpNo))
++        continue;
++      const TargetRegisterClass *RC = TII.getRegClass(MI->getDesc(), OpNo);
++      if (!RC || !RC->contains(AMDGPU::VCC))
++        continue;
++      // Through the full copies selection put in between for a class.
++      SmallVector<MachineInstr *, 2> Chain;
++      MachineInstr *Def = MRI.getUniqueVRegDef(MO.getReg());
++      while (Def && Def->isCopy() && Def->getParent() == MI->getParent() &&
++             !Def->getOperand(1).getSubReg() &&
++             Def->getOperand(1).getReg().isVirtual()) {
++        Chain.push_back(Def);
++        Def = MRI.getUniqueVRegDef(Def->getOperand(1).getReg());
++      }
++      if (!Def || !Def->isCopy() || Def->getParent() != MI->getParent() ||
++          Def->getOperand(1).getReg() != AMDGPU::VCC ||
++          Def->getOperand(1).getSubReg())
++        continue;
++      bool Written = false;
++      for (MachineBasicBlock::iterator I = std::next(Def->getIterator());
++           &*I != MI && !Written; ++I)
++        Written = I->modifiesRegister(AMDGPU::VCC, &TRI);
++      if (Written)
++        continue;
++      MO.setReg(AMDGPU::VCC);
++      MO.setIsKill(false);
++      FlagCopies.insert(Chain.begin(), Chain.end());
++      FlagCopies.insert(Def);
++    }
++  }
++  // The copies nothing reads any more, users first.
++  SmallVector<MachineInstr *, 8> Pending(FlagCopies.begin(), FlagCopies.end());
++  for (bool Erased = true; Erased;) {
++    Erased = false;
++    for (MachineInstr *&Copy : Pending) {
++      if (!Copy || !MRI.use_nodbg_empty(Copy->getOperand(0).getReg()))
++        continue;
++      Copy->eraseFromParent();
++      Copy = nullptr;
++      Erased = true;
++    }
++  }
++
+   for (MachineBasicBlock &MBB : MF) {
+     for (MachineInstr &MI : MBB) {
+       bool Kept = false;
+@@ -1625,11 +1893,17 @@ static void placeUnusedResults(MachineFunction &MF, const GCNSubtarget &ST) {
+         auto [Result, RegStr] = Suffix.split('=');
+         unsigned ResultNo = 0, RegNo = 0;
+         Result.getAsInteger(10, ResultNo);
+-        RegStr.drop_front().getAsInteger(10, RegNo);
+         MachineOperand &Def = MI.getOperand(ResultNo - 1);
+-        // A used result is placed like any value.
++        // A used result is placed like any value; one to be in VCC is
++        // connected by connectRegisters().
+         if (!Def.getReg().isVirtual() || !MRI.use_nodbg_empty(Def.getReg()))
+           continue;
++        if (EnableFlyMIRFixes && RegStr == "vcc") {
++          Def.setReg(AMDGPU::VCC);
++          Def.setIsDead();
++          continue;
++        }
++        RegStr.drop_front().getAsInteger(10, RegNo);
+ 
+         const TargetRegisterClass &File =
+             RegStr[0] == 's'   ? AMDGPU::SGPR_32RegClass
+@@ -1659,6 +1933,36 @@ static void placeUnusedResults(MachineFunction &MF, const GCNSubtarget &ST) {
+   }
+ }
+ 
++/// A lane mask that a named instruction writes to VCC implicitly and that a
++/// call takes as an i1 result is copied out of VCC behind the instruction.
++/// Where the i1 is per lane, selection copies it into a register of the class
++/// of a per-lane i1 (VReg_1), and SILowerI1Copies lowers a copy into one only
++/// from a virtual register: from a 64-bit physical register it stops on an
++/// assertion (a compare of a named instruction as the condition of a per-lane
++/// branch). The copy gets a virtual lane-mask register in between, which the
++/// lowering takes as the mask it is and register coalescing removes again.
++static void copyMasksOutOfVCC(MachineFunction &MF, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : MBB) {
++      if (!MI.isCopy() || MI.getOperand(1).getReg() != AMDGPU::VCC ||
++          MI.getOperand(1).getSubReg())
++        continue;
++      Register Dst = MI.getOperand(0).getReg();
++      if (!Dst.isVirtual() ||
++          MRI.getRegClass(Dst) != &AMDGPU::VReg_1RegClass)
++        continue;
++      Register Mask = MRI.createVirtualRegister(TRI.getWaveMaskRegClass());
++      BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(AMDGPU::COPY), Mask)
++          .addReg(AMDGPU::VCC);
++      MI.getOperand(1).setReg(Mask);
++      MI.getOperand(1).setIsKill();
++    }
++  }
++}
++
+ void AMDGPU::finishFlyMachineOps(MachineFunction &MF, const GCNSubtarget &ST) {
+   const SIInstrInfo &TII = *ST.getInstrInfo();
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+@@ -1715,6 +2019,12 @@ void AMDGPU::finishFlyMachineOps(MachineFunction &MF, const GCNSubtarget &ST) {
+   }
+   if (!Kept.empty())
+     F.addFnAttr(KeptAttr, join(Kept, ","));
++
++  // Last: connectRegisters() recognizes the copy out of VCC as the definition
++  // of a value it connects, and the check of kept instructions above takes a
++  // copy from a physical register as one that needs no instruction.
++  if (EnableFlyMIRFixes)
++    copyMasksOutOfVCC(MF, ST);
+ }
+ 
+ void SIInstrInfo::checkKeptAsWritten(MachineFunction &MF) {
+@@ -1839,6 +2149,35 @@ AMDGPU::isFlyMachineOpAlwaysUniform(const SDNode *N, const GCNSubtarget &ST) {
+                         ST);
+ }
+ 
++bool AMDGPU::isFlyMachineOpSCCResult(SDValue V, const GCNSubtarget &ST) {
++  if (!EnableFlyMIRFixes)
++    return false;
++  const SDNode *N = V.getNode();
++  unsigned IDIdx;
++  switch (N->getOpcode()) {
++  case ISD::INTRINSIC_WO_CHAIN:
++    IDIdx = 0;
++    break;
++  case ISD::INTRINSIC_W_CHAIN:
++    IDIdx = 1;
++    break;
++  default:
++    return false;
++  }
++  // Any other intrinsic may have no operand behind its ID (llvm.amdgcn.ps.live).
++  if (!getFlavour(N->getConstantOperandVal(IDIdx)) ||
++      V.getValueType() != MVT::i1 || N->getNumOperands() <= IDIdx + 1)
++    return false;
++  const auto *MD = dyn_cast<MDNodeSDNode>(N->getOperand(IDIdx + 1));
++  NamedInst Inst;
++  if (!MD || !resolveInst(parseNameArg(MD->getMD()).Name, ST, Inst).empty())
++    return false;
++  unsigned NumDefs = Inst.Desc->getNumDefs();
++  unsigned ResNo = V.getResNo();
++  return ResNo >= NumDefs && ResNo - NumDefs < Inst.ImplicitDefs.size() &&
++         Inst.ImplicitDefs[ResNo - NumDefs] == AMDGPU::SCC;
++}
++
+ std::optional<bool>
+ AMDGPU::isFlyMachineOpSourceOfDivergence(const IntrinsicInst &II,
+                                          const GCNSubtarget &ST) {
+@@ -1851,6 +2190,12 @@ AMDGPU::isFlyMachineOpSourceOfDivergence(const IntrinsicInst &II,
+ std::optional<bool>
+ AMDGPU::isFlyMachineOpSourceOfDivergence(const SDNode *N,
+                                          const GCNSubtarget &ST) {
++  if (N->isMachineOpcode()) {
++    auto It = perLaneNodes().find(N);
++    if (It != perLaneNodes().end() && It->second == N->getMachineOpcode())
++      return true;
++    return std::nullopt;
++  }
+   unsigned IDIdx;
+   switch (N->getOpcode()) {
+   case ISD::INTRINSIC_WO_CHAIN:
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h
+index dd1dbead6..50d1d4ffe 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h
+@@ -23,6 +23,7 @@ class IntrinsicInst;
+ class MachineFunction;
+ class MachineSDNode;
+ class SDNode;
++class SDValue;
+ class SelectionDAG;
+ 
+ namespace AMDGPU {
+@@ -54,9 +55,24 @@ MachineSDNode *selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+ /// SIInstrInfo::checkKeptAsWritten.
+ void finishFlyMachineOps(MachineFunction &MF, const GCNSubtarget &ST);
+ 
++/// Whether -amdgpu-fly-mir-fixes is on (default off): the handling of named
++/// instructions that the switch enables.
++bool flyMIRFixesEnabled();
++
++/// Whether \p V is the SCC that the instruction of a llvm.amdgcn.fly.mir.*
++/// call writes implicitly, taken as a result: one bit for the wave, which a
++/// branch on it reads from SCC.
++bool isFlyMachineOpSCCResult(SDValue V, const GCNSubtarget &ST);
++
++/// Forget the machine nodes selectFlyMachineOp() made for divergent calls.
++/// Called before the DAG of each block is selected.
++void resetFlyMachineNodes();
++
+ /// Whether a llvm.amdgcn.fly.mir.* call is a source of divergence: it is unless
+-/// every register the named instruction defines is a scalar register. Returns
+-/// nothing for any other intrinsic or node.
++/// every register the named instruction defines is a scalar register. For a
++/// machine node, true if selectFlyMachineOp() made it for a divergent call,
++/// which it replaces with the divergence of the call. Returns nothing for any
++/// other intrinsic or node.
+ std::optional<bool> isFlyMachineOpSourceOfDivergence(const IntrinsicInst &II,
+                                                      const GCNSubtarget &ST);
+ std::optional<bool> isFlyMachineOpSourceOfDivergence(const SDNode *N,
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-fixes-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-fixes-errors.ll
+new file mode 100644
+index 000000000..197409dd1
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-fixes-errors.ll
+@@ -0,0 +1,73 @@
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx950 -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes -amdgpu-fly-region-modes -filetype=null %s 2>&1 | FileCheck -check-prefix=POS %s
++; The control: without -amdgpu-fly-mir-fixes an op_sel value is not reported
++; and def1=vcc is reported as a malformed property.
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -filetype=null %s 2>&1 | FileCheck -check-prefix=OFF -implicit-check-not='op_sel field' -implicit-check-not='op k=' %s
++; OFF: error: {{.*}} in function vcc_def_clobbered {{.*}}: fly.mir: property 'def1=vcc' of 'S_OR_B64' has to name a register the instruction defines, from 1, and a register by its file (s, v or a) and number, as in "def1=s4"{{$}}
++
++; The op_sel, op_sel_hi, neg_lo and neg_hi fields of a code generation
++; instruction are not encoded and not printed: the encoding takes those bits
++; from the source modifiers. A value in such a field would be dropped without a
++; diagnostic (V_CVT_PK_FP8_F32_e64: the destination half is in src0_modifiers,
++; not in op_sel), so a call that gives one is an error that names the operand
++; and where the bit goes. The positive control, the destination half in
++; src0_modifiers, is in fly-mir-fixes.ll.
++
++; CHECK: error: {{.*}} in function dst_half_in_op_sel {{.*}}: fly.mir: operand 6 of 'V_CVT_PK_FP8_F32_e64' is the op_sel field, which the instruction does not encode: give it in the source modifiers (bit 2 (4) of srcN_modifiers selects the high half of source N, bit 3 (8) of src0_modifiers the high half of the destination), and 0 here; got 8{{$}}
++define i32 @dst_half_in_op_sel(float %a, float %b, i32 %old) {
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"V_CVT_PK_FP8_F32_e64", i32 0, float %a, i32 0, float %b, i32 %old, i32 8)
++  ret i32 %r
++}
++
++; CHECK: error: {{.*}} in function op_sel_hi_given {{.*}}: fly.mir: operand 7 of 'V_PK_ADD_F32' is the op_sel_hi field, which the instruction does not encode: give it in the source modifiers (it is bit 3 (8) of srcN_modifiers), and 0 here; got 2{{$}}
++define <2 x float> @op_sel_hi_given(<2 x float> %a, <2 x float> %b) {
++  %r = call <2 x float> (metadata, ...) @llvm.amdgcn.fly.mir.v2f32(metadata !"V_PK_ADD_F32", i32 8, <2 x float> %a, i32 8, <2 x float> %b, i32 0, i32 0, i32 2, i32 0, i32 0)
++  ret <2 x float> %r
++}
++
++; CHECK: error: {{.*}} in function neg_hi_given {{.*}}: fly.mir: operand 9 of 'V_PK_ADD_F32' is the neg_hi field, which the instruction does not encode: give it in the source modifiers (it is bit 1 (2) of srcN_modifiers), and 0 here; got 1{{$}}
++define <2 x float> @neg_hi_given(<2 x float> %a, <2 x float> %b) {
++  %r = call <2 x float> (metadata, ...) @llvm.amdgcn.fly.mir.v2f32(metadata !"V_PK_ADD_F32", i32 8, <2 x float> %a, i32 8, <2 x float> %b, i32 0, i32 0, i32 0, i32 0, i32 1)
++  ret <2 x float> %r
++}
++
++; A result asked to be in VCC ("def1=vcc"; out="vcc" in FlyDSL) whose reader
++; reads it after VCC is written again, and one that cannot be in VCC.
++; CHECK: error: {{.*}} in function vcc_def_clobbered {{.*}}: fly.mir: result 1 of 'S_OR_B64' is to be in VCC, but 'V_CMP_LT_U32_e32' writes VCC between the instruction that computes the value and the one that reads it{{$}}
++define amdgpu_kernel void @vcc_def_clobbered(ptr addrspace(1) %out, i64 %s) {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !{!"V_CMP_GT_U32_e32", !"keep"}, i32 32, i32 %tid)
++  %o = call i64 (metadata, ...) @llvm.amdgcn.fly.mir.se.i64(metadata !{!"S_OR_B64", !"keep", !"def1=vcc"}, i1 %m, i64 %s)
++  %n = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !{!"V_CMP_LT_U32_e32", !"keep"}, i32 5, i32 %tid)
++  %a = call i64 (metadata, ...) @llvm.amdgcn.fly.mir.se.i64(metadata !{!"S_AND_B64", !"keep"}, i64 %s, i64 %o)
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_CNDMASK_B32_e64", !"keep"}, i32 0, i32 0, i32 0, i32 %tid, i64 %a)
++  %r2 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_CNDMASK_B32_e32", !"keep", !"vcc"}, i32 %r, i32 %tid, i1 %n)
++  store i32 %r2, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK: error: {{.*}} in function vcc_def_vgpr {{.*}}: fly.mir: result 1 of 'V_ADD_U32_e64' cannot be VCC: its register class VGPR_32 does not have it{{$}}
++define i32 @vcc_def_vgpr(i32 %a, i32 %b) {
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !{!"V_ADD_U32_e64", !"def1=vcc"}, i32 %a, i32 %b)
++  ret i32 %r
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; In a region, the message says where the instruction was written: the
++; region and the op's k in the region report (and the source line where the
++; code has one), which a host that drops the location still shows.
++; CHECK: error: {{.*}} in function in_region {{.*}}: fly.mir: operand 6 of 'V_CVT_PK_FP8_F32_e64' is the op_sel field
++; POS: error: {{.*}} in function in_region {{.*}}: fly.mir: operand 6 of 'V_CVT_PK_FP8_F32_e64' is the op_sel field, {{.*}}; got 8 (region 2, op k=1 of the region report){{$}}
++define amdgpu_kernel void @in_region(ptr addrspace(1) %out, float %a, i32 %old) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 2, i32 3)
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !"V_CVT_PK_FP8_F32_e64", i32 0, float %a, i32 0, float %a, i32 %old, i32 8)
++  call void @llvm.amdgcn.fly.region.end(i32 2)
++  store i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++attributes #0 = { "amdgpu-fly-regions"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-fixes-region.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-fixes-region.ll
+new file mode 100644
+index 000000000..1c49ca811
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-fixes-region.ll
+@@ -0,0 +1,80 @@
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-machine-op < %s > %t/o2.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes -amdgpu-fly-region-report=%t/ < %t/o2.ll | FileCheck --check-prefix=GCN %s
++; RUN: FileCheck --check-prefix=FLAG %s < %t/flag_exact.json
++; RUN: FileCheck --check-prefix=CLOBBER %s < %t/flag_clobbered.json
++
++; The lane mask of a named compare in an exact region, as the condition of a
++; per-lane branch behind it. It is the compare's own VCC, which the branch
++; reads: the copy out of VCC that selection makes for the i1 result has no
++; placement, and needs none, because it is no instruction.
++; GCN-LABEL: {{^}}flag_exact:
++; GCN: v_and_b32_e32 v1, 63, v0
++; GCN-NEXT: v_cmp_eq_u32_e32 vcc, 0, v1
++; GCN-NEXT: ; fly_region_end id(1)
++; GCN-NEXT: s_and_saveexec_b64 s[{{[0-9:]+}}], vcc
++; FLAG: "regions": [
++; FLAG: "mode": "exact",
++; FLAG: "status": "ok",
++; FLAG: "violations": []
++define amdgpu_kernel void @flag_exact(ptr addrspace(1) %out, i32 %s) #0 {
++  %tid = call range(i32 0, 64) i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !2, i32 63, i32 %tid)
++  %vp = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %v, i32 1, i32 1)
++  %f = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !3, i32 0, i32 %vp)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  br i1 %f, label %then, label %end
++then:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p, align 4
++  br label %end
++end:
++  ret void
++}
++
++; The same mask, and a second compare that writes VCC before the branch reads
++; the first. The first mask is saved in another register by a move nobody
++; wrote, under the tag of the compare: in an exact region that is a violation.
++; GCN-LABEL: {{^}}flag_clobbered:
++; GCN: v_cmp_eq_u32_e32 vcc, 0, v1
++; GCN-NEXT: s_mov_b64 [[SAVED:s\[[0-9:]+\]]], vcc
++; GCN-NEXT: v_cmp_lt_u32_e32 vcc, 5, v1
++; GCN: s_and_saveexec_b64 s[{{[0-9:]+}}], [[SAVED]]
++; CLOBBER: "regions": [
++; CLOBBER: "mode": "exact",
++; CLOBBER: "status": "violation",
++; CLOBBER: "check": "exact",
++; CLOBBER-NEXT: "message": "'s_mov_b64 s[{{[0-9:]+}}], vcc' (llvm.amdgcn.fly.mir.se.i1) is a copy the compiler added: the flag the op wrote is read after its register is written again"
++define amdgpu_kernel void @flag_clobbered(ptr addrspace(1) %out, i32 %s) #0 {
++  %tid = call range(i32 0, 64) i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !2, i32 63, i32 %tid)
++  %vp = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %v, i32 1, i32 1)
++  %f = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !3, i32 0, i32 %vp)
++  %g = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !4, i32 5, i32 %vp)
++  %sel = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !5, i32 %vp, i32 %tid, i1 %g)
++  %selp = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %sel, i32 2, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  br i1 %f, label %then, label %end
++then:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %selp, ptr addrspace(1) %p, align 4
++  br label %end
++end:
++  ret void
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32 immarg, i32 immarg)
++
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
++
++!llvm.module.flags = !{!0}
++!0 = !{i32 2, !"Debug Info Version", i32 3}
++!2 = !{!"V_AND_B32_e32", !"keep"}
++!3 = !{!"V_CMP_EQ_U32_e32", !"keep"}
++!4 = !{!"V_CMP_LT_U32_e32", !"keep"}
++!5 = !{!"V_CNDMASK_B32_e32", !"keep", !"vcc"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-fixes.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-fixes.ll
+new file mode 100644
+index 000000000..b48798e54
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-fixes.ll
+@@ -0,0 +1,296 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes < %s | FileCheck -check-prefix=GCN %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes < %s | FileCheck -check-prefix=GCN %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-fixes -verify-machineinstrs -amdgpu-strict-pin-tie-src-dst=0 -filetype=null < %s
++; The control: without -amdgpu-fly-mir-fixes, the two cases
++; that compile without it (the others crash or are refused).
++; RUN: llvm-extract -S -func=smem_then_lds_write -func=scc_do_while %s \
++; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op | FileCheck -check-prefix=OFF %s
++
++; OFF-LABEL: {{^}}smem_then_lds_write:
++; OFF: s_and_saveexec_b64
++; OFF: s_waitcnt lgkmcnt(0)
++; OFF-NEXT: ds_write_b32
++; OFF-LABEL: {{^}}scc_do_while:
++; OFF: s_cmp_lg_u32
++; OFF-NEXT: s_cselect_b64
++; OFF: s_cbranch_vccnz
++
++; VCC as an explicit operand. The lane mask a compare wrote to VCC
++; implicitly, passed to a named instruction as an explicit 64-bit scalar
++; operand, is read from VCC (s_and_b64 s[..], vcc, s[..]) and not copied out
++; of VCC into a register pair, which a kept instruction refuses. A result
++; asked to be in VCC ("def1=vcc", out="vcc" in FlyDSL) is written there and
++; read there.
++; GCN-LABEL: {{^}}vcc_explicit:
++; GCN: v_cmp_gt_u32_e32 vcc, 32, v{{[0-9]+}}
++; GCN-NOT: vcc
++; GCN: s_and_b64 [[A:s\[[0-9:]+\]]], vcc, s[{{[0-9:]+}}]
++; GCN: v_cndmask_b32_e64 v{{[0-9]+}}, 0, v{{[0-9]+}}, [[A]]
++define amdgpu_kernel void @vcc_explicit(ptr addrspace(1) %out, i64 %s) #0 {
++  %tid = call range(i32 0, 256) i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !5, i32 32, i32 %tid)
++  %a = call i64 (metadata, ...) @llvm.amdgcn.fly.mir.se.i64(metadata !6, i1 %m, i64 %s)
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !7, i32 0, i32 0, i32 0, i32 %tid, i64 %a)
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %r, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; GCN-LABEL: {{^}}vcc_def:
++; GCN: v_cmp_gt_u32_e32 vcc, 32, v{{[0-9]+}}
++; GCN-NOT: vcc
++; GCN: s_or_b64 vcc, vcc, [[S:s\[[0-9:]+\]]]
++; GCN-NEXT: s_and_b64 [[A:s\[[0-9:]+\]]], [[S]], vcc
++; GCN: v_cndmask_b32_e64 v{{[0-9]+}}, 0, v{{[0-9]+}}, [[A]]
++define amdgpu_kernel void @vcc_def(ptr addrspace(1) %out, i64 %s) #0 {
++  %tid = call range(i32 0, 256) i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !5, i32 32, i32 %tid)
++  %o = call i64 (metadata, ...) @llvm.amdgcn.fly.mir.se.i64(metadata !8, i1 %m, i64 %s)
++  %a = call i64 (metadata, ...) @llvm.amdgcn.fly.mir.se.i64(metadata !6, i64 %s, i64 %o)
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !7, i32 0, i32 0, i32 0, i32 %tid, i64 %a)
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %r, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; The machine verifier runs only with untied placement pseudos (third RUN):
++; new_low_old_high places values, and a tied placement pseudo is rejected by
++; the verifier (-amdgpu-strict-pin-tie-src-dst; see fly-machine-op-mask.ll).
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare ptr addrspace(4) @llvm.amdgcn.kernarg.segment.ptr()
++
++; The lane mask of a named compare (VCC, written implicitly, taken as an i1
++; result) as the condition of a per-lane branch. It is not copied out of
++; VCC into a register of the class of a per-lane i1, on which the lowering of i1
++; copies would stop on an assertion (SILowerI1Copies,
++; getRegSizeInBits(SrcReg) == 32). The compare is the one written and the
++; branch reads VCC.
++; GCN-LABEL: {{^}}mask_branch:
++; GCN: v_and_b32_e32 [[V:v[0-9]+]], 63, v{{[0-9]+}}
++; GCN-NEXT: v_cmp_eq_u32_e32 vcc, 0, [[V]]
++; GCN-NEXT: s_and_saveexec_b64 s[{{[0-9:]+}}], vcc
++; GCN-NEXT: s_cbranch_execz
++; GCN: global_store_dword
++define amdgpu_kernel void @mask_branch(ptr addrspace(1) %out, i32 %s) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"V_AND_B32_e32", i32 63, i32 %tid)
++  %f = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !"V_CMP_EQ_U32_e32", i32 0, i32 %v)
++  br i1 %f, label %then, label %end
++then:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p
++  br label %end
++end:
++  ret void
++}
++
++; The same compare kept as written.
++; GCN-LABEL: {{^}}mask_branch_kept:
++; GCN: v_cmp_eq_u32_e32 vcc, 0, v{{[0-9]+}}
++; GCN-NEXT: s_and_saveexec_b64 s[{{[0-9:]+}}], vcc
++define amdgpu_kernel void @mask_branch_kept(ptr addrspace(1) %out, i32 %s) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"V_AND_B32_e32", i32 63, i32 %tid)
++  %f = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !0, i32 0, i32 %v)
++  br i1 %f, label %then, label %end
++then:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p
++  br label %end
++end:
++  ret void
++}
++
++; The mask computed in the entry block and used as the condition of a branch
++; behind a uniform if/else, where it reaches the branch through a block it is
++; not computed in.
++; GCN-LABEL: {{^}}mask_across_blocks:
++; GCN: v_cmp_gt_u32_e32 vcc, 32, v{{[0-9]+}}
++; GCN: s_and_saveexec_b64
++; GCN: global_store_dword
++define amdgpu_kernel void @mask_across_blocks(ptr addrspace(1) %out, i32 %s) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %f = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !"V_CMP_GT_U32_e32", i32 32, i32 %tid)
++  %u = icmp eq i32 %s, 0
++  br i1 %u, label %a, label %b
++a:
++  store i32 1, ptr addrspace(1) %out
++  br label %join
++b:
++  store i32 2, ptr addrspace(1) %out
++  br label %join
++join:
++  br i1 %f, label %then, label %end
++then:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p
++  br label %end
++end:
++  ret void
++}
++
++; A named LDS read from one address for all lanes: its result is per lane (it
++; is in vector registers), as its call is a source of divergence. The node of
++; the instruction keeps the divergence of its call: with the divergence of its
++; operands only, the words its users are selected for would be uniform, they
++; would be copied into scalar registers and the kept add that reads two of them
++; "cannot be encoded as written ... needs a copy between register files".
++; GCN-LABEL: {{^}}lds_one_address:
++; GCN: v_mov_b32_e32 [[A:v[0-9]+]], 0
++; GCN-NEXT: ds_read_b128 v[[[W0:[0-9]+]]:{{[0-9]+}}], [[A]]
++; GCN-NOT: v_readfirstlane
++; GCN: v_add_u32_e32 v{{[0-9]+}}, v{{[0-9]+}}, v[[W0]]
++define amdgpu_kernel void @lds_one_address(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"V_MOV_B32_e32", i32 0)
++  %d = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !1, i32 %a, i32 0, i1 false)
++  %e0 = extractelement <4 x i32> %d, i32 0
++  %e1 = extractelement <4 x i32> %d, i32 1
++  %s = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !2, i32 %e1, i32 %e0)
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p
++  ret void
++}
++
++; The same, not kept: no read of the first lane in between.
++; GCN-LABEL: {{^}}lds_one_address_plain:
++; GCN: ds_read_b128 v[[[W0:[0-9]+]]:{{[0-9]+}}]
++; GCN-NOT: v_readfirstlane
++; GCN: v_add_u32_e32 v{{[0-9]+}}, v{{[0-9]+}}, v[[W0]]
++define amdgpu_kernel void @lds_one_address_plain(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"V_MOV_B32_e32", i32 0)
++  %d = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !"DS_READ_B128_gfx9", i32 %a, i32 0, i1 false)
++  %e0 = extractelement <4 x i32> %d, i32 0
++  %e1 = extractelement <4 x i32> %d, i32 1
++  %s = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !"V_ADD_U32_e32", i32 %e1, i32 %e0)
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p
++  ret void
++}
++
++; A named scalar load, then a per-lane branch with a named LDS write in it,
++; and the loaded value used behind the join. The load's memory operand has an
++; unknown pointer; wait insertion must not keep it as an address a later store
++; may overwrite, or the LDS write, whose pointer is just as unknown, would wait
++; for every scalar load (s_waitcnt lgkmcnt(0)): the store does not post-dominate
++; the load. A named scalar load reads memory the kernel does not write; the
++; wait stays where the value is used.
++; GCN-LABEL: {{^}}smem_then_lds_write:
++; GCN: s_load_dword [[K:s[0-9]+]], s[{{[0-9:]+}}], 0x10
++; GCN: s_and_saveexec_b64
++; GCN-NOT: s_waitcnt
++; GCN: ds_write_b32
++; GCN: s_waitcnt lgkmcnt(0)
++; GCN: v_mov_b32_e32 v{{[0-9]+}}, [[K]]
++; GCN: global_store_dword
++define amdgpu_kernel void @smem_then_lds_write(ptr addrspace(1) %out, i32 %s, i32 %t, i32 %u, i32 %w) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %kp = call ptr addrspace(4) @llvm.amdgcn.kernarg.segment.ptr()
++  %kpi = ptrtoint ptr addrspace(4) %kp to i64
++  %k = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !"S_LOAD_DWORD_IMM", i64 %kpi, i32 16, i32 0)
++  %c = icmp ult i32 %tid, 32
++  br i1 %c, label %then, label %end
++then:
++  %addr = shl i32 %tid, 2
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !"DS_WRITE_B32_gfx9", i32 %addr, i32 %tid, i32 0, i1 false)
++  br label %end
++end:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %k, ptr addrspace(1) %p
++  ret void
++}
++
++; The destination half of a conversion given in src0_modifiers (bit 3), as
++; the error case of fly-mir-fixes-errors.ll says.
++; GCN-LABEL: {{^}}dst_half_in_modifiers:
++; GCN: v_cvt_pk_fp8_f32 v{{[0-9]+}}, v{{[0-9]+}}, v{{[0-9]+}} op_sel:[0,0,1]
++define i32 @dst_half_in_modifiers(float %a, float %b, i32 %old) {
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"V_CVT_PK_FP8_F32_e64", i32 8, float %a, i32 0, float %b, i32 %old, i32 0)
++  ret i32 %r
++}
++
++; The SCC of a named scalar compare, taken as a result, as the condition of a
++; loop and of an if. It is one bit for the wave, so the branch reads SCC and is
++; not a lane mask branch (s_cselect_b64, s_and_b64 vcc, exec,
++; s_cbranch_vccnz).
++; GCN-LABEL: {{^}}scc_do_while:
++; GCN: [[LOOP:.LBB[0-9_]+]]:
++; GCN: s_add_i32 [[C:s[0-9]+]], [[C]], -1
++; GCN-NEXT: s_add_i32
++; GCN-NEXT: s_cmp_lg_u32 [[C]], 0
++; GCN-NEXT: s_cbranch_scc1 [[LOOP]]
++define amdgpu_kernel void @scc_do_while(ptr addrspace(1) %out, i32 %n) #0 {
++entry:
++  br label %loop
++loop:
++  %c = phi i32 [ %c1, %loop ], [ %n, %entry ]
++  %acc = phi i32 [ %acc1, %loop ], [ 0, %entry ]
++  %c1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"S_ADD_I32", i32 %c, i32 -1)
++  %acc1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !"S_ADD_I32", i32 %acc, i32 3)
++  %go = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.i1(metadata !"S_CMP_LG_U32", i32 %c1, i32 0)
++  br i1 %go, label %loop, label %exit
++exit:
++  store i32 %acc1, ptr addrspace(1) %out, align 4
++  ret void
++}
++
++; GCN-LABEL: {{^}}scc_if:
++; GCN: s_cmp_lt_i32 s{{[0-9]+}}, s{{[0-9]+}}
++; GCN-NEXT: s_cbranch_scc{{[01]}}
++define amdgpu_kernel void @scc_if(ptr addrspace(1) %out, i32 %a, i32 %b) #0 {
++  %lt = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !"S_CMP_LT_I32", i32 %a, i32 %b)
++  br i1 %lt, label %then, label %end
++then:
++  store i32 %a, ptr addrspace(1) %out, align 4
++  br label %end
++end:
++  ret void
++}
++
++; A 64-bit operand made of a new low word and the old high word of a placed
++; 64-bit value (v_or_b32 v4, v4, ..; v_lshl_add_u64 v[4:5], v[4:5], 4,
++; s[0:1]). The insertion into a two-word vector is selected into scalar
++; registers whatever its divergence and moved to vector registers only after
++; selection; the operand legalization in between would take it as a scalar
++; source and copy the scalar pair into vector registers, so the kept
++; instruction would be refused: "cannot be encoded as written ... needs a copy
++; between register files".
++; GCN-LABEL: {{^}}new_low_old_high:
++; GCN: v_mov_b64_e32 v[4:5], v[{{[0-9:]+}}]
++; GCN-NEXT: v_or_b32_e32 v4, v4, v{{[0-9]+}}
++; GCN-NEXT: v_lshl_add_u64 v[4:5], v[4:5], 4, s[{{[0-9:]+}}]
++define amdgpu_kernel void @new_low_old_high(ptr addrspace(1) %out, <2 x i32> %s, i32 %t) #0 {
++  %tid = call range(i32 0, 256) i32 @llvm.amdgcn.workitem.id.x()
++  %x = add i32 %tid, %t
++  %w0 = insertelement <2 x i32> poison, i32 %tid, i32 0
++  %w = insertelement <2 x i32> %w0, i32 %x, i32 1
++  %wp = call <2 x i32> @llvm.amdgcn.sched.vgpr.v2i32(<2 x i32> %w, i32 4, i32 1)
++  %lo = extractelement <2 x i32> %wp, i32 0
++  %a = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !3, i32 %lo, i32 %tid)
++  %ap = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %a, i32 4, i32 1)
++  %v0 = insertelement <2 x i32> %wp, i32 %ap, i32 0
++  %r = call <2 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v2i32(metadata !4, <2 x i32> %v0, i32 4, <2 x i32> %s)
++  %rp = call <2 x i32> @llvm.amdgcn.sched.vgpr.v2i32(<2 x i32> %r, i32 4, i32 1)
++  %p = getelementptr <2 x i32>, ptr addrspace(1) %out, i32 %tid
++  store <2 x i32> %rp, ptr addrspace(1) %p, align 8
++  ret void
++}
++
++declare <2 x i32> @llvm.amdgcn.sched.vgpr.v2i32(<2 x i32>, i32 immarg, i32 immarg)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32 immarg, i32 immarg)
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++
++!0 = !{!"V_CMP_EQ_U32_e32", !"keep"}
++!1 = !{!"DS_READ_B128_gfx9", !"keep"}
++!2 = !{!"V_ADD_U32_e32", !"keep"}
++!3 = !{!"V_OR_B32_e32", !"keep"}
++!4 = !{!"V_LSHL_ADD_U64_e64", !"keep"}
++!5 = !{!"V_CMP_GT_U32_e32", !"keep"}
++!6 = !{!"S_AND_B64", !"keep"}
++!7 = !{!"V_CNDMASK_B32_e64", !"keep"}
++!8 = !{!"S_OR_B64", !"keep", !"def1=vcc"}

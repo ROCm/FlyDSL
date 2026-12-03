@@ -1,0 +1,143 @@
+diff --git a/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp b/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
+index 0179a6422..4455e496c 100644
+--- a/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
+@@ -25,6 +25,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "GCNVOPDUtils.h"
+ #include "SIInstrInfo.h"
+@@ -38,6 +39,7 @@
+ #include "llvm/CodeGen/MachineOperand.h"
+ #include "llvm/CodeGen/MachinePassManager.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
++#include "llvm/Support/CommandLine.h"
+ #include "llvm/Support/Debug.h"
+ 
+ #define DEBUG_TYPE "gcn-create-vopd"
+@@ -51,6 +53,12 @@ STATISTIC(NumCandidateEdgesWithoutFreeSGPR,
+ 
+ using namespace llvm;
+ 
++static cl::opt<bool> FlyVOPDFence(
++    "amdgpu-fly-vopd-fence", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: an instruction of manual-mode code is not fused with "
++             "its neighbour into one dual-issue instruction. Manual-mode code "
++             "exists only under -amdgpu-fly-region-modes"));
++
+ namespace {
+ 
+ struct VOPDCandidate {
+@@ -313,6 +321,11 @@ public:
+ 
+     const SIInstrInfo *SII = ST->getInstrInfo();
+     bool Changed = false;
++    // FlyDSL region modes: what the author wrote as two instructions stays
++    // two, in the order written.
++    bool HasManualCode =
++        FlyVOPDFence &&
++        AMDGPU::isFlyManualOrder(MF.getFunction(), AMDGPU::FlyFenceAll);
+ 
+     for (MachineBasicBlock &MBB : MF) {
+       SmallVector<VOPDCandidate, 8> Candidates;
+@@ -325,6 +338,10 @@ public:
+         if (FirstMI->isDebugInstr())
+           continue;
+         MachineInstr *SecondMI = &*MII;
++        if (HasManualCode &&
++            (AMDGPU::isFlyManualOrder(*FirstMI, AMDGPU::FlyFenceAll) ||
++             AMDGPU::isFlyManualOrder(*SecondMI, AMDGPU::FlyFenceAll)))
++          continue;
+ 
+         if (std::optional<VOPDMatchInfo> Match =
+                 tryMatchVOPDPair(*SII, *FirstMI, *SecondMI))
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll b/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll
+new file mode 100644
+index 000000000..acde7ac24
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll
+@@ -0,0 +1,81 @@
++; FlyDSL region modes: in manual-mode code two instructions are not fused into
++; one dual-issue instruction. What the author wrote as four instructions stays
++; four, in the order written; the same code outside a region is still paired.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=FENCED %s
++;
++; The fence is what keeps them apart: without it the pairs are formed inside
++; the region too.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-region-modes -amdgpu-fly-vopd-fence=0 < %s | FileCheck --check-prefixes=PAIRED %s
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++
++; FENCED-LABEL: manual:
++; FENCED:       ; fly_region_begin id(1) flags(1)
++; FENCED-NOT:   v_dual_
++; FENCED:       v_add_nc_u32
++; FENCED-NOT:   v_dual_
++; FENCED:       v_lshlrev_b32
++; FENCED-NOT:   v_dual_
++; FENCED:       v_and_b32
++; FENCED-NOT:   v_dual_
++; FENCED:       v_add_nc_u32
++; FENCED-NOT:   v_dual_
++; FENCED:       ; fly_region_end id(1)
++;
++; PAIRED-LABEL: manual:
++; PAIRED:       ; fly_region_begin id(1) flags(1)
++; PAIRED:       v_dual_
++; PAIRED:       ; fly_region_end id(1)
++define amdgpu_kernel void @manual(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gp = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %a = load i32, ptr addrspace(1) %gp
++  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %b = load i32, ptr addrspace(1) %gq
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %w = add i32 %a, 7
++  %x = shl i32 %b, 3
++  %y = and i32 %a, 255
++  %z = add i32 %b, 9
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g1 = getelementptr i32, ptr addrspace(1) %gp, i32 1024
++  store i32 %w, ptr addrspace(1) %g1
++  %g2 = getelementptr i32, ptr addrspace(1) %gp, i32 2048
++  store i32 %x, ptr addrspace(1) %g2
++  %g3 = getelementptr i32, ptr addrspace(1) %gp, i32 3072
++  store i32 %y, ptr addrspace(1) %g3
++  %g4 = getelementptr i32, ptr addrspace(1) %gp, i32 4096
++  store i32 %z, ptr addrspace(1) %g4
++  ret void
++}
++
++; FENCED-LABEL: auto:
++; FENCED:       v_dual_
++define amdgpu_kernel void @auto(ptr addrspace(1) %p, ptr addrspace(1) %q) #1 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gp = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %a = load i32, ptr addrspace(1) %gp
++  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %b = load i32, ptr addrspace(1) %gq
++  %w = add i32 %a, 7
++  %x = shl i32 %b, 3
++  %y = and i32 %a, 255
++  %z = add i32 %b, 9
++  %g1 = getelementptr i32, ptr addrspace(1) %gp, i32 1024
++  store i32 %w, ptr addrspace(1) %g1
++  %g2 = getelementptr i32, ptr addrspace(1) %gp, i32 2048
++  store i32 %x, ptr addrspace(1) %g2
++  %g3 = getelementptr i32, ptr addrspace(1) %gp, i32 3072
++  store i32 %y, ptr addrspace(1) %g3
++  %g4 = getelementptr i32, ptr addrspace(1) %gp, i32 4096
++  store i32 %z, ptr addrspace(1) %g4
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
