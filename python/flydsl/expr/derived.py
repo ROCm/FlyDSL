@@ -14,7 +14,7 @@ from .typing import Layout, Tensor, TiledCopy, TiledMma
 
 if TYPE_CHECKING:
     from .numeric import Int32
-    from .typing import CopyAtom, Pointer
+    from .typing import CopyAtom, IntTuple, Pointer
 
 __all__ = [
     # Tiled Operation

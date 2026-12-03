@@ -1992,7 +1992,7 @@ class Vector(ArithValue):
     def __init__(
         self,
         value: Vector,
-        shape: int | tuple[int] | None = None,
+        shape: int | tuple | None = None,
         dtype: type[Numeric] | None = None,
     ) -> None:
         """Wrap the vector ``value``, optionally with a static ``shape`` of equal size and an element ``dtype``.
@@ -2108,7 +2108,7 @@ class Vector(ArithValue):
 
     @staticmethod
     def make_type(
-        shape: int | tuple[int],
+        shape: int | tuple,
         dtype: type[Numeric],
     ) -> ir.VectorType:
         """Return the flat MLIR vector type ``vector<numel x dtype>`` of ``shape`` and ``dtype``.
@@ -2547,7 +2547,7 @@ class Vector(ArithValue):
         flat_value = vector.shape_cast(flat_ty, value)
         return Vector(flat_value, shape, self._dtype)
 
-    def reshape(self, shape: int | tuple[int]) -> Vector:
+    def reshape(self, shape: int | tuple) -> Vector:
         """Return the same elements, in the same order, with the static ``shape`` of equal size."""
         shape = self._canonical_shape(shape)
         if self.numel != self._numel_from_shape(shape):
@@ -2555,7 +2555,7 @@ class Vector(ArithValue):
         return Vector(self, shape, self._dtype)
 
     @dsl_loc_tracing
-    def broadcast_to(self, target_shape: int | tuple[int]) -> Vector:
+    def broadcast_to(self, target_shape: int | tuple) -> Vector:
         """Broadcast to ``target_shape`` by numpy rules: dimensions of size 1 and missing leading dimensions repeat."""
         target_shape = self._canonical_shape(target_shape)
         if self._shape == target_shape:
@@ -2677,7 +2677,7 @@ class Vector(ArithValue):
     @dsl_loc_tracing
     def filled(
         cls,
-        shape: int | tuple[int],
+        shape: int | tuple,
         fill_value: Numeric,
         dtype: type[Numeric],
     ) -> Vector:
@@ -2719,7 +2719,7 @@ class Vector(ArithValue):
 
 
 def full(
-    shape: int | tuple[int],
+    shape: int | tuple,
     fill_value: Numeric,
     dtype: type[Numeric],
 ) -> Vector:
@@ -2997,7 +2997,7 @@ def VectorAlias(
     def __init__(
         self,
         value: Vector | Numeric | Sequence[Numeric],
-        shape: int | tuple[int] | None = None,
+        shape: int | tuple | None = None,
         dtype: type[Numeric] | None = None,
     ) -> None:
         """Create a vector of this class's type and shape from a vector value, a scalar to broadcast, or elements.

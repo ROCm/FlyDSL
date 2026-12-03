@@ -47,15 +47,17 @@ def test_typed_arithmetic_exports():
 
 @pytest.mark.l0_backend_agnostic
 @pytest.mark.parametrize(
-    ("fn", "op_name"),
+    ("fn", "propagate_nan", "op_name"),
     [
-        (fx.max, "arith.maximumf"),
-        (fx.min, "arith.minimumf"),
+        (fx.max, True, "arith.maximumf"),
+        (fx.min, True, "arith.minimumf"),
+        (fx.max, False, "arith.maxnumf"),
+        (fx.min, False, "arith.minnumf"),
     ],
 )
-def test_float_extreme_dispatch(fn, op_name):
+def test_float_extreme_dispatch(fn, propagate_nan, op_name):
     def build(lhs, rhs):
-        result = fn(fx.Float32(lhs), fx.Float32(rhs))
+        result = fn(fx.Float32(lhs), fx.Float32(rhs), propagate_nan=propagate_nan)
         assert isinstance(result, fx.Float32)
 
     text = _build_module(build, [ir.F32Type.get, ir.F32Type.get])
@@ -134,6 +136,15 @@ def test_extreme_static_nan_propagates_in_both_positions():
     rhs_nan = _static(lambda: fx.max(fx.Float32(1.0), fx.Float32(float("nan"))))
     assert math.isnan(lhs_nan.value)
     assert math.isnan(rhs_nan.value)
+
+
+@pytest.mark.l0_backend_agnostic
+@pytest.mark.parametrize("fn", [fx.max, fx.min])
+def test_extreme_static_nan_ignored_without_propagation(fn):
+    nan = float("nan")
+    for lhs, rhs in ((nan, 1.0), (1.0, nan)):
+        assert _static(lambda: fn(fx.Float32(lhs), fx.Float32(rhs), propagate_nan=False)).value == 1.0
+    assert math.isnan(_static(lambda: fn(fx.Float32(nan), fx.Float32(nan), propagate_nan=False)).value)
 
 
 @pytest.mark.l0_backend_agnostic

@@ -79,14 +79,14 @@ def barrier(
     scope: gpu.BarrierScope | None = None,
     address_spaces: ir.ArrayAttr | None = None,
     named_barrier: ir.Value | None = None,
-) -> None:
+) -> gpu.BarrierOp:
     """Wait until every thread of the workgroup arrives; memory accesses made before it become visible to all of them.
 
     ``scope`` (``gpu.BarrierScope``: workgroup, subgroup, cluster) sets which threads synchronize, workgroup by
     default. ``address_spaces`` limits the accesses that must complete to those address spaces. ``named_barrier``
     waits on a named barrier handle instead; it requires workgroup scope.
     """
-    gpu.barrier(scope=scope, address_spaces=address_spaces, named_barrier=named_barrier)
+    return gpu.barrier(scope=scope, address_spaces=address_spaces, named_barrier=named_barrier)
 
 
 @dsl_loc_tracing

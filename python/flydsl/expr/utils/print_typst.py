@@ -8,7 +8,7 @@ import sys
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
-    from ..typing import ComposedLayout, Layout, TiledCopy, TiledMma
+    from ..typing import ComposedLayout, Layout, MmaAtom, TiledCopy, TiledMma
 
 # ---------------------------------------------------------------------------
 # Color palettes (mirrors CuTe TikzColor_*)
@@ -436,7 +436,7 @@ def _typst_copy(
 
 
 def print_typst(
-    arg: Layout | ComposedLayout | TiledMma | TiledCopy,
+    arg: Layout | ComposedLayout | MmaAtom | TiledMma | TiledCopy,
     *,
     color: Callable[..., str] | None = None,
     file: str | None = None,
