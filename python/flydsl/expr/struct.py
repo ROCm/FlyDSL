@@ -71,11 +71,11 @@ class FieldDef:
     type_spec: Any
 
 
-def _is_constexpr_type(type_spec) -> bool:
+def _is_constexpr_type(type_spec):
     return isinstance(type_spec, type) and issubclass(type_spec, Constexpr)
 
 
-def _type_name(dtype) -> str:
+def _type_name(dtype):
     return getattr(dtype, "__name__", repr(dtype))
 
 
@@ -201,7 +201,7 @@ def _storage_layout(schema: type) -> tuple[int, int, dict[str, int]]:
         return result
 
 
-def _coerce_value_type(schema: type, field: FieldDef, value):
+def _coerce_value_type(schema, field, value):
     type_spec = field.type_spec
     coerce_fn = getattr(type_spec, "__coerce__", None)
     if coerce_fn is not None:
@@ -335,7 +335,7 @@ def _effective_field_defs(schema: type) -> tuple[tuple[str, Any], ...]:
     return tuple(getattr(base_cls, "__annotations__", {}).items())
 
 
-def _runtime_fields(obj) -> list[tuple[str, Any]]:
+def _runtime_fields(obj):
     """``(name, value)`` of a struct instance's non-constexpr fields, in C ABI packing order."""
     return [
         (name, getattr(obj, name))
@@ -357,7 +357,7 @@ def _construct_field_from_ir(type_spec, values, exemplar=None):
     return ctor(values, exemplar) if exemplar is not None else ctor(values)
 
 
-def _ir_value_count_from_type(type_spec) -> int:
+def _ir_value_count_from_type(type_spec):
     if getattr(type_spec, "__dsl_align_wrapper__", False):
         return _ir_value_count_from_type(type_spec.dtype)
     if is_struct_type(type_spec):
