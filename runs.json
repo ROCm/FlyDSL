@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-03T18:46:56Z",
+ "updated": "2026-12-03T19:26:07Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,7 +14,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47174264982",
    "created_at": "2026-12-03T18:28:55Z",
-   "updated_at": "2026-12-03T18:30:46Z",
+   "updated_at": "2026-12-03T19:17:53Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -25,39 +25,42 @@
    "branch": "pr/fix-pass-error-diagnostics",
    "event": "pull_request",
    "title": "[Bugfix] Raise the errors a pass reports without failing",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754",
    "created_at": "2026-12-03T18:13:18Z",
-   "updated_at": "2026-12-03T18:34:18Z",
+   "updated_at": "2026-12-03T18:48:17Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-03T18:36:15Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T19:08:28Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754/job/144499353332"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-03T18:34:18Z",
+     "started_at": "2026-12-03T18:48:16Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754/job/144499353340"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-03T18:35:00Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754/job/144499353456"
+     "completed_at": "2026-12-03T19:00:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47171302754/job/144499353456",
+     "machine": "smci350-rck-g03-f12-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -114,20 +117,20 @@
    "branch": "pr/docs-expr-api-docstrings",
    "event": "pull_request",
    "title": "[DSL] Document the flydsl.expr API with summaries and type annotations",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47151767976",
    "created_at": "2026-12-03T16:32:23Z",
-   "updated_at": "2026-12-03T18:15:17Z",
+   "updated_at": "2026-12-03T19:23:12Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-03T18:15:16Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T19:23:11Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47151767976/job/144485526228"
     },
     {
@@ -1607,8 +1610,7 @@
      "conclusion": "success",
      "started_at": "2026-12-01T01:07:54Z",
      "completed_at": "2026-12-01T01:07:57Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433236",
-     "log_fetch_failed": true
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550642139/job/142313433236"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
@@ -1748,8 +1750,7 @@
      "conclusion": "success",
      "started_at": "2026-11-30T21:34:20Z",
      "completed_at": "2026-11-30T22:43:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46513615190/job/142198640427",
-     "log_fetch_failed": true
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46513615190/job/142198640427"
     }
    ]
   },
