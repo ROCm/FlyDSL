@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-03T19:51:26Z",
+ "updated": "2026-12-03T20:05:29Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47191691280,
+   "pr": 1565,
+   "commit": "4121f6ce4ec7688fab27ad2e939446bf84d20749",
+   "branch": "pr/docs-expr-api-docstrings",
+   "event": "pull_request",
+   "title": "[DSL] Document the flydsl.expr API with summaries and type annotations",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47191691280",
+   "created_at": "2026-12-03T20:03:01Z",
+   "updated_at": "2026-12-03T20:03:21Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
   {
    "run_id": 47174264982,
    "pr": null,
@@ -2064,52 +2079,6 @@
      "machine": null,
      "host_model": null,
      "bench_skipped": "host unidentified != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 46421102538,
-   "pr": null,
-   "commit": "75b4349eae1dda44d0947a3042712d52a177c95a",
-   "branch": "jamestangg-doc-readme-logo",
-   "event": "pull_request",
-   "title": "[Doc] Add FlyDSL logo to README",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46421102538",
-   "created_at": "2026-11-30T12:41:50Z",
-   "updated_at": "2026-11-30T12:43:19Z",
-   "actor": "jamestangg",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:43:15Z",
-     "completed_at": "2026-11-30T12:43:19Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46421102538/job/141856892360"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:43:15Z",
-     "completed_at": "2026-11-30T12:43:17Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46421102538/job/141856892416",
-     "machine": null,
-     "host_model": null,
-     "bench_skipped": "host unidentified != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T12:43:15Z",
-     "completed_at": "2026-11-30T12:43:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46421102538/job/141856892603"
     }
    ]
   }
