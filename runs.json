@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-03T10:50:52Z",
+ "updated": "2026-12-03T10:55:40Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47090468578,
+   "pr": 1565,
+   "commit": "ed463fcb0b5b5dcc2e417671d0a4d4565add064e",
+   "branch": "pr/docs-expr-api-docstrings",
+   "event": "pull_request",
+   "title": "[DSL] Document the flydsl.expr API with summaries and type annotations",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47090468578",
+   "created_at": "2026-12-03T10:53:02Z",
+   "updated_at": "2026-12-03T10:53:53Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 47089091429,
    "pr": 1564,
@@ -59,38 +74,38 @@
    "branch": "pr/docs-expr-api-docstrings",
    "event": "pull_request",
    "title": "[DSL] Document the flydsl.expr API with summaries and type annotations",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47080294216",
    "created_at": "2026-12-03T09:52:04Z",
-   "updated_at": "2026-12-03T10:07:47Z",
+   "updated_at": "2026-12-03T10:53:36Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-03T10:08:23Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T10:53:18Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47080294216/job/144171352791"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-03T10:07:47Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T10:53:02Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47080294216/job/144171352890"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-03T10:27:38Z",
-     "completed_at": null,
+     "completed_at": "2026-12-03T10:53:35Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47080294216/job/144171352916"
     }
    ]
@@ -2122,21 +2137,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341354232/job/141599361500"
     }
    ]
-  },
-  {
-   "run_id": 46341273520,
-   "pr": 1495,
-   "commit": "314576d24116f8dd79a233fb1b0f022bd855402d",
-   "branch": "users/merrittttt/fused-rope-pair-lane",
-   "event": "pull_request",
-   "title": "[Bugfix] Fix the NeoX pair lane in fused_rope_cache for head_dim=96",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46341273520",
-   "created_at": "2026-11-30T02:30:15Z",
-   "updated_at": "2026-11-30T02:30:15Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
