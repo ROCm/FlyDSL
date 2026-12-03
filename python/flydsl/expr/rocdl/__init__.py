@@ -23,6 +23,19 @@ from . import experimental as experimental
 from . import rdna3 as rdna3
 from . import rdna4 as rdna4
 from .enum import SyncScope as SyncScope
+from .kernel_abi import PrivateSegment as PrivateSegment
+from .kernel_abi import dispatch_id as dispatch_id
+from .kernel_abi import dispatch_ptr as dispatch_ptr
+from .kernel_abi import global_constant as global_constant
+from .kernel_abi import private_segment as private_segment
+from .kernel_abi import queue_ptr as queue_ptr
+from .kernel_abi import workitem_id_packed as workitem_id_packed
+from .lanes import exec_mask as exec_mask
+from .lanes import lane_in_mask as lane_in_mask
+from .lanes import set_inactive as set_inactive
+from .lanes import strict_wwm as strict_wwm
+from .lanes import writelane as writelane
+from .mir import mir as mir
 from .universal import *
 from .utils import require_lds_dma_support
 
@@ -31,6 +44,24 @@ from .utils import require_lds_dma_support
 for _unaccepted_sched in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr"):
     globals().pop(_unaccepted_sched, None)
 del _unaccepted_sched
+
+# The same for the fly-machine-op patch: ``mir`` is the wrapper, and it stays out
+# of ``__all__`` because it is unstable, as do the provisional lane-mask, inactive-lane
+# and kernel-ABI functions of ``.lanes`` and ``.kernel_abi``. ``fly_mir_raw`` is what a
+# ``compiler="none"`` region becomes; it is written with ``mir`` too.
+for _machine_op in ("fly_mir", "fly_mir_se", "fly_mir_raw"):
+    globals().pop(_machine_op, None)
+del _machine_op
+
+
+def __getattr__(name):
+    # The old name of ``mir`` has no alias: the error says where it went.
+    if name == "mi":
+        from ..region import retired
+
+        raise retired("fx.rocdl.mi")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # Targets
@@ -149,13 +180,31 @@ def _mask_to_attr(mask):
     return _ir.Attribute.parse(f"#rocdl.sched_group_mask<{'|'.join(parts)}>")
 
 
+def _reject_in_manual_kernel(hint):
+    """A scheduling hint asks the compiler to move instructions; manual-mode code keeps the written order."""
+    from ..region import current_mode
+
+    mode = current_mode()
+    if mode != "auto":
+        raise ValueError(
+            f'{hint} is a scheduling hint, and it is written in "{mode}" code (the kernel\'s region_mode, or '
+            "the enclosing fx.region), where the written instruction order is final. Write the instructions "
+            "in the order you want, or drop the hint."
+        )
+
+
 @dsl_loc_tracing
 def sched_barrier(mask, **kw):
-    return _ods_sched_barrier(_mask_to_attr(mask), **kw)
+    mask = _mask_to_attr(mask)
+    # Mask 0 is a plain scheduling boundary; any other mask lets instruction classes cross it.
+    if mask != _mask_to_attr(0):
+        _reject_in_manual_kernel("sched_barrier with a mask")
+    return _ods_sched_barrier(mask, **kw)
 
 
 @dsl_loc_tracing
 def sched_group_barrier(mask, size, group_id, **kw):
+    _reject_in_manual_kernel("sched_group_barrier")
     return _ods_sched_group_barrier(_mask_to_attr(mask), size, group_id, **kw)
 
 
@@ -528,6 +577,26 @@ def wave_id():
 
     i32 = ir.IntegerType.get_signless(32)
     return _ods_wave_id(i32)
+
+
+@dsl_loc_tracing
+def kernarg_segment_ptr():
+    """The address of the kernel's argument segment, as an ``fx.Int64`` (provisional name, unstable).
+
+    It is the SGPR pair the kernel descriptor loads at entry (``s[0:1]`` when no
+    other user SGPR comes before it), and costs no instruction of its own. Meant
+    for code that reads its arguments by offset, like a kernel lifted from
+    assembly, whose scalar loads take it as their base. Bind it to a
+    2-register live-in with ``fx.Vector.from_elements([kp.to(fx.Int32),
+    (kp >> 32).to(fx.Int32)], fx.Int32)``. Hidden arguments are in the segment
+    only when the kernel uses them, or with the ``keep_hidden_args`` compile hint.
+    """
+    from ..._mlir import ir
+    from ..._mlir.dialects import llvm as _llvm
+    from ..numeric import Int64
+
+    ptr = _llvm.call_intrinsic(_llvm.PointerType.get(4), "llvm.amdgcn.kernarg.segment.ptr", [], [], [])
+    return Int64(_llvm.ptrtoint(ir.IntegerType.get_signless(64), ptr))
 
 
 @dsl_loc_tracing

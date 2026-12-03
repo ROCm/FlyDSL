@@ -3,6 +3,7 @@
 
 import inspect
 import linecache
+import re
 import sys
 import traceback
 import warnings
@@ -22,6 +23,8 @@ __all__ = [
     "diag_records_from_mlir_error",
     "dsl_ir_diagnostics",
     "install_excepthook",
+    "llvm_rejections",
+    "llvm_rejections_in_text",
     "warn_annotation_value_mismatch",
     "warn_invalid_annotations",
 ]
@@ -186,6 +189,57 @@ def dsl_ir_diagnostics(ctx):
     finally:
         if handler.attached:
             handler.detach()
+
+
+# Marks the diagnostic by which LLVM reports what it rejected: an op written on values (the fly-machine-op
+# patch), and an instruction or the whole of a region written on registers (the fly-mir-raw patch).
+RAW_REJECTION_MARK = "fly.mir.raw: "
+_LLVM_REJECTION_MARKS = ("fly.mir: ", RAW_REJECTION_MARK)
+_REJECTION_SEVERITIES = (ir.DiagnosticSeverity.WARNING, ir.DiagnosticSeverity.ERROR)
+# The severity of a diagnostic as an LLVM tool prints it in front of the message.
+_EXTERNAL_SEVERITY = re.compile(r": (?:warning|error): ")
+
+
+def _is_llvm_rejection(message: str) -> bool:
+    return any(mark in message for mark in _LLVM_REJECTION_MARKS)
+
+
+@contextmanager
+def llvm_rejections(ctx):
+    """Collect what LLVM rejected during code generation in a ``with`` block.
+
+    LLVM replaces an op it rejects, finishes code generation and reports the op
+    as a warning, so the pass succeeds. What it rejects of a region written on
+    registers it reports as an error, and the pass may succeed as well. Yields
+    a list of :class:`DiagRecord` for the caller to raise.
+    """
+    records: list = []
+
+    def _handler(d):
+        if d.severity in _REJECTION_SEVERITIES and _is_llvm_rejection(str(d.message)):
+            records.append(diag_record_from_diagnostic(d))
+            return True
+        return False
+
+    handler = ctx.attach_diagnostic_handler(_handler)
+    try:
+        yield records
+    finally:
+        if handler.attached:
+            handler.detach()
+
+
+def llvm_rejections_in_text(stderr: str) -> List[DiagRecord]:
+    """What LLVM rejected in a run of an external tool, from what the tool wrote to stderr.
+
+    The diagnostics :func:`llvm_rejections` collects in process, each once. A
+    tool prints them as ``<its input file>:<line>:<col>: warning: <message>``
+    or ``...: error: <message>`` and may exit with success after either, so
+    they have LLVM's text and no place in the kernel source.
+    """
+    found = ((line, _EXTERNAL_SEVERITY.search(line)) for line in stderr.splitlines())
+    messages = (line[severity.end() :] for line, severity in found if severity)
+    return [DiagRecord(message) for message in dict.fromkeys(messages) if _is_llvm_rejection(message)]
 
 
 def warn_annotation_value_mismatch(param_name, annotation, actual_type, *, context):

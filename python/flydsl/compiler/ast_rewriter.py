@@ -225,6 +225,20 @@ def _collect_assigned_vars(body_stmts, active_symbols, orelse_stmts=None, test_e
     return write_args + invoked_args
 
 
+def _names_bound_by_walrus(expr):
+    """The names an assignment expression (``:=``) in *expr* binds in the function that evaluates *expr*."""
+    names = []
+    todo = [expr]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Lambda):
+            continue  # a ``:=`` in a lambda binds in the lambda
+        if isinstance(node, ast.NamedExpr) and node.target.id not in names:
+            names.append(node.target.id)
+        todo.extend(ast.iter_child_nodes(node))
+    return names
+
+
 def _check_local_var(name, local_vars):
     if name not in local_vars:
         warnings.warn(
@@ -579,6 +593,10 @@ class Transformer(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign):
+        self._record_target_symbols(node.target)
+        return self.generic_visit(node)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr):
         self._record_target_symbols(node.target)
         return self.generic_visit(node)
 
@@ -1650,7 +1668,13 @@ class CanonicalizeWhile(Transformer):
     )
 
     @staticmethod
-    def scf_while_dispatch(before_fn, after_fn, *, result_names=(), result_values=()):
+    def scf_while_dispatch(before_fn, after_fn, *, result_names=(), result_values=(), condition_state=False):
+        """Build an ``scf.while``.
+
+        ``before_fn`` evaluates the condition. With ``condition_state`` it returns ``(condition, {name: value})``:
+        the condition assigned these carried variables (``while (x := f(x)) < n``), and the loop body and the
+        code after the loop see the assigned values, as in Python.
+        """
         result_names, result_values = ReplaceIfWithDispatch._normalize_named_values(
             result_names, result_values, "result_names", "result_values"
         )
@@ -1681,10 +1705,17 @@ class CanonicalizeWhile(Transformer):
             before_args = list(while_op.regions[0].blocks[0].arguments)
             wrapped_before = _pack_states(before_args, exemplar) if result_names else []
             before_cond = ReplaceIfWithDispatch._call_branch(before_fn, result_names, wrapped_before)
+            forwarded = before_args
+            if condition_state:
+                before_cond, assigned = before_cond
+                cond_values = ReplaceIfWithDispatch._normalize_branch_result(
+                    assigned, result_names, dict(zip(result_names, wrapped_before)), "while-condition"
+                )
+                forwarded = _unpack_branch_outputs(result_names, cond_values, exemplar, "while-condition")
             cond_i1 = ReplaceIfWithDispatch._to_i1(before_cond)
             if not isinstance(cond_i1, ir.Value):
                 raise TypeError(f"dynamic while condition must lower to ir.Value, got {type(cond_i1).__name__}")
-            scf.ConditionOp(cond_i1, before_args, loc=capture_user_location())
+            scf.ConditionOp(cond_i1, forwarded, loc=capture_user_location())
 
         with ir.InsertionPoint(while_op.regions[1].blocks[0]):
             after_args = list(while_op.regions[1].blocks[0].arguments)
@@ -1736,6 +1767,18 @@ class CanonicalizeWhile(Transformer):
             CanonicalizeWhile._counter += 1
 
             result_names = _collect_assigned_vars(node.body, active_symbols_before_while, test_expr=node.test)
+            # A name the condition binds with ``:=`` is carried: the body and the code after the loop read it.
+            bound_in_condition = _names_bound_by_walrus(node.test)
+            condition_state = bool(bound_in_condition)
+            unbound = [name for name in bound_in_condition if name not in result_names]
+            if unbound:
+                raise NotImplementedError(
+                    f"{self.context.filename}:{self.first_lineno + node.lineno}: `{unbound[0]}` is assigned with "
+                    "`:=` in the condition of a dynamic `while` loop (scf.while) but has no value before the loop. "
+                    "The loop carries what its condition assigns, and a carried variable needs a value of its type "
+                    f"on entry: assign `{unbound[0]}` before the loop, or wrap the condition in const_expr() for a "
+                    "loop run at trace time."
+                )
 
             fn_args = [ast.arg(arg="__ret_names", annotation=None)] + [
                 ast.arg(arg=v, annotation=None) for v in result_names
@@ -1754,10 +1797,14 @@ class CanonicalizeWhile(Transformer):
                 )
 
             before_name = f"__while_before_{uid}"
+            before_value = node.test
+            if condition_state:
+                # The condition first, then the variables as it left them.
+                before_value = ast.Tuple(elts=[node.test, _state_return_node().value], ctx=ast.Load())
             before_func = ast.FunctionDef(
                 name=before_name,
                 args=ast.arguments(posonlyargs=[], args=fn_args, kwonlyargs=[], kw_defaults=[], defaults=[]),
-                body=[ast.Return(value=node.test)],
+                body=[ast.Return(value=before_value)],
                 decorator_list=[],
                 type_params=[],
             )
@@ -1799,6 +1846,8 @@ class CanonicalizeWhile(Transformer):
                         ),
                     ]
                 )
+            if condition_state:
+                dispatch_keywords.append(ast.keyword(arg="condition_state", value=ast.Constant(value=True)))
 
             dispatch_value = ast.Call(
                 func=ast.Name("scf_while_dispatch", ctx=ast.Load()),

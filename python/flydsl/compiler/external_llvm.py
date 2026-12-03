@@ -14,6 +14,7 @@ from typing import Optional
 from .._mlir import ir
 from .._mlir.passmanager import PassManager
 from ..utils import env
+from .diagnostics import DSLCompileError, llvm_rejections_in_text
 
 
 class ExternalLLVMError(RuntimeError):
@@ -208,7 +209,7 @@ def run_external_binary_codegen(
             *llvm_cli_args,
         ]
         try:
-            subprocess.run(
+            done = subprocess.run(
                 cmd,
                 check=True,
                 capture_output=True,
@@ -230,6 +231,10 @@ def run_external_binary_codegen(
                 f"stdout:\n{exc.stdout}\n"
                 f"stderr:\n{exc.stderr}"
             ) from exc
+        # LLVM replaces an op it rejects, finishes and reports it as a warning: the run succeeds.
+        rejected = llvm_rejections_in_text(done.stderr)
+        if rejected:
+            raise DSLCompileError("LLVM rejected a machine-instruction op", diagnostics=rejected)
 
     # Serialize only the gpu.module into a minimal wrapper so the external
     # tool never sees host-side IR that may fail to parse with a different
