@@ -58,31 +58,6 @@ write and after the last read. Because a fixed number sets a floor on the kernel
 numbers. The lowest registers hold kernel inputs such as the thread ID, the kernel argument
 pointer, and the workgroup ID, so start fixed ranges above them.
 
-## Choosing between VGPRs and AGPRs
-
-`VGPR32` and `AGPR32` both hold per-lane values, at most 256 registers of each per wave. On gfx942
-and gfx950 they differ in the instructions that take them:
-
-| Instructions                                                                     | VGPR | AGPR |
-| -------------------------------------------------------------------------------- | ---- | ---- |
-| MFMA: the A and B operands and the accumulator                                   | yes  | yes  |
-| Data of a memory load or store, such as `buffer_load`, `ds_read`, `global_store` | yes  | yes  |
-| Every other vector instruction: arithmetic, conversions, compares                | yes  | no   |
-
-A value in AGPRs reaches one of the other vector instructions through a copy, one
-`v_accvgpr_read_b32` per register, and the result of one reaches AGPRs through
-`v_accvgpr_write_b32`. The class of a value therefore follows from its uses:
-
-- A value that only MFMAs and memory instructions read and write costs nothing in AGPRs: an operand
-  that goes from a load to MFMAs, or an accumulator between its MFMAs.
-- A value that another vector instruction reads or writes belongs in VGPRs. When that use lies
-  outside the hot loop, such as the conversion of an accumulator after the K loop, the copies run
-  once, and the value can stay in AGPRs inside the loop.
-- Each class is limited, so count the registers of each group of values. Accumulators that need
-  most of a class, such as 64 accumulators of 4 registers each, go to AGPRs and leave the VGPRs to
-  the operands. A few accumulators that the loop also scales or converts go to VGPRs, and the
-  operands can take the AGPRs, as in the `reg.register_place` example below.
-
 ## `reg.RegisterAllocator` — the register memory allocator
 
 `RegisterAllocator` has the `allocate(T)` / `Storage[T]` interface of
@@ -149,9 +124,6 @@ reg.register_place(frag_A, reg.rocdl.AGPR32, start_idx=0)  # a0-a3
 reg.register_place(frag_B, reg.rocdl.AGPR32, start_idx=4)  # a4-a7
 reg.register_place(frag_C, reg.rocdl.VGPR32, start_idx=64)  # v64-v79
 ```
-
-Which class suits the operands and which the accumulator depends on the kernel; see
-[Choosing between VGPRs and AGPRs](#choosing-between-vgprs-and-agprs).
 
 `RegisterAllocator` is a layout convenience over `register_place`.
 
