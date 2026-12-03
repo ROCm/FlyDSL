@@ -1,0 +1,238 @@
+# Lifting assembly into a `compiler="check"` region, or a whole kernel onto registers
+
+Load this when an assembly sequence has to be kept as it is: a hot loop of an existing code object, a fragment
+written by hand, an inline-asm block to be replaced. The tool is `tools/asm2region.py`; the user document is
+`docs/experimental/region_modes.md` ("Lifting assembly into a region"), and `tests/unit/test_asm2region.py` is a
+working example of the steps. `tools/asm2region.py` is the supported tool, for hot loops; the whole-kernel
+lifter `tools/asm2kernel.py` is an experiment (section "A whole kernel: `tools/asm2kernel.py`"). A whole
+kernel kept one to one, with nothing bound to FlyDSL values, is `tools/asm2raw.py` and the `compiler="none"`
+level (last section).
+
+## The four steps
+
+```bash
+RUN=${CLAUDE_SKILL_DIR}/scripts/run.sh
+# 1. The instruction names of this LLVM for the arch, once per arch (LLVM writes the list once per process).
+REGION_GPU=none $RUN 300 'python3 $TOOLS/write_oplist.py $PWD/oplist/mi-list-gfx942.tsv'
+# 2. The listing: instructions 0..15 of the hot loop of a code object, waits and nops between them kept.
+REGION_GPU=none $RUN 120 'python3 $TOOLS/hotloop.py $PWD/try2/kernels.hsaco --slice 0:15 --out $PWD/frag.lst'
+# 3. Lift. --test-kernel also writes a kernel that puts a made-up value into every live-in register.
+REGION_GPU=none $RUN 300 'python3 $REPO/tools/asm2region.py $PWD/frag.lst --arch gfx942 --oplist $PWD/oplist/mi-list-gfx942.tsv --out $PWD/lift --name frag --test-kernel'
+# 4. Compile the test kernel and compare what it emits with what was lifted.
+REGION_GPU=none $RUN 300 'python3 $TOOLS/run_arm.py --case file:$PWD/lift/frag_test.py --out $PWD/lift/run --compile-only'
+REGION_GPU=none $RUN 120 'python3 $TOOLS/compare_listing.py --expected $PWD/lift/frag.expected.lst --got $PWD/lift/run/kernels.hsaco --whole --fragment'
+```
+
+On the first 16 instructions of the preshuffle GEMM's hot loop (gfx942): 16 instructions and 4 waits lifted
+(LDS reads, MFMAs, one `s_add_i32`, one buffer load); region `frag` `check` `ok`, waits `4+0`; `PASS: fragment matches: 16 instructions, same order, same operands`, `waits and nops: equal (4)`.
+For gfx950 set `FLYDSL_GPU_ARCH=gfx950` in front of steps 1, 3 and 4 and pass `--arch gfx950`.
+
+The level is chosen at the lift and written literally into the generated `fx.region(...)`: `--compiler check`
+(the default) gives `mode="manual", compiler="check"`; `--hazards warn|error|fix` gives its `hazards=` (`warn`,
+the default, is not written; `--hazards` with `--compiler assist` is refused). `--compiler assist` gives a
+`mode="manual"` region with every `fx.rocdl.mir` kept as written (`kept_as_written()`): the fallback for a
+fragment a check region refuses. The default `warn` warns for each wait or nop the compiler needs and the listing
+does not hold. On gfx942 and gfx950 the compiler does not add it: a default lift emits the waits and nops of the
+listing only (what the first instruction needs because of the code before the region is still added in front of the
+region), each line of the warning that says `not added` names a wait or nop the binary lacks, and the region runs
+on a device only when no such line is left; `--hazards fix` has the compiler add them. The compile passes: a check that a lift is faithful uses `--hazards error` or the warning filter
+(`warnings.simplefilter("error", flydsl.RegionWarning)`, pytest `-W error::flydsl.RegionWarning`).
+
+The listing may be `llvm-objdump -d` text, a code object, a `hotloop.py` listing (`*.lst`: one instruction per
+line, `~` in front of waits and nops), or `-` for standard input.
+
+## What comes out
+
+| File | Content |
+|---|---|
+| `<name>_region.py` | `def <name>(<live-ins>, *, name="<name>", lock=False)` (and `lds_scopes=None` with alias scopes): the region as a function, one `fx.rocdl.mir` call per line with `out=`, waits as `fx.rocdl.s_waitcnt`. `LIVE_IN`: per parameter the registers its value must be in at entry. `LIVE_OUT`: what the region leaves in the registers it wrote (the function returns them as a dict). `ACCUMULATES`: for each MFMA accumulator among the results, the live-in it started from. With `--loop`: `carry(out)`, the loop-carried arguments of the next iteration |
+| `<name>_report.txt` / `.json` | counts; the live-ins with their first reader; live-outs ("NOT read inside" ones must be used behind the region, or the compile fails); the state of the wait counters the fragment was scheduled for at its entry; every line that cannot be written, with the reason |
+| `<name>.expected.lst` | what the region has to emit, for `compare_listing.py` |
+| `<name>_test.py` | with `--test-kernel`: a case file, compile only. To see which waits and nops the compiler wants, read the `RegionWarning` of the default `hazards="warn"`, or lift with `--hazards fix` and read the report |
+
+A line that cannot be written and has written lines on both sides **cuts** the fragment: the tool writes one
+region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as ordinary code between them.
+`lock=True` on the generated function locks the region; the lock file is beside `<name>_region.py`.
+
+## What you still write by hand
+
+- **The binding of every live-in**: which value of the kernel is in which register at the entry of the region,
+  usually one placement per value (`reg.rocdl.VGPR32[a:b](value)`, `out=` of a load in front). In a lifted
+  loop most code lines are bindings.
+- **The loop control** around a lifted loop body: `--loop` leaves the branch, its compare and what only they
+  read to FlyDSL's loop.
+- **The meaning of each register**: the listing does not carry it. The report's "first read by" and the wait
+  state at entry are the hints: a live-in that is the result of a load still in flight must be old enough at
+  entry for the wait in front of its first read.
+- **The wait state at entry.** The waits of the listing are emitted as written; they are right only if the
+  region is entered in the state it was cut in.
+
+## Options
+
+| Option | Use |
+|---|---|
+| `--arch`, `--oplist FILE` | the target and its instruction list. Give `--oplist` always: there is no list beside the tool |
+| `--slice A:B` | instructions A..B of the listing, waits and nops not counted |
+| `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function |
+| `--keep REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
+| `--loop` | the fragment is a loop body that ends with its branch |
+| `--compiler check\|assist`, `--hazards warn\|error\|fix` | the level and `hazards=` written into the region (above) |
+| `--group vN:COUNT` | treat COUNT registers from vN as one live-in value |
+| `--lds-alias auto\|apart\|none` | alias scopes on the LDS instructions (below); `auto` picks `apart` when the fragment loads into LDS |
+| `--m0-nop` | write `s_nop 0` in front of a load into LDS that stands directly behind the write of its M0 (below) |
+| `--test-kernel`, `--census`, `--all-gaps` | the test kernel; count only what can be written and why not; list every unwritten line |
+
+## Two things a listing does not carry
+
+- **Alias scopes.** Without them the compiler needs `s_waitcnt vmcnt(0)` in front of every LDS access behind a load into
+  LDS, each a `hazards=` finding of the check region (added under `"fix"`; under `"warn"` and `"error"` on gfx942 and
+  gfx950 a wait the binary lacks). With `--lds-alias apart` the
+  generated module declares one scope for the region's loads into LDS and one for its LDS reads and writes, each apart
+  from the other (`lds_scopes=` of the generated function takes the kernel's own scopes). **This is a promise nothing
+  checks**: an LDS read of the region does not read what a load into LDS wrote, in the region or still in flight at its
+  entry, unless one of the region's own waits is in between. It holds for a listing cut from a working code object and
+  entered in the wait state it was cut in.
+- **The wait state behind a write of M0 (gfx950).** The compiler's hazard rule wants one wait state between the
+  write of M0 and the load into LDS that reads it: `s_nop 0`. Inline assembly is never seen by that
+  rule, so a listing taken from inline asm can have the load directly behind the write. The `compiler="check"`
+  region then emits it as written and warns about the nop that is missing (the default: the binary is without
+  it), refuses it with `--hazards error`, and with `--hazards fix` gets the nop added by the compiler, so the
+  listing is **not reproduced as written**. `--m0-nop` writes the nops into the region; they
+  are in the report and in `<name>.expected.lst`, so the region emits the listing plus the nops. Whether the
+  hazard matters on the hardware is not established here.
+
+## What cannot be written (reasons in the report)
+
+`control-flow`; `register-carry` (a value of SCC, VCC or M0 read with no writer in the fragment, for example
+across a loop's back edge or a cut; or written with no reader); `flag-only-result` (a compare whose flag only a
+branch reads); EXEC as an operand; `s_and_saveexec_b64`; `lifter` (no mapping in the tool: `ds_swizzle_b32`,
+`v_permlane32_swap`, `s_buffer_load_*` with a register offset, an `op_sel` entry for the result); and a value in
+VCC read by an instruction that names `vcc` as an operand (the long compare then leaves its result unplaced:
+`unassigned`). SCC, VCC and M0 are values to the tool: a reader gets them by keyword, a written flag is one
+more entry of `type=`, `s_mov_b32 m0, s18` is a value without `out=`.
+
+## What to expect
+
+| What | Result |
+|---|---|
+| The gfx942 preshuffle GEMM hot loop and tail as two `compiler="check"` regions with `hazards="error"` | output bit-identical on the device; the lock of a lifted region has no `~` line |
+| Timing of a lifted loop against the original | can be slower beyond noise with identical hot-loop instructions: time it with `ab.py` |
+| gfx950 `fp4_gemm_4wave` hot loop, compile only | the loop in one region (the loop control stays outside), the waits as written, the placements honoured; in a generated test kernel with made-up live-ins, not in the real kernel |
+| What a lifted region does to the code behind it | the `auto` code behind it can come out in another order (for example two stores no longer merged: every `mir(..., out=)` call is a node of the block, and a size-capped search in LLVM can give up); the region itself is unchanged |
+| A listing is for one target | the gfx942 loop does not compile unchanged for gfx950: it may need further waits or nops there, and the `compiler="check"` region warns, or with `hazards="error"` fails, as it should |
+
+Compiled and compared on gfx942: MFMA f16, `ds_read/write_b128`, `buffer_load_dwordx4 offen`, scalar and VALU
+arithmetic, `s_load_dword*`, `global_load_dwordx4`, DPP, `v_and_b32_sdwa`, `ds_bpermute_b32`, `v_pack_b32_f16`,
+`v_cvt_pk_fp8_f32`; on gfx950, compile only: `v_bitop3_b32`, `v_pk_mul_f32`, the f8f6f4 and scale MFMA forms,
+`ds_read_b64_tr_b16`. Mapped but never compiled: buffer and global stores, the `_SADDR` global forms, source
+modifiers (`-v`, `|v|`, `clamp`, `mul:2`), other DPP control words, SDWA compares, the `_mac_` MFMA forms.
+
+## Replacing inline asm in an existing kernel
+
+Most inline-asm use sites have a replacement (`fx.rocdl.mir`, or wait and barrier ops in a `manual` region);
+value anchors have no documented replacement; a site that writes M0 needs the M0 keyword and a buffer-resource
+operand (both exist). When converting: delete hand-written hazard nops where the compiler adds (`"assist"` code and
+`hazards="fix"`; it adds its own on top) and keep them in a `compiler="check"` region under `"warn"` / `"error"` on
+gfx942 / gfx950, where it adds none, and in a `compiler="none"` region, where nothing is added and the author
+writes every wait and nop;
+`keep=True` outside a region keeps the encoding, not the order; a load into LDS needs `alias=`, or its waits
+come back (a site that uses asm precisely to avoid a wait cannot be expressed).
+
+## A whole kernel: `tools/asm2kernel.py` (experiment)
+
+`tools/asm2kernel.py lift ORIG --out DIR --oplist LIST` cuts a whole kernel of a code object into blocks, lifts
+every block with `asm2region.py` and writes a FlyDSL kernel around the regions; `compare` and `kernarg` check the
+rebuilt kernel against the original. Every piece is written as `compiler="check", hazards="fix"`. When the compile
+of the kernel fails because a check region holds register copies the compiler added, the error ends with the
+option to lift again with: `--piece-mode <piece>=assist` (a manual region with every instruction kept as written;
+the listing then differs by the copies; the value of earlier builds, `manual-keep`, is refused with the line to
+write). `--manual BLOCK:FIRST:LAST` makes a stretch of a block a manual region of its own. The entry the listing assumes (`kernarg_segment_ptr()`, `keep_hidden_args`, `static_lds_size`, EXEC and
+the ABI) is in `docs/experimental/region_modes.md`.
+
+The whole-kernel lifter is an experiment: a whole kernel is reversed at the raw level (`compiler="none"`) by
+`tools/asm2raw.py` (next section). Use `tools/asm2region.py` for hot loops. Known limits:
+
+- **A listing alone can merge two functions without a message**: when the front function ends in `s_trap`, a
+  `s_swappc_b64` that does not return or a branch that is always taken, and the next function starts at the
+  address its own branch goes to, the second is read as a label of the first, and `--func` then fails with a
+  wrong text. A code object, or a listing with `--meta` (the function symbols come from the ELF), is not
+  affected. In a listing alone a tail jump between two functions also reads the second as dead code.
+- An ELF given as `--meta` that does not belong to the listing renames the function.
+- `lift -` (the listing from standard input) without `--meta` fails with a bare `FileNotFoundError`.
+- Kernels it does not handle fail with an error of the lift or of the compile: a dead value that LLVM merges
+  between a kill and a later loop, dispatch arm or loop latch; kernels that name `s32` or `s100`-`s101` beyond
+  what the build places; a register asked to be in two places (`two-places`).
+
+Apart from the first, each of these fails with an error or changes nothing in the output.
+
+## A whole kernel on registers: `tools/asm2raw.py`
+
+`tools/asm2raw.py` lifts every kernel of a code object into one `compiler="none"` region each: one
+`fx.rocdl.mir` call per instruction on the registers of the code object, labels `L_<address>`, the
+branches to them. Nothing is interpreted and nothing is bound: LLVM disassembles each instruction and
+assembles its text again (`llvm-mc --show-inst`), which must give the bytes of the code object, and the
+instruction is written under the name of a code generation instruction with that encoding. It is the
+fallback that keeps any assembly as it is; the price is that the kernel is no FlyDSL code any more (no
+value, no layout, no FlyDSL argument handling): it is the code object again, written in Python.
+
+```bash
+RUN=${CLAUDE_SKILL_DIR}/scripts/run.sh
+REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $PWD/raw --llvm $REF_LLVM --lld <ld.lld> --check'
+```
+
+`--help` prints:
+
+```
+usage: asm2raw.py [-h] --out OUT [--arch ARCH] [--func FUNC] [--llvm LLVM]
+                  [--lld LLD] [--list LIST] [--emit EMIT] [--check]
+                  [--built BUILT] [--compare BUILT]
+                  code_object
+```
+
+| Option | Use |
+|---|---|
+| `--func FUNC` | one kernel; without it every kernel of the code object |
+| `--emit ll,py` | what to write (default both): `<kernel>.ll` (one `llvm.amdgcn.fly.mir.raw` call, for `llc -amdgpu-fly-machine-op`) and `<kernel>.py` (the FlyDSL kernel, with `COMPILE_HINTS` and the work-group size as `known_block_size`; run as a script it writes its code object) |
+| `--check` | compile into `<kernel>.hsaco` (`--built`, default `--out`) and compare: the IR with `llc` and `ld.lld` when `ll` is in `--emit`, else the FlyDSL kernel by running `<kernel>.py`. Writes `<kernel>.region.json` (the region report) |
+| `--compare BUILT` | compare `--func` with the kernel in a code object built another way |
+| `--list LIST` | the list of `-amdgpu-fly-machine-op-list`; without it written to `--out` |
+
+`<kernel>.report.txt` with `--emit py --check`, on a kernel made from the example of
+`docs/experimental/region_modes.md` (the IR route also lists the argument names and
+`.uniform_work_group_size` of the note under `other fields`):
+
+```
+shift_kernel_0: 14 instructions, 72 bytes at 0x1600
+instruction identity: same
+launch state: same
+check: bytes same; descriptor same; note same; note counts differ (3)
+other fields (reference):
+  note counts: .vgpr_count: 3 -> 8
+  note counts: .sgpr_count: 13 -> 16
+  note counts: .agpr_count: 0 -> 4
+  note: left out: 2 differences that every rebuilt kernel has
+findings: 0
+launch registers: s[0:2] v0 exec
+undefined reads: -
+```
+
+- `instruction identity:` the verdict: the same bytes, the same number of instructions and no `tail` finding.
+  The exit status of `--check` / `--compare` is 0 only if every kernel was lifted and is `same`.
+- `launch state:` the descriptor fields the launch depends on (enable bits, user SGPR count, segment sizes,
+  register counts, float modes, entry); `DIFFERENT` names them and does not change the exit status.
+- `check:` `same`, or bytes, descriptor, note and the note's register counts, each `same` or with the number of
+  differences; or why the check failed.
+- `other fields (reference):` every other difference of the descriptor and the metadata note; not a verdict.
+- **A lift without `--check` verifies nothing**: the files are written, the exit status is 0.
+
+The parameters of the generated kernel are typed by size alone (the metadata has no type the file could
+use): 8 bytes at a multiple of 8 `fx.Int64` (pointers too), 4 bytes at a multiple of 4 `fx.Int32`, anything
+else and the gaps `fx.Int32` / `fx.Int8` named `<argument>_<offset>` and `pad_<offset>`; the example's
+`C: fx.Tensor, n: fx.Int32` comes back as `arg0: fx.Int64, arg1: fx.Int32, arg2: fx.Int32`.
+
+Not lifted (reason in the report): a relocatable object, an instruction LLVM does not assemble back to its
+bytes, a branch out of the kernel or through a register, a last instruction that does not end the program,
+argument preload, a descriptor that enters the kernel elsewhere than at its symbol. Lifted with `launch
+state: DIFFERENT`, no hint expresses it: the work-group info SGPR, a private segment, a float round mode
+other than 0. The code is not checked against hazards: read `findings:` (what LLVM would have added by its
+own rules); whether the hardware needs each one is not checked by anything.

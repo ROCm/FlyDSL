@@ -9,7 +9,8 @@ orphan: true
 
 `flydsl.experimental.register_allocation` asks the register allocator to place per-thread register
 memory at chosen numbers of a register class, such as the A/B operands of an MFMA in given AGPRs, an
-accumulator in a given VGPR range, a few uniform values in fixed SGPRs.
+accumulator in a given VGPR range, a few uniform values in fixed SGPRs. It also declares groups of
+values that should, or should not, end up in one register.
 
 The feature is experimental and may change or be removed without a deprecation period. It is
 reached only as the subpackage `flydsl.experimental.register_allocation` (also
@@ -23,10 +24,16 @@ from flydsl.experimental import register_allocation as reg
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `reg.RegisterAllocator(register_class, start_idx)`          | Allocates new register memory in `register_class`, from `start_idx` upward                         |
 | `reg.register_place(storage, register_class, *, start_idx)` | Places register memory created elsewhere, such as MMA fragments                                    |
-| `reg.register_value(value, register_class, *, start_idx)`   | Returns an SSA value, such as a `Numeric` or a `Vector`, placed in `register_class`                |
+| `reg.register_value(value, register_class, *, start_idx)`   | Returns an SSA value (a `Numeric`, a `Vector`) or a buffer resource, placed in `register_class`    |
 | `register_class[n](value)`, `register_class[a:b](value)`    | `register_value` at `a`, for a value of at most `b - a` registers; `[n]` is `[n:n+1]`              |
+| `reg.RegisterRange`                                         | What `register_class[a:b]` is: read-only `register_class`, `start`, `count`, `stop`; callable      |
 | `reg.rocdl.SGPR32`, `.VGPR32`, `.AGPR32`                    | The AMDGPU register classes; numbers are the ISA `sN`, `vN`, `aN`                                  |
 | `reg.RegisterClass(target, name, register_bits)`            | Any LLVM register class by name and member width, such as `RegisterClass("amdgcn", "VGPR_32", 32)` |
+| `reg.separate(members, *, name=None)`                       | Asks that the members, register memory or SSA values, stay in different registers                  |
+| `reg.ring(name, members)`                                   | `separate` for a named set of buffers; the registers of each member are reported                   |
+| `reg.share(members, *, name=None)`                          | Asks that the members use one register                                                             |
+| `reg.cap(region, *, vgprs=None, agprs=None)`                | Records, on the kernel, a bound on the registers a region may use                                  |
+| `reg.register_plan()`, `reg.kernel_caps(func_op)`           | The groups and caps declared so far; the caps recorded on one kernel                               |
 
 [`examples/experimental/register_allocation/register_allocation.py`](../../examples/experimental/register_allocation/register_allocation.py)
 uses register class indexing and `register_place` in complete kernels.
@@ -41,11 +48,14 @@ Numbers index the members of the class and count whole members: `start_idx=40` i
 `s40`. Every entry point takes `start_idx`, the first register; the storage or value occupies it
 and the registers after it, exactly.
 
-Placement is a register allocation hint, not a guarantee. Nothing checks the result. When the
-requested registers are taken, unusable, or the value has to be split or spilled, LLVM places the
-value or part of it elsewhere, normally in the same register class, and compilation still succeeds
-without a diagnostic, in a few cases with wrong code (see [Limitations](#limitations)). Check the
-final ISA.
+Placement is a register allocation hint, not a guarantee. By default nothing checks the result:
+when the requested registers are taken, unusable, or the value has to be split or spilled, LLVM
+places the value or part of it elsewhere, normally in the same register class, and compilation
+still succeeds without a diagnostic, in a few cases with wrong code (see
+[Limitations](#limitations)); check the final ISA. With the register plan switched on (see
+[What the register plan checks](#what-the-register-plan-checks)) every request that is not met is
+recorded with its reason, and a kernel compiled with region modes fails on such a record instead
+of compiling silently.
 
 Even without such conflicts, the result can still fall short of the request in ordinary code, such
 as an accumulator read element by element or carried around a loop: part of the value's live range
@@ -56,7 +66,11 @@ The registers are not reserved for the whole kernel: other values may use them b
 write and after the last read. Because a fixed number sets a floor on the kernel's register count
 (a value in `v200` makes the kernel use at least 201 VGPRs, which can lower occupancy), prefer low
 numbers. The lowest registers hold kernel inputs such as the thread ID, the kernel argument
-pointer, and the workgroup ID, so start fixed ranges above them.
+pointer, and the workgroup ID, so start fixed ranges above them. To plan one of those registers
+itself, move the input out first: place it elsewhere with `register_value` and use only the placed
+value, and do the same for values computed from it that live as long. While an input, or a value
+the compiler keeps in its register, is in use, a placement there is not met; with the register
+plan, the `pin-not-met` record names the value that holds the register.
 
 ## `reg.RegisterAllocator` — the register memory allocator
 
@@ -153,6 +167,150 @@ The instructions that compute the value are chosen as without placement; when on
 other registers, its result is copied into the requested ones. In particular, placing the value read
 from an MMA fragment (`frag.load()`) does not make the MMAs accumulate there: place the fragment
 itself with `register_place` for that.
+
+### Using the original after placing it
+
+Only the returned value is placed. The original may still be used after the call, by the kernel
+or by the compiler, which finds the same value again in another computation (a common
+subexpression, the same expression inside library code, an induction variable it made for a
+product, a shared constant). With the register plan on, the original then lives in a register of
+the allocator's choice and the placed value is a copy of it: one move where `register_value` is
+called, inside a loop if the call is. Nothing is rejected, and the plan reports the copy: the
+placement is `honoured`, with `copy_of` naming the register it is copied from. Without the
+register plan the original and the placed value compete for the place, and either may lose
+without a diagnostic.
+
+```python
+row = tid * 16
+placed = reg.rocdl.VGPR32[76](row)   # v76 = copy of row
+x = X[placed]                        # reads v76
+Y[tid] = x + row                     # row is still used: it stays in its own register
+```
+
+The register is even on purpose. A value that is used as an index is the low word of a 64-bit
+address register, so the placement is of that register, `v76-v77`, and a 64-bit vector register
+starts at an even number: at `VGPR32[75]` the same code fails with `bad-start: v75 was asked for
+a 32-bit value, which the compiler holds as word 0 of the 64-bit register ...`. Give such a value
+an even register and leave the next one free.
+
+To avoid the move, use only the returned value after the call, and place a value where it is
+computed last, not an intermediate that other computations are derived from.
+
+### Placing a buffer resource
+
+A buffer tensor (`fx.rocdl.make_buffer_tensor`) reads and writes through a buffer resource, four
+32-bit words that every `buffer_load` and `buffer_store` names as `s[n:n+3]`. `register_value`
+places it: pass the buffer tensor, or its buffer-descriptor pointer, and use what is returned.
+
+```python
+gA = reg.rocdl.SGPR32[36:40](fx.rocdl.make_buffer_tensor(A))  # resource of gA in s36-s39
+gB = reg.register_value(fx.rocdl.make_buffer_tensor(B), reg.rocdl.SGPR32, start_idx=40)  # s40-s43
+```
+
+Every `fx.copy` through the returned tensor, and through tensors made from it (slices, divides,
+partitions), loads and stores with the placed registers; the registers no longer depend on the
+order in which the resources are created or on other code in front of a loop. The tensor passed in
+still refers to the unplaced resource. A resource takes four SGPRs that start at a multiple of 4
+(`SGPR32[36:40]`, not `[37:41]`); another class or start is a compile error.
+
+## Register groups and caps
+
+A group relates its members to each other instead of naming registers. A member is register memory,
+such as an MMA fragment or storage from `RegisterAllocator`, or an SSA value of whole 32-bit
+registers.
+
+```python
+reg.ring("kbuf", [frag_A0, frag_A1])   # two fragments that never share a register, reported as "kbuf"
+reg.separate([frag_B0, frag_B1])       # the same, without a name
+a, b = reg.separate([a, b])            # SSA values: use the returned ones
+x, y = reg.share([x, y])               # one register, if they are not live together
+reg.cap("mma", vgprs=128)              # region "mma" stays below v128
+```
+
+- Register memory is given as for `register_place`: the fragment itself, in the block that creates
+  it. Every value read from or written to it is a member, so one fragment is usually many registers
+  over the kernel. A part of it that is narrower than a register, such as one 16-bit element read
+  alone, is not steered. The calls return the storage as given.
+- For an SSA value only the returned value carries the group, as with `register_value`.
+- `separate` and `ring` steer the allocator away from the other members' registers. Without them,
+  values that are never live at the same time usually reuse one register. The steering is a
+  preference: LLVM drops it where it would cost registers near an occupancy limit, and it applies to
+  vector registers only (members in SGPRs are recorded and not steered). Members that end up in one
+  register are reported; placing the members settles it.
+- `share` is the opposite preference. It cannot hold for values that are live at the same time, and
+  a placed value keeps its place.
+- `cap` does not steer anything. It is recorded on the kernel, as the attribute `fly.register_caps`
+  of its `gpu.func`, for the check after allocation that knows the regions; this package does not
+  check it. Being part of the kernel, a cap is part of the JIT cache key.
+
+The groups need the `fly-regplan` LLVM extension and its switch, passed as the compile hint
+`llvm_options={"amdgpu-fly-regplan": True}`. On an LLVM built without the extension a kernel that
+declares a group does not lower. Without the switch the groups compile and have no effect.
+
+`reg.register_plan()` returns the groups and caps of the `@flyc.jit` function being compiled. Each
+member of a group has a tag, which is how reports name it; `describe_tag(tag)` maps a tag back to
+the group name and member. `reg.kernel_caps(func_op)` returns the caps of one kernel.
+
+## What the register plan checks
+
+With the switch `llvm_options={"amdgpu-fly-regplan": True}`, LLVM records every placement it cannot
+meet, each with the function's VGPR, SGPR and AGPR budget. The budget follows from the kernel's
+work-group size: a placement in `v130` is fine with a budget of 256 and past a budget of 128.
+`"amdgpu-fly-regplan-print": True` prints the records to stderr.
+
+| Record        | Meaning                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| `past-budget` | A register past the function's budget                                                             |
+| `past-file`   | A range past the end of the register file                                                         |
+| `reserved`    | A register the function keeps for itself; the message names it and lists the reserved ones        |
+| `bad-start`   | A start the value's registers do not have; the message gives the nearest starts                   |
+| `two-places`  | One register asked to be in two places                                                            |
+| `overlap`     | Two placed values that are live at once in one register                                           |
+| `pin-not-met` | A placement that passed the checks above and still does not hold; names what holds the register   |
+
+A request that is refused before allocation (the first five) is allocated like an unplaced value,
+so the compile completes and the record is what reports it. Without the register plan the same
+request is silent or, on a reserved register, ends the compilation with LLVM's "ran out of
+registers".
+
+A message states what was asked, what was given, and why. When the compiler holds a placed value
+as a part of a wider register, the message says so before the reason, because the reason is then
+about the wider register:
+
+```text
+bad-start: s46 was asked for a 32-bit value, which the compiler holds as word 3 of the 128-bit
+register %21 (...), so the whole register is asked to be at s43-s46: s43-s46 is not a place for a
+128-bit value: a 128-bit SGPR register starts at a multiple of 4, the nearest places are s40-s43
+and s44-s47 (SGPR budget 102); place the wider value instead, or leave this one unplaced
+```
+
+### SGPR placement
+
+SGPRs hold uniform values, and the compiler merges and widens them more freely than per-lane
+values. Three things to know when placing them:
+
+- **Reserved registers.** Some SGPRs below the budget are not for kernel values: on gfx942 `s32`
+  (the stack pointer) and `s100`-`s101`. The `reserved` record lists them for the kernel at hand.
+- **A scalar that is a part of a wider value is placed with it.** A 32-bit value that is only an
+  element of a vector (one word of a hand-built buffer resource), the low half of a zero-extended
+  index, or a constant shared with a wider constant (a 0 taken from a 128-bit zero) is kept inside
+  the wider register, and its placement then asks for the whole register (the message above, or
+  `two-places` when the wider value is placed as well). Place the wider value; do not place a scalar
+  that only feeds a placed vector, and do not place constants.
+- **A slot of SGPR register memory in a loop.** An `Int32` from
+  `RegisterAllocator(SGPR32).allocate` that is read and advanced in a loop has an old and a new
+  value, and the compiler may keep the old one in use after the new one is made: an `overlap` of
+  two values at one register ("two values of one placed variable"). Across the loop the slot may
+  also be carried as a vector of bytes, which becomes a 128-bit register (the merged message
+  above). Carry such a value with the loop instead and place each new value where it is computed;
+  leave the initial constant unplaced:
+
+  ```python
+  for k, (offset,) in range(n, init=[fx.Int32(first)]):
+      ...                                              # uses offset
+      offset = reg.rocdl.SGPR32[44](offset + step)     # the next value, in s44
+      yield (offset,)
+  ```
 
 The limitations below apply to every entry point.
 

@@ -143,6 +143,7 @@ the `rocdl.waves_per_eu` MLIR attribute. `maxnreg` had no such second path — s
 | `unsafe_fp_math` | `unsafe_math` flag of the `#rocdl.target` only | truthiness | ⚠ target flag only — **no** op flags |
 | `fastmath` | explicit fastmath flags on traced ops | normalised | `fadd fast float` in IR |
 | `llvm_options` | arbitrary LLVM `cl::opt`s | type dispatch | ISA diff |
+| `region_mode` | `"manual"` → `"amdgpu-fly-region-mode"="manual"` on kernel entries **+** the `amdgpu-fly-region-modes` `cl::opt`, set around the compile and required (the compile raises on an LLVM without it); `"auto"` (default) adds nothing | `"auto"` / `"manual"` for the kernel, or per region in the grammar of `FLYDSL_REGION_MODE` (`"*=auto,mma=manual"`); else raises | grep `*_llvm_ir.ll`; disassemble `binaries()` |
 
 ⚠ **The dict is un-whitelisted.** There is no key whitelist and no unknown-key
 error. A typo is ignored by every consumer **but still rides the JIT cache key**,

@@ -1,0 +1,223 @@
+# The measuring tools
+
+Load this for a tool's options, the case-file protocol, or when a tool's output is unclear. The tools are in
+`.claude/skills/region-modes/scripts/` (`$TOOLS` inside the wrapper, and on `PYTHONPATH` there).
+
+| File | What it is |
+|---|---|
+| `run.sh` | the run wrapper: this checkout's build, a fresh JIT cache, a timeout, optional GPU selection |
+| `run_arm.py` | one compile in one process; keeps the code object, its hot-loop listing, the region reports, the output hash |
+| `ab.py` | alternating A/B timing of several arms |
+| `bitident.py` | are the outputs of two `run_arm.py` runs bit-identical? |
+| `hotloop.py`, `compare_listing.py`, `segments.py`, `glued_waits.py` | the listing of a code object's hot loop, and comparisons of listings |
+| `gemm04.py` | makes the built-in cases `example04:<variant>` from `examples/04-preshuffle_gemm.py` |
+| `whoami.py` | which flydsl and LLVM a process loaded (evidence header of every run) |
+| `example_min.py` | five small kernels, compile only; `EXAMPLE_BREAK=1` breaks each |
+| `write_oplist.py` | writes the instruction list for `tools/asm2region.py` and for looking up `fx.rocdl.mir` names |
+| `skeleton.py`, `war_dist.py` | listing tools: the skeleton of memory instructions, barriers and waits with the count of other instructions between them; for every load, how many MFMAs lie between it and the last MFMA that read a register it overwrites |
+| `pair_ratio.py` | the ratio of two arms of a finished `ab.py` run neither of which is its base, judged by `ab.py`'s rule |
+| `loopstat.py`, `cfloopstat.py`, `barrierstat.py`, `mfma_idle.py`, `valustat.py`, `trace_drive.py` | thread-trace analysis for a one-block loop, a loop with branches, a kernel without a loop, the matrix unit's idle share, the vector ALU's busy share; and the capture driver (`tuning.md` section 6) |
+
+The tools need Python 3.10 or newer, `torch` with a GPU for device runs, and `llvm-objdump` / `llvm-readelf`
+(the wrapper finds those of the LLVM the build was made with).
+
+## `run.sh <timeout seconds> '<command>'`
+
+| Parameter (environment) | Default | |
+|---|---|---|
+| `REGION_BUILD` | `build-fly` | the build directory, absolute or relative to the repository |
+| `REGION_GPU` | unset | unset: devices as the environment gives them, no check. `<n>`: the command sees GPU n alone (`HIP_VISIBLE_DEVICES`), after a check that it is idle where `rocm-smi` is available. `none`: no device, `COMPILE_ONLY=1`, `FLYDSL_GPU_ARCH` defaults to gfx942 |
+| `REGION_BUSY_OK` | unset | `1`: run although the selected GPU is not idle |
+| `REGION_SCRATCH` | `$PWD/.region-run` | where the fresh JIT caches go |
+
+- Inside the command: `$REPO`, `$TOOLS`, `$PWD` (the directory you called the wrapper from), `$REF_LLVM` (the
+  LLVM install the build was made with, from the build's `CMakeCache.txt`). Use double quotes inside the
+  command string.
+- `FLYDSL_RUNTIME_CACHE_DIR` is replaced by a new, empty directory on every call, whatever the caller's
+  environment says: a shared or warm cache serves an older binary without compiling. The rest of the
+  environment is kept (`FLYDSL_REGION_*`, `FLYDSL_GPU_ARCH`, `FLYDSL_DUMP_IR`, ...).
+- The idle check asks up to 8 times, 4 s apart: `rocm-smi` still shows 1 % for a few seconds after the
+  previous process. Exit 3 when the GPU stays busy.
+- Exit status: the command's; 124 on timeout. A pipe inside the command (`... | tail -1`) hides the status of
+  what is in front of it.
+
+## `run_arm.py`: one compile in one process
+
+```bash
+RUN=${CLAUDE_SKILL_DIR}/scripts/run.sh
+REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --out $PWD/try1'
+REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case example04:hints --out $PWD/hints --save-output'
+```
+
+| Option | |
+|---|---|
+| `--case` | `file:<case file>`, or `example04:<variant>`: the example as `hints` (as it is), `nohints` (no `hot_loop_scheduler()` call), `wrong` (a K block never accumulated), `reorder` (K blocks accumulated in the other order: a correct GEMM with other rounding, the control for bit-identity), `slow` (a wait before the first MFMA of every stage: a control for timing) |
+| `--out` | a directory that must not exist: `cache/` (the run's own JIT cache), `<kernel>.hsaco` (the code object the compile produced), `hotloop.lst` / `.json`, `regions/` (the region reports), `output.sha256`, `result.json`, `whoami.json` |
+| `--env K=V` | set before flydsl is imported (`--env FLYDSL_REGION_MODE=manual`) |
+| `--time`, `--samples`, `--launches`, `--warmup` | timing: the median time per launch of back-to-back launches. For one look only; compare with `ab.py` |
+| `--save-output` | keeps `output.pt`, for an element-wise report from `bitident.py` |
+| `--compile-only`, `--expect-arch` | `COMPILE_ONLY=1`: nothing is launched; fail unless the code object targets that arch |
+| `--no-listing`, `--seed` | skip the hot-loop listing; the seed of `make_inputs` |
+
+It asserts exactly one real compile in the process and prints one `[run_arm] {...}` line: output sha256, code
+object sha256, the hot-loop counts. A compile error (a `RegionError`) ends the run with the error text and a
+non-zero status. A code object's sha256 is the identity of a build: two runs of one source must agree.
+
+**A case file** defines:
+
+```python
+JIT                              # the @flyc.jit launcher
+def make_inputs(seed=0) -> dict  # tensors; dict["args"] is the tuple of the launcher's positional arguments
+def output(inputs)               # the result tensor, compared bit for bit
+def reference_ok(inputs)         # optional: (bool, float) check against a host reference
+```
+
+`gemm04.py` has one as text (`FOOTER`): the driver of the example, as functions.
+
+## `bitident.py <arm dir> <arm dir> ...`
+
+Every arm against the first. `IDENTICAL: try2 == hints: output sha256 <16 hex digits> (different code objects)`,
+exit 0; `DIFFERENT: reorder != hints ...: <n> of <N> elements differ in their bits; first at (<i>, <j>); max
+|a-b| = <x>`, exit 1 (the control, with `--save-output` on both arms); exit 2 when the arms did not get the
+same inputs or an arm's output changed inside its own process.
+
+## `hotloop.py <code object> --out x.lst [--json x.json] [--whole] [--slice A:B] [--func NAME] [--loop N]`
+
+The listing of the hot loop (the loop with the most MFMAs or WMMAs), read from the code object, never from a
+`*_final_isa.s` dump. `--whole`: the whole kernel function. `--slice A:B`: instructions A..B of the hot loop with
+the waits and nops between them, as input for the lifter.
+
+Listing format: one instruction per line; `~` in front of a wait or a nop (kept in place, compared separately,
+never part of the order); a branch operand is `@<index of its target>`; `#` lines are comments, among them
+
+```
+# kernel: vgpr_count=191 sgpr_count=28 agpr_count=0 vgpr_spill_count=0 sgpr_spill_count=0 max_flat_workgroup_size=256 wavefront_size=64
+# instructions=237 without_waits_nops=193 waits=44 nop_lines=0 nop_cycles=0 mfma=128 mfma_in_place=128 ds_read=32 ds_write=8 buffer_load=16 v_mov=0
+```
+
+`instructions=` counts waits and nops too; compare `without_waits_nops=`, `waits=`, `nop_lines=` and
+`mfma_in_place=` between builds.
+
+## `compare_listing.py --expected EXP.lst --got <x.hsaco or x.lst>`
+
+Is the instruction order the same? Exit 0 same, 1 different (each difference names its instruction).
+
+| Option | |
+|---|---|
+| `--only REGEX` | keep the instructions whose mnemonic matches, on both sides: `"v_mfma|ds_read|ds_write|buffer_load|s_barrier"` for the anchors of a GEMM loop |
+| `--mnemonics-only` | drop the operands: a hand-written order may fold offsets and base registers differently, which is not an order difference |
+| `--mask-registers` | `v12`, `v[4:7]`, `s5` become `v?`, `s?`: order and immediates |
+| `--whole`, `--fragment` | compare against the whole kernel function; EXP must occur exactly once as a contiguous run (the lifter's check) |
+| `--strict-padding` | wait and nop differences fail too (otherwise they are printed as a NOTE) |
+
+## `ab.py --out <new dir> --rounds 5 --aa <arm> --arm name=<case>[,K=V] ...`
+
+Alternating timing; the method and how to read it are in `tuning.md`, section 3. The first `--arm` is the base of
+every ratio; `,K=V` sets an environment variable for that arm (`mine=file:$PWD/case.py,FLYDSL_REGION_MODE=manual`);
+`--aa NAME` adds `NAME#2`, the same binary again, as the noise floor; `--reps 2` processes per arm per round;
+`--summarize DIR` prints the summary of a finished run again. 4 arms x 2 processes x 5 rounds take
+several minutes, so give the wrapper a timeout of 1800. The summary has one line per arm (its median time
+per launch, the code object and the output hash), then the lines to read (`mine` is the
+preshuffle GEMM written as a table, `schedule-table.md`):
+
+```
+noise floor (hints#2/hints, same binary): ratios <r1> ... <r5>  band [<lo>, <hi>]  max |d| <x>%
+ratio mine/hints: median <m> range [<lo>, <hi>] per round <r1> ... <r5>  -> faster than base beyond noise
+ratio nohints/hints: median <m> range [<lo>, <hi>] per round <r1> ... <r5>  -> slower than base beyond noise
+outputs bit-identical across arms and rounds: True
+```
+
+Each process's directory is `<out>/r<round>/<arm>.<rep>/`, its log beside it. A ratio between two arms neither of
+which is the base has no verdict line: compute it per round from `summary.json` and say so.
+
+## `segments.py EXPECTED.lst GOT.lst` and `glued_waits.py x.lst [--expect "vmcnt(28) ..."]`
+
+For pipelines with barriers: `segments.py` checks that between each pair of `s_barrier` both listings hold the
+same number of MFMAs, LDS reads and buffer loads (did an instruction cross a barrier?); `glued_waits.py` prints,
+for each `s_barrier`, the wait directly in front of it.
+
+## Region reports and the lifter
+
+`python3 $REPO/tools/region_report.py <dir or report.json> [--listing] [--plan] [--lock <file>]` and
+`python3 $REPO/tools/asm2region.py ...` are tools of the repository: `api.md` and `lifting.md`.
+
+The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes: 3
+waves per SIMD (registers allow 3, LDS allows 4)` (`occupancy` in the JSON); a lock section keeps it as the
+comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` (only the waves are compared), and a compile
+whose registers allow another number of waves per SIMD than the locked one fails the lock check.
+
+## Thread-trace scripts
+
+`loopstat.py`, `cfloopstat.py`, `barrierstat.py`, `mfma_idle.py`, `valustat.py` read a decoded dispatch
+directory (`ui_output_agent_<pid>_dispatch_<n>`); `tuning.md` section 6 says which is for which kind of kernel.
+`trace_drive.py <case file> [launches]` compiles a case file and launches its kernel a few times, so that a case
+file can be given to the profiler as its command; it prints the build and the code object's sha256.
+
+## `skeleton.py`, `war_dist.py`, `pair_ratio.py`
+
+```bash
+RUN=${CLAUDE_SKILL_DIR}/scripts/run.sh
+REGION_GPU=none $RUN 120 'python3 $TOOLS/skeleton.py $PWD/orig/hotloop.lst $PWD/try2/hotloop.lst'
+REGION_GPU=none $RUN 120 'python3 $TOOLS/war_dist.py $PWD/try2/hotloop.lst'
+REGION_GPU=none $RUN 120 'python3 $TOOLS/pair_ratio.py $PWD/ab1 mine/nohints'
+```
+
+`skeleton.py` prints one line per listing, for example `LOAD 1 LOAD 1 LOAD 1 LOAD w(vm(3)) 12 w(vm(2)) 16 ...
+BAR 36 lds_wr`: the memory instructions, barriers and waits in order, and the number of other instructions
+between them. It is the first comparison of a `manual` build with the `auto` build of an arithmetic-heavy
+kernel (are the loads issued together, or is each one waited for?).
+
+## Case files for production kernels
+
+- **`run_arm.py` hashes through numpy** every tensor at the top level of the dict `make_inputs` returns, except
+  the key `C`, and the result of `output()`. numpy has no bfloat16 and no fp8
+  (`TypeError: Got unsupported ScalarType BFloat16`). So: `output()` returns an integer view
+  (`inputs["C"].view(torch.int16)`); bf16 inputs at the top level are integer views too; fp8 tensors and very
+  large inputs live only in `args` or in a tuple (a large top-level tensor is copied to the host in every
+  process; put a digest computed on the GPU in its place). The launcher's arguments keep their real dtype.
+- **Name the output `C`**, or keep it out of the dict: under another key it is hashed as an input after the
+  first launch and `bitident.py` answers `NOT COMPARABLE` instead of `DIFFERENT`. `bitident.py` explains a
+  difference only for element sizes 2, 4, 8.
+- **A kernel launched through a host wrapper**: do not retype the launcher's arguments. Call the shipped host
+  function with its `_run_compiled` replaced by a recorder, take `args` from the recorded call, and assert that
+  the compile keywords are the ones the case compiles with.
+- **Use the kernel's own test**: its inputs, seed, configuration and tolerance (`reference_ok`, behind an
+  environment switch so that the A/B processes do not pay for it). Say when the test itself was not run.
+- **Compile-only without a device**: with host tensors and `fx.Stream(None)` in `make_inputs` (switch on
+  `COMPILE_ONLY`) a case compiles under `REGION_GPU=none`. Such a compile can differ from the device build in
+  kernel-argument offsets: compare listings, not sha256. The lock section is the same.
+- **Positive-control arms**: the kernel's own switch (its scheduler option off, its fences removed), not
+  `example04:nohints`. Compare the code objects first: the hints can be inactive in the configuration.
+- **Freeze the sources** of an `ab.py` run: every process imports them again. An arm's `K=V` cannot hold a
+  comma. For a kernel whose launch is so long that the default 2100 launches would take minutes per process:
+  `--samples 20 --launches 5 --warmup 10`.
+
+## Kernels without a loop, and loops of several blocks
+
+- `hotloop.py` without `--loop` picks the loop with the most MFMAs, which for nested loops is the outermost
+  one: list the loops and pick (`--loop N`; one loop can appear with several back edges: take the widest).
+- The listing ends at the first back edge: a conditional arm the compiler laid out behind it is missing.
+  `buffer_load=` in the head counts `buffer_load*` only, not `global_load*`.
+- No back edge (a pipeline unrolled at trace time, a kernel of straight-line code): the listing is the whole
+  function (`whole_function=True`), and `nop_lines` counts the alignment `s_nop` behind `s_endpgm` too: count up
+  to `s_endpgm`. `loopstat.py` does not work there: `barrierstat.py` (cut at barriers), `cfloopstat.py` (a loop
+  with conditional arms).
+
+## `tools/asm2raw.py`: a whole kernel onto registers
+
+A tool of the repository (beside `tools/asm2region.py`): every kernel of a code object, one to one, as a
+`compiler="none"` kernel. It writes its own instruction list (`--list` to give one) and needs `llc` of an LLVM
+with the extension (`--llvm`) and, for `--check` of the IR, `ld.lld` (`--lld`; the default is `bin/ld.lld` of
+`--llvm`, else the one on `PATH`; with none of them the tool stops with a usage error before it compiles
+anything).
+
+```bash
+REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $PWD/raw --llvm $REF_LLVM --lld <ld.lld> --check'
+REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $PWD/raw --llvm $REF_LLVM --emit py --check'
+```
+
+The first compiles the IR, the second runs the generated FlyDSL kernel; both compare the result with the
+original and write `<kernel>.report.txt`. Read `instruction identity:` (the verdict and the exit status),
+`launch state:` (the descriptor fields the launch depends on; a difference does not change the exit status),
+`findings:` (what LLVM would have added). Without `--check` nothing is compared and the exit status is 0.
+Details: `lifting.md`, last section.
