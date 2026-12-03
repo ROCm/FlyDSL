@@ -63,6 +63,14 @@ def Fly_GemmTraversalOrder : Fly_I32EnumAttr<"GemmTraversalOrder", "", [
 ]>;
 def Fly_GemmTraversalOrderAttr : Fly_EnumAttr<Fly_GemmTraversalOrder, "gemm_traversal_order"> {}
 
+// Kernel resources every target may have. A resource only some targets have is an
+// attribute of the backend dialect instead (see KernelResourceAttrInterface).
+def Fly_KernelResource : Fly_I32EnumAttr<"KernelResource", "", [
+  I32EnumAttrCase<"SharedMemory", 0, "shared_memory">
+]>;
+def Fly_KernelResourceAttr : Fly_EnumAttr<Fly_KernelResource, "kernel_resource",
+    [DeclareAttrInterfaceMethods<Fly_KernelResourceAttrInterface>]> {}
+
 // Owning values in storage; callers receive an immutable borrowing reference.
 class Fly_CoreParameter<string type> : AttrParameter<type, "Core algebra value"> {
   let cppAccessorType = "const " # type # " &";
@@ -347,7 +355,10 @@ def Fly_AotModuleAttr : Fly_Attr<"AotModule", "aot_module", [
   let description = [{
     Selects and embeds a GPU binary with internal linkage and emits prefixed
     module init, load, and unload functions. Kernel launches use the common
-    FlyDSL AOT runtime ABI and runtime-managed per-device state. The optional
+    FlyDSL AOT runtime ABI and runtime-managed per-device state. Each launch
+    must be in an `llvm.func` whose `fly.aot_status_arg` integer attribute
+    names an `!llvm.ptr` argument; the runtime keeps the first error of the
+    call in the `int32_t` it points to and skips the launches after it. The optional
     target follows `gpu.select_object`: an integer selects by index, another
     attribute selects the object with an equal target, and omission selects
     the first object.
@@ -360,6 +371,26 @@ def Fly_AotModuleAttr : Fly_Attr<"AotModule", "aot_module", [
     `<` $symbolPrefix (`,` $target^)? `>`
   }];
   let genVerifyDecl = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Experimental features
+//===----------------------------------------------------------------------===//
+
+// Symbolic reference: LLVM class IDs are target- and version-local.
+def Fly_RegisterClassAttr : Fly_Attr<"RegisterClass", "register_class", []> {
+  let summary = "Reference an LLVM target register class by architecture and name";
+  let description = [{
+    `target` is the LLVM triple architecture (for example `amdgcn`). `name`
+    names an LLVM register class (for example `VGPR_32`); no LLVM numeric
+    class ID is serialized. Placement indices address the ordered members of
+    that class, not LLVM's global physical register IDs. `bits` is the width
+    of one class member; register storage is split into members of this
+    width. The classes a target supports are checked during lowering.
+  }];
+  let parameters = (ins StringRefParameter<>:$target, StringRefParameter<>:$name,
+                        "unsigned":$bits);
+  let assemblyFormat = "`<` $target `,` $name `,` $bits `>`";
 }
 
 #endif // FLY_ATTRDEFS

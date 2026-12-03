@@ -1,4 +1,4 @@
-name: FlyDSL CI
+name: FlyDSL Nightly Test
 
 on:
   schedule:

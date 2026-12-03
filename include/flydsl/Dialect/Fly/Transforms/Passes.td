@@ -64,11 +64,43 @@ def FlyIntSwizzleSimplifyPass : Pass<"fly-int-swizzle-simplify"> {
   ];
 }
 
+def FlyCheckResourceLimitsPass : Pass<"fly-check-resource-limits", "gpu::GPUModuleOp"> {
+  let summary = "Reject kernels whose static resource usage exceeds the target's limits";
+  let description = [{
+    For every kernel in the `gpu.module`, finds per resource the most that the
+    allocations made in the kernel body hold at once, from the allocations and frees its
+    ops report through `ResourceUsageOpInterface`, and fails when that exceeds the limit
+    one of the module's targets reports through `GPUTargetInfoAttrInterface`. Ops are
+    taken in the order they appear, as in a linear scan: an allocation is held until the
+    op freeing it or the end of the kernel, so allocations never freed add up wherever
+    they are. A resource with a free the pass cannot match to an earlier allocation is
+    not checked.
+
+    The pass names no resource. As with address spaces, a resource is an attribute:
+    generic ones such as `#fly.kernel_resource<shared_memory>` come from Fly,
+    target-specific ones from the backend dialect, and a resource a target does not know
+    is not checked. Shared memory is allocated by shared `fly.make_ptr` (`allocBytes`)
+    and never freed.
+
+    Usage that is only known at run time, such as the dynamic shared memory of a launch,
+    is not counted.
+  }];
+}
+
 def FlyPromoteRegMemToVectorSSAPass : Pass<"fly-promote-regmem-to-vectorssa"> {
   let summary = "Promote register memory to vector SSA values";
   let description = [{
     Promotes fly.make_ptr(register) memory semantics to vector SSA values.
-    Requires fly-convert-atom-call-to-ssa-form to have run first. 
+    Requires fly-convert-atom-call-to-ssa-form to have run first.
+
+    Addresses are resolved in bits through make_view, get_iter, recast_iter,
+    static add_offset, arith.select and the results and arguments of scf.if,
+    scf.for and scf.while. An allocation is promoted when every used address
+    of it resolves to one static offset; its storage is packed, in lanes that
+    every access covers whole. Otherwise it stays in memory.
+
+    Register memory is lexically scoped. Accessing it outside the region that
+    allocates it, or out of bounds of a promoted allocation, is an error.
   }];
 
   let dependentDialects = [
@@ -76,7 +108,8 @@ def FlyPromoteRegMemToVectorSSAPass : Pass<"fly-promote-regmem-to-vectorssa"> {
     "gpu::GPUDialect",
     "scf::SCFDialect",
     "vector::VectorDialect",
-    "ub::UBDialect"
+    "ub::UBDialect",
+    "LLVM::LLVMDialect"
   ];
 }
 

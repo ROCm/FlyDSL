@@ -155,6 +155,7 @@ def Fly_GetLayoutOp : Fly_Op<"get_layout", [Pure, DeclareOpInterfaceMethods<Infe
 def Fly_GetIterOp : Fly_Op<"get_iter", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
   let arguments = (ins Fly_TensorLikeType:$memref);
   let results = (outs Fly_IteratorLikeType:$result);
+  let hasFolder = 1;
 }
 
 
@@ -499,7 +500,7 @@ def Fly_GemmOp : Fly_Op<"gemm", [AttrSizedOperandSegments]> {
 // MemRef and Ptr operations
 //===----------------------------------------------------------------------===//
 
-def Fly_MakePtrOp : Fly_Op<"make_ptr", []> {
+def Fly_MakePtrOp : Fly_Op<"make_ptr", [DeclareOpInterfaceMethods<Fly_ResourceUsageOpInterface>]> {
   let arguments = (ins Variadic<AnyType>:$args, OptionalAttr<DictionaryAttr>:$dictAttrs);
   let results = (outs Fly_Pointer:$result);
 }
@@ -612,6 +613,24 @@ def Fly_ExtractAlignedPointerAsIndexOp : Fly_Op<"extract_aligned_pointer_as_inde
   let arguments = (ins Fly_MemRef:$source);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
+}
+
+//===----------------------------------------------------------------------===//
+// Experimental features
+//===----------------------------------------------------------------------===//
+
+// Compile-time declaration; intentionally effectful until promotion consumes it.
+def Fly_RegisterPlaceOp : Fly_Op<"register_place"> {
+  let summary = "Assign existing register memory to members of an LLVM register class";
+  let arguments = (ins AnyType:$storage, Fly_RegisterClassAttr:$registerClass, I32Attr:$startIdx);
+}
+
+// Created by register_value for an SSA value, and when placed register memory is promoted to SSA slices.
+def Fly_RegisterValueOp : Fly_Op<"register_value", [SameOperandsAndResultType]> {
+  let summary = "Place an SSA value at members of an LLVM register class";
+  let arguments = (ins AnyType:$value, Fly_RegisterClassAttr:$registerClass, I32Attr:$startIdx,
+                       I32Attr:$bitOffset);
+  let results = (outs AnyType:$result);
 }
 
 #endif // FLY_OPS

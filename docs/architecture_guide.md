@@ -120,7 +120,8 @@ FlyDSL/
 │       └── tensor_shim.py            # GTensor/STensor abstraction
 │
 ├── tests/
-│   ├── mlir/                         # MLIR-level tests (Conversion, LayoutAlgebra, Transforms)
+│   ├── core/                         # Core layout algebra unit tests (C++, gtest)
+│   ├── mlir/                         # MLIR-level tests (Conversion, Dialect, FlyKtrace, Transforms)
 │   ├── kernels/                      # GPU kernel tests + benchmarks
 │   ├── python/                       # Python integration tests and examples
 │   ├── unit/                         # Unit tests (streams, async, etc.)
@@ -178,7 +179,7 @@ Python Function (@flyc.kernel / @flyc.jit)
    │   convert-fly-to-rocdl                                 │
    │   canonicalize                                         │
    │   gpu.module(convert-scf-to-cf, cse,                   │
-   │              convert-rocdl-fastmath-ops,              │
+   │              convert-rocdl-math-ops,                   │
    │              convert-gpu-to-rocdl{chipset=gfxNNN ...}, │
    │              fly-rocdl-cluster-attr)                   │
    ├────────────────────────────────────────────────────────┤
@@ -236,7 +237,9 @@ definition for this checkout:
 | 7 | `fly-promote-regmem-to-vectorssa` | Promotes `fly.make_ptr(register)` memory semantics to vector SSA values (requires #6). |
 | 8 | `convert-fly-to-rocdl` | Converts Fly values everywhere, including function arguments, results, calls, kernel launches and SCF/CF values, to the nested packed ABI, omitting static fields. Lowers remaining Fly ops to MLIR upstream + ROCDL dialects (copy atoms → ROCDL buffer load/store operations, or gfx1250 TDM → `rocdl.tensor.load.to.lds` / `store.from.lds`; MMA atoms → `rocdl.mfma.*` on CDNA, `rocdl.wmma.*` on gfx11/gfx1250). |
 | 9 | `canonicalize` | Second canonicalization round after ROCDL lowering. |
-| 10 | `gpu.module(convert-scf-to-cf, cse, convert-rocdl-fastmath-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)` | Inside the GPU module: SCF→CF, CSE, ROCDL fast-math ops lowering, GPU intrinsics→ROCDL, then `fly-rocdl-cluster-attr` injects `amdgpu-cluster-dims` into the `llvm.func` `passthrough`. |
+| 10 | `gpu.module(convert-scf-to-cf, cse, convert-rocdl-math-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)` | Inside the GPU module: SCF→CF, CSE, ROCDL math ops lowering (`afn` ops → native instructions; math ops that MathToLLVM lowers wrongly → OCML), GPU intrinsics→ROCDL, then `fly-rocdl-cluster-attr` injects `amdgpu-cluster-dims` into the `llvm.func` `passthrough`. |
+
+With the `check_resource_limits` compile hint, `gpu.module(fly-check-resource-limits)` also runs after #5 (`canonicalize`) and rejects a kernel whose statically known allocations hold more of a resource at once than its `gpu.module` target allows (`GPUTargetInfoAttrInterface`). Ops report what they allocate and free through `ResourceUsageOpInterface`; shared `fly.make_ptr` allocations are never freed, so they add up. Usage only known at run time, such as a launch's dynamic shared memory, is not counted. An allocation counts whether or not the kernel uses it.
 
 **Stage B — `binary_prep_fragments`** (LLVM lowering, host + kernel)
 
@@ -343,8 +346,21 @@ rewrites a fresh copy of the already-lowered module for standalone linkage. It:
    system libraries remain as link-time dependencies.
 
 This export path reuses the same GPU binary as the compiled specialization; it
-does not retrace the Python launcher. Backend-specific implementation hooks and
-the `_AOTCompiledFunction` helper remain internal APIs.
+does not retrace the Python launcher.
+
+`flyc.load_module(path)` is the inverse: it reads the embedded metadata from an
+exported object, links the object into the running process with LLVM ORC
+JITLink (`lib/CAPI/HostObject/object_loader.cc`), loads the GPU module on the
+current device (and on another device the first time it is called there), and
+rebuilds a `CompiledFunction` whose argument packing comes from the recorded
+ABI slots and launcher signature. The loader provides no platform runtime: it
+runs no static constructors and services no thread-local storage, and rejects
+objects that need either before linking. The embedded runtime needs neither.
+The exported entry passes the launcher a pointer to an `int32_t` status on its
+own stack, and the kernel launches keep the first error of the call there;
+once a launch fails, the remaining launches of the call are skipped.
+Backend-specific implementation hooks and the `_AOTCompiledFunction` helper
+remain internal APIs.
 
 ---
 
@@ -413,6 +429,7 @@ execution:
 - Supports packed calling convention via `ctypes`.
 - Provides `.dump()`, `.ir`, and `.source_ir` for inspecting compiled or
   original IR.
+- `.source_ir` is not pickled, so it is None after a disk-cache hit.
 
 ### 4.5 `CompiledFunction`
 

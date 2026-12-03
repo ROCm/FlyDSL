@@ -16,6 +16,7 @@ import gc
 import json
 import os
 import pickle
+import re
 import shutil
 import struct
 import subprocess
@@ -33,6 +34,7 @@ import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir._mlir_libs._mlirDialectsFly import _emit_host_object
+from flydsl._mlir._mlir_libs._mlirDialectsLLVM import translate_module_to_llvmir
 from flydsl._mlir.dialects import gpu, llvm
 from flydsl.compiler import _aot as aot
 from flydsl.compiler.backends import _get_backend_class
@@ -441,7 +443,8 @@ device_runtime.get_device_runtime = unexpected_device_runtime
 
 out = Path(sys.argv[1])
 compiled = flyc.compile(axpy, _ptr(), _ptr(), 256, 1.0)
-assert compiled.export_to_c(out, "cpu_only", "cpu_only_kernel") is None
+metadata = compiled.export_to_c(out, "cpu_only", "cpu_only_kernel")
+assert metadata["symbol"] == "cpu_only_kernel" and metadata["arch"] == "gfx950"
 assert (out / f"cpu_only{OBJ}").stat().st_size > 0
 assert (out / "cpu_only.h").stat().st_size > 0
 """
@@ -947,7 +950,9 @@ def test_find_aot_runtime_archive():
 
         runtime_object, symbols = aot._materialize_aot_runtime(archive)
         assert runtime_object.startswith(b"\x7fELF")
-    assert {"flydslRuntimeTakeError", "hipModuleLoadData", "malloc"} <= symbols
+        # Its debug info would otherwise be copied into every exported object.
+        assert b".debug_" not in runtime_object
+    assert {"flydslAotModuleLaunchKernel", "hipModuleLoadData", "malloc"} <= symbols
 
 
 @pytest.mark.l1b_target_dialect
@@ -1005,6 +1010,67 @@ def test_aot_translation_selects_target_instead_of_first_object():
     )
     assert b"WRONG_GPU_OBJECT" not in host_object
     assert b"\x7fELF" in host_object
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.rocm_lower
+def test_aot_translation_requires_a_status_argument(capfd):
+    # Launches report errors through the launcher's status argument; without one there is nowhere to.
+    compiled = _aot_view(axpy, _ptr(), _ptr(), 8, 1.0)
+    with aot._create_mlir_context():
+        module = ir.Module.parse(compiled._ir_text)
+        for op in module.body.operations:
+            if op.operation.name == "gpu.binary":
+                op.attributes["offloadingHandler"] = ir.Attribute.parse('#fly.aot_module<"no_status", 0>')
+        with pytest.raises(RuntimeError, match="failed to translate"):
+            _emit_host_object(module.operation, 2)
+    assert "'fly.aot_status_arg' attribute names a pointer argument" in capfd.readouterr().err
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.rocm_lower
+@pytest.mark.parametrize("cluster", [False, True])
+def test_aot_translation_passes_the_status_argument(cluster):
+    # Both launch forms must report into the launcher's own status argument (its last parameter).
+    compiled = _aot_view(axpy, _ptr(), _ptr(), 8, 1.0)
+    ir_text = compiled._ir_text
+    if cluster:
+        ir_text, count = re.subn(r"blocks in \((%\w+), (%\w+)", r"clusters in (\2, \2, \2) \g<0>", ir_text)
+        assert count == 1
+    with aot._create_mlir_context():
+        module = ir.Module.parse(ir_text)
+        renamed = aot._namespace_symbols(module, "status_arg")
+        for op in module.body.operations:
+            if op.operation.name == "gpu.binary":
+                op.attributes["offloadingHandler"] = ir.Attribute.parse('#fly.aot_module<"status_arg", 0>')
+        aot._add_entry_wrapper(module, "status_arg", renamed[compiled._entry], compiled._abi)
+        llvm_ir = translate_module_to_llvmir(module.operation)
+    launcher = re.search(rf"define internal void @{renamed[compiled._entry]}\(.*, ptr (%\d+)\)", llvm_ir)
+    assert launcher is not None
+    callee = "flydslAotModuleLaunchClusterKernel" if cluster else "flydslAotModuleLaunchKernel"
+    calls = re.findall(rf"call void @{callee}\(.*, ptr (%\d+)\)", llvm_ir)
+    assert calls == [launcher.group(1)]
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.rocm_lower
+def test_aot_translation_rejects_a_mismatched_runtime(capfd):
+    # A runtime merged into the module (as on Windows) must take what the launches pass.
+    compiled = _aot_view(axpy, _ptr(), _ptr(), 8, 1.0)
+    stale = "module { llvm.func @flydslAotModuleLaunchKernel(%slot: !llvm.ptr) { llvm.return } }"
+    with pytest.raises(RuntimeError, match="failed to translate"):
+        aot._emit_export_object(
+            compiled._ir_text,
+            compiled._entry,
+            compiled._abi,
+            "stale_runtime",
+            "stale_runtime__metadata",
+            b"{}",
+            _get_backend_class("rocm"),
+            "gfx950",
+            runtime_ir=stale,
+        )
+    assert "does not match the AOT launch signature" in capfd.readouterr().err
 
 
 @pytest.mark.l0_backend_agnostic
@@ -1094,7 +1160,7 @@ class TestExport:
         for bad in ("not-a-c-symbol", "1abc", "a b", "int", "class", "__private", "_Reserved"):
             with pytest.raises(ValueError, match="C identifier"):
                 compiled._export_to_c(tmp_path, "k", bad)
-        for runtime_name in ("flydslRuntimeTakeError", "hipModuleLoadData", "malloc"):
+        for runtime_name in ("flydslAotModuleLaunchKernel", "hipModuleLoadData", "malloc"):
             with pytest.raises(ValueError, match="collide.*backend AOT runtime"):
                 compiled._export_to_c(tmp_path, "k", runtime_name)
         with pytest.raises(FileNotFoundError):
@@ -1107,21 +1173,40 @@ class TestExport:
     def test_export_usage(self, compiled, tmp_path):
         out = tmp_path / "artifacts"
         out.mkdir()
-        assert compiled._export_to_c(out, "axpy_file", "aoti_axpy") is None
+        assert compiled._export_to_c(out, "axpy_file", "aoti_axpy")["symbol"] == "aoti_axpy"
         assert (out / f"axpy_file{OBJ}").is_file()
         assert (out / "axpy_file.h").is_file()
         assert sorted(path.name for path in out.iterdir()) == sorted([*OUTPUT_LOCK, "axpy_file.h", f"axpy_file{OBJ}"])
         assert "aoti_axpy" in _object_symbols(out / f"axpy_file{OBJ}")
-        assert b'"schema_version":2' in (out / f"axpy_file{OBJ}").read_bytes()
+        assert b'"schema_version":3' in (out / f"axpy_file{OBJ}").read_bytes()
         assert LINK_METADATA[0] in (out / f"axpy_file{OBJ}").read_bytes()
         assert LINK_METADATA[1] in (out / f"axpy_file{OBJ}").read_bytes()
 
-        assert compiled._export_to_c(out, "default_name") is None
+        assert compiled._export_to_c(out, "default_name")["symbol"] == "default_name"
         assert "default_name" in _object_symbols(out / f"default_name{OBJ}")
-        assert compiled._export_to_c(out, "empty_prefix", "") is None
+        assert compiled._export_to_c(out, "empty_prefix", "")["symbol"] == "empty_prefix"
         assert "empty_prefix" in _object_symbols(out / f"empty_prefix{OBJ}")
-        assert compiled._export_to_c(out, "keyword_prefix", function_prefix="keyword_symbol") is None
+        assert compiled._export_to_c(out, "keyword_prefix", function_prefix="keyword_symbol")["symbol"] == (
+            "keyword_symbol"
+        )
         assert "keyword_symbol" in _object_symbols(out / f"keyword_prefix{OBJ}")
+
+    def test_export_returns_the_embedded_metadata(self, compiled, tmp_path):
+        metadata = compiled._export_to_c(tmp_path, "axpy", "aoti_axpy")
+        embedded = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode()
+        assert embedded in (tmp_path / f"axpy{OBJ}").read_bytes()
+        assert metadata["schema_version"] == 3
+        assert metadata["metadata_symbol"] == "aoti_axpy__metadata"
+        kinds = ["pointer", "pointer", "scalar", "scalar", "stream"]
+        assert [slot["kind"] for slot in metadata["abi"]] == kinds
+        assert [p["name"] for p in metadata["params"]] == ["X", "Y", "n", "alpha", "stream"]
+
+        # Each call returns its own copy: changing one changes no later export.
+        metadata["abi"].clear()
+        metadata["params"][0]["name"] = "changed"
+        again = compiled._export_to_c(tmp_path, "axpy_again", "aoti_axpy_again")
+        assert [slot["kind"] for slot in again["abi"]] == kinds
+        assert again["params"][0]["name"] == "X"
 
     def test_metadata_and_symbols(self, compiled, tmp_path):
         out = tmp_path / "with space"
@@ -1157,6 +1242,8 @@ class TestExport:
             "uint8_t e, uint16_t f, uint32_t g, uint64_t h, bool i, uint16_t j, uint16_t k, float m, "
             "double p, void *stream)"
         ) in header
+        # Float16 / BFloat16 scalars are raw bits; the header says which parameters.
+        assert "16-bit float parameters are raw bit patterns (j: IEEE binary16 bits; k: bfloat16 bits)" in header
         # The header compiles as C and C++ (static size assertions included).
         for lang, std in (("c", "-std=c11"), ("c++", "-std=c++17")):
             _check_header(tmp_path / "echo.h", lang, std)
@@ -1166,21 +1253,31 @@ class TestExport:
         tensor._export_to_c(tmp_path, "t", "tadd")
         theader = (tmp_path / "t.h").read_text()
         assert TADD_LAYOUT in theader
+        assert "raw bit patterns" not in theader
         assert f"sizeof(tadd_A_layout_t) == {tensor._abi[1].size}" in theader
         _check_header(tmp_path / "t.h", "c")
 
     @needs_cc
     def test_header_parameter_names_avoid_c_keywords(self, tmp_path):
         @flyc.jit
-        def keywords(new: fx.Pointer, args: fx.Int32, default: fx.Float32, _Alignas: fx.Int32, __private: fx.Int32):
+        def keywords(
+            new: fx.Pointer,
+            args: fx.Int32,
+            default: fx.Float32,
+            _Alignas: fx.Int32,
+            __private: fx.Int32,
+            short: fx.Float16,
+        ):
             _axpy_kernel(new, new, args, default).launch(grid=(1, 1, 1), block=(64, 1, 1))
 
-        compiled = _aot_view(keywords, _ptr(), 4, 1.0, 0, 0)
+        compiled = _aot_view(keywords, _ptr(), 4, 1.0, 0, 0, 1.0)
         compiled._export_to_c(tmp_path, "kw")
+        header = (tmp_path / "kw.h").read_text()
         assert (
             "kw_call(void *new_, int32_t args, float default_, int32_t flydsl_Alignas_, "
-            "int32_t flydsl__private, void *stream)"
-        ) in (tmp_path / "kw.h").read_text()
+            "int32_t flydsl__private, uint16_t short_, void *stream)"
+        ) in header
+        assert "raw bit patterns (short_: IEEE binary16 bits)" in header
         for lang in ("c", "c++"):
             _check_header(tmp_path / "kw.h", lang)
 
@@ -1339,7 +1436,7 @@ class TestEndToEnd:
 
         monkeypatch.setattr(jit_function.JitFunction, "_trace", unexpected_compile)
 
-        assert compiled.export_to_c(tmp_path, "compiled_axpy", "compiled_axpy_entry") is None
+        assert compiled.export_to_c(tmp_path, "compiled_axpy", "compiled_axpy_entry")["symbol"] == "compiled_axpy_entry"
         so = _link_shared(tmp_path, [tmp_path / f"compiled_axpy{OBJ}"], "libcompiled_axpy.so")
         loaded = _Loaded(ctypes.CDLL(str(so)), compiled._aot_compiled, "compiled_axpy_entry")
         assert loaded.init() == 0 and loaded.load(-1) == 0

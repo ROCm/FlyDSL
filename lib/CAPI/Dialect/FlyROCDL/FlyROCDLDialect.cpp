@@ -15,7 +15,7 @@
 
 MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(FlyROCDL, fly_rocdl, mlir::fly_rocdl::FlyROCDLDialect)
 
-void mlirRegisterConvertROCDLFastMathOpsPass(void) { mlir::registerConvertROCDLFastMathOpsPass(); }
+void mlirRegisterConvertROCDLMathOpsPass(void) { mlir::registerConvertROCDLMathOpsPass(); }
 void mlirRegisterFlyToROCDLConversionPass(void) { mlir::registerFlyToROCDLConversionPass(); }
 void mlirRegisterFlyKtraceToROCDLConversionPass(void) {
   mlir::registerFlyKtraceToROCDLConversionPass();
@@ -46,10 +46,11 @@ bool flydsl_link_hsaco(const char *objectPath, const char *hsacoPath, char *erro
 
 void flydsl_register_rocdl_dialects(MlirDialectRegistry registry) {
   unwrap(registry)->insert<mlir::fly_rocdl::FlyROCDLDialect>();
+  mlir::fly_rocdl::registerTargetInfoExternalModels(*unwrap(registry));
 }
 
 void flydsl_register_rocdl_passes(void) {
-  mlirRegisterConvertROCDLFastMathOpsPass();
+  mlirRegisterConvertROCDLMathOpsPass();
   mlirRegisterFlyToROCDLConversionPass();
   mlirRegisterFlyEmitGPUBinaryPass();
   mlir::fly_rocdl::registerFlyROCDLPasses();

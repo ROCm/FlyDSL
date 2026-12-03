@@ -11,8 +11,8 @@ MAX_RETRIES="${MAX_RETRIES:-5}"
 RETRY_INTERVAL_SECONDS="${RETRY_INTERVAL_SECONDS:-30}"
 REPO="${GITHUB_REPOSITORY:-}"
 
-if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
-  echo "Manual workflow_dispatch run: skipping Checks gate."
+if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
+  echo "${GITHUB_EVENT_NAME} run: skipping Checks gate."
   exit 0
 fi
 

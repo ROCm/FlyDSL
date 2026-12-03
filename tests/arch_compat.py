@@ -37,4 +37,5 @@ EXAMPLE_ARCHITECTURES = {
     "08-cdna5_tdm_gather_scatter.py": ("gfx1250",),
     "extension/coop/01-warp_collectives.py": ("*",),
     "extension/coop/02-block_scan.py": ("*",),
+    "experimental/register_allocation.py": ("gfx942", "gfx95*"),
 }

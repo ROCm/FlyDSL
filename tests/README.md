@@ -49,7 +49,7 @@ Current high-traffic mapping:
 - `tests/kernels/*.py`: `l2_device` + `rocm_lower`
 - `tests/unit/*`: mixed by file (`l0_backend_agnostic`, `l1a_compile_no_target_dialect`, `l1b_target_dialect + rocm_lower`, `l2_device + rocm_lower`)
 - `tests/mlir/Conversion/*.mlir`: treated as L1b + ROCm-lowering coverage (selected by FileCheck runner, not pytest markers)
-- `tests/mlir/LayoutAlgebra/*.mlir`: treated as L1a compile-tier coverage where applicable (FileCheck, not pytest markers)
+- `tests/mlir/Dialect/Fly/*.mlir`: treated as L1a compile-tier coverage where applicable (FileCheck, not pytest markers)
 
 ## Environment variables (source of truth: `env.py`)
 
@@ -113,6 +113,8 @@ This switch is independent of `RUN_TESTS_FULL`, which continues to control
 `large_shape`.
 See [coop test coverage](extension/coop/README.md) for the matrix selection,
 cross-target compilation and stress-input policies.
+The PyPI release workflow runs the full coop matrix in separate GPU jobs and
+requires it to pass before publishing.
 
 ## MLIR FileCheck tests
 

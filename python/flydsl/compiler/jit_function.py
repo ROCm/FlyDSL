@@ -652,7 +652,7 @@ class MlirCompiler:
 
                 next_stage = stage_num_base + len(dump_fragments)
                 if external_binary:
-                    from .external_llvm import run_external_binary_codegen
+                    from .external_llvm import link_external_assembly, run_external_binary_codegen
 
                     llir = _extract_llvm_ir(module)
                     stage_name = f"{next_stage:02d}_external_binary"
@@ -663,6 +663,7 @@ class MlirCompiler:
                         work_dir=dump_dir,
                         stage_prefix=stage_name,
                     )
+                    link_external_assembly(module, binary_fragment)
                     module.operation.verify()
                     print(f"[flydsl.compile] dump {stage_name}_input -> {dump_dir / f'{stage_name}_input.mlir'}")
                     print(
@@ -682,20 +683,23 @@ class MlirCompiler:
                 if asm_for_isa is not None:
                     if not external_binary:
                         isa_stage = f"{next_stage:02d}_final_isa"
-                        isa_out = _dump_isa(
-                            dump_dir=dump_dir,
-                            ctx=module.context,
-                            asm=asm_for_isa,
-                            verify=env.debug.enable_verifier,
-                            stage_name=isa_stage,
-                        )
+                        # The in-process LLD link above resets every LLVM cl::opt to its
+                        # default, so re-apply llvm_options for this second codegen.
+                        with _llvm_options(llvm_opts) if llvm_opts else nullcontext():
+                            isa_out = _dump_isa(
+                                dump_dir=dump_dir,
+                                ctx=module.context,
+                                asm=asm_for_isa,
+                                verify=env.debug.enable_verifier,
+                                stage_name=isa_stage,
+                            )
                         if isa_out is not None:
                             print(f"[flydsl.compile] dump {isa_stage} -> {isa_out}")
                     else:
                         print("[flydsl.compile] ISA dump skipped (external LLVM mode)")
             else:
                 if external_binary:
-                    from .external_llvm import run_external_binary_codegen
+                    from .external_llvm import link_external_assembly, run_external_binary_codegen
 
                     _run_pipeline(
                         module,
@@ -709,6 +713,7 @@ class MlirCompiler:
                         binary_fragment,
                         llvm_options=llvm_opts,
                     )
+                    link_external_assembly(module, binary_fragment)
                     module.operation.verify()
                 else:
                     _run_pipeline(
@@ -1428,7 +1433,11 @@ class CompiledFunction:
         """Max resident blocks of this kernel per CU on the current device, without launching it."""
         return self._keepalive.max_blocks_per_cu()
 
-    def export_to_c(self, file_path: str, file_name: str, function_prefix: str = "") -> None:
+    def binaries(self) -> Dict[str, bytes]:
+        """GPU code objects of this specialization, keyed by ``gpu.binary`` symbol name."""
+        return self._keepalive.binaries()
+
+    def export_to_c(self, file_path: str, file_name: str, function_prefix: str = "") -> Dict[str, Any]:
         """Export this specialization as a standalone ``.o`` and C header.
 
         The object embeds its backend adapter and only needs the backend's
@@ -1437,8 +1446,13 @@ class CompiledFunction:
         Host export requires 64-bit little-endian Linux ELF tools, or Windows
         x64, where it writes a COFF ``.obj`` and needs no external tools.
         Export IR and ABI validation are prepared lazily on the first export.
+
+        Returns the export metadata as a dict: the JSON object that the object
+        file also embeds as ``<symbol>__metadata``, with its
+        ``schema_version``, the exported symbol names, the link flags and, in
+        ``abi``, one entry per slot of the packed ``void **args`` array.
         """
-        self._get_aot_compiled()._export_to_c(file_path, file_name, function_prefix)
+        return self._get_aot_compiled()._export_to_c(file_path, file_name, function_prefix)
 
     def _get_aot_compiled(self):
         """Parse and validate export IR once, only when an export is requested."""

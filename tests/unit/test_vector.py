@@ -271,6 +271,19 @@ class TestOperators:
         ir_text = _build_module(build, [_vec_i32, _vec_i32])
         assert "arith.floordivsi" in ir_text
 
+    @pytest.mark.parametrize(("divisor", "shift"), [(2, 1), (4, 2), (128, 7)])
+    @pytest.mark.parametrize("typed_divisor", [False, True])
+    def test_signed_floordiv_power_of_two_uses_shift(self, divisor, shift, typed_divisor):
+        def build(a):
+            ta = Vector(a, 8, Int32)
+            rhs = Int32(divisor) if typed_divisor else divisor
+            _ = ta // rhs
+
+        ir_text = _build_module(build, [_vec_i32])
+        assert f"dense<{shift}> : vector<8xi32>" in ir_text
+        assert "arith.shrsi" in ir_text
+        assert "arith.floordivsi" not in ir_text
+
     def test_mod_int(self):
         def build(a, b):
             ta = Vector(a, 8, Int32)
@@ -688,6 +701,22 @@ class TestElementAccess:
                 ta["bad"]
 
         _build_module(build)
+
+    def test_getitem_slice(self):
+        """A static slice selects flat positions (step and negative bounds as in Python)."""
+
+        def build(a):
+            ta = Vector(a, 8, Float32)
+            for sub, n in ((ta[4:8], 4), (ta[1::2], 4), (ta[-3::-2], 3)):
+                assert isinstance(sub, Vector) and sub.shape == (n,) and sub.dtype is Float32
+            with pytest.raises(IndexError):
+                ta[4:4]
+            with pytest.raises(TypeError):
+                ta[ta[0] :]
+
+        ir_text = _build_module(build)
+        for mask in ("[4, 5, 6, 7]", "[1, 3, 5, 7]", "[5, 3, 1]"):
+            assert mask in ir_text
 
 
 # ===========================================================================
