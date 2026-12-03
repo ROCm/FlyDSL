@@ -1,8 +1,42 @@
 {
  "schema": 1,
- "updated": "2026-12-02T21:30:43Z",
+ "updated": "2026-12-03T00:59:19Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47004680496,
+   "pr": 1556,
+   "commit": "4c71c307ed2b0ac5664885b06e0137361f814f85",
+   "branch": "upstream/s-buffer-load-ptr-rsrc",
+   "event": "pull_request",
+   "title": "[DSL] Lower s_buffer_load to ptr.s.buffer.load and accept raw resources",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47004680496",
+   "created_at": "2026-12-03T00:36:36Z",
+   "updated_at": "2026-12-03T00:48:26Z",
+   "actor": "LuweiZhou2025",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-03T00:48:26Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47004680496/job/143912215609"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-03T00:48:59Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47004680496/job/143912215662"
+    }
+   ]
+  },
   {
    "run_id": 46941304037,
    "pr": null,
@@ -383,7 +417,7 @@
   },
   {
    "run_id": 46646236669,
-   "pr": 1556,
+   "pr": null,
    "commit": "2203b03947c6854a26a9f1c4d488c1eadee5f624",
    "branch": "upstream/s-buffer-load-ptr-rsrc",
    "event": "pull_request",
@@ -2042,52 +2076,6 @@
      "started_at": "2026-11-28T10:30:15Z",
      "completed_at": "2026-11-28T11:02:47Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46129271112/job/140933723488"
-    }
-   ]
-  },
-  {
-   "run_id": 46123956738,
-   "pr": null,
-   "commit": "705763a7c66ef209eb924fd551b0b8a43f4eca01",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Link MLIR's nanobind libraries when build_llvm.sh has no Nin\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46123956738",
-   "created_at": "2026-11-28T08:02:43Z",
-   "updated_at": "2026-11-28T10:29:45Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T08:43:03Z",
-     "completed_at": "2026-11-28T09:19:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46123956738/job/140923899323",
-     "machine": "gbt350-odcdh2-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T08:42:57Z",
-     "completed_at": "2026-11-28T09:39:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46123956738/job/140923899326"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-28T09:42:05Z",
-     "completed_at": "2026-11-28T10:10:15Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46123956738/job/140923899328"
     }
    ]
   }
