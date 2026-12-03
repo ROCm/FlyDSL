@@ -14,6 +14,7 @@ Scale modes: ``blockscale`` puts A ("a"), B ("b") or both ("ab") on a coarse E8M
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import fly
+from flydsl.compiler.protocol import dsl_size_of
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.expr.typing import (
     BFloat16,
@@ -299,6 +300,8 @@ def _launch_gemm_impl(
     else:  # fp4
         b_row_bytes, B_NDW, B_BLK_PER_MMA = K // 2, 4, 1
     KH4 = b_row_bytes // 4  # i32 per N-row in preshuffled B (== (K//2)//4 for fp4)
+    # A K tail past the last whole tile would never be read.
+    assert K % BK == 0, f"K ({K}) must be a multiple of tile_k ({BK})"
     K_TILES = K // BK
     assert K_TILES % k_batch == 0, "K_TILES must be divisible by k_batch"
     k_tiles_local = K_TILES // k_batch
@@ -447,6 +450,8 @@ def _launch_gemm_impl(
         class SharedA:
             a0: fx.Array[Int8, A_LDS_B, 16]
             a1: fx.Array[Int8, A_LDS_B, 16]
+
+    assert dsl_size_of(SharedA) <= LDS_LIMIT_BYTES, f"LDS {dsl_size_of(SharedA)}B > {LDS_LIMIT_BYTES}B"
 
     def _kernel_body(
         arg_c: fx.Int64,
@@ -792,10 +797,10 @@ def _launch_gemm_impl(
                     return kh * i32_m + bx_m + row
 
                 # Lane parts once; a K tile only adds the uniform soffset.
-                col_voff = [_col_voffset(i * num_threads + tid).ir_value() for i in range_constexpr(SC_COL_PASS)]
+                col_voff = [_col_voffset(i * num_threads + tid) for i in range_constexpr(SC_COL_PASS)]
 
                 def dma_sa_col(kt, buf):
-                    soff = (kt * k_halves * i32_m).ir_value()
+                    soff = kt * k_halves * i32_m
                     for i in range_constexpr(SC_COL_PASS):
                         lds_ptr = fx.to_llvm_ptr(
                             fx.add_offset(
@@ -1143,9 +1148,9 @@ def _launch_gemm_impl(
         _rows_rem = i32_m - fx.Int32(bx_m)
         _rows_wg = (_rows_rem < fx.Int32(BM)).select(_rows_rem, fx.Int32(BM))
         c_nrec = fx.Int64(_rows_wg) * fx.Int64(c_stride) * fx.Int64(_ebytes)
-        c_ptr_ty = fx.PointerType.get(
-            store_elem.ir_type, address_space=fx.AddressSpace.Global, alignment=4 if single_row else _ebytes
-        )
+        # single_row stores two adjacent outputs at once.
+        _store_bytes = _ebytes * 2 if single_row else _ebytes
+        c_ptr_ty = fx.PointerType.get(store_elem.ir_type, address_space=fx.AddressSpace.Global, alignment=_store_bytes)
         c_flat = fx.logical_divide(
             fx.rocdl.make_buffer_tensor(
                 fx.Tensor(fx.make_view(fx.inttoptr(c_ptr_ty, c_tile_addr), fx.make_layout(1 << 28, 1))),
@@ -1156,10 +1161,7 @@ def _launch_gemm_impl(
         )
         # Fused split-K partials are stored device-scope (SC1), except l2_reduce's.
         c_pol = _SC1 if splitk_fused and not fused_l2 else 0
-        # 32b: fp32 partials, or single_row's two packed bf16 outputs.
-        c_copy_op = (
-            fx.rocdl.BufferCopy32b if (k_batch > 1 and not small_m_fused) or single_row else fx.rocdl.BufferCopy16b
-        )
+        c_copy_op = {2: fx.rocdl.BufferCopy16b, 4: fx.rocdl.BufferCopy32b, 8: fx.rocdl.BufferCopy64b}[_store_bytes]
         c_copy = fx.make_copy_atom(c_copy_op(c_pol), store_elem)
         c_rstride = fx.Int32(c_stride)
         col_w = by_n + wave * (BN // num_waves) + lane_mod_16
@@ -1206,7 +1208,7 @@ def _launch_gemm_impl(
                 # M = 1 has only BN / 2 packed outputs, which fit in wave 0: no LDS round
                 # trip and extra block barrier on that fast path.
                 arrival = fx.Int32(rocdl.readfirstlane(T.i32, arrival))
-                owns_reduce = (wave == fx.Int32(0)) & (arrival == fx.Int32(k_batch - 1))
+                owns_reduce = (wave == 0) & (arrival == k_batch - 1)
             else:
                 # Reuse A LDS after the GEMM to broadcast the arrival to every wave: all
                 # waves then share the reduction.
@@ -1214,7 +1216,7 @@ def _launch_gemm_impl(
                     fx.ptr_store(arrival, sA0_i32)
                 gpu.barrier()
                 arrival = fx.Int32(fx.ptr_load(sA0_i32))
-                owns_reduce = arrival == fx.Int32(k_batch - 1)
+                owns_reduce = arrival == k_batch - 1
             if owns_reduce:
                 if const_expr(fused_f32):
                     # This tile's rows only (a ragged last M tile has fewer). A thread sums 4
@@ -1233,24 +1235,20 @@ def _launch_gemm_impl(
                         buf = fx.rocdl.make_buffer_tensor(fx.Tensor(view), max_size=False, num_records_bytes=nbytes)
                         return fx.logical_divide(buf, quad_l)
 
-                    mn = fx.Int64(i32_m) * fx.Int64(N)
-                    part_q = _quads(arg_c, Float32, mn * fx.Int64(4 * k_batch))
+                    mn = fx.Int64(i32_m) * N
+                    part_q = _quads(arg_c, Float32, mn * (4 * k_batch))
                     out_q = _quads(arg_out, BFloat16, mn * 2)
                     part_copy = fx.make_copy_atom(fx.rocdl.BufferCopy128b(_L1_BYPASS if fused_l2 else _SC1), Float32)
                     out_copy = fx.make_copy_atom(fx.rocdl.BufferCopy64b(), BFloat16)
                     quads_per_row = BN // quad
-                    slab_quads = i32_m * fx.Int32(N // quad)
-                    reduce_quads = fx.Int32(_rows_wg) * fx.Int32(quads_per_row)
-                    for q_idx in range(tid, reduce_quads, fx.Int32(num_threads)):
-                        q_off = (
-                            (bx_m + q_idx // fx.Int32(quads_per_row)) * fx.Int32(N // quad)
-                            + by_n // fx.Int32(quad)
-                            + q_idx % fx.Int32(quads_per_row)
-                        )
+                    slab_quads = i32_m * (N // quad)
+                    reduce_quads = _rows_wg * quads_per_row
+                    for q_idx in range(tid, reduce_quads, num_threads):
+                        q_off = (bx_m + q_idx // quads_per_row) * (N // quad) + by_n // quad + q_idx % quads_per_row
                         reduced = fx.full(quad, 0.0, Float32)
                         for sk in range_constexpr(k_batch):
                             frag = fx.make_rmem_tensor(quad_l, Float32)
-                            fx.copy(part_copy, fx.slice(part_q, (None, q_off + fx.Int32(sk) * slab_quads)), frag)
+                            fx.copy(part_copy, fx.slice(part_q, (None, q_off + slab_quads * sk)), frag)
                             reduced = reduced + frag.load()
                         res = fx.make_rmem_tensor(quad_l, BFloat16)
                         res.store(reduced.to(BFloat16))
@@ -1266,17 +1264,17 @@ def _launch_gemm_impl(
                         fx.rocdl.make_buffer_tensor(
                             fx.Tensor(fx.make_view(fx.inttoptr(bf16_ptr_ty, arg_out), fx.make_layout(1 << 28, 1))),
                             max_size=False,
-                            num_records_bytes=fx.Int64(i32_m) * fx.Int64(N) * 2,
+                            num_records_bytes=fx.Int64(i32_m) * N * 2,
                         ),
                         fx.make_layout(1, 1),
                     )
                     reduce_copy = fx.make_copy_atom(fx.rocdl.BufferCopy32b(), BFloat16)
-                    slab_stride = i32_m * fx.Int32(N)
+                    slab_stride = i32_m * N
 
                     def _reduce_pair(out_off):
                         reduced = fx.full(2, 0.0, Float32)
                         for sk in range_constexpr(k_batch):
-                            dw = (out_off + fx.Int32(sk) * slab_stride) // fx.Int32(2)
+                            dw = (out_off + slab_stride * sk) // 2
                             bits = fx.Int32(load_i32_global_agent(fx.Int64(arg_c) + fx.Int64(dw) * 4))
                             reduced = reduced + Vec.from_elements([bits], Int32).bitcast(BFloat16).to(Float32)
                         result = fx.make_rmem_tensor(2, BFloat16)
@@ -1284,13 +1282,14 @@ def _launch_gemm_impl(
                         fx.copy(reduce_copy, result, out_flat[None, out_off])
 
                     if const_expr(single_row):
-                        if tid < fx.Int32(BN // 2):
-                            _reduce_pair(by_n + tid * fx.Int32(2))
+                        if tid < BN // 2:
+                            _reduce_pair(by_n + tid * 2)
                     else:
                         pairs_per_row = BN // 2
-                        for pair_idx in range(tid, i32_m * fx.Int32(pairs_per_row), fx.Int32(num_threads)):
-                            row = pair_idx // fx.Int32(pairs_per_row)
-                            _reduce_pair(row * fx.Int32(N) + by_n + pair_idx % fx.Int32(pairs_per_row) * 2)
+                        # This tile's rows only: other M tiles' partials may still be in flight.
+                        for pair_idx in range(tid, _rows_wg * pairs_per_row, num_threads):
+                            row = bx_m + pair_idx // pairs_per_row
+                            _reduce_pair(row * N + by_n + pair_idx % pairs_per_row * 2)
                 if tid == 0:
                     sem_ptr_ty = fx.PointerType.get(Int32.ir_type, address_space=fx.AddressSpace.Global, alignment=4)
                     fx.ptr_store(fx.Int32(0), fx.inttoptr(sem_ptr_ty, arg_semaphore + fx.Int64(tile_idx) * 4))

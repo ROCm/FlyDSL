@@ -185,9 +185,9 @@ class ScaleRawLds:
                     rocdl.buffer_load_to_lds(
                         src,
                         fx.to_llvm_ptr(lds_dst),
-                        fx.Int32(offs[step]).ir_value(),
+                        offs[step],
                         size_bytes=1,
-                        soffset=self._soffset(op, chunk).ir_value(),
+                        soffset=self._soffset(op, chunk),
                     )
                     continue
                 dst = fx.make_view(lds_dst, fx.make_layout(1, 1))
