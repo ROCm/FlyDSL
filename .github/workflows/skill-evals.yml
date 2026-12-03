@@ -1,4 +1,4 @@
-# Run skillscope on evals.json (same intake criteria as amd/skills)
+# Run skillgauge on evals.json (same intake criteria as amd/skills)
 
 name: AMD Skills Checks
 
