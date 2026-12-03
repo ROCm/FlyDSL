@@ -737,8 +737,6 @@ class Numeric(metaclass=NumericMeta):
         """
         :prefer: ``fx.Integer.__rshift__``; ``>>`` zero-fills unsigned and sign-fills signed types
         """
-        if isinstance(amount, int):
-            amount = type(self)(amount)
         return type(self)(self.ir_value().shrui(amount))
 
     def addf(self, other, *, fastmath=None):

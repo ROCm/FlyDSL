@@ -552,15 +552,14 @@ class ArithValue(ir.Value):
     @dsl_loc_tracing
     def shrui(self, amount):
         """Unsigned right shift (zero-fills high bits)."""
-        from ..arith import shrui as _shrui
-        from ..typing import Vector
-
         if isinstance(amount, int):
+            from ..typing import Vector
+
             if isinstance(self, Vector):
                 amount = Vector.filled(self.shape, amount, self.dtype)
             else:
                 amount = constant(amount, type=self.type)
-        return _shrui(self, amount)
+        return arith.ShRUIOp(self, _to_raw(amount)).result
 
     @dsl_loc_tracing
     def addf(self, other, *, fastmath=None):
