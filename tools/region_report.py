@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 FlyDSL Project Contributors
+
+"""Print region reports as tables, and compare them with a region lock.
+
+A compile keeps its region report when FLYDSL_REGION_REPORT names a directory:
+
+    FLYDSL_REGION_REPORT=/tmp/regions python3 my_kernel_test.py
+    python3 tools/region_report.py /tmp/regions                  # every report in the directory
+    python3 tools/region_report.py /tmp/regions/gemm_kernel_0.gfx942.regions.json --listing --plan
+    python3 tools/region_report.py /tmp/regions --lock kernels/gemm/my_kernel.py.regions.lock
+
+Per kernel it prints one row per region part or manual-mode block: mode,
+status, instructions, waits and nops as written+added (by the kernel source, by
+the compiler), the compiler's copies between unplanned registers, the register
+footprint, and how much arithmetic written there was emitted elsewhere. Then,
+per part, the order findings, the instructions folded away by kind, the
+arithmetic that moved, the registers nobody planned, what the compiler added
+against the lock, and the register plan. The placements of the kernel's plan
+are summed up in one line; ``--plan`` prints each, ``--listing`` adds the
+instructions with their source lines and every removed instruction. With
+``--lock`` every region that has a section in the lock file is compared with it.
+
+Exit status is 1 when a region has a violation or differs from the lock, and 2
+when the lock file cannot be read (a lock of another format).
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from flydsl.compiler import region_report as rr
+
+
+def _reports(paths):
+    for path in map(Path, paths):
+        yield from sorted(path.glob("*.regions.json")) if path.is_dir() else [path]
+
+
+def _lock_findings(report, sections):
+    """Lines comparing the report's regions with the lock sections; second value is True on a difference.
+
+    A report kept by a compile names the section of every locked region
+    (``lock_key``). For another report the section is found by kernel, region
+    and arch, whatever the specialisation, when there is exactly one.
+    """
+    lines, differs = [], False
+    for rid, parts in rr.region_parts(report).items():
+        first = parts[0]
+        key = first.get("lock_key")
+        if key is None:
+            base = rr.lock_key(report, first)
+            found = [k for k in sections if k == base or k.startswith(base + "#")]
+            if len(found) != 1:
+                lines.append(f"[{base}] " + ("not locked" if not found else "locked for: " + ", ".join(found)))
+                continue
+            key = found[0]
+        if key not in sections:
+            lines.append(f"[{key}] not in the lock file")
+            continue
+        changes = rr.diff_section(sections[key], rr.section_lines(report, rid))
+        if changes:
+            differs = True
+            lines.append(f"[{key}] differs from the lock:")
+            lines.extend(f"  {c}" for c in changes)
+        else:
+            lines.append(f"[{key}] matches the lock")
+    return lines, differs
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("reports", nargs="+", help="report files, or directories holding *.regions.json")
+    ap.add_argument("--listing", action="store_true", help="also print each part's instructions")
+    ap.add_argument("--plan", action="store_true", help="also print every placement of the kernel's register plan")
+    ap.add_argument("--lock", help="a <kernel file>.regions.lock to compare the regions with")
+    args = ap.parse_args(argv)
+
+    failed = False
+    try:
+        sections = rr.read_lock(args.lock) if args.lock else None
+    except rr.RegionError as exc:
+        print(f"region_report: {exc}", file=sys.stderr)
+        return 2
+    for n, path in enumerate(_reports(args.reports)):
+        report = rr.load_report(path)
+        if any("added" not in region for region in report["regions"]):
+            rr.name_report(report)  # a report LLVM wrote, not one a compile kept
+        print(("\n" if n else "") + f"== {path}")
+        print(rr.format_report(report, listing=args.listing, plan=args.plan), end="")
+        failed |= report.get("status", "ok") != "ok" or any(r["status"] != "ok" for r in report["regions"])
+        if sections is not None:
+            lines, differs = _lock_findings(report, sections)
+            failed |= differs
+            print("\n" + "\n".join([f"lock {args.lock}", *lines]))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,2098 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 FlyDSL Project Contributors
+
+"""Region report and region lock.
+
+The region checker in LLVM never fails a compile. It writes one JSON report per
+kernel; this module reads it, raises :class:`RegionError` for a region or a
+manual-mode block that does not keep what the kernel source declares, prints the
+report as tables, and maintains the region lock.
+
+Report, one object per kernel::
+
+    {"kernel": "gemm_kernel_0", "arch": "gfx942", "llvm": "...", "kernel_mode": "auto",
+     "vgpr_budget": 256, "fenced_loops": ["bb.5"], "status": "ok", "plan": [], "violations": [],
+     "relocated": ["'s_add_u32 ...' in bb.2 (getelementptr) was written in region 3 and is outside it"],
+     "regions": [{"id": 3, "part": "0.then.0", "parent": 2, "mode": "manual", "compiler": "assist", "block": "bb.5",
+                  "status": "ok" | "violation",
+                  "order": {"result": "ok", "removed": [], "moved_out": [], "reordered": [],
+                            "duplicated": [], "created": [{"pos": 17, "asm": "...", "by": "allocation"}]},
+                  "plan": [{"kind": "cap", "vgprs": 72, "got": "v72 a0", "result": "honoured"}],
+                  "violations": [{"check": "one-block", "message": "..."}],
+                  "listing": [{"pos": 0, "k": 7, "asm": "ds_read_b128 v[30:33], v2", "defs": ["v[30:33]"],
+                               "src": "...", "ir": "..."}],
+                  "padding": [{"after_pos": 9, "asm": "s_waitcnt lgkmcnt(0)", "origin": "compiler", "for_pos": 10}],
+                  "compiler_adds": false,
+                  "findings": [{"kind": "wait", "pos": 10, "asm": "...", "would_add": "s_waitcnt lgkmcnt(0)"}],
+                  "entry_added": [{"kind": "wait", "asm": "s_waitcnt vmcnt(0)"}]}]}
+
+``mode`` and ``compiler`` of an entry are the front end's words, ``"auto"`` /
+``"manual"`` and ``"assist"`` / ``"check"`` (an auto region has no level and is
+``"assist"``). LLVM writes one word for the two; :func:`load_report` is where
+it becomes them, so a kept report and every reader of one see only these.
+
+``status`` decides: any value but ``"ok"`` is a violation, and the items whose
+``result`` is not ``"ok"`` / ``"honoured"`` say why. One result is neither: a
+plan item that is ``"unchecked"`` was verified by nothing. In a kernel that has
+a ``compiler="check"`` region it is a finding of the :class:`RegionError`; in
+any other kernel the printed report lists it. A manual-mode block of a
+kernel without regions is an entry without ``id``. Ids and tags are integers;
+the front end owns their names and passes them in (:class:`RegionInfo`, ``tags``).
+
+A region that holds a branch, a loop or another region is reported as its
+**parts**, one entry per part with the same ``id``: a part is a stretch of one
+basic block, named by its place in the control structure the kernel source wrote
+(``0``, ``1``, ``0.then.0``, ``0.else.0``, ``1.loop.0``, ``0+1`` for the stretch
+after a nested region). A nested region has entries of its own, with ``parent``.
+
+``padding`` holds the waits and nops of a part. ``origin`` is ``"author"`` for
+one the kernel source wrote and ``"compiler"`` for one LLVM added for the
+instruction at ``for_pos``. LLVM recomputes its own for the final order and
+registers; nothing here removes or weakens one. In a region declared with
+``compiler="check"`` each one the compiler needs and the author did not write
+is a finding that names the instruction it is for and what to write, with or
+without a lock. ``hazards=`` of the region says what it becomes: a
+:class:`RegionWarning` and the compile goes on (``"warn"``, the default), a
+:class:`RegionError` (``"error"``; one in front of the first instruction in
+straight-line code stays the warning), or nothing but its place in the report
+(``"fix"``).
+
+Under ``"fix"`` the compiler adds them: they are the ``padding`` records of
+origin ``"compiler"``. Under ``"warn"`` and ``"error"`` a compiler that can
+leave them out does, and its part says so with ``"compiler_adds": false`` (the
+three last keys above are in such a part only). Its ``padding`` then holds the
+author's alone. ``findings`` lists what the compiler needs and did not add,
+each in front of the instruction at ``pos`` of the listing (the number of
+instructions: behind the last one); ``would_add`` is one instruction or
+several joined by ``"; "``. The binary of a compile that only warns is the
+region as written, without them. ``entry_added`` is what the compiler added in
+front of the region for its first instruction: that is pending from the code
+before the region, and is the warning under ``"error"`` too. In a part that is
+a block branching back to itself (``loop_block``) the code before the region
+is the author's loop: an ``entry_added`` there is paid on every iteration and
+follows ``hazards``. A region that begins such a block has none: what its
+first instruction needs is pending from the end of the same block and is one
+of its ``findings``. A part without ``compiler_adds`` is read from its
+``padding`` whatever ``hazards`` says: there the compiler added what it needed.
+
+A finding for an instruction with waits written directly in front of it that
+are too weak names them: ``written`` lists those waits, in order, and
+``merged`` is the one wait to write in their place. Replacing them gives the
+code of ``"fix"`` at that place; ``would_add`` beside them would be one
+instruction more. Where the compiler adds, it may merge two waits written next
+to each other into one and tighten one that is too weak: the part then has
+``rewritten``, one record for each such place with ``pos`` (the index in
+``listing`` of the instruction the emitted wait stands in front of),
+``written`` and ``emitted``; where nothing of the written waits is left in the
+part, ``pos`` is -1 and ``emitted`` is empty. That is in the report and no
+finding.
+
+A region lock is the listing of a region kept in ``<kernel file>.regions.lock``
+and compared on every compile. It compares the instruction order, opcodes,
+immediates, the waits and nops the author wrote, and the registers the author
+planned. A register nobody planned stands for a value: it is written
+``<class>%<n>``, numbered by first appearance in the part, so the lock holds
+which value feeds which instruction and not which register number the allocator
+chose. What the compiler added, its waits and nops and its copies between
+unplanned registers, is recorded on ``~`` lines: a change there fails the lock
+as well, with one line per change; which registers such a copy uses is not
+compared. ``lock="literal"`` compares every register and every copy.
+
+``accesses`` counts the loads and stores of the kernel that reached the code
+generator, per region and kind (``load.as1``). The front end counts what was
+written (:func:`check_written`): a load it merged with an identical one, or
+deleted because nothing reads it, is a violation in manual-mode code, as one
+that LLVM removes is. ``occupancy`` holds the registers of the kernel and the
+number of waves of it a SIMD holds; a lock records the registers and the waves
+they allow in a comment line, and a compile whose registers allow another number
+of waves fails the lock. What the LDS of one launch allows is not in the lock.
+"""
+
+import dataclasses
+import difflib
+import hashlib
+import json
+import os
+import re
+import threading
+import warnings
+from collections import Counter
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+from ..utils import env
+from ..utils.file import atomic_write
+from .diagnostics import RAW_REJECTION_MARK, DSLCompileError, SourceFrame
+
+__all__ = [
+    "RegionError",
+    "RegionWarning",
+    "RegionInfo",
+    "canonical_listing",
+    "check_complete",
+    "check_locks",
+    "check_padding",
+    "check_placement_copies",
+    "check_report",
+    "check_written",
+    "config_digest",
+    "diff_listing",
+    "diff_section",
+    "enforce",
+    "format_report",
+    "load_report",
+    "lock_file",
+    "lock_key",
+    "lock_lines",
+    "name_report",
+    "raw_line",
+    "raw_refusal",
+    "raw_regions",
+    "read_lock",
+    "region_parts",
+    "save_report",
+    "section_lines",
+    "warnings_last",
+]
+
+LOCK_SUFFIX = ".regions.lock"
+LOCK_FORMAT = 3
+_PADDING_MARK = "~"
+_PART_MARK = ":"
+_KIND_MARK = "="
+_NESTED_MARK = "@"
+_LOCK_FIRST = f"# FlyDSL region lock, format {LOCK_FORMAT}"
+_LOCK_FORMAT_LINE = re.compile(r"# FlyDSL region lock, format (\d+)")
+_LOCK_HEADER = f"""\
+{_LOCK_FIRST}. One section per locked region, one ": <part>" block per
+# part of it, in the order of the part names. Checked on every compile; a
+# difference is a RegionError. Rewrite with FLYDSL_REGION_LOCK=update.
+# A register written <class>%<n> is one nobody planned: it stands for a value,
+# numbered by first appearance in the part, so the lock holds which value feeds
+# which instruction and not which register the allocator chose. Planned
+# registers, and every register of a section marked "= check" or "= literal",
+# are literal.
+# Lines starting with "~" are what the compiler added when the lock was written:
+# waits, nops and copies between unplanned registers. A change of them fails the
+# check too (a copy is compared without its register numbers), and so does a change
+# of the waves per SIMD that the registers of the kernel allow ("# occupancy:").
+"""
+_ORDER_KINDS = (
+    ("moved_out", "moved out of the region"),
+    ("reordered", "reordered"),
+    ("duplicated", "duplicated"),
+    ("created", "created"),
+)
+# "s_wait_*" instructions that are the author's, not wait counters LLVM recomputes.
+_AUTHORED_WAITS = ("s_wait_event", "s_wait_idle")
+# A register token of the assembly text: v3, s[4:5], a[0:15].
+_REG = re.compile(r"\b([vsa])(?:(\d+)|\[(\d+):(\d+)\])(?![\w\[])")
+
+
+def _width(m: "re.Match") -> int:
+    """Number of registers of a ``_REG`` match."""
+    return 1 if m.group(2) else int(m.group(4)) - int(m.group(3)) + 1
+
+
+# A register range of the register plan: v64-v79, s36, a0-a15.
+_RANGE = re.compile(r"\b([vsa])(\d+)(?:-[vsa]?(\d+))?\b")
+# A copy from one register to another, as register allocation adds and removes them.
+_COPY = re.compile(r"^(?:s_mov_b32|s_mov_b64|v_mov_b32_e32|v_mov_b32_e64|v_mov_b64) (\S+), (\S+)$")
+# The IR name of an instruction the author wrote as a machine instruction.
+_AUTHOR_MI = "llvm.amdgcn.fly.mir"
+# The IR name of a register placement: an instruction selected for one is a copy into the place.
+_PLACEMENT = "llvm.amdgcn.sched."
+_RELOCATED = re.compile(r"was written in (?:part (\S+) of )?region (\d+) and is outside it")
+_PART_WORDS = {"then": 0, "else": 1, "loop": 2}
+
+
+class RegionError(DSLCompileError):
+    """A region or a manual-mode block does not keep what the kernel source declares.
+
+    Also what the code generator refused of a region written on registers
+    (``compiler="none"``): its text, with the line of the kernel source the
+    instruction is written on.
+    """
+
+    def __init__(self, message: str, *, report: Optional[dict] = None, diagnostics: Optional[list] = None):
+        super().__init__(message, diagnostics=diagnostics)
+        self.report = report
+
+
+class RegionWarning(RuntimeWarning):
+    """The compiler needed a wait or nop that a ``compiler="check"`` region does not write; the compile goes on.
+
+    Also what a switch (the ``region_mode`` hint, ``FLYDSL_REGION_MODE``) did
+    that the kernel source does not say: it made a ``compiler="check"`` region
+    ``"auto"``, or it names a region the compile does not have. And the notes
+    of a region lock that ``FLYDSL_REGION_LOCK=update`` rewrote.
+
+    To make it an error: ``warnings.simplefilter("error", flydsl.RegionWarning)``
+    in Python, ``-W error::flydsl.RegionWarning`` or a ``filterwarnings`` entry
+    for pytest, or ``hazards="error"`` on the region. ``python -W`` and
+    ``PYTHONWARNINGS`` cannot name the category.
+    """
+
+
+_held = threading.local()
+
+
+def _warn(text: str, stacklevel: int = 3) -> None:
+    """Give a :class:`RegionWarning`, or keep it for the end of the :func:`warnings_last` block it is in."""
+    held = getattr(_held, "texts", None)
+    if held is None:
+        warnings.warn(RegionWarning(text), stacklevel=stacklevel)
+    else:
+        held.append(text)
+
+
+@contextmanager
+def warnings_last():
+    """Hold the :class:`RegionWarning` s of the checks in the block back to its end; none if the block raises.
+
+    A launch may hold several kernels, and each is checked on its own. Around
+    the checks of all of them, this makes the error of any kernel come before
+    the warning of any other: a compile that fails gives no warning, so a
+    filter that makes the warning an error cannot stand in front of an error.
+    """
+    outer = getattr(_held, "texts", None)
+    _held.texts = texts = []
+    try:
+        yield
+    finally:
+        _held.texts = outer
+    for text in texts:
+        _warn(text, stacklevel=4)
+
+
+@dataclass(frozen=True)
+class RegionInfo:
+    """What the front end knows about one region id of the report."""
+
+    name: str
+    #: ``True``: locked, unplanned registers compared as values. ``"literal"``:
+    #: locked, every register and copy compared as emitted.
+    lock: Union[bool, str] = False
+    kernel_file: Optional[str] = None  # the lock lives in <kernel_file>.regions.lock
+    mode: str = "manual"  # "auto" or "manual"
+    #: What the compiler still does in a manual region. ``"assist"``: the waits
+    #: and nops it added are reported. ``"check"``: ``hazards`` says what each
+    #: of them becomes, and the region is the one LLVM reports as ``"exact"``.
+    #: An auto region is ``"assist"``: it has no level.
+    compiler: str = "assist"
+    #: What a wait or nop the compiler needed in a ``"check"`` region becomes:
+    #: ``"warn"``, ``"error"`` or ``"fix"``. Not read for any other region.
+    #: Whether the compiler added it is the report's to say, part by part
+    #: (``compiler_adds``): under ``"fix"`` it always did.
+    hazards: str = "warn"
+    #: The switch, as a message names it, that sets the region to ``"auto"`` for
+    #: this compile; empty if none does. A lock check that fails says so.
+    switched: str = ""
+    #: Identifies the specialisation of the kernel in the lock key, so two
+    #: specialisations of one kernel that lock the same region do not collide:
+    #: ``<signature digest>-<configuration digest>``.
+    spec: str = ""
+    #: The configuration the second half of ``spec`` stands for, as text for the lock file.
+    config: str = ""
+    #: Where each entry of the body of a ``compiler="none"`` region is written (``raw`` of its entry in
+    #: the region table, :func:`raw_line`): a finding of the report is shown with its line.
+    raw: Optional[Mapping[str, object]] = dataclasses.field(default=None, compare=False)
+
+
+def config_digest(values: Mapping[str, object]) -> Tuple[str, str]:
+    """``(digest, text)`` of the plain constants a kernel was built with.
+
+    ``values`` are the closure variables of the kernel function. Numbers,
+    booleans, strings, ``None`` and tuples, lists and dicts of them count;
+    anything else (a function, a tensor, a module) is not configuration. Two
+    kernels made by one factory with different arguments differ here and not in
+    their signature.
+    """
+
+    def plain(value):
+        if value is None or isinstance(value, (bool, int, float, str, bytes)):
+            return True
+        if isinstance(value, (tuple, list, frozenset)):
+            return all(plain(v) for v in value)
+        if isinstance(value, dict):
+            return all(isinstance(k, str) and plain(v) for k, v in value.items())
+        return False
+
+    items = [f"{name}={values[name]!r}" for name in sorted(values) if plain(values[name])]
+    text = ", ".join(items)
+    return hashlib.sha256(text.encode()).hexdigest()[:8], text
+
+
+def _padding_kind(asm: str) -> Optional[str]:
+    """``"wait"`` or ``"nop"`` for an instruction LLVM recomputes, else ``None``."""
+    mnemonic = asm.split(None, 1)[0] if asm.strip() else ""
+    if mnemonic == "s_nop":
+        return "nop"
+    if mnemonic.startswith("s_waitcnt") or (mnemonic.startswith("s_wait_") and mnemonic not in _AUTHORED_WAITS):
+        return "wait"
+    return None
+
+
+def _norm(asm: str) -> str:
+    return " ".join(asm.split())
+
+
+# --------------------------------------------------------------------------- #
+# Parts
+# --------------------------------------------------------------------------- #
+
+
+def _part_key(name: Optional[str]):
+    """Sort key of a part name: a stretch after a nested region follows its block, then the arms."""
+    key = []
+    for token in (name or "0").split("."):
+        number, _, stretch = token.partition("+")
+        if number.isdigit():
+            key.append((2, int(number)))
+            if stretch.isdigit():
+                key.append((0, int(stretch)))
+        else:
+            key.append((1, _PART_WORDS.get(token, 9)))
+    return key
+
+
+def region_parts(report: dict) -> Dict[int, List[dict]]:
+    """The entries of every region, ``{id: [parts in the order of their names]}``."""
+    parts: Dict[int, List[dict]] = {}
+    for entry in report["regions"]:
+        if entry.get("id") is not None:
+            parts.setdefault(entry["id"], []).append(entry)
+    return {rid: sorted(entries, key=lambda e: _part_key(e.get("part"))) for rid, entries in parts.items()}
+
+
+# --------------------------------------------------------------------------- #
+# A region written on registers
+# --------------------------------------------------------------------------- #
+#
+# A region declared with compiler="none" is emitted as written. It is no entry of "regions": what the code
+# generator read of it is under "raw", with "mode": "manual", "compiler": "none" as the front end's words:
+#
+#     "raw": {"id": 1, "name": "count", "mode": "manual", "compiler": "none", "instructions": 5, "bytes": 20,
+#             "launch_registers": ["s4"], "undefined_reads": [], "written": ["s5", "scc"],
+#             "highest_vgpr": -1, "highest_agpr": -1, "highest_sgpr": 5,
+#             "descriptor": {"vgprs": {"value": 1, "from": "code"}, ...}, "occupancy": 8,
+#             "findings": [{"pass": "...", "kind": "wait", "pos": 5, "asm": "...", "would_add": "s_waitcnt vmcnt(0)",
+#                           "src": "kernel.py:12"}],
+#             "finding_count": 1, "finding_counts": {"wait": 1}, "not_applied": ["..."]}
+#
+# A finding is what a pass of the compiler would have added, a wait or a nop, and did not: it is in the report
+# and nothing else, neither a warning nor an error. "finding_count" and "finding_counts" are counted here from
+# "findings", whatever the kinds are. One kind is not something left out: "tail" is the code the compiler
+# emitted behind a region that does not end the program, which the region runs into. "pos" numbers the
+# instructions of the region from 0, and "src" is the line of the kernel source the instruction is written on.
+# A key this reader does not know stays in the entry as LLVM wrote it.
+
+
+def raw_regions(report: Mapping[str, object]) -> Dict[int, dict]:
+    """What the report says about each ``compiler="none"`` region, ``{region id: entry}``.
+
+    The one reader of ``"raw"``: LLVM writes one object there for the one
+    such region a kernel has, and a list of them is read the same way.
+    """
+    raw = report.get("raw")
+    entries = raw if isinstance(raw, list) else [raw]
+    return {entry["id"]: entry for entry in entries if isinstance(entry, dict) and "id" in entry}
+
+
+def raw_line(table: Mapping[str, object], item: Optional[int] = None, pos: Optional[int] = None) -> Tuple[str, int]:
+    """``(file, line)`` of the statement that wrote one entry of the body of a ``compiler="none"`` region.
+
+    ``table`` is ``raw`` of the region's entry in the region table. LLVM
+    numbers the body in two ways, both from 0. ``item`` counts every entry,
+    labels included: a refusal made while the body is read. ``pos`` counts the
+    instructions only: the report and every later refusal; a ``pos`` that is
+    the number of instructions is behind the last one and gets its line.
+    Without a number, or with one the table does not have, the line is the one
+    of the ``with`` statement.
+    """
+    items = table["items"]
+    where = None
+    if item is not None:
+        where = items[item] if 0 <= item < len(items) else None
+    elif pos is not None and pos >= 0:
+        labels = set(table.get("labels") or ())
+        instructions = [entry for number, entry in enumerate(items) if number not in labels]
+        where = instructions[min(pos, len(instructions) - 1)] if instructions else None
+    file, line = where or table["region"]
+    return table["files"][file], line
+
+
+def _finding_counts(findings: Sequence[Mapping[str, object]]) -> Dict[str, int]:
+    """How many findings there are of each kind, in the order the kinds first appear. Any kind counts."""
+    counts: Dict[str, int] = {}
+    for finding in findings:
+        kind = str(finding.get("kind", "?"))
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
+#: The finding kind of an instruction the compiler emitted behind a region written on registers. Every other
+#: kind is something the compiler would have added and did not.
+_TAIL_KIND = "tail"
+
+# What a refusal of LLVM says about a region written on registers: the function, the region, and the entry
+# of its body or the instruction it is about (the two numberings of raw_line).
+_RAW_FUNCTION = re.compile(r"\bin function (\S+) ")
+_RAW_REGION = re.compile(r"\braw region (\d+)\b")
+_RAW_PLACE = re.compile(r"\b(item|pos) (\d+)\b")
+
+
+def raw_refusal(records: Sequence[object], kernels: Optional[Mapping[str, dict]], hint=None) -> "RegionError":
+    """The :class:`RegionError` for what LLVM refused of a ``compiler="none"`` region.
+
+    ``records`` are LLVM's diagnostics, which keep their text, and ``kernels``
+    is the region table of the compile (``backend.region_kernels``). Each
+    record gets the line of the kernel source it is about: the function LLVM
+    names selects the kernel, ``raw region N`` the region, and ``item K`` or
+    ``pos P`` the entry of its body (:func:`raw_line`); a text with neither is
+    about the region and gets the line of its ``with`` statement. ``hint``
+    maps a text to one more line, the compile hint to change, or to ``None``.
+    """
+    for record in records:
+        if RAW_REJECTION_MARK not in record.message:
+            continue  # another diagnostic of the same run: it keeps the place it came with
+        text = record.message.partition(RAW_REJECTION_MARK)[2]
+        tables = _raw_tables(kernels or {}, _RAW_FUNCTION.search(record.message))
+        region, place = _RAW_REGION.search(text), _RAW_PLACE.search(text)
+        # Without a number the text is about the kernel: its region, if it has one such region.
+        table = tables.get(int(region.group(1))) if region else next(iter(tables.values()), None)
+        if table is not None and (region or len(tables) == 1):
+            number = {place.group(1): int(place.group(2))} if place else {}
+            record.chain = [SourceFrame(*raw_line(table, **number))]
+        note = hint(record.message) if hint else None
+        if note and note not in record.notes:
+            record.notes.append(note)
+    return RegionError("LLVM refused a region written on registers", diagnostics=list(records))
+
+
+def _raw_tables(kernels: Mapping[str, dict], function) -> Dict[int, Mapping[str, object]]:
+    """``{region id: raw of its table entry}`` of the kernel a refusal is about.
+
+    The kernel is the function LLVM names. A text that names none, or one that
+    is not a kernel of the compile, is about the only kernel that has such a
+    region; with several of them nothing says which, and there is no line.
+    """
+
+    def tables(kernel):
+        return {entry["id"]: entry["raw"] for entry in kernel["regions"] if entry.get("raw")}
+
+    if function and function.group(1) in kernels:
+        return tables(kernels[function.group(1)])
+    found = [table for table in map(tables, kernels.values()) if table]
+    return found[0] if len(found) == 1 else {}
+
+
+# --------------------------------------------------------------------------- #
+# Registers
+# --------------------------------------------------------------------------- #
+
+
+def _units(token: str) -> Optional[Tuple[str, int, int]]:
+    """``(class, first, last)`` of a register token such as ``v3`` or ``s[4:5]``."""
+    m = _REG.fullmatch(token)
+    if not m:
+        return None
+    cls, one, lo, hi = m.groups()
+    return (cls, int(one), int(one)) if one is not None else (cls, int(lo), int(hi))
+
+
+def _planned(report: dict) -> frozenset:
+    """The registers the kernel's register plan placed, as ``(class, number)``: what a pin wants and what it got."""
+    planned = set()
+    plans = [report.get("plan") or [], *(region.get("plan") or [] for region in report["regions"])]
+    for item in (item for plan in plans for item in plan):
+        if item.get("kind") != "pin":
+            continue
+        # A pin inside a wider register places that whole register.
+        merged = item.get("merged") if isinstance(item.get("merged"), dict) else {}
+        for text in (item.get("want"), item.get("got"), merged.get("want"), merged.get("got")):
+            for cls, lo, hi in _RANGE.findall(text if isinstance(text, str) else ""):
+                planned.update((cls, n) for n in range(int(lo), int(hi or lo) + 1))
+    return frozenset(planned)
+
+
+def _ranges(registers) -> List[str]:
+    """``{("v", 0), ("v", 1), ("s", 4)}`` as ``["s4", "v0-v1"]``."""
+    out = []
+    by_class: Dict[str, List[int]] = {}
+    for cls, n in registers:
+        by_class.setdefault(cls, []).append(n)
+    for cls in sorted(by_class):
+        numbers = sorted(set(by_class[cls]))
+        start = prev = numbers[0]
+        for n in numbers[1:] + [None]:
+            if n is not None and n == prev + 1:
+                prev = n
+                continue
+            out.append(f"{cls}{start}" if start == prev else f"{cls}{start}-{cls}{prev}")
+            if n is not None:
+                start = prev = n
+    return out
+
+
+class _Value:
+    """A value of a part. It gets its number when a compared line first shows it."""
+
+    __slots__ = ("number",)
+
+    def __init__(self):
+        self.number = None
+
+
+def _is_copy(rec: dict, asm: str, planned: frozenset) -> Optional[Tuple[tuple, tuple]]:
+    """``(destination, source)`` if the instruction is a copy between two unplanned registers that the
+    author did not write as a machine instruction."""
+    m = _COPY.match(asm)
+    if not m or str(rec.get("ir") or "").startswith(_AUTHOR_MI):
+        return None
+    dst, src = _units(m.group(1)), _units(m.group(2))
+    if not dst or not src or dst[2] - dst[1] != src[2] - src[1]:
+        return None
+    for cls, lo, hi in (dst, src):
+        if any((cls, n) in planned for n in range(lo, hi + 1)):
+            return None
+    return dst, src
+
+
+def _emitted(region: dict) -> List[Tuple[Optional[dict], str, Optional[str]]]:
+    """``(listing record or None, asm, padding origin or None)`` in emitted order.
+
+    The origin is ``"author"`` or ``"compiler"`` for a wait or a nop and ``None``
+    for any other instruction. A wait or nop without a stated origin is the
+    compiler's.
+    """
+    items = []
+    for seq, rec in enumerate(region.get("listing") or []):
+        asm = _norm(rec.get("asm", ""))
+        origin = (rec.get("origin") or "compiler") if _padding_kind(asm) else None
+        items.append((rec.get("pos", seq), 0, seq, rec, asm, origin))
+    for seq, rec in enumerate(region.get("padding") or []):
+        items.append(
+            (rec.get("after_pos", -1), 1, seq, None, _norm(rec.get("asm", "")), rec.get("origin") or "compiler")
+        )
+    return [(rec, asm, origin) for _pos, _kind, _seq, rec, asm, origin in sorted(items, key=lambda i: i[:3])]
+
+
+def _part_lines(region: dict, planned: frozenset = frozenset(), kind: str = "values") -> List[Tuple[str, str]]:
+    """``(lock line, emitted text)`` of one part, in emitted order.
+
+    ``kind`` is ``"values"`` (unplanned registers are written as values, copies
+    between them are ``~`` lines) or ``"literal"`` / ``"check"`` (every
+    instruction as emitted). The waits and nops the compiler added are ``~``
+    lines for every kind.
+    """
+    values: Dict[Tuple[str, int], _Value] = {}
+    counter: Dict[str, int] = {}
+
+    def value(cls, n):
+        return values.setdefault((cls, n), _Value())  # one not yet seen enters the part from outside
+
+    def show(cls, lo, hi):
+        ids = []
+        for n in range(lo, hi + 1):
+            v = value(cls, n)
+            if v.number is None:
+                v.number = counter[cls] = counter.get(cls, -1) + 1
+            ids.append(v.number)
+        if ids == list(range(ids[0], ids[0] + len(ids))):
+            return f"{cls}%{ids[0]}" if len(ids) == 1 else f"{cls}%[{ids[0]}:{ids[-1]}]"
+        return cls + "%{" + ",".join(map(str, ids)) + "}"
+
+    def is_planned(cls, lo, hi):
+        return all((cls, n) in planned for n in range(lo, hi + 1))
+
+    out = []
+    for rec, asm, origin in _emitted(region):
+        if origin == "compiler":
+            out.append((f"{_PADDING_MARK} {asm}", asm))
+            continue
+        if rec is None or kind != "values" or _padding_kind(asm):
+            out.append((asm, asm))
+            continue
+        copy = _is_copy(rec, asm, planned)
+        if copy:
+            (dcls, dlo, dhi), (scls, slo, _shi) = copy
+            sources = [value(scls, slo + i) for i in range(dhi - dlo + 1)]
+            for i, source in enumerate(sources):
+                values[(dcls, dlo + i)] = source
+            out.append((f"{_PADDING_MARK} {asm}", asm))
+            continue
+        # The first occurrence of a register the instruction writes is the write; it is named after the reads.
+        pending = [u for u in map(_units, rec.get("defs") or []) if u]
+        pieces, writes, last = [], [], 0
+        for m in _REG.finditer(asm):
+            cls, lo, hi = _units(m.group(0))
+            pieces.append(asm[last : m.start()])
+            last = m.end()
+            if is_planned(cls, lo, hi):
+                pieces.append(m.group(0))
+            elif (cls, lo, hi) in pending:
+                pending.remove((cls, lo, hi))
+                writes.append((len(pieces), cls, lo, hi))
+                pieces.append("")
+            else:
+                pieces.append(show(cls, lo, hi))
+        pieces.append(asm[last:])
+        for index, cls, lo, hi in writes:
+            for n in range(lo, hi + 1):
+                values[(cls, n)] = _Value()
+            pieces[index] = show(cls, lo, hi)
+        # A write that is not in the text (an implicit one) still ends the value.
+        for cls, lo, hi in pending:
+            for n in range(lo, hi + 1):
+                values[(cls, n)] = _Value()
+        out.append(("".join(pieces), asm))
+    return out
+
+
+def _part_registers(region: dict, planned: frozenset) -> Tuple[List[str], int]:
+    """The unplanned registers a part uses, as ranges, and the number of copies between unplanned registers in it."""
+    unplanned, copies = set(), 0
+    for rec, asm, origin in _emitted(region):
+        if rec is None or origin is not None:
+            continue
+        copies += _is_copy(rec, asm, planned) is not None
+        for m in _REG.finditer(asm):
+            cls, lo, hi = _units(m.group(0))
+            unplanned.update((cls, n) for n in range(lo, hi + 1) if (cls, n) not in planned)
+    return _ranges(unplanned), copies
+
+
+# --------------------------------------------------------------------------- #
+# Reading and naming
+# --------------------------------------------------------------------------- #
+
+
+def load_report(path) -> dict:
+    """Read the report of one kernel, in the front end's words. An unreadable report is a :class:`RegionError`.
+
+    LLVM writes one word for a region's mode and compiler level
+    (:func:`_reported_mode`); here it becomes ``mode`` and ``compiler`` of the
+    entry. An entry that has both, of a report a compile kept, is left as it is.
+    """
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RegionError(f"cannot read the region report {path}: {exc}") from exc
+    if not isinstance(report, dict) or not isinstance(report.get("regions"), list):
+        raise RegionError(f"malformed region report {path}: expected one object with a 'regions' list")
+    words = {_reported_mode(mode, compiler): (mode, compiler) for mode, compiler in _LEVELS}
+    for region in report["regions"]:
+        if not isinstance(region, dict) or "status" not in region:
+            raise RegionError(f"malformed region report {path}: a region entry has no 'status'")
+        if "mode" in region and "compiler" not in region:
+            if region["mode"] not in words:
+                raise RegionError(
+                    f"malformed region report {path}: a region entry has the mode {region['mode']!r}, "
+                    f"expected one of {', '.join(words)}"
+                )
+            region["mode"], region["compiler"] = words[region["mode"]]
+    for raw in raw_regions(report).values():
+        # LLVM has no word for the level of such a region: that it is under "raw" says it.
+        raw["mode"], raw["compiler"] = _RAW_LEVEL
+        findings = raw.get("findings", [])
+        if not isinstance(findings, list) or not all(isinstance(finding, dict) for finding in findings):
+            raise RegionError(f"malformed region report {path}: 'findings' of a raw region is not a list of objects")
+        raw["finding_counts"] = _finding_counts(findings)
+        raw["finding_count"] = len(findings)
+    return report
+
+
+#: The mode and compiler level a region can have that LLVM has a word for (:func:`_reported_mode`).
+_LEVELS = (("auto", "assist"), ("manual", "assist"), ("manual", "check"))
+#: The mode and compiler level of a region written on registers: an entry of ``"raw"``, not of ``"regions"``.
+_RAW_LEVEL = ("manual", "none")
+
+
+def _reported_mode(mode: str, compiler: str = "assist") -> str:
+    """The word LLVM writes into the report for a region of this mode and compiler level.
+
+    The one place where the front end's ``(mode, compiler)`` meets LLVM's name
+    for it: a manual region with ``compiler="check"`` is ``"exact"`` there.
+    """
+    return "exact" if compiler == "check" else mode
+
+
+def _level(region: Mapping[str, object]) -> str:
+    """The word for an entry in a heading, the table and a message: its compiler level if it has one, else its mode."""
+    compiler = region.get("compiler")
+    return str(compiler) if compiler in ("check", "none") else str(region.get("mode", "?"))
+
+
+def _lock_kind(info: Optional[RegionInfo], region: dict) -> str:
+    if (info.compiler if info else region.get("compiler")) == "check":
+        return "check"
+    return "literal" if info and info.lock == "literal" else "values"
+
+
+def name_report(
+    report: dict,
+    regions: Optional[Mapping[int, RegionInfo]] = None,
+    tags: Optional[Mapping[int, str]] = None,
+) -> dict:
+    """Write the front end's names for region ids and value tags into ``report``, and what follows from them.
+
+    Per entry: ``name``; ``parts``, the number of parts of its region; ``relocated``,
+    the arithmetic written in it that was emitted elsewhere; ``added``, the waits,
+    nops and copies the compiler added; ``needed``, in a part the compiler adds
+    no wait and no nop to, the ones it needs there (one wait to write in place of
+    written ones is one); ``unplanned_registers``; and
+    for a locked region ``lock_key`` and ``lock_kind``, so that a kept report can
+    be compared with a lock file.
+    """
+    regions = regions or {}
+    tags = tags or {}
+    planned = _planned(report)
+    parts = region_parts(report)
+    plans = [report.get("plan") or []]
+    for region in report["regions"]:
+        rid = region.get("id")
+        info = regions.get(rid)
+        if info is not None:
+            region["name"] = info.name
+            if info.lock:
+                region["lock_key"] = lock_key(report, region, info.spec)
+                region["lock_kind"] = _lock_kind(info, region)
+        if rid is not None:
+            region["parts"] = len(parts[rid])
+        # What a lock check adds is that check's: a report stored with a cached artifact is checked again.
+        region.pop("locked", None)
+        region.pop("padding_changes", None)
+        region["relocated"] = []
+        kinds = [_padding_kind(_norm(rec.get("asm", ""))) for rec in region.get("padding") or []]
+        compiler = [(rec.get("origin") or "compiler") == "compiler" for rec in region.get("padding") or []]
+        ranges, copies = _part_registers(region, planned)
+        region["added"] = {
+            "waits": sum(1 for kind, ours in zip(kinds, compiler) if ours and kind == "wait"),
+            "nops": sum(1 for kind, ours in zip(kinds, compiler) if ours and kind == "nop"),
+            "copies": copies,
+        }
+        if region.get("compiler_adds") is False:
+            # Counted by instruction, as what is added is; the one wait in place of written ones is one.
+            needs = [_padding_kind(asm) for rec in region.get("findings") or [] for asm in _needs(rec)]
+            region["needed"] = {"waits": needs.count("wait"), "nops": needs.count("nop")}
+        region["unplanned_registers"] = ranges
+        plans.append(region.get("plan") or [])
+    for rid, raw in raw_regions(report).items():
+        info = regions.get(rid)
+        if info is None:
+            continue
+        raw["name"] = info.name
+        if info.raw:
+            # Every record that has a pos, in a key this version knows or not, is shown with its line.
+            for records in raw.values():
+                for record in records if isinstance(records, list) else ():
+                    if isinstance(record, dict) and isinstance(record.get("pos"), int):
+                        file, line = raw_line(info.raw, pos=record["pos"])
+                        record["src"] = f"{file}:{line}"
+    for text in report.get("relocated") or []:
+        m = _RELOCATED.search(text)
+        if not m:
+            continue
+        for region in parts.get(int(m.group(2)), []):
+            if m.group(1) is None or region.get("part") == m.group(1):
+                region["relocated"].append(text)
+                break
+    for plan in plans:
+        for item in plan:
+            if item.get("tag") in tags:
+                item["name"] = tags[item["tag"]]
+            if "tags" in item:
+                item["names"] = [tags.get(t, f"#{t}") for t in item["tags"]]
+            # A group of the register plan lists its members with the registers each was seen in.
+            for member in item.get("members") or []:
+                if member.get("tag") in tags:
+                    member["name"] = tags[member["tag"]]
+    return report
+
+
+def save_report(report: dict, directory) -> Path:
+    """Keep ``report`` as ``<directory>/<kernel>.<arch>.regions.json`` and return the path."""
+    path = Path(directory) / f"{report.get('kernel', 'kernel')}.{report.get('arch', 'unknown')}.regions.json"
+    with atomic_write(path, mode="w", encoding="utf-8") as out:
+        json.dump(report, out, indent=1)
+        out.write("\n")
+    return path
+
+
+def _label(region: dict) -> str:
+    part = f" part {region['part']}" if region.get("part") and region.get("parts", 2) > 1 else ""
+    if region.get("name"):
+        return f'region "{region["name"]}"{part}'
+    if region.get("id") is not None:
+        return f"region #{region['id']}{part}"
+    return f"block {region.get('block', '?')}"
+
+
+def _kernel_line(report: dict) -> str:
+    parts = [f"kernel {report.get('kernel', '?')}", f"arch {report.get('arch', '?')}"]
+    if report.get("llvm"):
+        parts.append(f"llvm {report['llvm']}")
+    parts.append(f"mode {report.get('kernel_mode', '?')}")
+    parts.append(f"VGPR budget {report.get('vgpr_budget', '?')}")
+    if report.get("fenced_loops"):
+        parts.append("fenced loops " + ", ".join(report["fenced_loops"]))
+    return "  ".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# Violations
+# --------------------------------------------------------------------------- #
+
+
+def _where(item: dict) -> str:
+    """``pos 17 (k 5): v_mov_b32 v40, v12 [by allocation]`` for an instruction record."""
+    if "pos" not in item and item.get("asm"):
+        text = _norm(item["asm"])
+    else:
+        text = f"pos {item.get('pos', '?')}"
+        if item.get("k") is not None:
+            text += f" (k {item['k']})"
+        if item.get("asm"):
+            text += f": {_norm(item['asm'])}"
+    if item.get("by"):
+        text += f" [by {item['by']}]"
+    if item.get("src"):
+        text += f" ({item['src']})"
+    return text
+
+
+#: Results of a plan item that passed. "shared" / "not shared": share is a preference, its outcome is
+#: only reported.
+_PLAN_OK = ("honoured", "ok", "shared", "not shared")
+#: The result of a plan item nothing verified: LLVM writes it for a pin whose value has no register after
+#: allocation, and for a group nobody checked. Not passed, and a violation only by the rule of check_report.
+_PLAN_UNCHECKED = "unchecked"
+
+
+def _plan_subject(item: dict) -> str:
+    kind = item.get("kind", "?")
+    if "members" in item:
+        names = [m.get("name") or f"#{m.get('tag')}" for m in item["members"]]
+        return f"{kind} group {item.get('group', '?')} [{', '.join(names)}]"
+    if kind == "pin" and "tag" not in item:
+        # Before the checker puts the original locations back, a location is the tag's own.
+        loc = item.get("loc") or ""
+        return f"pin of {item.get('register') or '?'}" + (f" ({loc})" if loc and not loc.startswith("<fly-") else "")
+    if "tag" in item:
+        return f"{kind} {item.get('name') or '#' + str(item['tag'])}"
+    if "tags" in item:
+        return f"{kind} [{', '.join(item.get('names') or ['#' + str(t) for t in item['tags']])}]"
+    limits = [f"{key}={item[key]}" for key in ("vgprs", "agprs", "sgprs") if key in item]
+    return f"{kind} {' '.join(limits)}".rstrip()
+
+
+def _plan_got(item: dict) -> str:
+    if "members" in item:
+        # A fragment is seen in many registers over a kernel: the first few, and how many.
+        parts = []
+        for member in item["members"]:
+            got = member.get("got") or ["-"]
+            parts.append(", ".join(got[:3]) + (f" ... ({len(got)} in all)" if len(got) > 3 else ""))
+        return "; ".join(parts)
+    got = item.get("got", item.get("peak"))
+    if got is None:
+        return "-"
+    if isinstance(got, list):
+        return ", ".join(str(g) for g in got)
+    return f"peak {got}" if "peak" in item else str(got)
+
+
+def _plan_problems(plan: Sequence[dict], unchecked: bool = False) -> List[str]:
+    """One finding per plan item that failed; with ``unchecked`` also per item that nothing verified."""
+    out = []
+    for item in plan:
+        unverified = item.get("result") == _PLAN_UNCHECKED
+        if item.get("result") in _PLAN_OK or (unverified and not unchecked):
+            continue
+        text = f"plan: {_plan_subject(item)}"
+        if "want" in item:
+            text += f" wants {item['want']}"
+        if _plan_got(item) != "-":
+            text += f", got {_plan_got(item)}"
+        if unverified:
+            text += ': unchecked: nothing verified the placement, and the kernel has a compiler="check" region'
+        else:
+            text += f": {item.get('why') or item.get('result', 'no result')}"
+        out.append(text)
+        out.extend(f"    at {_where(at)}" for at in item.get("at") or [])
+    return out
+
+
+def _violation_lines(items: Sequence[object]) -> List[str]:
+    out = []
+    for item in items:
+        if isinstance(item, dict):
+            head = f"{item.get('check', 'check')}: {item.get('message') or item.get('why') or 'failed'}"
+            out.append(head + (f": {_where(item)}" if "pos" in item or "asm" in item else ""))
+        else:
+            out.append(str(item))
+    return out
+
+
+def _region_problems(region: dict, unchecked: bool = False) -> List[str]:
+    """One line per failed item of a region, each naming its instruction or value."""
+    out = []
+    order = region.get("order") or {}
+    if order.get("result", "ok") != "ok":
+        found = False
+        for key, verb in _ORDER_KINDS:
+            for item in order.get(key) or []:
+                found = True
+                out.append(f"order: {verb}: {_where(item)}")
+        # The result is "violated" for any violation of the region; say so only if nothing else explains it.
+        if not found and not (region.get("violations") or region.get("plan")):
+            out.append(f"order: {order['result']}")
+    out.extend(_plan_problems(region.get("plan") or [], unchecked))
+    out.extend(_violation_lines(region.get("violations") or []))
+    return out
+
+
+def check_report(report: dict) -> None:
+    """Raise :class:`RegionError` if the kernel, a region or a manual-mode block has a violation.
+
+    A plan item whose result is ``"unchecked"`` is one in a kernel that has a
+    ``compiler="check"`` region, whatever ``status`` says: nothing verified
+    the placement. A plan item names no region, so the rule is the kernel's.
+    In any other kernel such an item is listed by :func:`format_report`.
+    """
+    # A report as LLVM wrote it, not read with :func:`load_report`, names a check region by the mode alone.
+    exact = _reported_mode("manual", "check")
+    strict = any(region.get("compiler") == "check" or region.get("mode") == exact for region in report["regions"])
+
+    def unverified(plan):
+        return _plan_problems([item for item in plan if item.get("result") == _PLAN_UNCHECKED], strict)
+
+    blocks = []
+    if report.get("status", "ok") != "ok":
+        problems = _plan_problems(report.get("plan") or [], strict) + _violation_lines(report.get("violations") or [])
+        blocks.append(("kernel", problems))
+    elif unverified(report.get("plan") or []):
+        blocks.append(("kernel", unverified(report.get("plan") or [])))
+    for region in report["regions"]:
+        where = f"{_label(region)} ({_level(region)}, {region.get('block', '?')})"
+        if region["status"] != "ok":
+            blocks.append((where, _region_problems(region, strict)))
+        elif unverified(region.get("plan") or []):
+            blocks.append((where, unverified(region.get("plan") or [])))
+    if not blocks:
+        return
+    lines = [f"region check failed: {_kernel_line(report)}"]
+    for where, problems in blocks:
+        lines.append(f"{where}:")
+        # Fail closed: a violation the report does not explain is still a violation.
+        lines.extend(f"  {p}" for p in problems or ["status is not 'ok', but the report names no failed check"])
+    raise RegionError("\n".join(lines), report=report)
+
+
+def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]]]) -> None:
+    """Raise :class:`RegionError` if a load or store written in manual-mode code did not reach the code generator.
+
+    ``written`` is ``{region id: {kind: count}}`` as the front end counted it
+    behind its conversion to ROCDL (region 0: outside every region), and the
+    report's ``accesses`` is what the code generator was given. The passes in
+    between merge two identical loads and delete a load nothing reads, before
+    any instruction has a tag, so the report cannot name them. A report without
+    ``accesses`` (an LLVM without the count) is not checked.
+    """
+    if not written or "accesses" not in report:
+        return
+    reached: Dict[Tuple[int, str], int] = {}
+    for item in report["accesses"]:
+        key = (item["region"], item["kind"])
+        reached[key] = reached.get(key, 0) + item["count"]
+    parts = region_parts(report)
+    lines = []
+    for rid in sorted(written):
+        if rid == 0:
+            manual, where = report.get("kernel_mode") == "manual", "manual-mode code outside regions"
+        else:
+            entry = parts[rid][0] if rid in parts else {}
+            manual = entry.get("mode") == "manual"
+            where = f'region "{entry.get("name") or rid}"'
+        if not manual:
+            continue
+        for kind in sorted(written[rid]):
+            wrote, got = written[rid][kind], reached.get((rid, kind), 0)
+            if wrote > got:
+                lines.append(
+                    f"  removed: '{kind}': {wrote} written in {where}, {got} reached code generation: the front end "
+                    "merged one with an identical one, or deleted one whose value nothing reads. In manual-mode "
+                    "code a memory access that is written is emitted, once"
+                )
+    if lines:
+        raise RegionError("\n".join([f"region check failed: {_kernel_line(report)}", *lines]), report=report)
+
+
+def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode: Optional[str] = None) -> None:
+    """The report is the proof that the checked path of LLVM ran on this kernel.
+
+    Every region the front end declared must be in it with the declared mode
+    and compiler level, and the kernel's default mode must be the declared one. A report that lacks
+    them was written for other code, or the region markers were lost.
+    """
+    kernel = report.get("kernel", "?")
+    if kernel_mode is not None and report.get("kernel_mode") != kernel_mode:
+        raise RegionError(
+            f"the region report of {kernel} says kernel mode {report.get('kernel_mode')!r}, "
+            f"the kernel was traced with {kernel_mode!r}",
+            report=report,
+        )
+    parts = region_parts(report)
+    raw = raw_regions(report)
+    for rid, info in regions.items():
+        if info.compiler == "none":
+            # Such a region is no entry of "regions": what LLVM says about it is under "raw".
+            if rid not in raw:
+                raise RegionError(
+                    f'region "{info.name}" (id {rid}) was declared compiler="none", but the region report of '
+                    f"{kernel} has no such region under 'raw'",
+                    report=report,
+                )
+            continue
+        if rid not in parts:
+            raise RegionError(
+                f'region "{info.name}" (id {rid}) was declared, but the region report of {kernel} has no such region',
+                report=report,
+            )
+        declared = _level({"mode": info.mode, "compiler": info.compiler})
+        for part in parts[rid]:
+            if _level(part) != declared:
+                raise RegionError(
+                    f'region "{info.name}" was declared {declared!r}, the region report of {kernel} '
+                    f"says {_level(part)!r}",
+                    report=report,
+                )
+        if info.compiler == "check" and len(parts[rid]) > 1:
+            names = ", ".join(str(part.get("part")) for part in parts[rid])
+            raise RegionError(
+                f'region "{info.name}" is compiler="check" and has {len(parts[rid])} parts ({names}): '
+                "such a region is straight-line code in one block, without a branch, a loop or a region inside",
+                report=report,
+            )
+
+
+# A counter of an ``s_waitcnt`` as the assembly text names it: ``vmcnt(0)``.
+_WAIT_COUNTER = re.compile(r"(vmcnt|lgkmcnt|expcnt)\((\d+)\)")
+
+
+def _call_to_write(asm: str, arch: str) -> Optional[str]:
+    """``fx.rocdl.s_waitcnt(vmcnt=0)`` for ``s_waitcnt vmcnt(0)``: the call that writes a wait or a nop.
+
+    For the ``s_waitcnt`` and ``s_nop`` of a gfx9 target; ``None`` for anything else.
+    """
+    mnemonic, _, rest = asm.partition(" ")
+    if not arch.startswith("gfx9"):
+        return None
+    if mnemonic == "s_nop" and rest.isdigit():
+        return f"fx.rocdl.s_nop({rest})"
+    counters = _WAIT_COUNTER.findall(rest)
+    if mnemonic == "s_waitcnt" and counters and len(counters) == len(rest.split()):
+        return f"fx.rocdl.s_waitcnt({', '.join(f'{name}={count}' for name, count in counters)})"
+    return None
+
+
+#: What the compiler did with a wait or nop it needs and nobody wrote, by the ``origin`` of its ``padding``
+#: record in the report. The one place that has the word.
+_COMPILER_DID = {"compiler": "added"}
+#: The same for a record of ``findings``, in a part the compiler adds nothing to: the word in front of what
+#: it needs and the words behind the instruction it needs it for.
+_COMPILER_DID_NOT = ("needs", "not added")
+#: For a record of ``findings`` that names the waits written in front of its instruction: the compiler
+#: needs one wait where they stand and left them as written. The words behind the written waits in the
+#: line of the finding, and between the wait and the written ones in the report as text.
+_COMPILER_KEPT = ("not changed", "in place of")
+#: Ends a warning with such a line: the binary of the compile is the region as written.
+_BUILT_WITHOUT = "The code was built without them: on the device it can read a value before it has arrived."
+
+
+def _would_add(finding: dict) -> List[str]:
+    """The instructions of one record of ``findings``: ``"s_nop 15; s_nop 2"`` is two."""
+    return [_norm(asm) for asm in str(finding.get("would_add") or "").split(";") if asm.strip()]
+
+
+def _in_place(finding: dict) -> Optional[Tuple[str, List[str]]]:
+    """``(merged, written)`` of a record of ``findings`` about waits the author wrote, ``None`` for any other.
+
+    ``written`` are the waits that stand directly in front of the instruction and are too weak for it,
+    ``merged`` the one wait to write in their place.
+    """
+    written = [_norm(asm) for asm in finding.get("written") or []]
+    merged = _norm(str(finding.get("merged") or ""))
+    return (merged, written) if written and merged else None
+
+
+def _needs(finding: dict) -> List[str]:
+    """What one record of ``findings`` needs written: the one wait in place of the written ones, or each
+    instruction of ``would_add``."""
+    place = _in_place(finding)
+    return [place[0]] if place else _would_add(finding)
+
+
+def _added_lines(region: dict, arch: str) -> List[Tuple[bool, bool, str]]:
+    """``(front, needed, line)`` for every wait and nop the compiler added in a part, from its ``padding``.
+
+    ``front``: it is in front of the first instruction of straight-line code. Such a part gets
+    ``entry_padding``. ``needed`` is false for each: they are in the code.
+    """
+    listing = {rec.get("pos"): rec for rec in region.get("listing") or []}
+    added = [rec for rec in region.get("padding") or [] if (rec.get("origin") or "compiler") in _COMPILER_DID]
+    before = "in a block that branches back to itself: paid on every iteration"
+    if added and not region.get("loop_block"):
+        before = "for the code before the region"
+        entry = [_norm(rec.get("asm", "")) for rec in added if rec.get("after_pos", -1) < 0]
+        if entry:
+            region["entry_padding"] = entry
+    lines = []
+    for rec in added:
+        asm = _norm(rec.get("asm", ""))
+        text = f"  the compiler {_COMPILER_DID[rec.get('origin') or 'compiler']} '{asm}'"
+        cause = listing.get(rec.get("for_pos"))
+        text += f" for {_where(cause)}" if cause else f" after pos {rec.get('after_pos', '?')}"
+        if rec.get("after_pos", -1) < 0:
+            text += f" (in front of the first instruction of the region, {before})"
+        call = _call_to_write(asm, arch)
+        front = rec.get("after_pos", -1) < 0 and not region.get("loop_block")
+        lines.append((front, False, f"{text}; write {call} to own it" if call else text))
+    return lines
+
+
+def _needed_lines(region: dict, arch: str, later: bool) -> List[Tuple[bool, bool, str]]:
+    """``(front, needed, line)`` for a part the compiler adds nothing to, from ``entry_added`` and ``findings``.
+
+    What the compiler added in front of the begin marker for the first instruction is in the code
+    (``needed`` false). In straight-line code it is ``front``, and the part gets it as ``entry_padding``.
+    In a block that branches back to itself it is paid on every iteration of the author's loop: not
+    ``front``, and no entry of the part. What an instruction of the part needs and did not get is
+    ``needed`` and never ``front``; for the first instruction of a part that begins such a block it is
+    pending from the end of the same block. A need that waits written in front of the instruction do not
+    meet is one line: it names them and the one wait to write in their place, and what the compiler would
+    add beside them is no line of its own. ``later``: the part is not the first one of its region.
+    """
+    records = region.get("listing") or []
+    listing = {rec.get("pos"): rec for rec in records}
+    entry = [_norm(rec.get("asm", "")) for rec in region.get("entry_added") or []]
+    front = not region.get("loop_block")
+    if entry and front:
+        region["entry_padding"] = entry
+    where = "between the parts of the region" if later else "in front of the region, for the code before the region"
+    if not front:
+        where = "in front of the region (in a block that branches back to itself: paid on every iteration)"
+    lines = [(front, False, f"  the compiler {_COMPILER_DID['compiler']} '{asm}' {where}") for asm in entry]
+    needs, not_added = _COMPILER_DID_NOT
+    for rec in region.get("findings") or []:
+        cause = listing.get(rec.get("pos"))
+        where = f"for {_where(cause)}" if cause else "behind the last instruction of the region"
+        if cause is not None and cause is records[0] and region.get("loop_block"):
+            where += " (pending from the end of the same block, on every iteration)"
+        place = _in_place(rec)
+        if place:
+            merged, written = place
+            quoted = [f"'{asm}'" for asm in written]
+            many = len(quoted) > 1
+            waits = f"{', '.join(quoted[:-1])} and {quoted[-1]} are" if many else f"{quoted[0]} is"
+            text = f"  the compiler {needs} '{merged}' {where} where {waits} written, {_COMPILER_KEPT[0]}"
+            call = _call_to_write(merged, arch)
+            if call:
+                text += f"; write {call} in {'their' if many else 'its'} place to own it"
+            lines.append((False, True, text))
+            continue
+        for asm in _would_add(rec):
+            text = f"  the compiler {needs} '{asm}' {where}, {not_added}"
+            call = _call_to_write(asm, arch)
+            lines.append((False, True, f"{text}; write {call} to own it" if call else text))
+    return lines
+
+
+def _padding_findings(report: dict, regions: Mapping[int, RegionInfo]) -> Tuple[str, str]:
+    """``(warning, error)``: the two texts of :func:`check_padding`, each empty when it has no finding."""
+    parts = region_parts(report)
+    arch = str(report.get("arch", ""))
+    found = {"warn": [], "error": [], "fix": []}
+    unbuilt = False
+    for rid, info in regions.items():
+        if info.compiler != "check":
+            continue
+        for index, region in enumerate(parts.get(rid, [])):
+            # A compiler that adds nothing in the part says so in it. From any other the part has what was added.
+            reported = region.get("compiler_adds") is False
+            lines = _needed_lines(region, arch, index > 0) if reported else _added_lines(region, arch)
+            heading = f'{_label(dict(region, name=info.name))} ({_level(region)}, {region.get("block", "?")}):'
+            headed = set()
+            for front, needed, text in lines:
+                # In front of the region in straight-line code: the code before it is not the author's to order.
+                becomes = "warn" if front and info.hazards == "error" else info.hazards
+                if becomes not in headed:
+                    headed.add(becomes)
+                    found[becomes].append(heading)
+                found[becomes].append(text)
+                unbuilt = unbuilt or (needed and becomes == "warn")
+    head = f'a compiler="check" region needs a wait or nop that is not written: {_kernel_line(report)}'
+    tail = "Write the wait or nop in the region, or change the order or the registers so that it is not needed."
+    # The one place that decides what the findings become. Those of hazards="fix" are in the report, no more.
+    texts = ["\n".join([head, *found[becomes], tail]) if found[becomes] else "" for becomes in ("warn", "error")]
+    if unbuilt:
+        # Only the warning comes with a binary, and only one with a need that was not added is without a wait.
+        texts[0] += f"\n{_BUILT_WITHOUT}"
+    return tuple(texts)
+
+
+def check_padding(report: dict, regions: Mapping[int, RegionInfo]) -> None:
+    """What the waits and nops the compiler needed in a ``compiler="check"`` region become: ``hazards`` of the region.
+
+    ``"warn"``: one :class:`RegionWarning` for the kernel, with a line for
+    each. ``"error"``: a :class:`RegionError` with the same lines, but for
+    what is in front of the first instruction in straight-line code
+    (``entry_padding``): that is pending from code the author of the region
+    did not order, and stays in the warning. ``"fix"``:
+    nothing, they are in the report. The error comes first: a check that
+    fails does not warn, so a filter that makes the warning an error cannot
+    hide it. The author of such a region either writes
+    the wait (then it is the author's, and part of a lock), or changes the
+    order or the registers so that none is needed. Each line names the
+    instruction the wait is for and, where there is one call that writes it,
+    that call.
+
+    A line says what the compiler did. In a part whose report has
+    ``"compiler_adds": false`` it added nothing: the line of a need says so,
+    and a warning with such a line ends with what that means for the binary
+    the compile goes on with. A need that waits written in front of the
+    instruction do not meet is one line, with the written waits and the one
+    wait to write in their place. In any other part it added the wait or nop,
+    and the line says that; written waits it merged or tightened there
+    (``rewritten``) are in the report and no finding.
+
+    What the compiler needs in front of the first instruction of the region
+    depends on the code before the region (a load still in flight, a hazard with
+    the instruction in front): the same region behind other code does not get
+    it. The compiler adds it under every value of ``hazards``, the line says
+    so, and the report has it as ``entry_padding``. In a block that branches
+    back to itself (``loop_block``) the code before the region is the author's
+    loop: what the compiler adds for the first instruction, in the region or
+    in front of it, is paid on every iteration, follows ``hazards`` like any
+    other line and is no ``entry_padding``. Where the region begins the block
+    and the compiler adds nothing to the part, the need of the first
+    instruction is pending from the end of the same block and is not added.
+    """
+    warning, error = _padding_findings(report, regions)
+    if error:
+        raise RegionError(error, report=report)
+    if warning:
+        _warn(warning)
+
+
+def check_placement_copies(report: dict) -> None:
+    """Raise :class:`RegionError` for a copy the register plan added inside a ``compiler="check"`` region.
+
+    Placing a value that is used again where it was made costs a copy at the
+    placement. Outside such a region that is reported with the plan
+    (``copy_of``). In one it is an instruction nobody wrote.
+    """
+    copies = {str(item.get("got")): item.get("copy_of") for item in report.get("plan") or [] if item.get("copy_of")}
+    lines = []
+    for region in report["regions"]:
+        if region.get("compiler") != "check":
+            continue
+        found = [rec for rec in region.get("listing") or [] if str(rec.get("ir") or "").startswith(_PLACEMENT)]
+        if not found:
+            continue
+        lines.append(f"{_label(region)} ({_level(region)}, {region.get('block', '?')}):")
+        for rec in found:
+            asm = _norm(rec.get("asm", ""))
+            source = next(
+                (src for got, src in copies.items() if re.search(rf"\b{re.escape(got.split('-')[0])}\b", asm)), None
+            )
+            lines.append(
+                f"  check: '{asm}' at pos {rec.get('pos', '?')} is a copy the register plan added to put a value in "
+                "its place" + (f" (from {source})" if source else "") + ": the value is used again where it was made. "
+                'A compiler="check" region holds only the instructions that are written: place the value where it '
+                "is made "
+                "(out=), or before the region"
+            )
+    if lines:
+        raise RegionError("\n".join([f"region check failed: {_kernel_line(report)}", *lines]), report=report)
+
+
+# --------------------------------------------------------------------------- #
+# Tables
+# --------------------------------------------------------------------------- #
+
+
+def _table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> List[str]:
+    cells = [[str(c) for c in row] for row in [headers, *rows]]
+    widths = [max(len(row[i]) for row in cells) for i in range(len(headers))]
+    return ["  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in cells]
+
+
+def _count(region: dict, key: str) -> str:
+    """``4+58 (lock 23)``: written by the author + added by the compiler, and what the lock holds if it differs."""
+    total = region.get(f"{key}s")
+    added = (region.get("added") or {}).get(f"{key}s")
+    if total is None or added is None:
+        return "-" if total is None else str(total)
+    text = f"{total - added}+{added}"
+    locked = (region.get("locked") or {}).get(f"{key}s")
+    return text if locked is None or locked == added else f"{text} (lock {locked})"
+
+
+def _copies(region: dict) -> str:
+    copies = (region.get("added") or {}).get("copies")
+    if copies is None:
+        return "-"
+    locked = (region.get("locked") or {}).get("copies")
+    return str(copies) if locked is None or locked == copies else f"{copies} (lock {locked})"
+
+
+def _plan_rows(plan: Sequence[dict]) -> List[List[str]]:
+    rows = []
+    for item in plan:
+        result = item.get("result", "?")
+        why = item.get("why", "")
+        at = "; ".join(_where(a) for a in item.get("at") or [])
+        rows.append(
+            [
+                _plan_subject(item),
+                item.get("want", "-"),
+                _plan_got(item),
+                result if result in (*_PLAN_OK, _PLAN_UNCHECKED) else result.upper(),
+                "; ".join(t for t in (why, at) if t),
+            ]
+        )
+    return rows
+
+
+def _raw_finding(finding: Mapping[str, object], did: str = "would add") -> str:
+    """``pos 5: v_add_u32_e64 v2, v1, v1 (kernel.py:12): would add 's_waitcnt vmcnt(0)' [wait, si-insert-waitcnts]``."""
+    text = _where(finding)
+    if finding.get("would_add"):
+        text += f": {did} '{finding['would_add']}'"
+    said = [str(finding[key]) for key in ("kind", "hazard", "pass") if finding.get(key)]
+    return text + (f" [{', '.join(said)}]" if said else "")
+
+
+def _raw_blocks(report: Mapping[str, object], listing: bool, after_table: bool) -> List[str]:
+    """What :func:`format_report` prints for the ``compiler="none"`` regions of the report, a block for each.
+
+    Such a region is no row of the table of regions, which a kernel that is
+    one such region does not have: the blocks are then all there is.
+    """
+    lines = []
+    for raw in raw_regions(report).values():
+        if lines or after_table:
+            lines.append("")
+        lines.extend(_raw_lines(raw, listing))
+    return lines
+
+
+def _raw_lines(raw: Mapping[str, object], listing: bool) -> List[str]:
+    """The block of one ``compiler="none"`` region, an entry of :func:`raw_regions`.
+
+    What the code generator read of it, then its findings as a count per kind;
+    with ``listing`` each finding, with the line it is written on. A finding
+    of the kind ``tail`` is not a thing left out but an instruction that was
+    emitted, and is counted apart.
+    """
+
+    def registers(key):
+        return " ".join(str(reg) for reg in raw.get(key) or []) or "none"
+
+    def highest(key):
+        number = raw.get(key)
+        return "-" if not isinstance(number, int) or number < 0 else str(number)
+
+    def declared(key, word):
+        count = (raw.get("descriptor") or {}).get(key) or {}
+        # LLVM names its own source of a count, a function attribute: the front end sets it from a compile hint.
+        source = "hint" if count.get("from") == "attribute" else count.get("from", "?")
+        return f"{count.get('value', '?')} {word} (from the {source})"
+
+    findings = [finding for finding in raw.get("findings") or [] if isinstance(finding, dict)]
+    # An instruction behind the region is emitted; every other finding is something that was not added.
+    tail = [finding for finding in findings if finding.get("kind") == _TAIL_KIND]
+    missing = [finding for finding in findings if finding.get("kind") != _TAIL_KIND]
+    lines = [
+        f"{_label(raw)}: {_level(raw)}, {raw.get('instructions', '?')} instructions, {raw.get('bytes', '?')} bytes, "
+        "emitted as written" + (", and it runs into code of the compiler behind it" if tail else ""),
+        f"  launch registers: {registers('launch_registers')}",
+        f"  undefined reads: {registers('undefined_reads')}",
+        f"  registers written: {registers('written')}",
+        f"  highest register: VGPR {highest('highest_vgpr')}, AGPR {highest('highest_agpr')}, "
+        f"SGPR {highest('highest_sgpr')}",
+        f"  descriptor: {declared('vgprs', 'VGPRs')}, {declared('agprs', 'AGPRs')}, {declared('sgprs', 'SGPRs')}",
+        f"  occupancy: {raw.get('occupancy', '?')} waves per SIMD",
+        f"  not applied: {registers('not_applied')}",
+    ]
+    counts = ", ".join(f"{kind} {count}" for kind, count in _finding_counts(missing).items())
+    lines.append(
+        f"  findings, what the compiler would have added and did not: {len(missing)}"
+        + (f" ({counts})" if counts else "")
+    )
+    if listing:
+        lines.extend(f"    {_raw_finding(finding)}" for finding in missing)
+    if tail:
+        lines.append(f"  emitted by the compiler behind the region ({_TAIL_KIND}): {len(tail)}")
+        if listing:
+            lines.extend(f"    {_raw_finding(finding, 'emitted')}" for finding in tail)
+    indexed = [record for record in raw.get("indexed") or [] if isinstance(record, dict)]
+    if indexed:
+        lines.append(f"  instructions with an operand the index mode may index (indexed): {len(indexed)}")
+        if listing:
+            lines.extend(f"    {_where(record)}" for record in indexed)
+    return lines
+
+
+def format_report(report: dict, *, listing: bool = False, plan: bool = False) -> str:
+    """The report as text tables: one summary row per part, then what was found in each.
+
+    ``waits`` and ``nops`` are ``written+added``: by the kernel source, and by
+    the compiler; the ones a part needs and the compiler did not add are a line
+    of that part below the table, and each run of written waits the compiler
+    merged or tightened is another. ``copies`` are the compiler's copies between
+    unplanned registers; ``moved`` is the arithmetic written in the part and
+    emitted outside it. ``listing`` adds the instructions and every removed
+    instruction; ``plan`` adds every placement of the kernel's register plan
+    (the ones that were not met, and the ones nothing verified, are always
+    printed).
+    """
+    lines = [_kernel_line(report)]
+    occupancy = report.get("occupancy")
+    if occupancy:
+        limits = f"registers allow {occupancy['waves_by_registers']}, LDS allows {occupancy['waves_by_lds']}"
+        lines.append(
+            f"registers {occupancy['vgprs']} VGPRs, {occupancy['agprs']} AGPRs, {occupancy['sgprs']} SGPRs, LDS "
+            f"{occupancy['lds_bytes']} bytes: {occupancy['waves_per_simd']} waves per SIMD ({limits})"
+        )
+    lines.append("")
+    rows = []
+    for region in report["regions"]:
+        status = "ok" if region["status"] == "ok" else str(region["status"]).upper()
+        counts = [region.get("instructions", "-"), _count(region, "wait"), _count(region, "nop"), _copies(region)]
+        feet = [region.get(k, "-") for k in ("vgpr_footprint", "agpr_footprint")]
+        order = (region.get("order") or {}).get("result", "-")
+        moved = len(region["relocated"]) if "relocated" in region else "-"
+        rows.append([_label(region), _level(region), region.get("block", "?"), status, *counts, *feet, moved, order])
+    headers = ["region", "mode", "block", "status", "insts", "waits", "nops", "copies", "vgprs", "agprs", "moved"]
+    if rows or not raw_regions(report):
+        lines.extend(_table([*headers, "order"], rows))
+    lines.extend(_raw_blocks(report, listing, after_table=bool(rows)))
+
+    kernel_plan = report.get("plan") or []
+    if kernel_plan:
+        results: Dict[str, int] = {}
+        for item in kernel_plan:
+            results[item.get("result", "?")] = results.get(item.get("result", "?"), 0) + 1
+        summary = ", ".join(f"{n} {result}" for result, n in sorted(results.items()))
+        # A placed value that had to be copied into its place costs an instruction: always shown.
+        copies = [item for item in kernel_plan if item.get("copy_of")]
+        if copies:
+            summary += f"; {len(copies)} placed by a copy"
+        lines.extend(["", f"register plan of the kernel: {len(kernel_plan)} items ({summary})"])
+        shown = [item for item in kernel_plan if plan or item.get("result") not in _PLAN_OK or item.get("copy_of")]
+        if shown:
+            lines.extend(_table(["constraint", "want", "got", "result", "why"], _plan_rows(shown)))
+    unplaced = [text for text in report.get("relocated") or [] if not _RELOCATED.search(text)]
+    if unplaced:
+        lines.extend(["", "arithmetic emitted in another place than it was written (allowed):"])
+        lines.extend(f"  {text}" for text in unplaced)
+
+    for region in report["regions"]:
+        order = region.get("order") or {}
+        rows = [[key, _where(item)] for key in dict(_ORDER_KINDS) for item in order.get(key) or []]
+        # A register placement is a marker in the IR, not an instruction that was folded away.
+        removed = [item for item in order.get("removed") or [] if not str(item.get("ir") or "").startswith(_PLACEMENT)]
+        if listing:
+            rows = [["removed", _where(item)] for item in removed] + rows
+        if rows:
+            lines.extend(["", f"{_label(region)}: order"])
+            lines.extend(_table(["finding", "instruction"], rows))
+        if removed and not listing:
+            kinds: Dict[str, int] = {}
+            for item in removed:
+                kinds[item.get("ir") or "?"] = kinds.get(item.get("ir") or "?", 0) + 1
+            text = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
+            lines.extend(["", f"{_label(region)}: {len(removed)} instructions folded or merged away (allowed): {text}"])
+        if region.get("relocated"):
+            lines.extend(["", f"{_label(region)}: arithmetic written here and emitted outside it (allowed):"])
+            lines.extend(f"  {text}" for text in region["relocated"])
+        if region.get("unplanned_registers"):
+            lines.extend(["", f"{_label(region)}: registers nobody planned: {' '.join(region['unplanned_registers'])}"])
+        if region.get("padding_changes"):
+            lines.extend(["", f"{_label(region)}: added by the compiler, against the lock:"])
+            lines.extend(f"  {text}" for text in region["padding_changes"])
+        if region.get("entry_padding"):
+            text = ", ".join(region["entry_padding"])
+            lines.extend(
+                ["", f"{_label(region)}: added in front of its first instruction, for the code before it: {text}"]
+            )
+        needs = []
+        for rec in region.get("findings") or []:
+            place = _in_place(rec)
+            needs.extend([f"{place[0]} {_COMPILER_KEPT[1]} {' + '.join(place[1])}"] if place else _would_add(rec))
+        if needs and region.get("compiler_adds") is False:
+            lines.extend(["", f"{_label(region)}: {', '.join(_COMPILER_DID_NOT)}: {', '.join(needs)}"])
+        # A record without an emitted line: nothing of the written waits is left in the part.
+        rewritten = [
+            f"{' + '.join(_norm(asm) for asm in rec.get('written') or [])} -> "
+            f"{_norm(rec.get('emitted') or '') or 'nothing left in this part'}"
+            for rec in region.get("rewritten") or []
+        ]
+        if rewritten:
+            lines.append("")
+            lines.extend(f"{_label(region)}: waits you wrote, changed by the compiler: {text}" for text in rewritten)
+        region_plan = region.get("plan") or []
+        if region_plan:
+            lines.extend(["", f"{_label(region)}: register plan (VGPR budget {report.get('vgpr_budget', '?')})"])
+            lines.extend(_table(["constraint", "want", "got", "result", "why"], _plan_rows(region_plan)))
+        if listing:
+            lines.extend(["", f"{_label(region)}: listing ('{_PADDING_MARK}' marks waits and nops the compiler added)"])
+            rows = []
+            for rec, asm, origin in _emitted(region):
+                if origin == "compiler":
+                    rows.append([_PADDING_MARK, "", asm, "", ""])
+                elif rec is None:
+                    rows.append(["", "", asm, "", "written wait or nop"])
+                else:
+                    rows.append([rec.get("pos", ""), rec.get("k", ""), asm, rec.get("src", ""), rec.get("ir", "")])
+            lines.extend(_table(["pos", "k", "asm", "src", "ir"], rows))
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# Region lock
+# --------------------------------------------------------------------------- #
+
+
+def lock_lines(region: dict, planned: frozenset = frozenset(), kind: str = "values") -> List[str]:
+    """The lock lines of one part, in emitted order.
+
+    Instructions, and the waits and nops the author wrote, are plain lines;
+    what the compiler added is on ``~`` lines. ``planned`` are the registers the
+    register plan placed, as ``(class, number)``: they stay literal, the other
+    ones are written as values unless ``kind`` is ``"literal"`` or ``"check"``.
+    """
+    return [line for line, _asm in _part_lines(region, planned, kind)]
+
+
+def _compared(lines: Sequence[str]) -> List[str]:
+    return [line for line in lines if not line.startswith(_PADDING_MARK)]
+
+
+def canonical_listing(region: dict, planned: frozenset = frozenset(), kind: str = "values") -> List[str]:
+    """What the lock compares of one part: its lines without those the compiler added."""
+    return _compared(lock_lines(region, planned, kind))
+
+
+def section_lines(report: dict, rid: int, kind: Optional[str] = None) -> List[str]:
+    """The lock section of region ``rid``: its kind if not ``"values"``, then every part under ``: <name>``.
+
+    A region nested in a part is marked ``@ <name>`` at the place it sits.
+    """
+    parts = region_parts(report)[rid]
+    kind = kind or parts[0].get("lock_kind") or _lock_kind(None, parts[0])
+    planned = _planned(report)
+    # The regions nested in this one, by the part they follow in emitted order.
+    nested: Dict[int, List[str]] = {}
+    current = None
+    seen = set()
+    for entry in report["regions"]:
+        if entry.get("id") == rid:
+            current = id(entry)
+        elif entry.get("parent") == rid and entry.get("id") not in seen and current is not None:
+            seen.add(entry["id"])
+            nested.setdefault(current, []).append(str(entry.get("name") or entry["id"]))
+    lines = [] if kind == "values" else [f"{_KIND_MARK} {kind}"]
+    for part in parts:
+        lines.append(f"{_PART_MARK} {part.get('part') or '0'}")
+        lines.extend(lock_lines(part, planned, kind))
+        lines.extend(f"{_NESTED_MARK} {name}" for name in nested.get(id(part), []))
+    return lines
+
+
+def lock_file(kernel_file) -> Path:
+    """``<kernel file>.regions.lock``, beside the kernel."""
+    return Path(str(kernel_file) + LOCK_SUFFIX)
+
+
+def lock_key(report: dict, region: dict, spec: str = "") -> str:
+    """Section name of a region in a lock file: ``<kernel>/<region name>@<arch>[#<specialisation>]``."""
+    key = f"{report.get('kernel', '?')}/{region.get('name') or region.get('id')}@{report.get('arch', '?')}"
+    return f"{key}#{spec}" if spec else key
+
+
+def _read_lock(path) -> Tuple[int, Dict[str, List[str]]]:
+    """``(format, sections)`` of a lock file; ``(LOCK_FORMAT, {})`` when it does not exist or is empty."""
+    sections: Dict[str, List[str]] = {}
+    current: Optional[List[str]] = None
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return LOCK_FORMAT, sections
+    except (OSError, ValueError) as exc:
+        raise RegionError(f"cannot read the region lock {path}: {exc}") from exc
+    if not text.strip():
+        return LOCK_FORMAT, sections
+    first = _LOCK_FORMAT_LINE.match(text.lstrip())
+    fmt = int(first.group(1)) if first else 1  # the first format did not say which it was
+    for raw in text.splitlines():
+        line = _norm(raw)
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = sections.setdefault(line[1:-1], [])
+        elif current is None:
+            raise RegionError(f"malformed region lock {path}: {line!r} is outside a section")
+        else:
+            current.append(line)
+    return fmt, sections
+
+
+def read_lock(path) -> Dict[str, List[str]]:
+    """Sections of a lock file, ``{}`` when it does not exist.
+
+    A file of another format cannot be compared with what this version
+    writes: it is a :class:`RegionError` that says how to rewrite it. Format 1
+    was written before a lock compared unplanned registers as values, format 2
+    before the section of a ``compiler="check"`` region was marked ``= check``.
+    A file of a later format was written by a newer build, and the error says
+    that instead.
+    """
+    fmt, sections = _read_lock(path)
+    if fmt > LOCK_FORMAT:
+        raise RegionError(
+            f"{path} is a region lock of format {fmt}: it was written by a newer build of FlyDSL than this one, "
+            f"which reads and writes format {LOCK_FORMAT}. Compile with the build that wrote it; "
+            f"FLYDSL_REGION_LOCK=update with this one would rewrite the file in format {LOCK_FORMAT}"
+        )
+    if fmt != LOCK_FORMAT:
+        raise RegionError(
+            f"{path} is a region lock of format {fmt}; rewrite it with FLYDSL_REGION_LOCK=update "
+            f"(format {LOCK_FORMAT} compares the registers nobody planned as values, not by number, and marks "
+            'the section of a compiler="check" region "= check")'
+        )
+    return sections
+
+
+def _read_comments(path) -> Dict[str, List[str]]:
+    """The comment lines of every section of a lock file: the configuration text and the occupancy."""
+    comments: Dict[str, List[str]] = {}
+    current: Optional[List[str]] = None
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return comments
+    except (OSError, ValueError) as exc:
+        raise RegionError(f"cannot read the region lock {path}: {exc}") from exc
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = comments.setdefault(line[1:-1], [])
+        elif line.startswith("#") and current is not None:
+            current.append(line[1:].strip())
+    return comments
+
+
+_OCCUPANCY = "occupancy:"
+
+
+def _occupancy_text(occupancy: Optional[Mapping[str, int]]) -> str:
+    """The comment line a lock keeps for the registers of the kernel and the waves per SIMD they allow.
+
+    Empty without an occupancy. The waves a SIMD holds in one launch also follow from the LDS of its
+    work-group size; that part is the launch's and is not in the lock.
+    """
+    if not occupancy:
+        return ""
+    fields = (("vgprs", "vgprs"), ("agprs", "agprs"), ("sgprs", "sgprs"), ("lds", "lds_bytes"))
+    counts = " ".join(f"{name}={occupancy.get(key, 0)}" for name, key in fields)
+    return f"{_OCCUPANCY} {counts} waves={occupancy.get('waves_by_registers', 0)}"
+
+
+def _locked_occupancy(comments: Sequence[str]) -> Dict[str, int]:
+    """``{"vgprs": .., "agprs": .., "sgprs": .., "lds": .., "waves": ..}`` of a section's comments; empty if none."""
+    for line in comments:
+        if line.startswith(_OCCUPANCY):
+            pairs = (field.split("=", 1) for field in line[len(_OCCUPANCY) :].split() if "=" in field)
+            return {name: int(value) for name, value in pairs if value.isdigit()}
+    return {}
+
+
+def _write_lock(path: Path, sections: Mapping[str, Sequence[str]], comments: Mapping[str, str]) -> None:
+    text = _LOCK_HEADER
+    for key in sorted(sections):
+        text += f"\n[{key}]\n"
+        text += "".join(f"# {line}\n" for line in (comments.get(key) or "").split("\n") if line)
+        text += "".join(f"{line}\n" for line in sections[key])
+    with atomic_write(path, mode="w", encoding="utf-8") as out:
+        out.write(text)
+
+
+def diff_listing(locked: Sequence[str], current: Sequence[str], emitted: Optional[Sequence[str]] = None) -> List[str]:
+    """Differences between two listings, one line each naming the instruction; empty when equal.
+
+    Both are lock lines (:func:`lock_lines`); their ``~`` lines are not compared.
+    ``emitted``, parallel to ``current``, is the assembly text of each line:
+    where a line names values, the finding shows the registers too.
+    """
+    shown = dict(zip(current, emitted or []))
+    locked, current = _compared(locked), _compared(current)
+
+    def now(text):
+        return f"'{text}'" + (f" (emitted as '{shown[text]}')" if shown.get(text, text) != text else "")
+
+    out: List[str] = []
+    removed: List[Tuple[int, str]] = []
+    added: List[Tuple[int, str]] = []
+    matcher = difflib.SequenceMatcher(a=locked, b=current, autojunk=False)
+    for op, a0, a1, b0, b1 in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        paired = min(a1 - a0, b1 - b0) if op == "replace" and a1 - a0 == b1 - b0 else 0
+        for i in range(paired):
+            was, new = locked[a0 + i], current[b0 + i]
+            if was.split(None, 1)[0] == new.split(None, 1)[0]:
+                out.append(f"position {a0 + i}: operands changed: locked '{was}', now {now(new)}")
+            else:
+                removed.append((a0 + i, was))
+                added.append((b0 + i, new))
+        removed.extend((i, locked[i]) for i in range(a0 + paired, a1))
+        added.extend((j, current[j]) for j in range(b0 + paired, b1))
+    for i, text in removed:
+        j = next((j for j, other in added if other == text), None)
+        if j is None:
+            out.append(f"removed: position {i} '{text}' is locked but was not emitted")
+            continue
+        added.remove((j, text))
+        if abs(i - j) == 1 and locked[j] == current[i]:
+            first, second = sorted((i, j))
+            out.append(f"swapped: positions {first} and {second}: '{locked[first]}' and '{locked[second]}'")
+        elif i != j:
+            out.append(f"moved: '{text}' from position {i} to position {j}")
+        else:
+            # The same line at the same position of both listings: its neighbours changed, and they are named.
+            out.append(f"position {i}: '{text}' is where it was, between instructions that changed")
+    out.extend(f"added: position {j} {now(text)} was emitted but is not locked" for j, text in added)
+    return out
+
+
+def _split_section(lines: Sequence[str]) -> Tuple[str, Dict[str, List[str]]]:
+    """``(kind, {part name: lines})`` of a lock section."""
+    kind, parts, current = "values", {}, None
+    for line in lines:
+        if line.startswith(_KIND_MARK + " "):
+            kind = line[len(_KIND_MARK) :].strip()
+        elif line.startswith(_PART_MARK + " "):
+            current = parts.setdefault(line[len(_PART_MARK) :].strip(), [])
+        else:
+            if current is None:
+                current = parts.setdefault("0", [])
+            current.append(line)
+    return kind, parts
+
+
+def _kind_words(kind: str, mode: str = "") -> str:
+    """A lock kind in the words of ``fx.region``; ``mode`` is the mode of the region, where it is known."""
+    if kind == "check":
+        return 'a compiler="check" region'
+    if kind == "literal":
+        return 'a lock="literal" region'
+    if kind != "values":
+        return repr(kind)  # not a kind this format writes
+    words = {"auto": 'an "auto" region', "manual": 'a "manual" region with compiler="assist"'}
+    return words.get(mode, 'a lock=True region that is not compiler="check"')
+
+
+def diff_section(
+    locked: Sequence[str], current: Sequence[str], emitted: Optional[Sequence[str]] = None, *, mode: str = ""
+) -> List[str]:
+    """Differences between two lock sections (:func:`section_lines`), part by part; empty when equal.
+
+    ``mode`` is the mode of the region that ``current`` was written for, for the line about its kind.
+    """
+    was_kind, was = _split_section(locked)
+    now_kind, now = _split_section(current)
+    shown = dict(zip(current, emitted or []))
+    out = []
+    if was_kind != now_kind:
+        out.append(f"the lock was written for {_kind_words(was_kind)}, the region is now {_kind_words(now_kind, mode)}")
+    many = len(was) > 1 or len(now) > 1
+    for part in sorted(set(was) | set(now), key=_part_key):
+        head = f"part {part}: " if many else ""
+        if part not in now:
+            out.append(f"{head}is locked ({len(_compared(was[part]))} lines) but the region has no such part now")
+        elif part not in was:
+            out.append(f"{head}is new: the lock has no such part ({len(_compared(now[part]))} lines)")
+        else:
+            lines = now[part]
+            out.extend(
+                head + change for change in diff_listing(was[part], lines, [shown.get(line, line) for line in lines])
+            )
+    return out
+
+
+def _added_by_compiler(lines: Sequence[str]) -> Dict[str, List[Tuple[int, str]]]:
+    """``{part: [(index of the compared line it follows, text)]}`` of the ``~`` lines of a section."""
+    out: Dict[str, List[Tuple[int, str]]] = {}
+    for part, part_lines in _split_section(lines)[1].items():
+        index, items = -1, []
+        for line in part_lines:
+            if line.startswith(_PADDING_MARK):
+                items.append((index, line[len(_PADDING_MARK) :].strip()))
+            else:
+                index += 1
+        out[part] = items
+    return out
+
+
+def _added_counts(items: Sequence[Tuple[int, str]]) -> Dict[str, int]:
+    counts = {"waits": 0, "nops": 0, "copies": 0}
+    for _index, asm in items:
+        counts[{"wait": "waits", "nop": "nops"}.get(_padding_kind(asm), "copies")] += 1
+    return counts
+
+
+def _padding_changes(locked: Sequence[str], current: Sequence[str]) -> Dict[str, List[str]]:
+    """What the compiler added now and not when the lock was written, and the other way round: ``{part: lines}``."""
+    was, now = _added_by_compiler(locked), _added_by_compiler(current)
+    was_lines = {part: _compared(lines) for part, lines in _split_section(locked)[1].items()}
+    now_lines = {part: _compared(lines) for part, lines in _split_section(current)[1].items()}
+
+    changes: Dict[str, List[str]] = {}
+    for part in sorted(set(was) | set(now), key=_part_key):
+        old, new = was.get(part, []), now.get(part, [])
+        before, behind = was_lines.get(part, []), now_lines.get(part, [])
+        # A position is the same instruction in the lock and now only while the part has the locked
+        # instructions, whatever their operands. Where it has others, what was added is compared without
+        # its place: a line that names a place that only moved would be a false one.
+        placed = [line.split()[0] for line in before] == [line.split()[0] for line in behind]
+
+        def same(item, placed=placed):
+            # A copy between unplanned registers (only a values lock has one as a "~" line): which registers
+            # the allocator chose is not compared, as for the instructions. The value it copies is in the
+            # compared lines that read it.
+            index, asm = item
+            if not _padding_kind(asm):
+                asm = _REG.sub(lambda m: m.group(1) if m.group(2) else f"{m.group(1)}[{_width(m)}]", asm)
+            return (index if placed else None), asm
+
+        def after(index, lines):
+            return f" after position {index}" + (f" ('{lines[index]}')" if 0 <= index < len(lines) else "")
+
+        gone = Counter(map(same, old)) - Counter(map(same, new))
+        came = Counter(map(same, new)) - Counter(map(same, old))
+        lines = []
+        for mark, items, left, source in (("-", old, gone, before), ("+", new, came, behind)):
+            for item in items:
+                if left[same(item)] > 0:
+                    left[same(item)] -= 1
+                    lines.append(f"{mark} {item[1]}" + (after(item[0], source) if placed else ""))
+        if lines:
+            changes[part] = lines
+    return changes
+
+
+def check_locks(
+    report: dict,
+    regions: Mapping[int, RegionInfo],
+    *,
+    update: Optional[bool] = None,
+) -> List[str]:
+    """Compare every locked region of ``report`` with its lock file.
+
+    A difference in what the lock compares raises :class:`RegionError` with the
+    instructions named and a diff. So does a change of what the compiler added
+    (waits, nops, copies between unplanned registers), one line per change and
+    also kept in the report (``padding_changes``, ``locked``), and a change of
+    the waves per SIMD that the registers of the kernel allow against the
+    locked occupancy: the lock means "no change", whatever ``hazards=`` of the
+    region says. With ``update``
+    (default: the ``FLYDSL_REGION_LOCK=update`` switch) nothing is compared and
+    the lock files are rewritten instead; a file that would not change is left
+    untouched. Returns the notes, which only an update has: each is a
+    :class:`RegionWarning`.
+    """
+    if update is None:
+        update = env.region.lock == "update"
+    for entry in report["regions"]:
+        if entry.get("id") in regions:
+            entry.setdefault("name", regions[entry["id"]].name)  # a nested region is marked by its name
+    parts = region_parts(report)
+    kernel, arch = report.get("kernel", "?"), report.get("arch", "?")
+    wanted: Dict[Path, Dict[str, List[str]]] = {}
+    emitted: Dict[str, List[str]] = {}
+    comments: Dict[str, str] = {}
+    region_of: Dict[str, int] = {}
+    owned: Dict[Path, set] = {}
+    for rid, info in regions.items():
+        if not info.lock:
+            continue
+        if rid not in parts:
+            raise RegionError(
+                f'region "{info.name}" (id {rid}) is locked, but the region report of {kernel} has no such region',
+                report=report,
+            )
+        if not info.kernel_file:
+            raise RegionError(f'region "{info.name}" is locked, but no kernel file is known for its lock')
+        key = lock_key(report, dict(parts[rid][0], name=info.name), info.spec)
+        path = lock_file(info.kernel_file)
+        kind = _lock_kind(info, parts[rid][0])
+        planned = _planned(report)
+        lines = section_lines(report, rid, kind)
+        wanted.setdefault(path, {})[key] = lines
+        # The assembly text behind every line, for the findings.
+        texts = iter([asm for part in parts[rid] for _line, asm in _part_lines(part, planned, kind)])
+        emitted[key] = [line if line[:1] in (_KIND_MARK, _PART_MARK, _NESTED_MARK) else next(texts) for line in lines]
+        # Kept with the section and not compared: the configuration, and what decides the occupancy.
+        comments[key] = "\n".join(text for text in (info.config, _occupancy_text(report.get("occupancy"))) if text)
+        region_of[key] = rid
+        # Sections this kernel, arch and specialisation owns: the other ones are stale on update.
+        owned.setdefault(path, set()).add((f"{kernel}/", f"@{arch}#{info.spec}" if info.spec else f"@{arch}"))
+
+    notes: List[str] = []
+    errors: List[str] = []
+    for path, current in wanted.items():
+        if update:
+            fmt, stored = _read_lock(path)
+            if fmt != LOCK_FORMAT and stored:
+                # Its sections cannot be turned into this format: only a compile of their kernel can write them.
+                dropped = sorted(key for key in stored if key not in current)
+                if dropped:
+                    notes.append(
+                        f"{path} was a region lock of format {fmt}; rewritten in format {LOCK_FORMAT}. "
+                        f"{len(dropped)} sections of other kernels or configurations were dropped and have to be "
+                        "written again by a compile of theirs: " + ", ".join(dropped)
+                    )
+                stored = {}
+            kept = {
+                key: lines
+                for key, lines in stored.items()
+                if not any(key.startswith(head) and key.endswith(tail) for head, tail in owned[path])
+            }
+            for key, lines in current.items():
+                if key in stored and _compared(stored[key]) != _compared(lines):
+                    count = len(diff_section(stored[key], lines)) or 1
+                    notes.append(f"[{key}] rewritten in {path}: {count} differences from what was locked")
+            kept.update(current)
+            # The comments of the sections that stay as they are stay with them.
+            was = {key: "\n".join(lines) for key, lines in _read_comments(path).items()}
+            now = {**was, **{key: comments[key] for key in current}}
+            if kept != stored or fmt != LOCK_FORMAT or not path.exists() or any(now[k] != was.get(k) for k in current):
+                _write_lock(path, kept, now)
+            continue
+        stored = read_lock(path)
+        locked_comments = _read_comments(path)
+        for key, lines in current.items():
+            if key not in stored:
+                base = key.split("#", 1)[0]
+                others = sorted(other for other in stored if other.split("#", 1)[0] == base)
+                errors.append(
+                    f"[{key}] has no entry in {path}; write it with FLYDSL_REGION_LOCK=update "
+                    f"({len(_compared(lines))} lines to lock)"
+                    + (
+                        f". The file locks this region for other signatures or configurations: {', '.join(others)}"
+                        if others
+                        else ""
+                    )
+                )
+                continue
+            info = regions[region_of[key]]
+            changes = diff_section(stored[key], lines, emitted[key], mode=info.mode)
+            if changes and info.switched:
+                changes.insert(
+                    0,
+                    f'{info.switched} switches the region to "auto" for this compile, and a lock is compared with '
+                    "the region as it is compiled",
+                )
+            if changes:
+                was, now = _compared(stored[key]), _compared(lines)
+                diff = difflib.unified_diff(was, now, "locked", "compiled", lineterm="", n=2)
+                errors.append("\n".join([f"[{key}] no longer matches {path}:", *(f"  {c}" for c in changes), *diff]))
+            # The number of waves a SIMD can hold follows from the registers of the whole kernel: a change
+            # is a change of throughput that no line of the region shows. What the LDS of one launch allows
+            # is not compared: the same kernel is launched with more than one work-group size.
+            was_occupancy, occupancy = _locked_occupancy(locked_comments.get(key, [])), report.get("occupancy") or {}
+            allowed = occupancy.get("waves_by_registers")
+            if was_occupancy.get("waves") and allowed and was_occupancy["waves"] != allowed:
+                now_text = _occupancy_text(occupancy)[len(_OCCUPANCY) :].strip()
+                was_text = " ".join(f"{name}={value}" for name, value in was_occupancy.items())
+                errors.append(
+                    f"[{key}] the registers of the kernel now allow {allowed} waves per SIMD, the lock was written "
+                    f"at {was_occupancy['waves']} (locked: {was_text}; now: {now_text})"
+                )
+            # What the compiler added, against the lock: kept in the report, and a change fails the lock too.
+            locked_added = _added_by_compiler(stored[key])
+            changed = _padding_changes(stored[key], lines)
+            for part in parts[region_of[key]]:
+                name = part.get("part") or "0"
+                if name in locked_added:
+                    part["locked"] = _added_counts(locked_added[name])
+                if name in changed:
+                    part["padding_changes"] = changed[name]
+            if changed:
+                many = len(parts[region_of[key]]) > 1
+                lines_out = [(f"part {name}: " if many else "") + line for name in changed for line in changed[name]]
+                was_n = sum(len(items) for items in locked_added.values())
+                now_n = sum(len(items) for items in _added_by_compiler(lines).values())
+                errors.append(
+                    f"[{key}] what the compiler added changed ({was_n} locked, {now_n} now):\n"
+                    + "\n".join(f"  {line}" for line in lines_out)
+                )
+    # Errors arise only without update and notes only with it: a compile has one kind or the other.
+    if errors:
+        errors.append("If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update.")
+        raise RegionError("region lock check failed\n" + "\n".join(errors), report=report)
+    for note in notes:
+        _warn(f"region lock: {note}")
+    return notes
+
+
+def enforce(
+    report_path,
+    regions: Optional[Mapping[int, RegionInfo]] = None,
+    tags: Optional[Mapping[int, str]] = None,
+    *,
+    kernel_mode: Optional[str] = None,
+    written: Optional[Mapping[int, Mapping[str, int]]] = None,
+) -> dict:
+    """What a compile does with its region report; raises :class:`RegionError` or returns the report.
+
+    Reads and names the report, keeps a copy when ``FLYDSL_REGION_REPORT`` names a
+    directory, then checks that it covers what was declared, the violations, the
+    waits and nops the compiler needed in a ``compiler="check"`` region (a
+    :class:`RegionWarning`, given last and only when nothing is wrong: a compile
+    that fails, also on its locks, gives the error and no warning), and the locks.
+    The caller must not return or cache the binary when this raises.
+    """
+    report = name_report(load_report(report_path), regions, tags)
+    if env.region.report:
+        save_report(report, os.path.expanduser(env.region.report))
+    check_complete(report, regions or {}, kernel_mode)
+    # One error with everything that is wrong, so that one compile tells the author all of it.
+    problems = []
+    checks = (check_report, lambda rep: check_written(rep, written), check_placement_copies)
+    for check in checks:
+        try:
+            check(report)
+        except RegionError as exc:
+            problems.append(str(exc))
+    warning, error = _padding_findings(report, regions or {})
+    if error:
+        problems.append(error)
+    if problems:
+        raise RegionError("\n".join(problems), report=report)
+    try:
+        check_locks(report, regions or {})
+    finally:
+        # With what the lock check added: the counts of the lock and what changed against it.
+        if env.region.report:
+            save_report(report, os.path.expanduser(env.region.report))
+    # Last, behind the lock check too: a compile that fails gives no warning.
+    if warning:
+        _warn(warning)
+    return report

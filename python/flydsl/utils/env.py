@@ -289,6 +289,24 @@ class DebugEnvManager(EnvManager):
     )
 
 
+class RegionEnvManager(EnvManager):
+    """Region report and lock options (``FLYDSL_REGION_*`` environment variables)."""
+
+    env_prefix = "REGION"
+
+    lock = OptStr(
+        "",
+        choices=["", "update"],
+        description="'update' rewrites the region lock files instead of checking them",
+    )
+    report = OptStr("", description="Directory that keeps the region report of every compile; empty keeps none")
+    mode = OptStr(
+        "",
+        description="Overrides region modes without editing the kernel: 'manual' sets the kernel default, "
+        "'*=auto,mma=manual' the default and single regions by name",
+    )
+
+
 class RuntimeEnvManager(EnvManager):
     """Runtime options (``FLYDSL_RUNTIME_*`` environment variables)."""
 
@@ -328,6 +346,7 @@ autotune = AutotuneEnvManager()
 compile = CompileEnvManager()
 debug = DebugEnvManager()
 ktrace = KtraceEnvManager()
+region = RegionEnvManager()
 runtime = RuntimeEnvManager()
 
 __all__ = [
@@ -335,5 +354,6 @@ __all__ = [
     "compile",
     "debug",
     "ktrace",
+    "region",
     "runtime",
 ]

@@ -2,6 +2,7 @@
 # Copyright (c) 2025 FlyDSL Project Contributors
 
 import hashlib
+import json
 import os
 import sys
 import warnings
@@ -26,6 +27,54 @@ BUNDLED_ROCM_PATH = Path(__file__).parents[2] / "_mlir" / "_rocm"
 
 #: Device libraries ``appendStandardLibs()`` can pull out of a toolkit path.
 _DEVICE_BITCODE_FILES = ("ocml.bc", "ockl.bc", "hip.bc", "opencl.bc")
+
+#: Function attribute carrying a kernel's default region mode, and the LLVM
+#: switch without which LLVM ignores it.  Both come from the LLVM extension
+#: ``thirdparty/llvm-extensions/fly-region-modes.patch``.
+REGION_MODE_ATTR = "amdgpu-fly-region-mode"
+REGION_MODES_LLVM_SWITCH = "amdgpu-fly-region-modes"
+#: Function attribute of a kernel that has region markers: "manual" when one of
+#: its regions is manual-mode code, else "auto".
+REGIONS_ATTR = "amdgpu-fly-regions"
+#: The LLVM switch of the register plan (``fly-regplan.patch``): pins are
+#: validated before allocation and looked at after it, groups are steered.
+REGPLAN_LLVM_SWITCH = "amdgpu-fly-regplan"
+#: The region checker reads the register plan (``fly-region-plan.patch``): the
+#: plan is in the report, and a ``compiler="check"`` region is checked to be fully assigned.
+REGION_PLAN_LLVM_SWITCH = "amdgpu-fly-region-plan"
+#: A region may hold branches, loops and other regions
+#: (``fly-region-spans.patch``): it is checked and reported as its parts.
+REGION_SPANS_LLVM_SWITCH = "amdgpu-fly-region-spans"
+#: The checker follows a written load or store to the instruction selected for
+#: it, reports one that has no instruction, and the report carries the number
+#: of accesses per region and the registers and occupancy of the kernel
+#: (``fly-region-access.patch``).
+REGION_ACCESSES_LLVM_SWITCH = "amdgpu-fly-region-accesses"
+#: ``gpu.func`` attribute written by ``register_allocation.cap``: a JSON list of
+#: ``{"region", "vgprs", "agprs"}``; and the function attribute that carries the
+#: caps to LLVM by region id, ``"<id>:<vgprs>:<agprs>,..."`` with -1 for no bound.
+REGISTER_CAPS_ATTR = "fly.register_caps"
+REGION_CAPS_ATTR = "amdgpu-fly-region-caps"
+#: Function attributes of a kernel that is one ``compiler="none"`` region (``fly-mir-raw.patch``): what its
+#: kernel descriptor declares. The three register counts, by compile hint.
+RAW_COUNT_ATTRS = {
+    "descriptor_vgprs": "amdgpu-fly-mir-raw-vgprs",
+    "descriptor_agprs": "amdgpu-fly-mir-raw-agprs",
+    "descriptor_sgprs": "amdgpu-fly-mir-raw-sgprs",
+}
+#: The work-group and work-item ids the hardware loads, ``"<xyz subset>/<'', x, xy or xyz>"``.
+RAW_IDS_ATTR = "amdgpu-fly-mir-raw-ids"
+#: The other inputs the hardware loads, a comma list of the names in ``_RAW_INPUTS``.
+RAW_INPUTS_ATTR = "amdgpu-fly-mir-raw-inputs"
+#: Whether a none kernel gets ``RAW_INPUTS_ATTR``. The one switch to turn off for an LLVM that refuses the
+#: attribute; one that does not know it ignores it, and the three inputs are then off.
+EMIT_RAW_INPUTS_ATTR = True
+#: The boolean keys of the ``launch_ids`` hint, and the name of each in ``RAW_INPUTS_ATTR``.
+_RAW_INPUTS = {"dispatch_ptr": "dispatch-ptr", "queue_ptr": "queue-ptr", "dispatch_id": "dispatch-id"}
+_RAW_WORKGROUP_IDS = ("", "x", "y", "z", "xy", "xz", "yz", "xyz")
+_RAW_WORKITEM_IDS = ("", "x", "xy", "xyz")
+#: The targets the none level is on.
+NONE_LEVEL_ARCHS = ("gfx942", "gfx950")
 
 
 def _mlir_capi_lib_name() -> str:
@@ -408,6 +457,57 @@ class RocmBackend(BaseBackend):
         halves the VGPRs available at that occupancy and spills. The minimum is
         the explicit ``rocdl.waves_per_eu`` or the one a workgroup of more than
         256 threads forces, whichever is larger.
+
+        ``region_mode="manual"`` marks every kernel entry with
+        ``amdgpu-fly-region-mode=manual``: the instruction order written in the
+        kernel is then the emitted order within each basic block.  The default,
+        ``"auto"``, adds nothing.  ``"*=auto,mma=manual"`` sets the default and
+        single regions by name, as ``FLYDSL_REGION_MODE`` does.
+
+        Two provisional hints for a kernel that reads its argument segment and
+        LDS by offset, like one lifted from assembly:
+
+        - ``keep_hidden_args=True``: LLVM allocates the hidden kernel arguments
+          (block counts, group sizes, ...) and lists them in the metadata, so
+          that the runtime fills them, even when no IR reads them. Without it,
+          LLVM leaves them out of a kernel that does not use them, and a load
+          by offset reads past the segment.
+        - ``static_lds_size=<bytes>``: the kernel's static LDS size, what the
+          metadata calls ``group_segment_fixed_size``. Only for a kernel that
+          allocates no LDS itself (no ``SharedAllocator``): LLVM would lay out
+          its own allocations from address 0 over the declared bytes.
+
+        Provisional hints for the floating-point mode the kernel starts with,
+        named as the kernel descriptor fields they set (the mode register
+        bits the hardware applies to every VALU instruction, and what LLVM
+        assumes when it selects them):
+
+        - ``float_denorm_mode_32=<0..3>`` / ``float_denorm_mode_16_64=<0..3>``:
+          ``.amdhsa_float_denorm_mode_32`` / ``_16_64``: 0 flushes denormal
+          sources and results, 1 results only, 2 sources only, 3 none (the
+          default). The kernel's ``denormal_fpenv``.
+        - ``ieee_mode=<bool>`` / ``dx10_clamp=<bool>``: ``.amdhsa_ieee_mode``
+          / ``.amdhsa_dx10_clamp`` (on by default for compute kernels; both
+          exist up to gfx11). The kernel's ``amdgpu-ieee`` / ``amdgpu-dx10-clamp``.
+
+        A kernel that sets one of these itself (``value_attrs``) keeps its own.
+
+        Hints for a kernel that is one ``compiler="none"`` region: what the
+        hardware loads at launch and what the kernel descriptor declares. On a
+        compile without such a kernel each of them is an error.
+
+        - ``launch_ids={"workgroup": "xyz", "workitem": "x"}``: the work-group
+          id axes (a subset of ``"xyz"`` in that order, ``""`` for none) and
+          the work-item id axes (``""``, ``"x"``, ``"xy"`` or ``"xyz"``) the
+          hardware loads into registers; a key left out is ``""`` and
+          ``"x"``. Without the hint LLVM derives the ids. Three more keys,
+          booleans that are ``False`` when left out, turn on the other
+          inputs: ``"dispatch_ptr"``, ``"queue_ptr"``, ``"dispatch_id"``.
+        - ``descriptor_vgprs=<n>`` / ``descriptor_agprs=<n>`` /
+          ``descriptor_sgprs=<n>``: the vector, accumulation and scalar
+          registers the descriptor declares. Without one LLVM derives the
+          count from the code; a register beyond a declared count is a
+          compile error.
         """
         if compile_hints.get("maxnreg") is not None:
             raise ValueError(
@@ -423,17 +523,199 @@ class RocmBackend(BaseBackend):
         waves_per_eu = compile_hints.get("waves_per_eu")
         wpe_str = None if waves_per_eu is None else _normalize_waves_per_eu(waves_per_eu)
         unified_agprs = self.target.arch.startswith(("gfx90a", "gfx94", "gfx95"))
-        if wpe_str is None and not unified_agprs:
-            return
+        manual_order = kernel_region_mode(compile_hints) == "manual"
+        keep_hidden_args = bool(compile_hints.get("keep_hidden_args"))
+        static_lds_size = compile_hints.get("static_lds_size")
+        if static_lds_size is not None and (
+            isinstance(static_lds_size, bool) or not isinstance(static_lds_size, int) or static_lds_size < 0
+        ):
+            raise ValueError(f"static_lds_size must be a number of bytes (an int >= 0), got {static_lds_size!r}")
+        fp_mode = _fp_mode_hints(compile_hints)
+        raw_attrs, raw_hints = _none_kernel_hints(compile_hints)
+        none_kernels = 0
 
         with module.context:
             from ..._mlir import ir as _ir
+            from ...expr.region import kernel_regions, none_kernel
 
             for func_op in _iter_gpu_kernel_funcs(module):
+                # First: the hints below may add code, and such a kernel is its region and nothing else.
+                raw = none_kernel(func_op)
+                if raw is not None:
+                    none_kernels += 1
+                    self._lower_none_kernel(func_op, raw, raw_attrs, keep_hidden_args)
+                if keep_hidden_args:
+                    _keep_hidden_args(func_op)
+                if static_lds_size is not None:
+                    _declare_static_lds(func_op, static_lds_size)
+                if fp_mode:
+                    _set_fp_mode(func_op, fp_mode)
                 if wpe_str is not None:
                     func_op.attributes["rocdl.waves_per_eu"] = _ir.StringAttr.get(wpe_str)
                 if unified_agprs and max(_min_waves_per_eu(func_op), _workgroup_min_waves_per_eu(func_op)) >= 2:
                     _add_passthrough_default(func_op, "amdgpu-agpr-alloc", "0")
+                if manual_order:
+                    _add_passthrough_default(func_op, REGION_MODE_ATTR, "manual")
+                regions = kernel_regions(func_op)
+                if regions or _has_register_groups(func_op):
+                    # Tells LLVM to look for region markers, and whether one of them is manual-mode code.
+                    # A kernel with register groups and no region gets a report too: that is where the
+                    # plan is checked.
+                    manual = any(entry["mode"] != "auto" for entry in regions)
+                    _add_passthrough_default(func_op, REGIONS_ATTR, "manual" if manual else "auto")
+                caps = _region_caps(func_op, regions)
+                if caps:
+                    _add_passthrough_default(func_op, REGION_CAPS_ATTR, caps)
+        if raw_hints and not none_kernels:
+            # Never applied silently: on compiled code LLVM derives all of this from the code.
+            raise ValueError(
+                f"{', '.join(raw_hints)}: for a kernel that is one region written on registers "
+                '(fx.region(name, mode="manual", compiler="none")), and no kernel of this compile is one. '
+                "Drop the hint"
+            )
+
+    def _lower_none_kernel(self, func_op, entry: dict, attrs: dict, keep_hidden_args: bool) -> None:
+        """Give a kernel that is one ``compiler="none"`` region the function attributes of ``_none_kernel_hints``."""
+        from ..._mlir import ir as _ir
+
+        name = _ir.StringAttr(func_op.attributes["sym_name"]).value
+        arch = self.target.arch.split("-", 1)[0]
+        if arch not in NONE_LEVEL_ARCHS:
+            raise ValueError(
+                f'kernel {name}: region "{entry["name"]}" is compiler="none", and the none level is on '
+                f"{' and '.join(NONE_LEVEL_ARCHS)} in this version; the target is {self.target.arch}"
+            )
+        if keep_hidden_args:
+            raise ValueError(
+                f'kernel {name}: keep_hidden_args adds code in front of the kernel\'s own, and region "{entry["name"]}" '
+                'is compiler="none": the region is the whole kernel. Drop the hint'
+            )
+        for key, value in attrs.items():
+            _add_passthrough_default(func_op, key, value)
+
+    #: LLVM option that takes the path prefix of the region reports.
+    region_report_llvm_option = "amdgpu-fly-region-report"
+
+    def region_kernels(self, module, *, compile_hints: dict) -> dict:
+        """Kernels LLVM must write a region report for: ``{symbol: {"mode", "spec", "regions"}}``.
+
+        A kernel is in it when its default mode is ``"manual"``, it declares a
+        region, or it declares a register group. ``spec`` identifies the
+        specialisation in region lock keys, so it survives edits of the body: a
+        digest of the kernel's signature, and one of the constants the kernel
+        function was built with (two kernels of one factory have the same
+        signature). ``config`` is that second half as text.
+        """
+        from ..._mlir import ir as _ir
+        from ...expr.region import kernel_regions
+
+        mode = kernel_region_mode(compile_hints)
+        kernels = {}
+        with module.context:
+            for func_op in _iter_gpu_kernel_funcs(module):
+                regions = kernel_regions(func_op)
+                if mode != "manual" and not regions and not _has_register_groups(func_op):
+                    continue
+                signature = str(func_op.attributes["function_type"])
+                spec = hashlib.sha256(signature.encode()).hexdigest()[:8]
+                # Every region of a kernel records the same configuration.
+                config = next((entry["config"] for entry in regions if entry.get("config")), None)
+                kernels[_ir.StringAttr(func_op.attributes["sym_name"]).value] = {
+                    "mode": mode,
+                    "spec": f"{spec}-{config[0]}" if config else spec,
+                    "config": config[1] if config else "",
+                    "regions": regions,
+                }
+        return kernels
+
+    def region_accesses(self, module) -> dict:
+        """The loads and stores written in each kernel, per region: ``{symbol: {region id: {kind: count}}}``.
+
+        For the module right behind ``convert-fly-to-rocdl``: every memory
+        access is an ``llvm.load`` or an ``llvm.store`` there and control flow
+        is still structured, so a region is the ops between its two markers.
+        Region 0 is the code outside every region. A kind is
+        ``load.as<address space>`` or ``store.as<n>``, the name the code
+        generator's report uses; stack variables are left out. The passes
+        behind this point merge two identical loads and delete a load nothing
+        reads before the code generator sees either, so its report cannot name
+        them: ``region_report.check_written`` compares these counts with it.
+        """
+        from ..._mlir import ir as _ir
+
+        counts = {}
+        with module.context:
+            for func_op in _iter_gpu_kernel_funcs(module):
+                per_region: dict = {}
+                _count_accesses(func_op.regions, [], per_region)
+                counts[_ir.StringAttr(func_op.attributes["sym_name"]).value] = per_region
+        return counts
+
+    def region_refusal_hint(self, text: str) -> "str | None":
+        """The compile hint to change for what LLVM refused of a ``compiler="none"`` region, or ``None``.
+
+        For a refusal about what the kernel descriptor declares or the
+        hardware loads at launch: the code is as written, and the hint is
+        what has to say something else.
+        """
+        counts = [hint for hint, attr in RAW_COUNT_ATTRS.items() if f'"{attr}"' in text]
+        if counts:
+            return (
+                f"compile hint{'s' if len(counts) > 1 else ''} {', '.join(counts)}: the registers the kernel "
+                "descriptor declares. Raise the count to hold the register, or leave the hint out and it is "
+                "derived from the code"
+            )
+        if " at launch: " in text or f'"{RAW_IDS_ATTR}"' in text or f'"{RAW_INPUTS_ATTR}"' in text:
+            keys = ", ".join(f'"{key}"' for key in ("workgroup", "workitem", *_RAW_INPUTS))
+            return (
+                f"compile hint launch_ids: what the hardware loads into registers at launch (keys {keys}). "
+                "Turn on the input the instruction reads, as in "
+                'flyc.compile[{"launch_ids": {"workgroup": "xyz", "workitem": "x"}}]'
+            )
+        return None
+
+    def register_plan_tags(self, comp_ctx) -> dict:
+        """The register-group tags declared while ``comp_ctx`` was traced: ``{tag: "ring 'kbuf' member 1"}``."""
+        from ...experimental.register_allocation import register
+
+        plan = register._PLANS.get(comp_ctx)
+        if plan is None:
+            return {}
+        return {tag: plan.describe_tag(tag) for group in plan.groups for tag in group.tags}
+
+    def required_llvm_options(self, module=None, *, compile_hints: dict) -> dict:
+        """Region modes need their LLVM switch: without it LLVM ignores the attribute and the markers.
+
+        A kernel that is checked (it has manual-mode code, a region or a
+        register group) is also compiled with the register plan on: its pins
+        are validated and held, and what became of them is in its report. On a
+        kernel without pins the plan changes nothing. The same kernels get the
+        switch that lets a region hold branches, loops and other regions.
+        """
+        options = {}
+        if kernel_region_mode(compile_hints) == "manual" or (
+            module is not None and self.region_kernels(module, compile_hints=compile_hints)
+        ):
+            options.update(
+                {
+                    REGION_MODES_LLVM_SWITCH: True,
+                    REGPLAN_LLVM_SWITCH: True,
+                    REGION_PLAN_LLVM_SWITCH: True,
+                    REGION_SPANS_LLVM_SWITCH: True,
+                    REGION_ACCESSES_LLVM_SWITCH: True,
+                }
+            )
+        # LLVM selects rocdl.fly.mir / rocdl.fly.mir.se only under the switch of the fly-machine-op
+        # patch. An op it rejects comes back as a warning that the pipeline runner raises: an
+        # LLVM error diagnostic does not fail the pass, so it could not be raised from here.
+        # amdgpu-fly-mir-fixes: the fixes of the fly-mir-fixes patch (lane mask branches, divergence,
+        # op_sel checks, invariant scalar loads, SCC branches, VCC operands), off in LLVM by default.
+        # rocdl.fly.mir.raw, what a compiler="none" region is, has the prefix and is selected under the same switch.
+        if module is not None and "rocdl.fly.mir" in str(module.operation):
+            options.update(
+                {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-warn": True, "amdgpu-fly-mir-fixes": True}
+            )
+        return options
 
     def gpu_module_targets(self, *, compile_hints: dict, link_libs: Sequence[str] = ()) -> List[str]:
         # The one #rocdl.target, carrying every compile option
@@ -490,6 +772,18 @@ class RocmBackend(BaseBackend):
         )
 
 
+def kernel_region_mode(compile_hints: dict) -> str:
+    """A kernel's default mode, ``"auto"`` when unset: the ``region_mode`` hint and its override.
+
+    ``"auto"`` leaves instruction order and registers to the compiler.
+    ``"manual"`` keeps the written instruction order within each basic block.
+    The override is ``FLYDSL_REGION_MODE`` (:mod:`flydsl.expr.region`).
+    """
+    from ...expr.region import kernel_mode
+
+    return kernel_mode(compile_hints)
+
+
 def _normalize_waves_per_eu(waves_per_eu) -> "str | None":
     """Validate and normalize ``waves_per_eu`` to a ``"min,max"`` string.
 
@@ -537,6 +831,66 @@ def _normalize_waves_per_eu(waves_per_eu) -> "str | None":
     raise TypeError(f"waves_per_eu must be an int, tuple(int, int), or str, got {type(waves_per_eu).__name__}")
 
 
+#: Which operand of a memory access op is its pointer.
+_ACCESS_POINTER = {"llvm.load": 0, "llvm.store": 1}
+#: Address space of stack variables: not an access the author wrote.
+_PRIVATE_ADDRESS_SPACE = 5
+
+
+def _count_accesses(regions, open_regions: list, counts: dict) -> None:
+    """Add the loads and stores of ``regions`` to ``counts[innermost open region id][kind]``, in program order."""
+    for region in regions:
+        for block in region.blocks:
+            for op in block.operations:
+                name = op.operation.name
+                if name == "rocdl.fly.region.begin":
+                    open_regions.append(int(op.attributes["id"].value))
+                elif name == "rocdl.fly.region.end":
+                    open_regions.pop()
+                elif name in _ACCESS_POINTER:
+                    pointer = str(op.operands[_ACCESS_POINTER[name]].type)
+                    space = int(pointer[pointer.index("<") + 1 : -1]) if "<" in pointer else 0
+                    if space != _PRIVATE_ADDRESS_SPACE:
+                        kinds = counts.setdefault(open_regions[-1] if open_regions else 0, {})
+                        kind = f"{name[len('llvm.'):]}.as{space}"
+                        kinds[kind] = kinds.get(kind, 0) + 1
+                _count_accesses(op.regions, open_regions, counts)
+
+
+def _has_register_groups(func_op) -> bool:
+    """True if the kernel declares a register group or a cap (``register_allocation.separate`` and the like)."""
+    if REGISTER_CAPS_ATTR in func_op.attributes:
+        return True
+    return "fly.register_tag" in str(func_op)
+
+
+def _region_caps(func_op, regions: list) -> str:
+    """The kernel's register caps by region id, for LLVM: ``"<id>:<vgprs>:<agprs>,..."``; empty without caps.
+
+    A cap is declared by region name. A name used for several regions (a
+    helper traced twice) caps each of them. A cap on a region the kernel does
+    not have is an error: it would never be checked.
+    """
+    if REGISTER_CAPS_ATTR not in func_op.attributes:
+        return ""
+    from ..._mlir import ir as _ir
+
+    caps = json.loads(_ir.StringAttr(func_op.attributes[REGISTER_CAPS_ATTR]).value)
+    parts = []
+    for cap in caps:
+        ids = [entry["id"] for entry in regions if cap["region"] in (entry["name"], entry["base"])]
+        if not ids:
+            known = ", ".join(sorted({entry["base"] for entry in regions})) or "none"
+            raise ValueError(
+                f'register cap on region "{cap["region"]}", but the kernel has no region of that name '
+                f"(its regions: {known})"
+            )
+        vgprs = -1 if cap.get("vgprs") is None else int(cap["vgprs"])
+        agprs = -1 if cap.get("agprs") is None else int(cap["agprs"])
+        parts.extend(f"{rid}:{vgprs}:{agprs}" for rid in ids)
+    return ",".join(parts)
+
+
 def _iter_gpu_kernel_funcs(module):
     """Yield entry ``gpu.func`` ops, excluding device helpers."""
     for top in module.body.operations:
@@ -575,6 +929,155 @@ def _workgroup_min_waves_per_eu(func_op) -> int:
     else:
         return 0
     return -(-max_threads // (64 * 4))
+
+
+def _keep_hidden_args(func_op) -> None:
+    """Make LLVM allocate the hidden kernel arguments of ``func_op`` although no IR reads them.
+
+    The AMDGPU attributor, at the end of the optimization pipeline, marks a
+    kernel that does not call ``llvm.amdgcn.implicitarg.ptr``
+    ``amdgpu-no-implicitarg-ptr``, and the hidden arguments are then left out
+    of the segment and the metadata. This adds such a call at the entry, kept
+    alive by an ``llvm.var.annotation`` of its result: no IR pass deletes an
+    annotation, and instruction selection drops it, so no instruction is
+    emitted for either. The annotation takes the pointer as ``nocapture
+    readnone``; otherwise the attributor assumes every hidden argument is read
+    and also gives the kernel the queue pointer, a user SGPR that moves the
+    argument segment pointer off ``s[0:1]``.
+    """
+    from ..._mlir import ir
+    from ..._mlir.dialects import llvm
+
+    entry = func_op.regions[0].blocks[0]
+    with ir.InsertionPoint.at_block_begin(entry), ir.Location.unknown():
+        ptr = llvm.call_intrinsic(llvm.PointerType.get(4), "llvm.amdgcn.implicitarg.ptr", [], [], [])
+        null = llvm.mlir_zero(llvm.PointerType.get())
+        i32 = ir.IntegerType.get_signless(32)
+        line = llvm.ConstantOp(i32, ir.IntegerAttr.get(i32, 0)).result
+        unit = ir.UnitAttr.get()
+        arg_attrs = [ir.DictAttr.get({"llvm.nocapture": unit, "llvm.readnone": unit})] + [ir.DictAttr.get({})] * 4
+        llvm.call_intrinsic(
+            None, "llvm.var.annotation", [ptr, null, null, line, null], [], [], arg_attrs=ir.ArrayAttr.get(arg_attrs)
+        )
+
+
+def _declare_static_lds(func_op, nbytes: int) -> None:
+    """Give the kernel ``func_op`` ``nbytes`` of static LDS: ``amdgpu-lds-size``.
+
+    LLVM's LDS lowering replaces the attribute for a kernel with LDS variables
+    of its own, laid out from address 0, so such a kernel is refused.
+    """
+    text = str(func_op)
+    if "fly.get_dyn_shared" in text or "allocBytes" in text:
+        name = func_op.attributes["sym_name"]
+        raise ValueError(
+            f"static_lds_size declares the LDS of a kernel that addresses it by offset, and kernel {name} "
+            "allocates LDS itself (SharedAllocator): LLVM places those allocations from address 0, over the "
+            "declared bytes. Drop the hint, or address that LDS by offset too."
+        )
+    _add_passthrough_default(func_op, "amdgpu-lds-size", str(nbytes))
+
+
+# Descriptor denorm mode -> (output, input) of LLVM's denormal mode: 0 flushes both, 3 neither.
+_DENORM_MODES = {
+    0: ("preservesign", "preservesign"),
+    1: ("preservesign", "ieee"),
+    2: ("ieee", "preservesign"),
+    3: ("ieee", "ieee"),
+}
+
+
+def _fp_mode_hints(compile_hints: dict) -> dict:
+    """The floating-point mode hints that are set, checked: ``{name: value}``."""
+    mode = {}
+    for key in ("float_denorm_mode_32", "float_denorm_mode_16_64"):
+        value = compile_hints.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or value not in _DENORM_MODES:
+            raise ValueError(f"{key} is the descriptor's denorm mode, 0, 1, 2 or 3; got {value!r}")
+        mode[key] = value
+    for key in ("ieee_mode", "dx10_clamp"):
+        value = compile_hints.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be True or False, got {value!r}")
+        mode[key] = value
+    return mode
+
+
+def _none_kernel_hints(compile_hints: dict) -> Tuple[dict, list]:
+    """The hints for a kernel that is one ``compiler="none"`` region, checked.
+
+    Returns the function attributes such a kernel gets, ``{name: value}``, and
+    the names of the hints that are set. ``RAW_INPUTS_ATTR`` is there with or
+    without a hint: the inputs it names are off unless the hint turns them on.
+    """
+    attrs, given = {}, []
+    inputs = []
+    launch_ids = compile_hints.get("launch_ids")
+    if launch_ids is not None:
+        given.append("launch_ids")
+        keys = ("workgroup", "workitem", *_RAW_INPUTS)
+        if not isinstance(launch_ids, dict):
+            raise TypeError(f"launch_ids is a dict with the keys {', '.join(keys)}, got {launch_ids!r}")
+        unknown = [key for key in launch_ids if key not in keys]
+        if unknown:
+            raise ValueError(f"launch_ids has the keys {', '.join(keys)}, got {', '.join(map(repr, unknown))}")
+        ids = []
+        for key, values, default in (("workgroup", _RAW_WORKGROUP_IDS, ""), ("workitem", _RAW_WORKITEM_IDS, "x")):
+            value = launch_ids.get(key, default)
+            if not isinstance(value, str):
+                raise TypeError(f'launch_ids["{key}"] is a string of axis letters, got {value!r}')
+            if value not in values:
+                raise ValueError(f'launch_ids["{key}"] is one of {", ".join(map(repr, values))}, got {value!r}')
+            ids.append(value)
+        attrs[RAW_IDS_ATTR] = "/".join(ids)
+        for key, name in _RAW_INPUTS.items():
+            value = launch_ids.get(key, False)
+            if not isinstance(value, bool):
+                raise TypeError(f'launch_ids["{key}"] must be True or False, got {value!r}')
+            if value:
+                inputs.append(name)
+    if EMIT_RAW_INPUTS_ATTR:
+        attrs[RAW_INPUTS_ATTR] = ",".join(inputs)
+    for key, attr in RAW_COUNT_ATTRS.items():
+        value = compile_hints.get(key)
+        if value is None:
+            continue
+        given.append(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{key} is the number of registers the kernel descriptor declares, an int, got {value!r}")
+        if value < 0:
+            raise ValueError(f"{key} is the number of registers the kernel descriptor declares, >= 0, got {value}")
+        attrs[attr] = str(value)
+    return attrs, given
+
+
+def _set_fp_mode(func_op, mode: dict) -> None:
+    """Give the kernel ``func_op`` the floating-point mode of ``_fp_mode_hints``.
+
+    The denorm modes go into ``llvm.denormal_fpenv``, which the GPU-to-ROCDL
+    lowering carries onto the ``llvm.func`` attribute LLVM reads (a
+    ``denormal-fp-math`` string no longer sets the mode bits at this LLVM);
+    IEEE and DX10 clamp are the ``amdgpu-ieee`` / ``amdgpu-dx10-clamp``
+    function attributes.
+    """
+    from ..._mlir import ir
+
+    if ("float_denorm_mode_32" in mode or "float_denorm_mode_16_64" in mode) and (
+        "llvm.denormal_fpenv" not in func_op.attributes
+    ):
+        out64, in64 = _DENORM_MODES[mode.get("float_denorm_mode_16_64", 3)]
+        out32, in32 = _DENORM_MODES[mode.get("float_denorm_mode_32", 3)]
+        func_op.attributes["llvm.denormal_fpenv"] = ir.Attribute.parse(
+            f"#llvm.denormal_fpenv<default_output_mode = {out64}, default_input_mode = {in64}, "
+            f"float_output_mode = {out32}, float_input_mode = {in32}>"
+        )
+    for key, attr in (("ieee_mode", "amdgpu-ieee"), ("dx10_clamp", "amdgpu-dx10-clamp")):
+        if key in mode:
+            _add_passthrough_default(func_op, attr, "true" if mode[key] else "false")
 
 
 def _add_passthrough_default(func_op, key: str, value: str) -> None:

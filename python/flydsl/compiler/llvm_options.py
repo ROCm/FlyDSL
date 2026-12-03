@@ -5,7 +5,7 @@
 
 import warnings
 from contextlib import contextmanager
-from typing import Dict, Union
+from typing import Dict, Iterable, Union
 
 _fly_module = None
 _UNKNOWN_OPTION_PREFIX = "Unknown LLVM option"
@@ -34,13 +34,16 @@ def _warn_unknown(name: str, err: RuntimeError) -> bool:
 
 
 @contextmanager
-def llvm_options(opts: Dict[str, Union[bool, int, str]]):
+def llvm_options(opts: Dict[str, Union[bool, int, str]], required: Iterable[str] = ()):
     """Temporarily set LLVM cl::opt values, restoring originals on exit.
 
     Options that are not registered cl::opts in the linked LLVM are skipped
-    with a RuntimeWarning instead of raising.
+    with a RuntimeWarning instead of raising, except those named in
+    ``required``: the compile depends on them, so a missing one, or one that
+    does not take its value, raises.
     """
     _fly = _get_fly_module()
+    required = frozenset(required)
     saved: list = []
     try:
         for name, value in opts.items():
@@ -57,10 +60,18 @@ def llvm_options(opts: Dict[str, Union[bool, int, str]]):
             try:
                 old = setter(name, value)
             except RuntimeError as err:
+                if name in required and str(err).startswith(_UNKNOWN_OPTION_PREFIX):
+                    raise RuntimeError(
+                        f"{err}. This compile depends on it; the LLVM that FlyDSL was built with "
+                        "does not carry the extension that registers it."
+                    ) from None
                 if _warn_unknown(name, err):
                     continue
                 raise
             saved.append((kind, name, old))
+            # The setter returns the previous value: setting again reads back what LLVM holds now.
+            if name in required and setter(name, value) != value:
+                raise RuntimeError(f"LLVM option '{name}' did not take the value {value!r}; this compile depends on it")
         yield
     finally:
         for kind, name, old in reversed(saved):

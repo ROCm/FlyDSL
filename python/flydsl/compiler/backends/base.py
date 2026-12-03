@@ -99,6 +99,25 @@ class BaseBackend(metaclass=ABCMeta):
         """Optionally materialize backend-specific hints before the pipeline."""
         return None
 
+    def required_llvm_options(self, module=None, *, compile_hints: dict) -> dict:
+        """LLVM ``cl::opt`` values the hints, or what ``module`` declares, depend on; set around the compile.
+
+        Unlike ``llvm_options``, an LLVM that does not register one of these
+        fails the compile: without it the hint would silently not apply.
+        """
+        return {}
+
+    #: LLVM option that takes the path prefix of the region reports; None without region support.
+    region_report_llvm_option = None
+
+    def region_kernels(self, module, *, compile_hints: dict) -> dict:
+        """Kernels of ``module`` whose code generation must be confirmed by a region report."""
+        return {}
+
+    def register_plan_tags(self, comp_ctx) -> dict:
+        """Names of the register-group tags declared while ``comp_ctx`` was traced, for region reports."""
+        return {}
+
     @classmethod
     def ktrace_backend(cls) -> KtraceBackend:
         raise NotImplementedError(f"ktrace is not supported by {cls.__name__}")

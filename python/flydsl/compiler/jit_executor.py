@@ -300,6 +300,9 @@ class CompiledArtifact:
         self._ktrace_names: dict = {}
         self._ktrace_traced: bool = False
         self._ktrace_buffer_config = None
+        #: The checked region report of each kernel that has one, by symbol. It
+        #: is stored with the artifact: a cache hit checks the region locks from it.
+        self.region_reports = None
 
     def __getstate__(self):
         # Keep pre-lowering source IR process-local. The compiled MLIR is needed
@@ -349,6 +352,7 @@ class CompiledArtifact:
             "ktrace_names": self._ktrace_names,
             "ktrace_traced": self._ktrace_traced,
             "ktrace_buffer_config": self._ktrace_buffer_config,
+            "region_reports": self.region_reports,
         }
 
     def __setstate__(self, state):
@@ -364,6 +368,7 @@ class CompiledArtifact:
         self._ktrace_names = state.get("ktrace_names", {})
         self._ktrace_traced = state.get("ktrace_traced", False)
         self._ktrace_buffer_config = state.get("ktrace_buffer_config")
+        self.region_reports = state.get("region_reports")
         self._post_load_processors = []
         missing: List[str] = []
         for ref in state.get("processor_refs", []):
