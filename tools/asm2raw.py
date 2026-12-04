@@ -1210,6 +1210,10 @@ def main(argv=None):
         ap.error("--lift names ranges of a split: give --split")
     if args.hazards and args.lift is None:
         ap.error("--hazards is the hazards= of the lifted ranges: give --lift")
+    if args.ranges or args.split is not None:
+        import asm2raw_split  # beside this file: the kernel cut into several regions
+
+        given = asm2raw_split.read_flags(ap, args)
     tools = find_tools(args.llvm, args.lld)
     # The IR route links with ld.lld: a missing one is said before anything is compiled, not as the error of a run.
     if args.check and not args.compare and "ll" in emit and not shutil.which(tools["ld.lld"]):
@@ -1229,6 +1233,9 @@ def main(argv=None):
         args.arch = elf.target(args.arch)  # every use below is of the resolved one
     except ValueError as err:
         ap.error(str(err))
+    funcs = [f for f in functions(elf) if args.func in (None, f.name)]
+    if not funcs:
+        ap.error(f"no function {args.func!r} in {args.code_object}")
     os.makedirs(args.out, exist_ok=True)
     built_dir = args.built or args.out
     os.makedirs(built_dir, exist_ok=True)
@@ -1237,9 +1244,6 @@ def main(argv=None):
         make_list(tools, args.arch, list_path)
     table = read_list(list_path)
 
-    funcs = [f for f in functions(elf) if args.func in (None, f.name)]
-    if not funcs:
-        ap.error(f"no function {args.func!r} in {args.code_object}")
     relocations = elf.relocations(elf.section(".text"))
     bounds = objdump_bounds(tools["llvm-objdump"], args.code_object, args.arch)
     failed = 0
@@ -1259,9 +1263,7 @@ def main(argv=None):
                 lifted = Lifted(func)
                 lifted.problems.append(str(err))
             if (args.ranges or args.split is not None) and not lifted.problems:
-                import asm2raw_split  # beside this file: the kernel cut into several regions
-
-                return asm2raw_split.run(ap, args, lifted, tools, built_dir)
+                return asm2raw_split.run(args, lifted, tools, built_dir, given)
             result = None
             if not lifted.problems:
                 if "py" in emit and not args.compare:

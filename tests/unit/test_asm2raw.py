@@ -310,6 +310,20 @@ def test_an_architecture_the_flags_contradict_or_do_not_give_is_a_usage_error_be
 
 
 @pytest.mark.l0_backend_agnostic
+def test_a_function_the_code_object_does_not_have_is_a_usage_error_before_anything_is_run(tmp_path, capsys):
+    install, marker = tmp_path / "llvm", tmp_path / "llc-ran"
+    (install / "bin").mkdir(parents=True)
+    (install / "bin" / "llc").write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    (install / "bin" / "llc").chmod(0o755)
+    path, out = tmp_path / "k.co", tmp_path / "out"
+    path.write_bytes(_elf(b"\0" * 8, 0x1000, [("k", 0x1000, 0)], {}, {}, flags=0x4C))
+    with pytest.raises(SystemExit) as stop:
+        tool.main([str(path), "--out", str(out), "--llvm", str(install), "--func", "nope"])
+    assert stop.value.code == 2 and f"error: no function 'nope' in {path}\n" in capsys.readouterr().err
+    assert not out.exists() and not marker.exists()
+
+
+@pytest.mark.l0_backend_agnostic
 def test_relocations_against_the_code_are_counted():
     code = b"\0" * 16
     linked = co.Elf(_elf(code, 0x1000, [("k", 0x1000, 0)], {}, {}))

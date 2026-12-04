@@ -366,6 +366,14 @@ STEP = "\ts_add_u32 s81, s81, 1\n\ts_cmp_lt_u32 s81, s80\n\ts_cbranch_scc1 .Lloo
 AT_TOP = "\ts_cmp_ge_u32 s81, s80\n\ts_cbranch_scc1 .Lout\n\ts_add_u32 s81, s81, 1\n\ts_branch .Lloop\n.Lout:\n"
 WAY_OUT = "\ts_cmp_eq_u32 s81, 9\n\ts_cbranch_scc1 .Lout\n" + STEP + ".Lout:\n"
 LANES = "\tv_add_u32_e32 v100, s81, v100\n\tv_cmp_gt_u32_e32 vcc, s80, v100\n\ts_cbranch_vccnz .Lloop\n"
+# v102 is written again before anything reads it.
+DEAD = "\tv_mov_b32_e32 v102, 5\n\tv_add_u32_e32 v102, s81, v100\n\tv_add_u32_e32 v100, v102, v100\n" + STEP
+# v102 is read, by an add whose v103 is written again before anything reads it; then v102 is written again.
+CHAIN = (
+    "\tv_mov_b32_e32 v102, 5\n\tv_add_u32_e32 v103, v102, v100\n\tv_mov_b32_e32 v103, v100\n"
+    "\tv_mov_b32_e32 v102, s81\n\tv_add_u32_e32 v100, v102, v103\n" + STEP
+)
+UNUSED = " cannot be written in a region of the check level: left out: " + split.NOT_USED
 
 
 def _lift(llvm, name: str, body: str, lift="range1", *extra):
@@ -409,7 +417,7 @@ def test_a_counted_loop_is_lifted_into_a_check_region_and_compiles_to_the_same_i
     name = "counted_kernel"
     rc, report, loops, out, original = _lift(llvm, name, COUNTED)
     ((span, verdict),) = loops
-    assert verdict == "8 instructions  can be cut  can be lifted"
+    assert verdict == f"8 instructions  can be cut  {split.LIFTABLE}"
     assert report.splitlines()[1] == (
         f"regions: part0 (9 instructions), range1 {span} (8 instructions, lifted), part1 (5 instructions)"
     )
@@ -454,7 +462,7 @@ def test_a_counted_loop_is_lifted_into_a_check_region_and_compiles_to_the_same_i
 def test_a_value_in_several_registers_is_put_together_in_front_of_a_lifted_loop_and_taken_apart_behind_it(llvm):
     name = "wide_kernel"
     rc, report, loops, out, original = _lift(llvm, name, WIDE)
-    assert loops[0][1] == "4 instructions  can be cut  can be lifted"
+    assert loops[0][1] == f"4 instructions  can be cut  {split.LIFTABLE}"
     text = _same(rc, report, out, original, name)
     assert _body(text)[0] == ("V_MFMA_F32_16X16X16F16_e64", None)
     # The none regions hand over 32-bit registers; the value of the body is made of them and placed.
@@ -541,7 +549,7 @@ def test_a_lifted_loop_at_the_kernels_start_takes_its_values_from_the_launch_and
 def test_of_two_ranges_one_or_both_are_lifted(llvm):
     name = "pair_kernel"
     rc, report, loops, out, original = _lift(llvm, name, PAIR, "range2")
-    assert [verdict.split("  ")[1:] for _span, verdict in loops] == [["can be cut", "can be lifted"]] * 2
+    assert [verdict.split("  ")[1:] for _span, verdict in loops] == [["can be cut", split.LIFTABLE]] * 2
     assert report.splitlines()[1] == (
         f"regions: part0 (4 instructions), range1 {loops[0][0]} (4 instructions), part1 (2 instructions), "
         f"range2 {loops[1][0]} (5 instructions, lifted), part2 (1 instructions)"
@@ -672,8 +680,10 @@ def test_a_difference_beside_what_the_compiler_added_in_a_lifted_region_fails_th
             ("first", 0),
             " cannot be written in a region of the check level: register-carry: reads SCC, which no instruction",
         ),
+        ("dead", DEAD, "", ("first", 0), UNUSED),
+        ("chain", CHAIN, "", ("first", 0), UNUSED),
     ],
-    ids=["top", "exit", "lanes", "flag", "exec", "carry"],
+    ids=["top", "exit", "lanes", "flag", "exec", "carry", "dead", "chain"],
 )
 def test_a_range_that_cannot_be_lifted_is_refused_before_anything_is_written(llvm, name, body, behind, at, said):
     name = f"{name}_kernel"

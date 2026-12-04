@@ -55,8 +55,9 @@ LLVM refuses those registers' values of the region in front. The compiler checks
 (--hazards warn) it adds nothing and the report names the waits and nops the region needs; under --hazards fix
 it adds them and the report names them: where the instructions differ by these alone, --check says so and
 passes, and any other difference fails it. A range that is no such loop, or holds what asm2region.py cannot
-write, is refused before anything is written, and --ranges says of each range that can be cut whether it can
-be lifted.
+write, is refused before anything is written, and --ranges says of each range that can be cut whether it is
+such a loop with every instruction one asm2region.py can write; whether the lifted kernel compiles to the
+original's instructions only --check says.
 
 Experimental, like the rest of region modes (docs/experimental/region_modes.md).
 """
@@ -94,6 +95,12 @@ GOES_ON_VARIABLE = "{}_goes_on"  # the variable of that condition, by the name o
 # What the lifter is told the code behind a loop body reads: every register, since only LLVM says which, and
 # the flag of the compare, which is the loop's condition.
 READ_BEHIND = {(file, number) for file in "vsa" for number in range(256)} | {("scc", 0)}
+# Why the lifter took an instruction of a loop body out as read only by control flow: with every register read
+# behind the loop, it is one whose result nothing that stays uses.
+NOT_USED = "its result is not used: the loop writes it again, and anything that reads it before that is not used either"
+# The verdict of --ranges on a range that can be cut and lifted: what it checked, not that the lift compiles to
+# the original's instructions, which only --split --lift --check says.
+LIFTABLE = "a counted loop the lifter can write"
 
 # The compile hints of a kernel that is one region: FlyDSL refuses them where a region stands inside other code.
 WHOLE_KERNEL_HINTS = ("launch_ids", "descriptor_vgprs", "descriptor_agprs", "descriptor_sgprs")
@@ -304,7 +311,7 @@ def ranges_text(lifted, oplist=None) -> str:
     """The loop ranges of the kernel, one line each: from the target of a backward branch to the branch.
 
     ``oplist``: the instruction list as the lifter reads it; with it, a range that can be cut is listed with
-    whether it can be lifted.
+    whether it is a counted loop the lifter can write.
     """
     index = {item.inst.addr: n for n, item in enumerate(lifted.items)}
     branches = [item for item in lifted.items if item.target is not None]
@@ -320,7 +327,7 @@ def ranges_text(lifted, oplist=None) -> str:
             if oplist is not None:
                 try:
                     lift_loop(lifted, next(region for region in regions if region.span), oplist)
-                    verdict += "  can be lifted"
+                    verdict += f"  {LIFTABLE}"
                 except NotLifted as why:
                     verdict += f"  not lifted: {why}"
         lines.append(f"{first:#x}:{last:#x}  {index[last] - index[first] + 1} instructions  {verdict}")
@@ -420,9 +427,12 @@ def lift_loop(lifted, region: Region, oplist) -> Loop:
     flow = lifter.settle(insts, extended=oplist.extended, live_out=READ_BEHIND)
     for item, inst in zip(body, insts):
         if inst.kind == "gap" or inst.loop_control:
+            # settle() without loop=True marks loop_control only through control_only(), whose words (control
+            # flow) do not fit a loop body: the reason is the split's.
+            why = NOT_USED if inst.loop_control else inst.why
             raise NotLifted(
                 f"{item.inst.addr:#x}: {_text(item)!r} cannot be written in a region of the check level: "
-                f"{inst.gap or 'left out'}: {inst.why or inst.control}"
+                f"{inst.gap or 'left out'}: {why}"
             )
     # The lifter's own defaults; the line that opens the region, with its hazards=, is written here.
     asked = argparse.Namespace(compiler="check", plain_manual=False, hazards=None, lds_alias="auto", loop=False)
@@ -956,8 +966,9 @@ def given_ranges(given: str) -> list:
     return ranges
 
 
-def run(ap, args, lifted, tools: dict, built_dir: str) -> int:
-    """--ranges and --split of asm2raw.py on the lifted kernel, with --lift and --hazards; the exit status."""
+def read_flags(ap, args):
+    """(the ranges of --split, the ranges of --lift in the kernel's order) of asm2raw.py's arguments; ([], []) for
+    --ranges. A usage error stops the run before the code object is read, so that it leaves nothing behind."""
     flags = f"{RANGES_FLAG} and {SPLIT_FLAG}"
     if not args.func:
         ap.error(f"{flags} take one kernel: name it with --func")
@@ -965,15 +976,8 @@ def run(ap, args, lifted, tools: dict, built_dir: str) -> int:
         ap.error(f"{flags} are two runs: first the ranges, then the split at the ones picked")
     if args.compare:
         ap.error(f"{flags} do not go with --compare")
-    func = lifted.func
-
-    def oplist():
-        # The list asm2raw.py read the kernel with, as the lifter reads it.
-        return lifter.OpList(args.list or os.path.join(args.out, f"machine-op-list-{args.arch}.tsv"))
-
     if args.ranges:
-        sys.stdout.write(raw.report_text(lifted, None) + ranges_text(lifted, oplist()))
-        return 0
+        return [], []
     if args.emit != "py":
         ap.error(f"{SPLIT_FLAG} writes a FlyDSL kernel: give --emit py")
     try:
@@ -985,7 +989,22 @@ def run(ap, args, lifted, tools: dict, built_dir: str) -> int:
     for name in lift:
         if name not in names:
             ap.error(f"{LIFT_FLAG} {name!r} is not a range of this split: it has {', '.join(names)}")
-    lift = [name for name in names if name in lift]  # in the kernel's order, as the report lists them
+    return ranges, [name for name in names if name in lift]  # in the kernel's order, as the report lists them
+
+
+def run(args, lifted, tools: dict, built_dir: str, given) -> int:
+    """--ranges and --split of asm2raw.py on the lifted kernel, with --lift and --hazards; the exit status.
+    ``given``: what read_flags() made of the arguments."""
+    func = lifted.func
+
+    def oplist():
+        # The list asm2raw.py read the kernel with, as the lifter reads it.
+        return lifter.OpList(args.list or os.path.join(args.out, f"machine-op-list-{args.arch}.tsv"))
+
+    if args.ranges:
+        sys.stdout.write(raw.report_text(lifted, None) + ranges_text(lifted, oplist()))
+        return 0
+    ranges, lift = given
     base = os.path.join(args.out, func.name + SUFFIX)
     try:
         with tempfile.TemporaryDirectory(dir=args.out) as workdir:

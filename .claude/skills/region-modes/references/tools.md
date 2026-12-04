@@ -225,7 +225,7 @@ Details: `lifting.md`, last section.
 With `--func`, more flags cut the lifted kernel into several none regions, the hot loop one of them:
 
 - `--ranges` lists the loop ranges (`first:last`, instruction count, `can be cut` or the reason; a range
-  that can be cut also `can be lifted` or `not lifted: <reason>`).
+  that can be cut also `a counted loop the lifter can write` or `not lifted: <reason>`).
 - `--split A:B[,C:D...] --emit py` writes `<kernel>.split.py` (regions `part0`, `range1`, `part1`, ...,
   values passed with `r.bind` / `r.read`); without `--check` it is neither compiled as it stands nor
   compared. With `--check` it compiles and compares it and fails on a differing instruction, a differing

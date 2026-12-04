@@ -928,8 +928,8 @@ The first step of moving a lifted kernel off the none level piece by piece: a ra
 typically the hot loop, becomes a region of its own, whose binds and reads are its interface, and the code
 around it stays none. The instructions stay as they are and in their order. `--ranges` lists the loop ranges
 of the kernel `--func`, from the target of a backward branch to the branch, one line each with the number of
-instructions and `can be cut` or the reason it cannot; a range that can be cut also says `can be lifted` or
-`not lifted: <reason>` (`--lift`, below):
+instructions and `can be cut` or the reason it cannot; a range that can be cut also says `a counted loop the
+lifter can write` or `not lifted: <reason>` (`--lift`, below):
 
 ```
 $ python3 tools/asm2raw.py my_kernel.co --out out/ --func my_kernel --ranges
@@ -1028,15 +1028,17 @@ loop's condition is the result of the range's compare; the parts around it stay
 
 A range can be lifted when it is a counted loop: its last instructions are a compare of SCC and a conditional
 branch on SCC back to its first instruction, and it holds no other branch; nothing behind the loop reads the
-compare's flag; and `asm2region.py` can write every instruction of the body. A range named in `--lift` that is
-not such a loop is refused in one line that names the instruction, before anything is written (`NOT SPLIT:
+compare's flag; and `asm2region.py` can write every instruction of the body. For a range that can be cut,
+`--ranges` checks two things: that it is a counted loop and that the lifter can write every instruction of its
+body. Whether the lifted kernel compiles to the original's instructions is what `--split A:B --lift range1
+--check` says. A range named in `--lift` that is not such a loop is refused in one line that names the instruction, before anything is written (`NOT SPLIT:
 range2 0x1554:0x1564 cannot be lifted: 0x1564: 's_branch L_1554' goes back unconditionally, ...`, exit status
 1). On a kernel whose first loop writes M0 directly in front of the load into LDS that reads it:
 
 ```
 $ python3 tools/asm2raw.py my_loop_kernel.co --out out/ --func my_loop_kernel --ranges
 my_loop_kernel: 25 instructions, 124 bytes at 0x1500
-0x1524:0x154c  8 instructions  can be cut  can be lifted
+0x1524:0x154c  8 instructions  can be cut  a counted loop the lifter can write
 0x1554:0x1564  5 instructions  can be cut  not lifted: 0x1564: 's_branch L_1554' goes back unconditionally, so the loop's test is at its top: a lifted loop ends in a compare of SCC and a conditional branch on SCC back to its first instruction
 $ python3 tools/asm2raw.py my_loop_kernel.co --out out/ --func my_loop_kernel --emit py --split 0x1524:0x154c,0x1554:0x1564 --lift range1 --check
 my_loop_kernel: 25 instructions, 124 bytes at 0x1500

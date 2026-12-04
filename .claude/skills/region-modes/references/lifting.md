@@ -260,7 +260,10 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   reason, e.g. `0x152c: 's_cbranch_scc1 L_1538' enters the range
   0x1538:0x1544 from outside it: a range is entered only by falling into it`. `can be cut` is the verdict of
   the tool's own cut rules; LLVM can still refuse the split (a flag read across the cut). A range that can be
-  cut also says `can be lifted` or `not lifted: <reason>` (`--lift`, below).
+  cut also says `a counted loop the lifter can write` or `not lifted: <reason>` (`--lift`, below). For a
+  range that can be cut, `--ranges` checks two things: that it is a counted loop and that the lifter can
+  write every instruction of its body. Whether the lifted kernel compiles to the original's instructions is
+  what `--split A:B --lift range1 --check` says.
 - `--split` writes `<kernel>.split.py`: regions `part0`, `range1`, `part1`, ... (empty parts left out), each a
   none region inside other code. Without `--check` the file is neither compiled as it stands nor compared
   (exit 0). `--check` adds `<kernel>.split.hsaco`, `<kernel>.split.region.json` and compares as for the whole

@@ -1004,10 +1004,17 @@ def test_the_two_flags_take_one_kernel_and_one_at_a_time(llvm, capsys):
     for given in ("", "loop", "zz", "10", "0x10:", "0x10:0x20,"):
         said = f"--split {given.split(',')[-1]!r} is not a range A:B of two addresses as --ranges lists them"
         cases.append(([*named, "--emit", "py", split.SPLIT_FLAG, given, "--check"], said))
-    for flags, said in cases:
-        with pytest.raises(SystemExit) as stop:
-            _run(llvm, original, work / "out", *flags)
-        assert stop.value.code == 2 and said in capsys.readouterr().err, flags
-    assert not [path.name for path in (work / "out").iterdir() if split.SUFFIX in path.name or path.is_dir()]
+    lifting = [*named, "--emit", "py", split.SPLIT_FLAG, "0:4", split.LIFT_FLAG, "range2"]
+    cases.append((lifting, "--lift 'range2' is not a range of this split: it has range1"))
+    # Of a kernel that is not lifted too, here one without its end: the flags are refused before it is read.
+    source = FRAME.format(name="carry_kernel", body=CARRY.replace("\ts_endpgm\n", ""), **PLAIN)
+    endless = base._assemble(llvm, work / "endless.co", source)
+    assert _run(llvm, endless, work / "endless", "--func", "carry_kernel")[0] == 1
+    for code_object in (original, endless):
+        for flags, said in cases:
+            with pytest.raises(SystemExit) as stop:
+                _run(llvm, code_object, work / "out", *flags)
+            assert stop.value.code == 2 and said in capsys.readouterr().err, flags
+            assert not (work / "out").exists(), flags  # nothing is left where the outputs would go
     assert f"{split.RANGES_FLAG} lists" in tool.__doc__ and split.SPLIT_FLAG in tool.__doc__
     assert f"<kernel>{split.SUFFIX}.py" in tool.__doc__
