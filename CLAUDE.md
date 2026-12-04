@@ -160,6 +160,7 @@ helper code that is not part of the traced closure.
 
 - **Python**: black line length 120; ruff checks `E`, `W`, `F`, and `I`. Config lives in `pyproject.toml`.
 - **Imports**: isort treats `flydsl` as first-party.
+- **Docstrings**: public `flydsl.expr` names follow the summary, signature, and marker conventions in the Docstrings section of `CONTRIBUTING.md`.
 - **C++**: LLVM style, `ColumnLimit: 100` in `.clang-format`; C++17 via top-level `CMakeLists.txt`.
 - **CI style gate**: `.github/workflows/pre-checks.yaml` runs a Python check (black + ruff, `.github/scripts/check_python_style.sh`) and a C++ check (`clang-format-18`, `.github/scripts/check_cpp_style.sh`) on every PR. Reproduce the Python gate locally with `scripts/check_python_style.sh`.
 - **Repository pre-checks**: the same workflow runs `scripts/check_repo.py`, one entry point for the non-style checks (currently the legacy-arithmetic guard and `check_docs_api.py`, which verifies that `fx.*` / `rocdl.*` symbols, repo paths, skill frontmatter, and skill cross-references in `CLAUDE.md` and `.claude/skills/` still resolve against the source). Reproduce all of them with `python3 scripts/check_repo.py`; `--list` shows them and `--only <name>` runs one. Register a new check there rather than adding a workflow step. Annotate a genuine documentation placeholder with a trailing `<!-- api-check: ignore -->`.

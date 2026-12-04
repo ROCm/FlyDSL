@@ -2,19 +2,23 @@
 # Copyright (c) 2025 FlyDSL Project Contributors
 # ruff: noqa: I001
 
-"""Arith dialect API — operator overloading + function-level builders.
+"""Integer and floating-point arithmetic: minimum and maximum, ceiling division, fast-math flags and rounding modes.
 
-Usage:
-    from flydsl.expr import arith
+Usage::
 
-    c = arith.constant(42, index=True)
-    v = arith.index_cast(T.index, val)
-    r = arith.select(cond, a, b)
-    # ArithValue operator overloading: c + 1, c * 2, c / 4, c % 16
+    import flydsl.expr as fx
+
+    m = fx.max(a, b, 0.0)
+    n = fx.ceildiv(size, 64)
+    with fx.fastmath("fast"):
+        y = a * b + c
 """
+
+from __future__ import annotations
 
 import builtins
 import math as _math
+from typing import TYPE_CHECKING
 
 from .._mlir import ir
 from .._mlir.dialects.arith import *
@@ -41,6 +45,10 @@ from .utils.arith import (  # noqa: F401
 )
 from .typing import as_ir_value
 
+if TYPE_CHECKING:
+    from .numeric import Float, Integer, Numeric
+    from .typing import NumericOrVectorT, Vector
+
 __all__ = [
     "constant_vector",  # Deprecated: will be removed in a future release
     "index_cast",  # Deprecated: will be removed in a future release
@@ -64,31 +72,46 @@ __all__ = [
 
 
 @dsl_loc_tracing
-def cmpi(predicate, lhs, rhs, **kwargs):
-    """Integer comparison accepting DSL numeric types (Int32, ArithValue, etc.).
+def cmpi(
+    predicate,
+    lhs: Integer | Vector,
+    rhs: Integer | Vector,
+):
+    """Compare integers ``lhs`` and ``rhs`` by ``predicate`` (it sets signedness); return raw ``i1``, or a ``Boolean`` vector.
+
+    The result is a raw ``i1`` ``ir.Value`` for scalars and a ``Boolean`` ``Vector`` for vectors. Both operands
+    must have the same type; a Python int becomes an ``Int32``.
 
     Args:
         predicate: ``arith.CmpIPredicate`` (e.g., ``eq``, ``slt``, ``uge``).
         lhs: Left-hand operand.
         rhs: Right-hand operand.
 
-    Returns:
-        An ``i1`` comparison result.
+    :prefer: the comparison operators (``a < b``), which return ``Boolean`` values.
     """
-    return arith.cmpi(predicate, as_ir_value(lhs), as_ir_value(rhs), **kwargs)
+    return arith.cmpi(predicate, as_ir_value(lhs), as_ir_value(rhs))
 
 
 @dsl_loc_tracing
-def cmpf(predicate, lhs, rhs, **kwargs):
-    """Floating-point comparison accepting DSL numeric types.
+def cmpf(
+    predicate,
+    lhs: Float | Vector,
+    rhs: Float | Vector,
+    **kwargs,
+):
+    """Compare floats ``lhs`` and ``rhs`` by an ordered or unordered ``predicate``; return raw ``i1``, or a ``Boolean`` vector.
+
+    The result is a raw ``i1`` ``ir.Value`` for scalars and a ``Boolean`` ``Vector`` for vectors. Both operands
+    must have the same type; a Python float becomes a ``Float32``. Fast-math flags are taken only from a
+    ``fastmath=`` keyword, not from an enclosing ``fastmath(...)`` block; extra keyword arguments are passed to the
+    MLIR op builder.
 
     Args:
         predicate: ``arith.CmpFPredicate`` (e.g., ``olt``, ``oeq``, ``une``).
         lhs: Left-hand operand.
         rhs: Right-hand operand.
 
-    Returns:
-        An ``i1`` comparison result.
+    :prefer: the comparison operators (``a < b``), which return ``Boolean`` values.
     """
     return arith.cmpf(predicate, as_ir_value(lhs), as_ir_value(rhs), **kwargs)
 
@@ -205,7 +228,15 @@ def _fold_float_extreme(lhs, rhs, is_max):
     return builtins.max(lhs, rhs) if is_max else builtins.min(lhs, rhs)
 
 
-def _extreme(is_max, operands, *, fastmath=None, **kwargs):
+def _fold_float_extreme_num(lhs, rhs, is_max):
+    if _math.isnan(lhs):
+        return rhs
+    if _math.isnan(rhs):
+        return lhs
+    return _fold_float_extreme(lhs, rhs, is_max)
+
+
+def _extreme(is_max, operands, *, fastmath=None, propagate_nan=True):
     operands = _flatten_extreme_operands(operands)
     if not operands:
         name = "max" if is_max else "min"
@@ -223,52 +254,76 @@ def _extreme(is_max, operands, *, fastmath=None, **kwargs):
         result = prepared[0].value
         for operand in prepared[1:]:
             if dtype.is_float:
-                result = _fold_float_extreme(result, operand.value, is_max)
+                fold = _fold_float_extreme if propagate_nan else _fold_float_extreme_num
+                result = fold(result, operand.value, is_max)
             else:
                 result = builtins.max(result, operand.value) if is_max else builtins.min(result, operand.value)
         return dtype(result)
 
     lhs = as_ir_value(prepared[0])
     if dtype.is_float:
-        op = arith.maximumf if is_max else arith.minimumf
+        if propagate_nan:
+            op = arith.maximumf if is_max else arith.minimumf
+        else:
+            op = arith.maxnumf if is_max else arith.minnumf
         fastmath = resolve_fastmath(fastmath)
         for operand in prepared[1:]:
-            lhs = op(lhs, as_ir_value(operand), fastmath=fastmath, **kwargs)
+            lhs = op(lhs, as_ir_value(operand), fastmath=fastmath)
     else:
         if dtype.signed:
             op = arith.maxsi if is_max else arith.minsi
         else:
             op = arith.maxui if is_max else arith.minui
         for operand in prepared[1:]:
-            lhs = op(lhs, as_ir_value(operand), **kwargs)
+            lhs = op(lhs, as_ir_value(operand))
     return _wrap_typed_result(lhs, dtype, shape)
 
 
 @dsl_loc_tracing
-def max(*operands, fastmath=None, **kwargs):
-    """Return the type-promoted maximum of one or more numeric operands.
+def max(
+    *operands: Numeric | Vector,
+    fastmath: str | FastMathFlags | None = None,
+    propagate_nan: bool = True,
+) -> Numeric | Vector:
+    """Return the largest ``operands`` in their promoted type; a NaN wins unless ``propagate_nan=False``; static inputs
+    fold.
 
-    Floating-point operands use NaN-propagating ``arith.maximumf``. Signed and
-    unsigned integers use ``arith.maxsi`` and ``arith.maxui`` respectively.
+    Nested lists or tuples of operands are flattened, ``Vector`` operands broadcast, and when every operand is
+    static the result is a static value computed at trace time. ``Boolean`` operands widen to ``Int32``; ``Index``
+    and floats narrower than 16 bits are rejected. Floating-point operands use ``arith.maximumf``, which returns
+    NaN if any operand is NaN, or with ``propagate_nan=False`` ``arith.maxnumf``, which ignores a NaN operand like libm
+    ``fmax``. Signed and unsigned integers use ``arith.maxsi`` and ``arith.maxui`` and ignore ``propagate_nan``.
     """
-    return _extreme(True, operands, fastmath=fastmath, **kwargs)
+    return _extreme(True, operands, fastmath=fastmath, propagate_nan=propagate_nan)
 
 
 @dsl_loc_tracing
-def min(*operands, fastmath=None, **kwargs):
-    """Return the type-promoted minimum of one or more numeric operands.
+def min(
+    *operands: Numeric | Vector,
+    fastmath: str | FastMathFlags | None = None,
+    propagate_nan: bool = True,
+) -> Numeric | Vector:
+    """Return the smallest ``operands`` in their promoted type; a NaN wins unless ``propagate_nan=False``; static inputs
+    fold.
 
-    Floating-point operands use NaN-propagating ``arith.minimumf``. Signed and
-    unsigned integers use ``arith.minsi`` and ``arith.minui`` respectively.
+    Nested lists or tuples of operands are flattened, ``Vector`` operands broadcast, and when every operand is
+    static the result is a static value computed at trace time. ``Boolean`` operands widen to ``Int32``; ``Index``
+    and floats narrower than 16 bits are rejected. Floating-point operands use ``arith.minimumf``, which returns
+    NaN if any operand is NaN, or with ``propagate_nan=False`` ``arith.minnumf``, which ignores a NaN operand like libm
+    ``fmin``. Signed and unsigned integers use ``arith.minsi`` and ``arith.minui`` and ignore ``propagate_nan``.
     """
-    return _extreme(False, operands, fastmath=fastmath, **kwargs)
+    return _extreme(False, operands, fastmath=fastmath, propagate_nan=propagate_nan)
 
 
 @dsl_loc_tracing
-def ceildiv(lhs, rhs, **kwargs):
-    """Return integer ``lhs / rhs`` rounded toward positive infinity.
+def ceildiv(
+    lhs: Integer | Vector,
+    rhs: Integer | Vector,
+) -> Integer | Vector:
+    """Return integer ``lhs / rhs`` rounded toward positive infinity, in the promoted type; static inputs fold.
 
-    The operation dispatches to ``arith.ceildivsi`` or ``arith.ceildivui`` from
+    When both operands are static the quotient is computed at trace time, and a zero divisor raises
+    ``ZeroDivisionError``. The operation dispatches to ``arith.ceildivsi`` or ``arith.ceildivui`` from
     the promoted operand signedness. It is distinct from the layout/int-tuple
     :func:`flydsl.expr.ceil_div` API.
     """
@@ -286,40 +341,91 @@ def ceildiv(lhs, rhs, **kwargs):
         return dtype(-(-lhs.value // rhs.value))
 
     op = arith.ceildivsi if dtype.signed else arith.ceildivui
-    result = op(as_ir_value(lhs), as_ir_value(rhs), **kwargs)
+    result = op(as_ir_value(lhs), as_ir_value(rhs))
     return _wrap_typed_result(result, dtype, shape)
 
 
 @dsl_loc_tracing
 @dsl_math_wrap_result
-def maxnumf(a, b, *, fastmath=None, **kwargs):
-    """Floating-point maximum, returning the non-NaN operand when one input is NaN (libm ``fmax``)."""
-    return arith.maxnumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath, **kwargs)
+def maxnumf(
+    a: NumericOrVectorT,
+    b: NumericOrVectorT,
+    *,
+    fastmath: str | FastMathFlags | None = None,
+) -> NumericOrVectorT:
+    """Return the larger of floats ``a`` and ``b``, ignoring a NaN operand (libm ``fmax``), elementwise for vectors.
+
+    Same as ``fx.max(a, b, propagate_nan=False)``.
+
+    :prefer: ``fx.max``; one function for both NaN rules; this one is ``propagate_nan=False``
+    """
+    return arith.maxnumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath)
 
 
 @dsl_loc_tracing
 @dsl_math_wrap_result
-def minnumf(a, b, *, fastmath=None, **kwargs):
-    """Floating-point minimum, returning the non-NaN operand when one input is NaN (libm ``fmin``)."""
-    return arith.minnumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath, **kwargs)
+def minnumf(
+    a: NumericOrVectorT,
+    b: NumericOrVectorT,
+    *,
+    fastmath: str | FastMathFlags | None = None,
+) -> NumericOrVectorT:
+    """Return the smaller of floats ``a`` and ``b``, ignoring a NaN operand (libm ``fmin``), elementwise for vectors.
+
+    Same as ``fx.min(a, b, propagate_nan=False)``.
+
+    :prefer: ``fx.min``; one function for both NaN rules; this one is ``propagate_nan=False``
+    """
+    return arith.minnumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath)
 
 
 @dsl_loc_tracing
 @dsl_math_wrap_result
-def maximumf(a, b, *, fastmath=None, **kwargs):
-    """NaN-propagating floating-point maximum."""
-    return arith.maximumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath, **kwargs)
+def maximumf(
+    a: NumericOrVectorT,
+    b: NumericOrVectorT,
+    *,
+    fastmath: str | FastMathFlags | None = None,
+) -> NumericOrVectorT:
+    """Return the larger of floats ``a`` and ``b``, NaN if either is NaN, elementwise for vectors.
+
+    Same as ``fx.max(a, b)``.
+
+    :prefer: ``fx.max``; one function for both NaN rules; this one is ``propagate_nan=True``
+    """
+    return arith.maximumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath)
 
 
 @dsl_loc_tracing
 @dsl_math_wrap_result
-def minimumf(a, b, *, fastmath=None, **kwargs):
-    """NaN-propagating floating-point minimum."""
-    return arith.minimumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath, **kwargs)
+def minimumf(
+    a: NumericOrVectorT,
+    b: NumericOrVectorT,
+    *,
+    fastmath: str | FastMathFlags | None = None,
+) -> NumericOrVectorT:
+    """Return the smaller of floats ``a`` and ``b``, NaN if either is NaN, elementwise for vectors.
+
+    Same as ``fx.min(a, b)``.
+
+    :prefer: ``fx.min``; one function for both NaN rules; this one is ``propagate_nan=True``
+    """
+    return arith.minimumf(as_ir_value(a), as_ir_value(b), fastmath=fastmath)
 
 
 @dsl_loc_tracing
 @dsl_math_wrap_result(preserve_numeric_type=True)
-def shrui(value, amount, *, is_exact=None, **kwargs):
-    """Unsigned right shift that preserves the DSL type of ``value``."""
-    return arith.shrui(as_ir_value(value), as_ir_value(amount), is_exact=is_exact, **kwargs)
+def shrui(
+    value: NumericOrVectorT,
+    amount: NumericOrVectorT,
+    *,
+    is_exact: bool | None = None,
+) -> NumericOrVectorT:
+    """Shift ``value`` right by ``amount`` bits filling with zeros, keeping its type; ``>>`` sign-fills signed values.
+
+    ``is_exact=True`` asserts that no set bit is shifted out; the result is undefined (poison) otherwise. For a logical
+    shift of a signed value, bitcast it to the unsigned type and use ``>>``.
+
+    :prefer: ``Integer.__rshift__``, ``Vector.__rshift__``; ``>>`` zero-fills unsigned and sign-fills signed types
+    """
+    return arith.shrui(as_ir_value(value), as_ir_value(amount), is_exact=is_exact)
