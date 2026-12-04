@@ -661,12 +661,18 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
         named.append((report, infos))
     with rr.warnings_last():
         for report, infos in named:
-            if env.region.report:
-                rr.save_report(report, os.path.expanduser(env.region.report))
             # The locks first: a hit that fails on its lock gives no warning, as a compile.
-            rr.check_locks(report, infos)
+            try:
+                rr.check_locks(report, infos)
+            finally:
+                # With what the lock check added, as a compile keeps it.
+                if env.region.report:
+                    rr.save_report(report, os.path.expanduser(env.region.report))
             rr.check_padding(report, infos)
         _say_locks_recorded(kernels)
+    # Every kernel passed: region_reports() gives what was checked, with what the lock check added.
+    for symbol, (report, _infos) in zip(kernels, named):
+        reports[symbol] = report
     return True
 
 

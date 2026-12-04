@@ -276,7 +276,7 @@ scalar instructions hide), so every arithmetic instruction left in the loop coun
    Python; then `fx.copy(atom, src, dst)` is one `ds_read` / `ds_write` / `buffer_load` and
    `fx.gemm(tiled_mma, c, a, b, c)` on rank-1 slices one MFMA. A fragment whose first mode
    is nested, such as C's `(4, 1)`, is indexed `frag[(None, 0), m, n]`. Write each access
-   once and use its value (a load the front end merges or deletes is a counted `removed`);
+   once and use its value (an access the front end merges or deletes is a counted `removed`);
    create buffer tensors before the region.
 3. **Write the schedule as a table**: a string or list of steps (`R(m,kb)` LDS read,
    `M(m,n,k)` MFMA, `LA(i)` / `LB(j)` global load, `W(i)` LDS write, `BAR`), and one
@@ -407,7 +407,7 @@ the loop); the waves per SIMD.
 | `region lock check failed`: `operands changed`, `removed: ... is locked but was not emitted`, `added:`, `swapped`, `moved` | the region differs from its lock | undo, or if intended `FLYDSL_REGION_LOCK=update` |
 | `... has no entry in ...lock`; `is a region lock of format 2` (or 1) | no section yet (new region, arch, **shape, table or factory parameter**; a copied kernel); an old file | `FLYDSL_REGION_LOCK=update` |
 | `removed: ... is in no emitted instruction` | a written op was merged, deleted or fused: the same access twice, neighbouring stores, library code | use its value; write the wide access |
-| `removed: 'load.as1': 2 written in region "body", 1 reached code generation` | a load the front end merged with an identical one, or deleted because nothing reads it, before code generation; counted per region and kind, no line | write the access once and use its value |
+| `removed: 'load.as1': 2 written in region "body", 1 reached code generation` | an access the front end merged with another (two identical ones; two stores in the arms of an `if` / `else`), or deleted because nothing reads it, before code generation; counted per region and kind, no line | write the access once (behind the branch for the arms) and use its value |
 | `moved: ... is outside it` | an op was taken to another block: an intrinsic read only behind an `if`, a buffer tensor made in the region | write it where it is read; make buffer tensors before the region |
 | `moved: ... was written in front of '...' and is selected behind it` | instruction selection built a read again at the instruction that uses its value, behind an op written after it | write the read at its first use, or another table (§6 item 5) |
 | `shape:` | control flow other than `if` / `else` and one-exit loops | end the region before it |

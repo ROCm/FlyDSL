@@ -173,7 +173,7 @@ def compile_region(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT", "FLYDSL_DUMP_IR"):
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT", "FLYDSL_DUMP_IR", "COMPILE_ONLY"):
         monkeypatch.delenv(name, raising=False)
     # The lock file lives beside the file that declares the region: this test file. Redirect it.
     monkeypatch.setattr(region_mod, "_user_file", lambda: str(tmp_path / "kernel.py"))
@@ -2060,6 +2060,42 @@ def test_lock_is_checked_on_a_compile_and_on_a_cache_hit(compile_region, monkeyp
     assert compile_region.lock_file.read_text() == written
 
 
+def test_the_report_has_the_counts_of_the_lock_behind_an_update_and_behind_a_cache_hit(
+    compile_region, monkeypatch, tmp_path
+):
+    """``locked``, what the lock holds of what the compiler added, is in the report of a region that has a lock."""
+    locked = {"mode": "manual", "lock": True}
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
+    (body,) = _only_report(compile_region(region=locked))["regions"]
+    monkeypatch.delenv("FLYDSL_REGION_LOCK")
+    counts = dict(body["added"])
+    assert counts["waits"] == 1 and body["locked"] == counts
+
+    # Answered from the cache, without the switch: the lock is compared, and the report that is returned and
+    # the one that is kept have its counts. Also when the stored report has none.
+    del body["locked"]
+    monkeypatch.setenv("FLYDSL_REGION_REPORT", str(tmp_path / "reports"))
+    (hit,) = _only_report(compile_region(region=locked))["regions"]
+    monkeypatch.delenv("FLYDSL_REGION_REPORT")
+    (kept,) = (tmp_path / "reports").glob("*.regions.json")
+    assert compile_region.counter["n"] == 1
+    assert hit.get("locked") == counts
+    assert json.loads(kept.read_text())["regions"][0].get("locked") == counts
+
+    # A hit on a lock file that changed fails.
+    lines = compile_region.lock_file.read_text().splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("["))
+    altered = lines[: first + 1] + ["v_mov_b32 v0, v1"] + lines[first + 1 :]
+    compile_region.lock_file.write_text("\n".join(altered) + "\n")
+    with pytest.raises(flydsl.RegionError, match="^region lock check failed\n"):
+        compile_region(region=locked)
+    assert compile_region.counter["n"] == 1
+
+    # A region without lock= is compared with no lock: its report has no such counts.
+    (free,) = _only_report(compile_region(region={"mode": "manual"}))["regions"]
+    assert "locked" not in free and free["added"] == counts
+
+
 def test_a_second_call_in_one_process_is_checked_as_a_fresh_process_is(
     compile_region, monkeypatch, tmp_path, stored_checks
 ):
@@ -2568,6 +2604,69 @@ def test_a_load_the_front_end_merges_or_deletes_is_reported(monkeypatch, tmp_pat
     assert region["status"] == "ok" and _asm(region).count("global_load_dword") == 1
     (region,) = _only_report(_compile_pointer_loads(written, "auto"))["regions"]
     assert region["status"] == "ok"
+
+
+def _compile_stores_in_two_arms(same_value, constants=False):
+    """A store in each arm of an ``if`` / ``else`` on a device value, in a manual region, at two addresses.
+
+    With ``constants`` the arms store 5 and 6.
+    """
+
+    @flyc.kernel
+    def kernel(C: fx.Pointer, n: fx.Int32):
+        tid = fx.thread_idx.x
+        with fx.region("body", mode="manual"):
+            if tid < n:
+                C[tid + 64] = 5 if constants else tid
+            else:
+                C[tid + 128] = 6 if constants else (tid if same_value else tid + 1)
+        C[tid] = tid
+
+    @flyc.jit
+    def launch(C: fx.Pointer, n: fx.Int32, stream: fx.Stream = fx.Stream(None)):
+        kernel(C, n).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(256, dtype=torch.int32)
+    return flyc.compile(launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), 32, compile_only=True)
+
+
+@pytest.mark.parametrize(
+    "kind, build",
+    [
+        ("store", lambda: _compile_stores_in_two_arms(same_value=True)),
+        # Constants at two addresses: address and value differ, and still one store.
+        ("store", lambda: _compile_stores_in_two_arms(same_value=False, constants=True)),
+        ("load", lambda: _compile_pointer_loads("twice", "manual")),
+        ("load", lambda: _compile_pointer_loads("unused", "manual")),
+    ],
+    ids=["same-value-in-both-arms", "constants-in-both-arms", "two-identical-loads", "unused-load"],
+)
+def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monkeypatch, tmp_path, kind, build):
+    """The front end merges two accesses into one or deletes one: the message names the causes and their cures."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(name, raising=False)
+
+    message = f"removed: '{kind}.as1': 2 written in region \"body\", 1 reached code generation"
+    with pytest.raises(flydsl.RegionError, match=re.escape(message)) as failed:
+        build()
+    text = str(failed.value)
+    assert "merged two into one" in text and "Write a merged access once" in text
+    assert "use the value of a deleted one" in text
+
+
+def test_arms_that_store_different_computed_values_stay_two_stores(monkeypatch, tmp_path):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(name, raising=False)
+
+    # Arms that store different values stay two stores, one in each arm, and nothing is reported.
+    report = _only_report(_compile_stores_in_two_arms(same_value=False))
+    parts = _parts(report, "body")
+    assert report["status"] == "ok"
+    assert [_asm(parts[arm]).count("global_store_dword") for arm in ("0.then.0", "0.else.0")] == [1, 1]
 
 
 def test_the_waves_per_simd_of_the_kernel_are_in_the_report_and_the_lock(compile_region, monkeypatch):

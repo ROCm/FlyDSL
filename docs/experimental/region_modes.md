@@ -155,7 +155,8 @@ for k in range(0, n, 2):
   manual-mode code that the compiler merges with an identical one, deletes because its value is unused, or
   fuses with a neighbour into a wider access is the violation `removed`. A memory access or target intrinsic
   that is in another block than it was written in is the violation `moved`. Both name the instruction and
-  the part. A pointer load that the front end merges or deletes before the code generator sees it is
+  the part. A pointer load or store that the front end merges or deletes before the code generator sees it
+  (two identical accesses, two stores in the arms of an `if` / `else`, a load whose value nothing reads) is
   counted instead of named: `removed: 'load.as1': 2 written in region "body", 1 reached code generation`.
   A read that instruction selection builds again at the instruction that uses its value, and emits there
   behind an op written after it, is `moved: 'load.as3' was written in front of '...' and is selected behind
@@ -627,7 +628,10 @@ s85, where a placed value is live across it`, and the line under it names the re
 region "step"`). The kernel of the first section with
 `fx.rocdl.s_waitcnt(vmcnt=0)` in front of its region is a region inside other code, and its `S_ENDPGM` is
 refused: `pos 13 ('S_ENDPGM'): a raw region inside other code cannot end the program or branch through a
-register`.
+register`. When the kernel's only region has no bind and no read and is written with `preserves=`, that
+refusal of its `S_ENDPGM` has one more note: `note: region "k" is a region inside other code because it is
+written with preserves=("exec",). If the region is meant to be the whole kernel, leave preserves= out and write
+nothing outside it; otherwise end the region in front of S_ENDPGM`.
 
 **EXEC and the mode register.** A region inside other code may write EXEC and the fields of the mode register
 that `S_SETREG` writes. The compiler then saves each in front of the region and restores it behind, so that

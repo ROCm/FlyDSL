@@ -493,6 +493,14 @@ _RAW_NUMBERED = re.compile(r"\b((?:raw )?region) (\d+)\b")
 _RAW_OUTSIDE_MARK = "fly.mir: "
 #: The number a text of LLVM gives the first value a region binds: as the report and the region table, from 0.
 _RAW_VALUE_BASE = 0
+#: The text of LLVM for a region inside other code that ends the program, and the note for the only region of a
+#: kernel that is written with ``preserves=``: that, or code outside the region, makes it a region inside other code.
+_RAW_ENDS_PROGRAM = "('S_ENDPGM'): a raw region inside other code cannot end the program"
+_RAW_PRESERVES_NOTE = (
+    'region "{name}" is a region inside other code because it is written with preserves=({written}). If the '
+    "region is meant to be the whole kernel, leave preserves= out and write nothing outside it; otherwise end the "
+    "region in front of S_ENDPGM"
+)
 
 
 def _raw_bound_number(value: int) -> int:
@@ -546,6 +554,17 @@ def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict
                 record.chain = [SourceFrame(*_raw_refusal_line(table, text))]
         # The names first: the other notes are about the regions they name.
         record.notes[:0] = [name for name in _name_regions(text, entries) if name not in record.notes]
+        # The only region of the kernel, without a bind or a read: its preserves= alone may be what keeps it
+        # from being the whole kernel (the table does not say whether the kernel has other statements: the note
+        # names both).
+        alone = table and len(entries) == 1 and not table.get("bound") and not table.get("read")
+        if alone and table.get("preserves") and _RAW_ENDS_PROGRAM in text:
+            (entry,) = entries.values()
+            names = [f'"{name}"' for name in table["preserves"]]
+            written = ", ".join(names) + ("," if len(names) == 1 else "")
+            because = _RAW_PRESERVES_NOTE.format(name=entry["name"], written=written)
+            if because not in record.notes:
+                record.notes.append(because)
         note = hint(record.message) if hint and mark == RAW_REJECTION_MARK else None
         if note and note not in record.notes:
             record.notes.append(note)
@@ -1154,8 +1173,10 @@ def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]
             if wrote > got:
                 lines.append(
                     f"  removed: '{kind}': {wrote} written in {where}, {got} reached code generation: the front end "
-                    "merged one with an identical one, or deleted one whose value nothing reads. In manual-mode "
-                    "code a memory access that is written is emitted, once"
+                    "merged two into one (two stores in the arms of an if / else become one behind the branch, at a "
+                    "selected address and with a selected value; two identical accesses become one), or deleted one "
+                    "whose value nothing reads. Write a merged access once (behind the branch for the arms of an "
+                    "if / else); use the value of a deleted one, or leave that access out"
                 )
     if lines:
         raise RegionError("\n".join([f"region check failed: {_kernel_line(report)}", *lines]), report=report)
@@ -2155,6 +2176,12 @@ def check_locks(
                 if key in stored and _compared(stored[key]) != _compared(lines):
                     count = len(diff_section(stored[key], lines)) or 1
                     notes.append(f"[{key}] rewritten in {path}: {count} differences from what was locked")
+                # What the compiler added, as the section written here holds it: kept in the report.
+                locked_added = _added_by_compiler(lines)
+                for part in parts[region_of[key]]:
+                    name = part.get("part") or "0"
+                    if name in locked_added:
+                        part["locked"] = _added_counts(locked_added[name])
             kept.update(current)
             # The comments of the sections that stay as they are stay with them.
             was = {key: "\n".join(lines) for key, lines in _read_comments(path).items()}

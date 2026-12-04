@@ -824,6 +824,40 @@ def test_a_region_inside_other_code_does_not_end_the_program(monkeypatch):
     assert "pos 1 ('S_ENDPGM')" in _refused(no, "ends the program")
 
 
+@needs_region_ops
+def test_a_whole_kernel_region_that_ends_the_program_is_told_what_preserves_made_of_it(monkeypatch):
+    refusal = "cannot end the program or branch through a register"
+
+    def whole(a, n):
+        with fx.region("k", preserves=("exec",), **NONE):
+            fx.rocdl.mir("S_MOV_B32", "s80", 5)
+            fx.rocdl.mir("S_ENDPGM", 0)  # line: ends the whole kernel
+
+    with pytest.raises(region_report.RegionError, match=refusal) as no:
+        _compile(monkeypatch, whole)
+    text = _refused(no, "ends the whole kernel")
+    assert 'note: region "k" is a region inside other code' in text
+    assert 'written with preserves=("exec",)' in text and "leave preserves= out" in text
+    assert "write nothing outside it" in text
+
+    def bound(a, n):
+        with fx.region("k", preserves=("exec",), **NONE) as r:
+            r.bind("s80", n)
+            fx.rocdl.mir("S_ENDPGM", 0)
+
+    def second(a, n):
+        with fx.region("first", **NONE):
+            fx.rocdl.mir("S_MOV_B32", "s80", 5)
+        with fx.region("k", preserves=("exec",), **NONE):
+            fx.rocdl.mir("S_ENDPGM", 0)
+
+    # A value, or another region, makes it a region inside other code without the promise: no such note.
+    for body in (bound, second):
+        with pytest.raises(region_report.RegionError, match=refusal) as no:
+            _compile(monkeypatch, body)
+        assert "written with preserves=" not in str(no.value)
+
+
 def _writes_exec(**written):
     """A none region inside other code that writes EXEC and does not put it back."""
 
