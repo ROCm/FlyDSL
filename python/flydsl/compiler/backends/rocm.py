@@ -2,7 +2,9 @@
 # Copyright (c) 2025 FlyDSL Project Contributors
 
 import hashlib
+import math
 import os
+import re
 import sys
 import warnings
 from functools import lru_cache
@@ -403,11 +405,12 @@ class RocmBackend(BaseBackend):
         """Materialize a scalar waves-per-EU override on kernel entries.
 
         On targets with a unified VGPR/AGPR file, kernel entries whose minimum
-        waves-per-EU is >= 2 also get ``amdgpu-agpr-alloc=0`` unless they set it:
+        waves-per-EU is >= 2 also get ``amdgpu-agpr-alloc`` unless they set it:
         without it LLVM reserves half of the vector registers for AGPRs, which
-        halves the VGPRs available at that occupancy and spills. The minimum is
-        the explicit ``rocdl.waves_per_eu`` or the one a workgroup of more than
-        256 threads forces, whichever is larger.
+        halves the VGPRs available at that occupancy and spills. The value is
+        the AGPRs that the kernel's register placements name, so 0 without
+        placements. The minimum is the explicit ``rocdl.waves_per_eu`` or the
+        one a workgroup of more than 256 threads forces, whichever is larger.
         """
         if compile_hints.get("maxnreg") is not None:
             raise ValueError(
@@ -433,7 +436,7 @@ class RocmBackend(BaseBackend):
                 if wpe_str is not None:
                     func_op.attributes["rocdl.waves_per_eu"] = _ir.StringAttr.get(wpe_str)
                 if unified_agprs and max(_min_waves_per_eu(func_op), _workgroup_min_waves_per_eu(func_op)) >= 2:
-                    _add_passthrough_default(func_op, "amdgpu-agpr-alloc", "0")
+                    _add_passthrough_default(func_op, "amdgpu-agpr-alloc", str(_placed_agprs(func_op)))
 
     def gpu_module_targets(self, *, compile_hints: dict, link_libs: Sequence[str] = ()) -> List[str]:
         # The one #rocdl.target, carrying every compile option
@@ -558,6 +561,69 @@ def _min_waves_per_eu(func_op) -> int:
         return ir.IntegerAttr(attr).value
     except (TypeError, ValueError):
         return int(ir.StringAttr(attr).value.split(",")[0])
+
+
+_REGISTER_CLASS = re.compile(r'#fly\.register_class<"[^"]*", "(?P<name>[^"]*)", (?P<bits>\d+)>')
+
+
+def _placed_agprs(func_op) -> int:
+    """One past the highest AGPR that a register placement of the kernel names; 0 without one.
+
+    The module is not lowered yet: a placement is a ``fly.register_value`` of an
+    SSA value, or a ``fly.register_place`` of register memory, which is either
+    ``make_ptr`` memory with ``allocSize`` bytes or an MMA fragment with a static
+    layout. A placement of another size makes the result 0, as without placements.
+    """
+    from ..._mlir import ir
+    from ..._mlir.dialects import fly
+
+    def bits(ty):
+        if isinstance(ty, ir.VectorType):
+            elem = bits(ty.element_type)
+            return None if elem is None else math.prod(ty.shape) * elem
+        return getattr(ty, "width", None)
+
+    def leaves(tup):
+        tup = fly.IntTupleType(tup)
+        return [tup.get_static_leaf_int] if tup.is_leaf else [x for i in range(tup.rank) for x in leaves(tup.at(i))]
+
+    def memory_bits(value):
+        owner = value.owner
+        if isinstance(owner, ir.Block):
+            return None
+        if "allocSize" in owner.attributes:
+            return 8 * ir.IntegerAttr(owner.attributes["allocSize"]).value
+        try:
+            memref = fly.MemRefType(value.type)
+        except (TypeError, ValueError):
+            return None
+        layout = fly.LayoutType(memref.layout)
+        if not layout.is_static:
+            return None
+        spans = [(s - 1) * d for s, d in zip(leaves(layout.shape), leaves(layout.stride))]
+        elem = bits(memref.element_type)
+        cosize = sum(max(x, 0) for x in spans) - sum(min(x, 0) for x in spans) + 1
+        return None if elem is None else cosize * elem
+
+    needed = 0
+
+    def visit(op):
+        nonlocal needed
+        name = op.name
+        if name not in ("fly.register_value", "fly.register_place"):
+            return ir.WalkResult.ADVANCE
+        register_class = _REGISTER_CLASS.fullmatch(str(op.attributes["registerClass"]))
+        if register_class and register_class["name"].startswith("AGPR"):
+            size = bits(op.operands[0].type) if name == "fly.register_value" else memory_bits(op.operands[0])
+            if size is None:
+                needed = None
+                return ir.WalkResult.INTERRUPT
+            unit = int(register_class["bits"])
+            needed = max(needed, ir.IntegerAttr(op.attributes["startIdx"]).value + -(-size // unit))
+        return ir.WalkResult.ADVANCE
+
+    func_op.operation.walk(visit)
+    return needed or 0
 
 
 def _workgroup_min_waves_per_eu(func_op) -> int:
