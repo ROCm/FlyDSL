@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 FlyDSL Project Contributors
-// RUN: %fly-opt %s --fly-rewrite-func-signature --fly-canonicalize --fly-layout-lowering --convert-fly-to-rocdl | FileCheck %s
+// RUN: %fly-opt %s --fly-canonicalize --fly-layout-lowering --convert-fly-to-rocdl | FileCheck %s
 
 // gfx1250 plain WMMA atom lowering for the int4 (iu4) config:
 //   16x16x32, (i4, i4) -> i32  =>  rocdl.wmma.i32.16x16x32.iu4
@@ -43,9 +43,9 @@ func.func @test_wmma_iu4_signed_clamp(
   %c = fly.memref.alloca(%lay_cd) : (!fly.layout<8:1>) -> !fly.memref<i32, register, 8:1>
 
   // CHECK: rocdl.wmma.i32.16x16x32.iu4
-  // CHECK-SAME: clamp = true
   // CHECK-SAME: signA = true
   // CHECK-SAME: signB = true
+  // CHECK-SAME: clamp = true
   fly.mma_atom_call(%atom, %d, %a, %b, %c) : (!fly.mma_atom<!fly_rocdl.gfx1250.wmma<16x16x32, (i4, i4) -> i32, signA = true, signB = true, clamp = true>>, !fly.memref<i32, register, 8:1>, !fly.memref<i4, register, 16:1>, !fly.memref<i4, register, 16:1>, !fly.memref<i32, register, 8:1>) -> ()
   return
 }

@@ -24,7 +24,7 @@ _HIP_LIB_TRIED = False
 
 def _hip_library_names() -> tuple:
     if os.name != "nt":
-        return ("libamdhip64.so", "libamdhip64.so.6", "libamdhip64.so.5")
+        return ("libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so.5")
     # No sonames on Windows: open the HIP DLL the JIT runtime binds to.
     try:
         return (_load_hip_runtime(),)
@@ -78,7 +78,8 @@ class RocmDeviceRuntime(DeviceRuntime):
     """HIP-based runtime; matches compile backend ``rocm``.
 
     ``device_count()`` delegates to ``get_rocm_device_count`` in ``device.py``
-    (``rocm_agent_enumerator``; ``hipGetDeviceCount`` on Windows);
+    (``rocm_agent_enumerator``; ``hipGetDeviceCount`` on Windows). On Linux this is
+    the *physical* agent count, which ignores runtime visibility filters;
     ``current_device_id()`` queries HIP ``hipGetDevice`` directly.
     """
 

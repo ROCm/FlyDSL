@@ -7,7 +7,7 @@ from ..._mlir._mlir_libs._mlirDialectsFlyROCDL import (
     MmaOpGFX120X_WMMAType,
     MmaOpGFX1250_WMMAType,
 )
-from ..._mlir.dialects import fly_rocdl, llvm
+from ..._mlir.dialects import fly_rocdl
 from ..._mlir.dialects import rocdl as mlir_rocdl
 from ..._mlir.dialects.fly import AtomicOp, PointerType
 from ..._mlir.dialects.fly_rocdl import (
@@ -32,7 +32,6 @@ from ..typing import (
     is_generic_address_space,
     is_target_address_space,
 )
-from . import cdna3, rdna3, rdna4
 from .utils import normalize_s_waitcnt_field, require_lds_dma_support
 
 
@@ -43,6 +42,9 @@ def s_waitcnt(bitfield=None, *, vmcnt=None, lgkmcnt=None, expcnt=None):
         if vmcnt is not None or lgkmcnt is not None or expcnt is not None:
             raise TypeError("legacy raw s_waitcnt bitfield cannot be combined with non-None keyword arguments")
         return mlir_rocdl.s_waitcnt(normalize_s_waitcnt_field("bitfield", bitfield, 0xFFFF))
+
+    # The architecture modules import this module, so import them here rather than at module scope.
+    from . import cdna3, rdna3, rdna4
 
     arch = get_rocm_arch()
     if arch.startswith(("gfx942", "gfx950")):
@@ -154,14 +156,21 @@ BufferAtomicMin = lambda val_type: BufferAtomic(AtomicOp.Min, val_type)
 BufferAtomicPkAdd = lambda val_type: BufferAtomic(AtomicOp.Add, T.vector(2, val_type.ir_type))
 
 
-def MFMA(m, n, k, elem_ty_ab, elem_ty_acc=None):
-    ty_ab = elem_ty_ab.ir_type if hasattr(elem_ty_ab, "ir_type") else elem_ty_ab
+def MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None):
+    """Create a CDNA3 MFMA atom. ``MFMA(m, n, k, ab, acc)`` gives A and B one element type, ``MFMA(m, n, k, a, b,
+    acc)`` gives B its own; the accumulator defaults to f32."""
+    if elem_ty_acc is None:
+        elem_ty_b, elem_ty_acc = elem_ty_ab, elem_ty_b_or_acc
+    else:
+        elem_ty_b = elem_ty_ab if elem_ty_b_or_acc is None else elem_ty_b_or_acc
+    ty_a = elem_ty_ab.ir_type if hasattr(elem_ty_ab, "ir_type") else elem_ty_ab
+    ty_b = elem_ty_b.ir_type if hasattr(elem_ty_b, "ir_type") else elem_ty_b
     if elem_ty_acc is None:
         # default to f32
         ty_acc = T.f32()
     else:
         ty_acc = elem_ty_acc.ir_type if hasattr(elem_ty_acc, "ir_type") else elem_ty_acc
-    return MmaOpCDNA3_MFMAType.get(m, n, k, ty_ab, ty_ab, ty_acc)
+    return MmaOpCDNA3_MFMAType.get(m, n, k, ty_a, ty_b, ty_acc)
 
 
 def WMMA(m, n, k, elem_ty_ab, elem_ty_acc=None, **kwargs):
@@ -287,7 +296,8 @@ def make_buffer_tensor(
     """Construct a new buffer-resource-backed tensor from a global-pointer
     tensor, for hardware OOB-checked loads / stores and buffer_copy atoms
     (CDNA buffer copy); layout is unchanged. For the gfx1250 TDM DMA use
-    :func:`make_tdm_atom` instead — TDM needs a raw VA, not a buffer resource.
+    :func:`flydsl.expr.rocdl.cdna5.make_tiled_tdm_atom` instead — TDM needs a raw
+    VA, not a buffer resource.
 
     ``max_size=True`` (default) leaves RDNA bounds checking disabled and sets
     the descriptor size to ``0xFFFFFFFF``. Pass ``num_records_bytes`` to enable
@@ -327,6 +337,9 @@ def get_buffer_rsrc(ptr: Pointer):
     return fly_rocdl.get_buffer_rsrc(ptr)
 
 
+_S_BUFFER_LOAD_COUNTS = (1, 2, 4, 8, 16)
+
+
 @dsl_loc_tracing
 def s_buffer_load(
     ptr: Pointer,
@@ -338,41 +351,47 @@ def s_buffer_load(
     """Load wave-uniform i32 data through an AMD buffer descriptor.
 
     ``offset`` is measured in i32 elements; the intrinsic receives its byte
-    offset after multiplying by four. ``count`` must be 1 or 4 and selects
-    ``llvm.amdgcn.s.buffer.load.i32`` or ``.v4i32`` respectively. The address
-    must be uniform across the wave so the load can use scalar memory (SMEM).
+    offset after multiplying by four. ``count`` is the number of i32 words:
+    1 gives an ``i32`` result, 2, 4, 8 or 16 a ``vector<count x i32>``
+    (``s_buffer_load_dword`` .. ``s_buffer_load_dwordx16``). The address must
+    be uniform across the wave so the load can use scalar memory (SMEM).
+
+    The load is emitted as ``rocdl.ptr.s.buffer.load``
+    (``llvm.amdgcn.ptr.s.buffer.load`` on the ``ptr addrspace(8)`` resource,
+    marked ``!invariant.load``). Its memory operand is in the buffer-resource
+    address space, so the backend does not treat it as a possible LDS read
+    and does not wait (``vmcnt``) on in-flight LDS DMA before it, as it does
+    for the legacy ``<4 x i32>`` ``llvm.amdgcn.s.buffer.load``. The data must
+    not be written while the kernel runs.
 
     Args:
         ptr: Buffer-descriptor pointer from :func:`make_buffer_ptr`, or the
             iterator of a :func:`make_buffer_tensor`.
         offset: i32 element offset from the descriptor base.
-        count: Number of i32 words to load (1 or 4).
+        count: Number of i32 words to load (1, 2, 4, 8 or 16).
         cache_modifier: AMD cache-policy operand (0 by default).
 
     Returns:
-        ``fx.Int32`` for one word or ``fx.Vector`` of four ``fx.Int32`` words.
+        ``fx.Int32`` for one word, else an ``fx.Vector`` of ``count``
+        ``fx.Int32`` words.
 
     Raises:
         TypeError: If ``ptr`` is not an ``fx.Pointer``.
         ValueError: If ``ptr`` is not a buffer descriptor or ``count`` is unsupported.
     """
-    if not isinstance(count, int) or isinstance(count, bool) or count not in (1, 4):
-        raise ValueError(f"s_buffer_load count must be 1 or 4, got {count}")
+    if not isinstance(count, int) or isinstance(count, bool) or count not in _S_BUFFER_LOAD_COUNTS:
+        raise ValueError(f"s_buffer_load count must be one of {_S_BUFFER_LOAD_COUNTS}, got {count}")
     if not isinstance(ptr, Pointer):
         raise TypeError(f"s_buffer_load requires a buffer-descriptor pointer, got {type(ptr).__name__}")
 
     rsrc = get_buffer_rsrc(ptr)
     i32 = ir.IntegerType.get_signless(32)
-    i128 = ir.IntegerType.get_signless(128)
-    v4i32 = ir.VectorType.get([4], i32)
-    rsrc_v4 = llvm.bitcast(v4i32, llvm.ptrtoint(i128, rsrc))
+    result_type = i32 if count == 1 else ir.VectorType.get([count], i32)
     byte_offset = (Int32(offset) * Int32(4)).ir_value()
-    result_type = i32 if count == 1 else v4i32
-    result = llvm.call_intrinsic(
+    result = mlir_rocdl.ptr_s_buffer_load(
         result_type,
-        f"llvm.amdgcn.s.buffer.load.{'i32' if count == 1 else 'v4i32'}",
-        [rsrc_v4, byte_offset, Int32(cache_modifier).ir_value()],
-        [],
-        [],
+        rsrc,
+        byte_offset,
+        aux=ir.IntegerAttr.get(i32, cache_modifier),
     )
     return Int32(result) if count == 1 else Vector(result, dtype=Int32)
