@@ -482,6 +482,29 @@ def test_a_statement_behind_a_read_is_refused_with_its_line(monkeypatch, last):
     assert "this statement is none of them (rocdl.s.waitcnt)" in _refused(no, "behind a read")
 
 
+@needs_region_ops
+@pytest.mark.parametrize(
+    "behind",
+    [
+        lambda r: r.bind("s80", 5),  # line: a bind behind the nop
+        lambda r: r.read("s80", fx.Int32),  # line: a read behind the nop
+    ],
+    ids=["a bind", "a read"],
+)
+def test_a_statement_without_a_line_of_its_own_is_refused_with_the_line_behind_it(monkeypatch, request, behind):
+    """The op of a raw builder has the line of the kernel: the error names the line of what is written behind it."""
+
+    def body(a, n):
+        with fx.region("k", **NONE) as r:
+            fx.rocdl.s_nop(3)
+            behind(r)
+
+    with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
+        _prepare(monkeypatch, body)
+    text = _refused(no, f"{request.node.callspec.id} behind the nop")
+    assert "the statement in front of this line is none of them (rocdl.s.nop)" in text
+
+
 # ──────────────────────────────────────────────────────────────
 # The traced kernel
 # ──────────────────────────────────────────────────────────────

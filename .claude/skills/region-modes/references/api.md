@@ -59,7 +59,10 @@ one atom; a load or store of a pointer or tensor (`A[i]`, `C[i] = x`, `view.load
 atom and the raw MMA ops; `fx.rocdl.s_waitcnt(vmcnt=n, lgkmcnt=n)`, `fx.rocdl.s_nop(n)`, `fx.rocdl.s_barrier()`,
 `fx.gpu.barrier()`, `fx.rocdl.s_setprio`; `fx.rocdl.mir(...)`. `fx.rocdl.s_barrier()` is deleted by LLVM when the
 work-group has one wave; `fx.rocdl.mir("S_BARRIER")` is emitted. Scheduling hints are refused in manual-mode code,
-except `sched_barrier(0)`.
+except `sched_barrier(0)`. Inline asm (`llvm.inline_asm`, also from `fx.rocdl.cvt_off_f32_i4` /
+`cvt_pk_bf16_f32`) is refused in a `compiler="check"` region under every `hazards=`, a `ValueError` at the end of
+the `with`: write each instruction as `fx.rocdl.mir(..., out=...)`, or the inline asm in front of or behind the
+region. Under a switch that makes the region `"auto"` for one compile it compiles, with the warning above.
 
 **Parts** of a region with control flow, as named in reports and locks:
 
@@ -254,8 +257,8 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
   is a warning or an error: the author writes every wait and nop.
 - Limits: a long compare whose result is read by an instruction that names `vcc` as an operand does not write
   VCC (use the short select with `vcc=`, or place the mask in an SGPR pair); VCC cannot be connected on a wave32
-  target; EXEC is not an operand; an inline-asm value anchor has no replacement; a compiler wait for one given
-  load cannot be switched off.
+  target; EXEC is not an operand; an inline-asm value anchor has no replacement (a `compiler="check"` region
+  refuses it as inline asm); a compiler wait for one given load cannot be switched off.
 
 ## A kernel written on registers: `compiler="none"`
 
@@ -297,7 +300,7 @@ open set (seen: `wait`, `nop`, `vccz`, `dcache`, `mode`, `fixup`, `tail`): count
 | `r.bind(register, value)` | puts `value` into `register` when the region starts. `register`: one register or a range of the vector, scalar or accumulation file (`"v100"`, `"s[80:81]"`, `"a60"`); a named register (`vcc`, `exec`, `m0`, `scc`, `ttmp*`) is refused: bind to an `s` register and copy it in the region. `value`: a FlyDSL value with the bits of the register or range, 32 per register (an index is refused: `fx.Int32(i)`), or a Python `int`, the constant of one register or of a pair (signed or unsigned pattern). Written in front of the first instruction and label; a register once. Returns nothing |
 | `r.read(register, type)` | the value the region leaves in `register`, as a value of `type` (what `type=` of `fx.rocdl.mir` takes, of the size of the register; no default). The first read ends the body: only reads follow it; a register once. The region writes the register on every path to its end, or binds it |
 | `v` / `a` and `s` registers | a value per lane, and one value for the wave: a value per lane bound to an `s` register is an LLVM error |
-| a statement in the region | an error with its line, also inside the parentheses of a bind: compute values in front of the `with` |
+| a statement in the region | an error with its line, also inside the parentheses of a bind: compute values in front of the `with`. A statement whose op has no line of its own (`fx.rocdl.s_nop`, `fx.rocdl.s_barrier`, `fx.rocdl.s_setprio`, `llvm.inline_asm`) is refused at the instruction, label, bind or read written behind it, with that line (`the statement in front of this line is none of them`), several in front of one line together (`the statements in front of this line are none of them`) |
 | EXEC, the mode register | the region may write them: the compiler saves EXEC (`s_mov_b64 s[n:n+1], exec`) and each `S_SETREG` field of the mode register (`s_getreg_b32` of that field) in front of the region and restores them behind. `preserves=("exec",)` / `("mode",)`: the region restores it itself, the compiler adds nothing. Bound values are put into their registers on the lanes that are on in front of the region and read on the lanes that are on behind it: a region that turns on lanes that were off finds no bound value on them, and what it writes on them is not read |
 | where | in `auto` code, also in a loop body or a branch arm, beside other regions; not inside another region, not in a kernel a switch makes `manual`; gfx942, gfx950. A `compiler="check"` region may stand in the same kernel under every value of `hazards=`: nothing is added inside either region; a wait, nop or fix-up that an instruction of the region behind needs for the code before it belongs to the region behind (`edge` of a none region, `entry_added` of a `compiler="check"` region), and what the compiler places behind a none region for that region itself (the restores, the copies of `r.read`) stays under its `edge`, `where` `behind`. A wait that the copy of a bound value needs stands in front of that copy and is in no list |
 | refused by LLVM | a value per lane into `s`, a value or read type of another size than its register, a read the region does not write on every path, a read before a write that no bind gives, a flag (`scc`, `vcc`, `m0`) read before the region writes it, an instruction that ends the program or branches through a register, the indexed-register mode (also a write of a field of the mode register in which LLVM places the bit that enables the indexed-register mode), a write of the mode register that the compiler cannot save, a write of a register the kernel keeps for itself (the stack pointer `s32` in a kernel with a call, the frame pointer `s33` in a kernel that has one; `m0`, the trap registers and `sgpr_null` stay writable), a value of SCC of kept code across a region that writes SCC (a `DSLCompileError`). A text about a bound value names it by its position, from 0 as in the report |

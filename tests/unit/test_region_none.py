@@ -483,6 +483,95 @@ def test_a_statement_inside_that_is_no_instruction_is_refused_with_its_line(monk
     assert "this statement is none of them (rocdl.s.waitcnt)" in text
 
 
+def test_arithmetic_inside_is_refused_with_its_line(monkeypatch):
+    def body(a, n):
+        with fx.region("k", **NONE):
+            fx.rocdl.mir("S_MOV_B32", "s5", 0)
+            n += 1  # line: arithmetic
+            fx.rocdl.mir("S_ENDPGM", 0)
+
+    with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
+        _prepare(monkeypatch, body)
+    assert "this statement is none of them (" in _refused(no, "arithmetic")
+
+
+@pytest.mark.parametrize(
+    "behind",
+    [
+        lambda r: fx.rocdl.mir("S_ENDPGM", 0),  # line: an instruction behind the nop
+        lambda r: r.label("end"),  # line: a label behind the nop
+    ],
+    ids=["an instruction", "a label"],
+)
+def test_a_statement_without_a_line_of_its_own_is_refused_with_the_line_behind_it(monkeypatch, request, behind):
+    """The op of a raw builder has the line of the kernel: the error names the line of what is written behind it."""
+
+    def body(a, n):
+        with fx.region("k", **NONE) as r:
+            fx.rocdl.mir("S_MOV_B32", "s5", 0)
+            fx.rocdl.s_nop(3)
+            behind(r)
+            fx.rocdl.mir("S_ENDPGM", 0)
+
+    with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
+        _prepare(monkeypatch, body)
+    text = _refused(no, f"{request.node.callspec.id} behind the nop")
+    assert "r.read only: the statement in front of this line is none of them (rocdl.s.nop). Write it as" in text
+    assert "this statement" not in text
+
+
+def test_a_statement_without_a_line_of_its_own_in_front_of_a_helper_is_refused_with_the_line_of_the_call(monkeypatch):
+    """What is written behind it is in a helper: the lines are the user's, innermost first, up to the region's body."""
+
+    def end():
+        fx.rocdl.mir("S_ENDPGM", 0)  # line: an instruction in a helper
+
+    def body(a, n):
+        with fx.region("k", **NONE):
+            fx.rocdl.mir("S_MOV_B32", "s5", 0)
+            fx.rocdl.s_nop(3)
+            end()  # line: the call of the helper
+
+    with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
+        _prepare(monkeypatch, body)
+    text = _refused(no, "an instruction in a helper")
+    assert "the statement in front of this line is none of them (rocdl.s.nop)" in text
+    lines = [(frame.filename, frame.line) for frame in no.value.diagnostics[0].chain]
+    assert lines[:2] == [(__file__, _line(mark)) for mark in ("an instruction in a helper", "the call of the helper")]
+
+
+def test_two_statements_without_a_line_of_their_own_are_refused_as_one(monkeypatch):
+    def body(a, n):
+        with fx.region("k", **NONE):
+            fx.rocdl.mir("S_MOV_B32", "s5", 0)
+            fx.rocdl.s_nop(3)
+            fx.rocdl.s_barrier()
+            fx.rocdl.mir("S_ENDPGM", 0)  # line: behind two statements
+
+    with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
+        _prepare(monkeypatch, body)
+    text = _refused(no, "behind two statements")
+    assert "the statements in front of this line are none of them (rocdl.s.nop, rocdl.s.barrier)" in text
+    assert "Write them as machine instructions" in text
+    assert len(no.value.diagnostics) == 1
+
+
+def test_a_statement_without_a_line_of_its_own_at_the_end_is_refused_with_the_line_of_the_kernel(monkeypatch):
+    """Nothing is written behind it: the message and the line stay those of every other statement."""
+
+    def body(a, n):
+        with fx.region("k", **NONE):
+            fx.rocdl.mir("S_ENDPGM", 0)
+            fx.rocdl.s_nop(3)
+
+    with pytest.raises(DSLCompileError, match="holds machine instructions") as no:
+        _prepare(monkeypatch, body)
+    assert "this statement is none of them (rocdl.s.nop)" in str(no.value)
+    frame = no.value.diagnostics[0].chain[0]
+    # The line of ``@flyc.kernel``, the first of the function ``_launcher`` makes.
+    assert (frame.filename, frame.line) == (__file__, inspect.getsourcelines(_launcher)[1] + 1)
+
+
 def test_a_none_region_holds_no_region(monkeypatch):
     def body(a, n):
         with fx.region("k", **NONE):

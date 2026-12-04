@@ -109,9 +109,9 @@ for k in range(0, n, 2):
 ```
 
 - An `"auto"` or `"manual"` region may hold branches (`if`, `if` / `else`), loops and other regions. A
-  `compiler="check"` region is straight-line code and holds none of them; it may itself be inside a
-  `"manual"` region. An `"auto"` region inside manual-mode code, a kernel or a region, is rejected at trace
-  time.
+  `compiler="check"` region is straight-line code and holds none of them, and no inline asm; it may itself be
+  inside a `"manual"` region. An `"auto"` region inside manual-mode code, a kernel or a region, is rejected at
+  trace time.
 - Such a region is checked, reported and locked as its **parts**: one per basic block, named by its place in
   the structure of the source and not by a compiler block number.
 
@@ -261,6 +261,14 @@ result. In a `compiler="check"` region such ops are kept as written: not shrunk,
 
 - `keep=True` on `fx.rocdl.mir` outside a region keeps the encoding, not the order: a compare and the select
   that uses it can come out in another order. The order is kept by a `"manual"` region.
+- A `compiler="check"` region holds no inline asm (`llvm.inline_asm`, also the one `fx.rocdl.cvt_off_f32_i4` and
+  `fx.rocdl.cvt_pk_bf16_f32` emit): the compiler does not look into its text. Under every `hazards=` it is a
+  `ValueError` at the end of the `with` block, which names the inline asm by its text (the first 60 characters):
+  `region "body" is compiler="check" and holds no inline asm: the compiler does not look into its text, so its
+  instructions, registers and waits would not be checked ("s_nop 0"). Write each instruction as
+  fx.rocdl.mir(..., out=...), or write the inline asm in front of or behind the region`. Under a switch that
+  makes the region `"auto"` for one compile it compiles, with the `flydsl.RegionWarning` that the checks of its
+  level are off.
 - When inline asm becomes `fx.rocdl.mir` in `"assist"` code or in a check region under `hazards="fix"`, remove
   the hazard nops that were written by hand: the compiler now sees the instructions and adds its own, on top of
   the written ones. In a `compiler="check"` region under `"warn"` or `"error"` on gfx942 and gfx950 the compiler
@@ -284,8 +292,9 @@ result. In a `compiler="check"` region such ops are kept as written: not shrunk,
   see [`register_allocation.md`](register_allocation.md)); the addresses that `fx.copy` computes inside
   itself cannot, and under the lock rule below they do not have to be.
 - Open: an inline-asm value anchor (an empty asm string that only holds a value in a register class) has no
-  replacement here; a compiler-added wait for one given load cannot be switched off; placing one word of an
-  already placed four-word value somewhere else is refused (`two-places`), the way round is a named move.
+  replacement, and a `compiler="check"` region refuses it as inline asm; a compiler-added wait for one given
+  load cannot be switched off; placing one word of an already placed four-word value somewhere else is
+  refused (`two-places`), the way round is a named move.
 
 ## `compiler="none"`: a kernel written on registers
 
@@ -569,6 +578,15 @@ DSL Traceback (most recent operation last):
     r.bind("s80", k + 1)  # one value for the wave
     ^
 ```
+
+A statement whose op has no line of its own (`fx.rocdl.s_nop(...)`, `fx.rocdl.s_barrier()`,
+`fx.rocdl.s_setprio`, `llvm.inline_asm`: its place is the kernel's) is refused at the instruction, label,
+`r.bind` or `r.read` written behind it, with that line and the text `the statement in front of this line is
+none of them (rocdl.s.nop)`. Several such statements in front of one line are refused together (`the
+statements in front of this line are none of them (rocdl.s.nop, rocdl.s.barrier)`), and of statements in front
+of different lines the first one written is refused first. When what is written behind the statement is in a
+helper function, the error shows the helper's line and then the line of the call in the region's body. As the
+last statement of the region it is `this statement is none of them`, with the line of `@flyc.kernel`.
 
 LLVM refuses what depends on the registers the region writes and on the values: a value per lane bound to an
 `s` register (`value 0 is a value per lane and cannot be passed in the scalar register s80`), a value or a read type whose size is not that of its register, a read of a register the region
@@ -1279,7 +1297,7 @@ a `mode` other than `"auto"` or `"manual"`; a `compiler` other than `"assist"`, 
 without `mode="manual"`; a `hazards` other than `"warn"`, `"error"` or `"fix"`, or one written without `mode="manual",
 compiler="check"`; `None` for `mode`, `compiler` or `hazards`; a `lock` that is not `False`, `True` or `"literal"`, or `lock=True` / `lock="literal"`
 on a region written `mode="auto"`; a switch value other than `auto` or `manual`; an `"auto"` region inside manual-mode
-code; a region, branch or loop inside a `compiler="check"` region; a scheduling hint (`fx.rocdl.sched_group_barrier`,
+code; a region, branch, loop or inline asm inside a `compiler="check"` region; a scheduling hint (`fx.rocdl.sched_group_barrier`,
 `sched_barrier` with a mask, `sched_mfma` and the like) written in manual-mode code; a string as an operand of
 `fx.rocdl.mir` outside a `compiler="none"` region, or `keep=False` on one inside a `compiler="check"` region. A spelling of earlier builds
 (`mode="exact"`, `padding=`, the hint `region_modes`, the old name of `fx.rocdl.mir`) is an error that gives the line
@@ -1291,7 +1309,8 @@ switch that names it, a region inside it, the region inside another region, a la
 `TypeError`); an `int` that does not fit 64 bits (a `ValueError`); the errors of `r.bind` and `r.read` (a
 `TypeError` or `ValueError` at the call; section "A region inside other code"). When the region ends or a
 value is bound or read, with the line of the statement: a statement in it other than `fx.rocdl.mir`,
-`r.label`, `r.bind` and `r.read`, a string operand that is neither a register nor a label of the region (a
+`r.label`, `r.bind` and `r.read` (also at the next instruction or label; one whose op has no line of its own
+with the line written behind it), a string operand that is neither a register nor a label of the region (a
 `DSLCompileError`). When the kernel is compiled, with the line: a region inside other code in a kernel that a
 switch makes `"manual"`, and every refusal of LLVM (a `flydsl.RegionError`). A `ValueError`: a target other
 than gfx942 and gfx950; the compile hint `keep_hidden_args` on a kernel that is one region, which it would add

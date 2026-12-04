@@ -189,7 +189,7 @@ from typing import Literal, Sequence, Union
 
 from .._mlir import ir
 from ..utils import env
-from .meta import _frame_position, _is_framework_file, _source_path_and_positions, file_location
+from .meta import _frame_position, _is_framework_file, _source_path_and_positions, capture_user_location, file_location
 
 __all__ = ["region"]
 
@@ -537,6 +537,13 @@ def _user_position() -> tuple:
     while frame is not None and _is_framework_file(frame.f_code.co_filename):
         frame = frame.f_back
     return _frame_position(frame) if frame is not None else ("", 0, 0)
+
+
+def _user_places() -> list:
+    """Where the statement being traced is written, as :func:`_op_places` says it of an op: innermost first."""
+    from ..compiler.diagnostics import location_chain
+
+    return [(frame.filename, frame.line, frame.col) for frame in location_chain(capture_user_location())]
 
 
 def _source_error(findings, error=None) -> Exception:
@@ -929,6 +936,16 @@ class region:
                         f'region "{self.name}" is compiler="check" and must be straight-line code without a '
                         f"dynamic loop or branch: {op.operation.name} is inside it"
                     )
+                elif inside and op.operation.name == "llvm.inline_asm":
+                    # The op of a raw builder has no source line of its own: the message quotes its text.
+                    asm = op.operation.attributes["asm_string"].value
+                    quoted = json.dumps(asm if len(asm) <= 60 else asm[:60] + "...")
+                    raise ValueError(
+                        f'region "{self.name}" is compiler="check" and holds no inline asm: the compiler does not '
+                        "look into its text, so its instructions, registers and waits would not be checked "
+                        f"({quoted}). Write each instruction as fx.rocdl.mir(..., out=...), or write the inline asm "
+                        "in front of or behind the region"
+                    )
 
         from . import rocdl
 
@@ -945,7 +962,7 @@ class region:
         if self.compiler == COMPILER_NONE:
             # The first read made the op: nothing but reads stands behind it.
             if self._read:
-                self._nothing_else()
+                self._nothing_else(last=True)
             else:
                 self._emit_none()
             entry["raw"] = self._where()
@@ -996,6 +1013,7 @@ class region:
             raise _refused(name, str)(f"label: a label is a name that matches {_LABEL.pattern}, got {name!r}")
         if name in self._labels:
             raise ValueError(f'label: {name!r} is defined twice in region "{self.name}"')
+        self._nothing_else()
         self._labels.add(name)
         self._items.append((name, _user_position()))
 
@@ -1003,6 +1021,7 @@ class region:
         """One more instruction of a ``compiler="none"`` region, as ``fx.rocdl.mir`` checked it."""
         self._none(f"mir: {opcode}")
         self._order(f"mir: {opcode}")
+        self._nothing_else()
         self._items.append(((opcode, *operands), _user_position()))
 
     def bind(self, register: str, value) -> None:
@@ -1062,20 +1081,36 @@ class region:
         self._traced = len(self._block.operations)
         return value if dsl_type is None else dsl_type(value)
 
-    def _nothing_else(self) -> None:
-        """Nothing but instructions, labels, binds and reads is written in the region: any other statement is an op."""
+    def _nothing_else(self, last: bool = False) -> None:
+        """Nothing but instructions, labels, binds and reads is written in the region: any other statement is an op.
+
+        Checked by the next thing the region sees. The op of a raw builder
+        (``fx.rocdl.s_nop``, ``llvm.inline_asm``) has no line of its own, its
+        place is the kernel's: it is named by the lines of what is written
+        behind it, innermost first as the places of an op are (what is written
+        behind it may be in a helper). ``last``: the region ends, and nothing is.
+        """
         other = list(self._block.operations)[self._traced :]
-        if other:
-            raise _source_error(
-                _statements(
-                    other,
-                    lambda ops: (
-                        f'region "{self.name}" is compiler="{COMPILER_NONE}" and holds machine instructions '
-                        f"(fx.rocdl.mir), labels, r.bind and r.read only: this statement is none of them "
-                        f"({_op_names(ops)}). Write it as machine instructions, or in front of or behind the region"
-                    ),
+        if not other:
+            return
+        kernel, here = _op_places(self._func)[:1], _user_places()
+        findings = []
+        for ops, places in _statements(other, lambda ops: ops):
+            bare = not last and places[:1] == kernel
+            several = bare and len(ops) > 1
+            statement = "this statement is"
+            if bare:
+                statement = f"the statement{'s' if several else ''} in front of this line {'are' if several else 'is'}"
+            findings.append(
+                (
+                    f'region "{self.name}" is compiler="{COMPILER_NONE}" and holds machine instructions '
+                    f"(fx.rocdl.mir), labels, r.bind and r.read only: {statement} none of them "
+                    f"({_op_names(ops)}). Write {'them' if several else 'it'} as machine instructions, or in front "
+                    "of or behind the region",
+                    here if bare else places,
                 )
             )
+        raise _source_error(findings)
 
     def _emit_none(self, read: bool = False) -> None:
         """Make the region the one op it is; ``read`` says that a read follows.
@@ -1089,7 +1124,7 @@ class region:
         """
         from .rocdl.mir import _ods  # the op is a target op; keep this module importable without it
 
-        self._nothing_else()
+        self._nothing_else(last=not read)
         findings = []
         for item, place in self._items:
             if isinstance(item, str):

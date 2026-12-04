@@ -21,6 +21,7 @@ import flydsl
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir._mlir_libs import _mlirDialectsFly
+from flydsl._mlir.dialects import llvm
 from flydsl._mlir.dialects import rocdl as mlir_rocdl
 from flydsl.compiler import jit_function, region_report
 from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH, REGION_SPANS_LLVM_SWITCH, RocmBackend
@@ -49,6 +50,8 @@ pytestmark = [
 _ROWS, _COLS = 16, 64
 #: What the kernel below is traced with; a test sets it before compiling.
 _CFG = {}
+#: The text of the inline asm of a variant; the second is longer than a message quotes.
+_ASM = {"asm": "s_nop 0", "long_asm": "\n".join(["s_nop 0"] * 9)}
 
 
 # Plain helpers: Python decides at trace time which variant is traced.
@@ -120,6 +123,8 @@ def _kernel(A: fx.Tensor, C: fx.Tensor, tiled_copy: fx.TiledCopy, n: fx.Int32):
                     fx.copy(copy_atom, rC, thr_gC)
             if _CFG.get("variant") == "hint":
                 fx.rocdl.sched_mfma(1)
+            if _CFG.get("variant") in _ASM:
+                llvm.inline_asm(None, [], _ASM[_CFG["variant"]], "", has_side_effects=True)
             if _CFG.get("variant") == "wait_inside":
                 fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
         if _CFG.get("variant") == "wait_outside":
@@ -791,6 +796,7 @@ def test_check_rejects_arithmetic_and_registers_without_a_placement(compile_regi
         (CHECK, "nested", None, '"inner" is inside the compiler="check" region "body"'),
         (CHECK, "loop", None, "straight-line code without a dynamic loop or branch: scf.for is inside it"),
         (CHECK, "branch", None, "straight-line code without a dynamic loop or branch: scf.if is inside it"),
+        (CHECK, "asm", None, "holds no inline asm"),
         ({"mode": "manual"}, "hint", None, 'scheduling hint, and it is written in "manual" code'),
         # There are two modes: the code of a check region is "manual" code.
         (CHECK, "hint", None, 'scheduling hint, and it is written in "manual" code'),
@@ -811,6 +817,77 @@ def test_restrictions_are_trace_time_errors(compile_region, monkeypatch, region,
 
 def test_a_scheduling_hint_is_allowed_in_an_auto_region(compile_region):
     compile_region(variant="hint")
+
+
+def test_a_check_region_holds_no_inline_asm(compile_region):
+    """The compiler does not look into the text of inline asm, so a check region with it would be checked in part."""
+    for hazards in region_mod.HAZARDS:
+        with pytest.raises(ValueError, match='^region "body" is compiler="check" and holds no inline asm') as no:
+            compile_region(region=dict(CHECK, hazards=hazards), variant="asm")
+        # The op has no source line of its own: the message quotes its text.
+        assert '("s_nop 0")' in str(no.value) and "fx.rocdl.mir(..., out=...)" in str(no.value)
+    with pytest.raises(ValueError, match="holds no inline asm") as no:
+        compile_region(region=CHECK, variant="long_asm")
+    assert '("' + "s_nop 0\\n" * 7 + 's_no...")' in str(no.value)
+    assert compile_region.counter["n"] == 0
+
+    # The compiler assisting, the same body compiles, and the inline asm is one entry of the listing.
+    (body,) = _only_report(compile_region(region={"mode": "manual"}, variant="asm"))["regions"]
+    assert body["status"] == "ok" and "inlineasm" in _asm(body)
+    # A switch makes the region an auto region for this compile, which holds inline asm as it holds a loop.
+    with pytest.warns(flydsl.RegionWarning, match='region "body" is compiled as "auto" for this compile'):
+        compile_region(region=CHECK, variant="asm", hints={"region_mode": "body=auto"})
+
+
+@pytest.mark.parametrize("helper, operands", [("cvt_off_f32_i4", 1), ("cvt_pk_bf16_f32", 2)])
+def test_a_check_region_holds_no_inline_asm_of_a_helper(monkeypatch, tmp_path, helper, operands):
+    """These ``fx.rocdl`` helpers write inline asm: a check region refuses them as it refuses ``llvm.inline_asm``."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(name, raising=False)
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        x = A[tid]
+        with fx.region("body", **CHECK):
+            getattr(fx.rocdl, helper)(*[x] * operands)
+        C[tid] = x
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    with pytest.raises(ValueError, match='^region "body" is compiler="check" and holds no inline asm'):
+        flyc.compile(launch, ptr, ptr, compile_only=True)
+
+
+def test_inline_asm_in_front_of_a_check_region_is_not_in_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(name, raising=False)
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        x = A[tid]
+        llvm.inline_asm(None, [], "s_nop 0", "", has_side_effects=True)
+        with fx.region("body", **CHECK):
+            fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+        C[tid] = x
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    (body,) = _only_report(flyc.compile(launch, ptr, ptr, compile_only=True))["regions"]
+    assert body["status"] == "ok" and "inlineasm" not in _asm(body)
 
 
 # ──────────────────────────────────────────────────────────────
