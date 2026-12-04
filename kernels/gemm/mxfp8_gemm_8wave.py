@@ -35,7 +35,8 @@ class ScalePreshuffledS2R:
         self.n_pairs = n_tiles // 2
         self.k1_stride = K // 256  # i32 groups of 64 per 32-row super-row
         self.lane = fx.thread_idx.x % 64
-        # Same byte count as the raw layout, just permuted.
+        # shuffle_scale_w4 spreads each 32-row group over the group's whole block.
+        rows = ceildiv(rows, 32) * 32
         t_i8 = fx.rocdl.make_buffer_tensor(
             scale_arg, max_size=False, num_records_bytes=fx.Int64(rows) * fx.Int64(K // 32)
         )
