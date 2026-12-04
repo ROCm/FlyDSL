@@ -17,6 +17,7 @@ import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import func
 from flydsl._mlir.dialects import rocdl as mlir_rocdl
+from flydsl.compiler import jit_function
 from flydsl.compiler.backends.rocm import RocmBackend
 from flydsl.compiler.diagnostics import DSLCompileError
 from flydsl.experimental import register_allocation as reg
@@ -258,7 +259,104 @@ def _select(x, tid):
     return fx.rocdl.mir("V_CNDMASK_B32_e64", x, tid, lt, type=fx.Int32)
 
 
+#: What a kernel with a machine op is compiled with, and a kernel without one is not.
+_MIR_SWITCHES = {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-warn": True, "amdgpu-fly-mir-fixes": True}
+
+
+class _Stop(Exception):
+    """Raised in place of code generation by :func:`_llvm_options`."""
+
+
+def _llvm_options(monkeypatch, body):
+    """The LLVM options the backend gives the kernel whose body is ``body(A, C)``, without generating code."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+    real = jit_function.MlirCompiler.prepare.__func__
+    seen = {}
+
+    def prepare(cls, module, **kwargs):
+        seen["options"] = real(cls, module, **kwargs)[1].llvm_opts or {}
+        raise _Stop
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        body(A, C)
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    with monkeypatch.context() as patch:
+        patch.setattr(jit_function.MlirCompiler, "prepare", classmethod(prepare))
+        with pytest.raises(_Stop):
+            flyc.compile(launch, ptr, ptr, compile_only=True)
+    return seen["options"]
+
+
+def _add(A, C):
+    tid = fx.thread_idx.x
+    C[tid] = A[tid] + tid
+
+
+def _select_by_name(A, C):
+    tid = fx.thread_idx.x
+    C[tid] = _select(A[tid], tid)
+
+
+def _none_kernel(A, C):
+    """A kernel that is one ``compiler="none"`` region."""
+    with fx.region("k", mode="manual", compiler="none"):
+        fx.rocdl.mir("S_ENDPGM", 0)
+
+
+def _none_inside_code(A, C):
+    """A ``compiler="none"`` region between compiled code."""
+    fx.rocdl.s_waitcnt(vmcnt=0)
+    with fx.region("mid", mode="manual", compiler="none"):
+        fx.rocdl.mir("S_MOV_B32", "s80", 5)
+    fx.rocdl.s_waitcnt(vmcnt=0)
+
+
 class TestCompile:
+    @pytest.mark.parametrize(
+        "body, uses_op",
+        [
+            pytest.param(_add, False, id="no_machine_op"),
+            pytest.param(_select_by_name, True, id="mir"),
+            pytest.param(
+                _none_kernel,
+                True,
+                id="none_region_is_the_kernel",
+                marks=pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir_raw"), reason="LLVM without the raw op"),
+            ),
+            pytest.param(
+                _none_inside_code,
+                True,
+                id="none_region_inside_code",
+                marks=pytest.mark.skipif(
+                    not hasattr(mlir_rocdl, "fly_mir_raw_region"), reason="LLVM without the raw-region ops"
+                ),
+            ),
+        ],
+    )
+    def test_a_kernel_gets_the_switches_when_it_has_a_machine_op(self, monkeypatch, body, uses_op):
+        options = _llvm_options(monkeypatch, body)
+        assert {key: options[key] for key in _MIR_SWITCHES if key in options} == (_MIR_SWITCHES if uses_op else {})
+
+    def test_a_symbol_or_a_string_that_holds_the_op_name_is_not_the_op(self):
+        backend = RocmBackend(RocmBackend.make_target("gfx942"))
+        with ir.Context(), ir.Location.unknown():
+            module = ir.Module.create()
+            with ir.InsertionPoint(module.body):
+                f = func.FuncOp("rocdl.fly.mir", ir.FunctionType.get([], []))
+                f.attributes["note"] = ir.StringAttr.get("rocdl.fly.mir.raw")
+                with ir.InsertionPoint(f.add_entry_block()):
+                    func.ReturnOp([])
+            assert "@rocdl.fly.mir" in str(module) and '"rocdl.fly.mir.raw"' in str(module)
+            assert backend.required_llvm_options(module, compile_hints={}) == {}
+
     def test_backend_enables_selection_only_for_a_kernel_that_uses_the_op(self):
         # The backend reads the prepared module (the signature shared with the region modes).
         backend = RocmBackend(RocmBackend.make_target("gfx942"))

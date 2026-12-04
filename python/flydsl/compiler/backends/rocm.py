@@ -736,7 +736,7 @@ class RocmBackend(BaseBackend):
         # op_sel checks, invariant scalar loads, SCC branches, VCC operands), off in LLVM by default.
         # rocdl.fly.mir.raw and rocdl.fly.mir.raw.region, what a compiler="none" region is, have the prefix and are
         # selected under the same switch.
-        if module is not None and "rocdl.fly.mir" in str(module.operation):
+        if module is not None and _has_machine_op(module):
             options.update(
                 {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-warn": True, "amdgpu-fly-mir-fixes": True}
             )
@@ -924,6 +924,28 @@ def _iter_gpu_kernel_funcs(module):
         for op in top.regions[0].blocks[0].operations:
             if op.operation.name == "gpu.func" and ("kernel" in op.attributes or "gpu.kernel" in op.attributes):
                 yield op
+
+
+def _has_machine_op(module) -> bool:
+    """Whether ``module`` holds an op, in any function, whose name starts with ``rocdl.fly.mir``.
+
+    Matched on op names: a symbol or a string attribute that holds the name
+    is not such an op. The walk stops at the first one.
+    """
+    from ..._mlir import ir
+
+    found = False
+
+    def visit(op):
+        nonlocal found
+        if op.name.startswith("rocdl.fly.mir"):
+            found = True
+            return ir.WalkResult.INTERRUPT
+        return ir.WalkResult.ADVANCE
+
+    with module.context:
+        module.operation.walk(visit, ir.WalkOrder.PRE_ORDER)
+    return found
 
 
 def _min_waves_per_eu(func_op) -> int:
