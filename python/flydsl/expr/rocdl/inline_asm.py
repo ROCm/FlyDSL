@@ -9,7 +9,9 @@ LLVM's AMDGPU backend (VOP1Instructions.td / VOP3Instructions.td) but the
 MLIR ROCDLOps.td tablegen does not surface them.
 
 TODO: Remove these inline asm wrappers once upstream MLIR adds proper ROCDL
-dialect ops for v_cvt_off_f32_i4 and v_cvt_pk_bf16_f32.
+dialect ops for v_cvt_off_f32_i4.
+
+``cvt_pk_bf16_f32`` is a truncation that LLVM selects as v_cvt_pk_bf16_f32.
 """
 
 from ..meta import dsl_loc_tracing
@@ -58,14 +60,15 @@ def cvt_pk_bf16_f32(src_a_f32, src_b_f32):
 
     Pack two f32 values into 2xbf16 in i32.
     dst[15:0] = bf16(src_a), dst[31:16] = bf16(src_b).
+
+    A truncation of the pair, not inline asm: LLVM selects it as the one
+    instruction on gfx950 and inserts the wait states it needs next to an MFMA,
+    which its hazard recognizer does not do for inline asm.
     """
     from ..._mlir import ir
-    from ..._mlir.dialects import llvm as _llvm
+    from ..._mlir.dialects import vector
+    from ..utils.arith import fp_to_fp
 
-    return _llvm.inline_asm(
-        ir.IntegerType.get_signless(32),
-        [_to_ir(src_a_f32), _to_ir(src_b_f32)],
-        "v_cvt_pk_bf16_f32 $0, $1, $2",
-        "=v,v,v",
-        has_side_effects=False,
-    )
+    pair = vector.from_elements(ir.VectorType.get([2], ir.F32Type.get()), [_to_ir(src_a_f32), _to_ir(src_b_f32)])
+    packed = vector.bitcast(ir.VectorType.get([1], ir.IntegerType.get_signless(32)), fp_to_fp(pair, ir.BF16Type.get()))
+    return vector.extract(packed, static_position=[0], dynamic_position=[])
