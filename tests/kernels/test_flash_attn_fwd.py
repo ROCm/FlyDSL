@@ -4546,6 +4546,64 @@ def test_fp8_out_tensor_is_filled_and_returned(monkeypatch, split):
     torch.testing.assert_close(out, ref, rtol=0, atol=0)
 
 
+def test_fp8_stagger_waits_for_kv_copies():
+    """Regression test for #1503: the staggered fp8 waves must wait for their K/V copies.
+
+    The late waves' third phase barrier releases the early waves into the next iteration,
+    which reads K/V the late waves copied into LDS; without the wait, query rows 0..127 of
+    each 256-row block read rows that have not landed. Since #1431, an s_waitcnt vmcnt(0)
+    that LLVM puts before the V reads also hides the race; this test catches it if that
+    wait goes away.
+    """
+    if get_rocm_arch() != "gfx950":
+        pytest.skip("dense fp8 attention is gfx950-only")
+
+    B, S, SKV, H, D = 8, 256, 8192, 32, 128
+    gen = torch.Generator(device="cuda").manual_seed(0)
+    k = torch.randn(B, SKV, H, D, generator=gen, device="cuda").to(FP8_DTYPE)
+    v = torch.randn(B, SKV, H, D, generator=gen, device="cuda").to(FP8_DTYPE)
+    # A peaked row is a scaled copy of one key, so softmax puts nearly all its mass on that key.
+    target = torch.randint(0, SKV, (B, S, H), generator=gen, device="cuda")
+    peaked = torch.rand(B, S, H, generator=gen, device="cuda") < 0.75
+    bi = torch.arange(B, device="cuda")[:, None, None]
+    hi = torch.arange(H, device="cuda")[None, None, :]
+    noise = 0.5 * torch.randn(B, S, H, D, generator=gen, device="cuda")
+    q = torch.where(peaked[..., None], 1.5 * k[bi, target, hi].float(), noise).to(FP8_DTYPE)
+    descales = [torch.tensor([s], device="cuda") for s in (0.95, 1.05, 1.1)]
+
+    ref = torch.empty(B, S, H, D, device="cuda")
+    for b in range(B):  # fp32 reference on the dequantized fp8 values
+        qf, kf, vf = (t[b].float().transpose(0, 1) * s for t, s in zip((q, k, v), descales))
+        p = torch.softmax(qf @ kf.transpose(1, 2) / math.sqrt(D), dim=-1)
+        ref[b] = (p @ vf).transpose(0, 1)
+    tol = 0.06 + 0.06 * ref.abs().amax(-1)
+
+    flush = torch.empty(1 << 28, device="cuda")  # 1 GiB; evicts K/V so the copies are slow
+    for call in range(5):
+        out = torch.full((B, S, H, D), float("nan"), dtype=torch.bfloat16, device="cuda")
+        flush.fill_(call)
+        flydsl_flash_attn_func(
+            q,
+            k,
+            v,
+            causal=False,
+            num_kv_splits=1,
+            q_descale=descales[0],
+            k_descale=descales[1],
+            v_descale=descales[2],
+            out=out,
+        )
+        torch.cuda.synchronize()
+        err = (out.float() - ref).abs().amax(-1)  # [B, S, H]; NaN for a row that was not written
+        bad = ~(err <= tol)
+        if bad.any():
+            early = int((bad.nonzero()[:, 1] % 256 < 128).sum())
+            pytest.fail(
+                f"call {call}: {int(bad.sum())} wrong (query row, head) pairs, {early} of them in rows "
+                f"0..127 of their 256-row block; max error {float(err.nan_to_num(float('inf')).max()):.3g}"
+            )
+
+
 def test_return_lse_false_returns_only_out():
     """Backwards-compat: default return_lse=False returns a bare tensor."""
     dtype = torch.bfloat16
