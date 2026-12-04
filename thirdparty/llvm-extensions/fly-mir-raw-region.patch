@@ -43,10 +43,10 @@ index 940e78445..0f8d04605 100644
    using RIK = MCResourceInfo::ResourceInfoKind;
    ProgInfo.NumArchVGPR = RawCounts.VGPRs ? CreateExpr(*RawCounts.VGPRs)
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
-index 67021e946..c9aeccc30 100644
+index 67021e946..3c9dfc0f7 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
-@@ -202,10 +202,136 @@
+@@ -202,10 +202,137 @@
  /// the kernel: after the error no object is to be written (llc writes none).
  ///
  /// The raw region is read once (validateFlyMIRRaw) and kept in the
@@ -179,14 +179,15 @@ index 67021e946..c9aeccc30 100644
 +///                      bound to, or takes a register that is read out
 +///                      (markCopies);
 +///   "wait"             a wait at the front, or directly in front of an
-+///                      instruction that saves or restores;
-+///   "nop"              the same for nops;
++///                      instruction that saves or restores or of a move
++///                      that brings a value into its register;
++///   "nop"              the same for the nops of a hazard;
 +///   "fixup"            an instruction that the hazard recognizer puts in
 +///                      front of the first instruction.
  ///
  /// What the author answers for: nothing branches into or out of a raw region.
  //
-@@ -213,6 +339,7 @@
+@@ -213,6 +340,7 @@
  
  #include "AMDGPUFlyMIRRaw.h"
  #include "AMDGPU.h"
@@ -194,7 +195,7 @@ index 67021e946..c9aeccc30 100644
  #include "AMDGPUISelFlyMachineOp.h"
  #include "AMDGPUResourceUsageAnalysis.h"
  #include "GCNSubtarget.h"
-@@ -239,6 +366,7 @@
+@@ -239,6 +367,7 @@
  #include "llvm/IR/InstIterator.h"
  #include "llvm/IR/IntrinsicInst.h"
  #include "llvm/IR/IntrinsicsAMDGPU.h"
@@ -202,7 +203,7 @@ index 67021e946..c9aeccc30 100644
  #include "llvm/IR/Metadata.h"
  #include "llvm/InitializePasses.h"
  #include "llvm/MC/MCCodeEmitter.h"
-@@ -266,11 +394,37 @@ static cl::opt<std::string> FlyMIRRawTestChange(
+@@ -266,11 +395,37 @@ static cl::opt<std::string> FlyMIRRawTestChange(
               "it behind the last instruction, move the first s_nop that "
               "starts a block into the 'block' in front, let the first branch "
               "go to another 'label', remove the place where the raw region "
@@ -244,7 +245,7 @@ index 67021e946..c9aeccc30 100644
  struct llvm::AMDGPU::FlyMIRRawRegion {
    /// One explicit operand of an instruction of a raw region.
    struct Operand {
-@@ -291,13 +445,33 @@ struct llvm::AMDGPU::FlyMIRRawRegion {
+@@ -291,13 +446,33 @@ struct llvm::AMDGPU::FlyMIRRawRegion {
      bool isLabel() const { return !Label.empty(); }
    };
  
@@ -278,7 +279,7 @@ index 67021e946..c9aeccc30 100644
  
  namespace {
  
-@@ -417,6 +591,60 @@ static MCRegister parseRegister(StringRef Text, const GCNSubtarget &ST) {
+@@ -417,6 +592,60 @@ static MCRegister parseRegister(StringRef Text, const GCNSubtarget &ST) {
    return Reg;
  }
  
@@ -339,7 +340,7 @@ index 67021e946..c9aeccc30 100644
  /// Whether operand \p OpIdx of \p Desc, which takes a register, takes an
  /// immediate as well.
  static bool takesImmediate(const MCInstrDesc &Desc, unsigned OpIdx) {
-@@ -806,11 +1034,20 @@ static std::string parseInst(const MDTuple &Node, const GCNSubtarget &ST,
+@@ -806,11 +1035,20 @@ static std::string parseInst(const MDTuple &Node, const GCNSubtarget &ST,
    return {};
  }
  
@@ -362,7 +363,7 @@ index 67021e946..c9aeccc30 100644
        !isa_and_nonnull<ConstantAsMetadata>(Node->getOperand(0)) ||
        !isa<ConstantInt>(
            cast<ConstantAsMetadata>(Node->getOperand(0))->getValue()) ||
-@@ -828,13 +1065,97 @@ static std::optional<unsigned> getRegionId(const MDNode &Node) {
+@@ -828,13 +1066,97 @@ static std::optional<unsigned> getRegionId(const MDNode &Node) {
    return Id->getZExtValue();
  }
  
@@ -462,7 +463,7 @@ index 67021e946..c9aeccc30 100644
    std::optional<unsigned> Id = getRegionId(*Node);
    if (!Id) {
      const auto *Given = mdconst::extract<ConstantInt>(Node->getOperand(0));
-@@ -876,13 +1197,35 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
+@@ -876,13 +1198,35 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
              .str();
      ++K;
    }
@@ -503,7 +504,7 @@ index 67021e946..c9aeccc30 100644
  }
  
  /// Per item of \p R, and for the place behind the last one: its position
-@@ -953,8 +1296,74 @@ static void getReadsAndWrites(const Item &It, const SIInstrInfo &TII,
+@@ -953,8 +1297,74 @@ static void getReadsAndWrites(const Item &It, const SIInstrInfo &TII,
    Writes.append(Desc.implicit_defs().begin(), Desc.implicit_defs().end());
  }
  
@@ -579,7 +580,7 @@ index 67021e946..c9aeccc30 100644
  static SmallSetVector<MCRegister, 32> getWritten(const RawRegion &R,
                                                   const GCNSubtarget &ST) {
    const SIInstrInfo &TII = *ST.getInstrInfo();
-@@ -965,15 +1374,124 @@ static SmallSetVector<MCRegister, 32> getWritten(const RawRegion &R,
+@@ -965,15 +1375,126 @@ static SmallSetVector<MCRegister, 32> getWritten(const RawRegion &R,
        continue;
      Reads.clear();
      Writes.clear();
@@ -674,6 +675,8 @@ index 67021e946..c9aeccc30 100644
 +
 +void AMDGPU::markFlyMIRRawEdge(MachineInstr &MI, unsigned Region,
 +                               StringRef Pass, StringRef Kind, bool Behind) {
++  assert(!SIInstrInfo::isKeptAsWritten(MI) &&
++         "the mark would take the place of the annotation that keeps MI");
 +  MachineFunction &MF = *MI.getMF();
 +  std::string Suffix = (Twine(Region) + "." + Kind + "." +
 +                        (Behind ? "behind" : "front") + "." + Pass)
@@ -707,7 +710,7 @@ index 67021e946..c9aeccc30 100644
  /// The blocks \p R is emitted in.
  static BlockLayout layOutBlocks(const RawRegion &R, const SIInstrInfo &TII) {
    BlockLayout L;
-@@ -1089,6 +1607,9 @@ struct RegionFlow {
+@@ -1089,6 +1610,9 @@ struct RegionFlow {
    BitVector Indexed;
    /// Written by an instruction.
    BitVector Written;
@@ -717,7 +720,7 @@ index 67021e946..c9aeccc30 100644
    /// The highest register of the vector, the accumulation and the scalar
    /// register file that an instruction names, -1 for none, and the first
    /// item that names it.
-@@ -1286,6 +1807,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+@@ -1286,6 +1810,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
    Flow.IndexedLaunchAt.assign(NumUnits, ~0u);
    Flow.Indexed.resize(R.Items.size());
    Flow.Written.resize(NumUnits);
@@ -725,7 +728,7 @@ index 67021e946..c9aeccc30 100644
  
    BlockLayout L = layOutBlocks(R, TII);
    std::vector<SmallVector<unsigned, 2>> Succs = getBlockSuccessors(R, L, TII);
-@@ -1331,8 +1853,10 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+@@ -1331,8 +1856,10 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
    // The state at the end of a block, or at an instruction that leaves it,
    // joins the state at the start of the block To.
    auto Flows = [&](const BitVector &State, IndexMode Mode, unsigned To) {
@@ -737,7 +740,7 @@ index 67021e946..c9aeccc30 100644
      BitVector Old = Unwritten[To];
      uint8_t OldMode = ModeAt[To].Bits;
      Unwritten[To] |= State;
-@@ -1355,7 +1879,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+@@ -1355,7 +1882,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
        const Item &It = R.Items[K];
        Reads.clear();
        Writes.clear();
@@ -746,7 +749,7 @@ index 67021e946..c9aeccc30 100644
        // What the indexed-register mode makes of the operands.
        IndexedSrcs.clear();
        int IndexedDst = -1;
-@@ -1782,7 +2306,7 @@ static std::string parseInputs(StringRef Text, RawInputs &Inputs) {
+@@ -1782,7 +2309,7 @@ static std::string parseInputs(StringRef Text, RawInputs &Inputs) {
  
  AMDGPU::FlyMIRRawCounts
  AMDGPU::getFlyMIRRawCounts(const MachineFunction &MF) {
@@ -755,7 +758,7 @@ index 67021e946..c9aeccc30 100644
      return {};
    return readCounts(MF.getFunction(), MF.getSubtarget<GCNSubtarget>());
  }
-@@ -1988,7 +2512,7 @@ static std::string describeInst(const Instruction &I) {
+@@ -1988,7 +2515,7 @@ static std::string describeInst(const Instruction &I) {
  /// a raw region to a caller.
  static std::string checkWholeFunction(const IntrinsicInst &II) {
    const Function &F = *II.getFunction();
@@ -764,7 +767,7 @@ index 67021e946..c9aeccc30 100644
                               "and 'ret void'; found ";
    static const char NoArgs[] = ": a raw kernel must not use its arguments";
    for (const Argument &Arg : F.args())
-@@ -2082,154 +2606,990 @@ static std::string checkFunctionInputs(const Function &F,
+@@ -2082,154 +2609,990 @@ static std::string checkFunctionInputs(const Function &F,
    return {};
  }
  
@@ -1512,9 +1515,7 @@ index 67021e946..c9aeccc30 100644
 +    for (const IntrinsicInst *II : Reads)
 +      ReportRead(*II, DescribeRead(*II).second, /*HasRegion=*/false);
 +    RemoveCalls();
-     return;
--  const RawRegion *Kept = getRegion(MF);
--  if (!Kept)
++    return;
 +  }
 +
 +  // What holds for the function: one report, at its first raw region.
@@ -1548,7 +1549,8 @@ index 67021e946..c9aeccc30 100644
 +                            describeCall(*Calls.front()) + Err);
 +    RemoveCalls();
      return;
--  const RawRegion &R = *Kept;
+-  const RawRegion *Kept = getRegion(MF);
+-  if (!Kept)
 +  }
 +
 +  SmallDenseMap<unsigned, unsigned, 4> NumCalls;
@@ -1586,7 +1588,8 @@ index 67021e946..c9aeccc30 100644
 +  }
 +  if (Regions.size() != Calls.size()) {
 +    RemoveCalls();
-+    return;
+     return;
+-  const RawRegion &R = *Kept;
 +  }
 +
 +  // The reads, in the order of the calls: each of a raw region that stands.
@@ -1885,7 +1888,7 @@ index 67021e946..c9aeccc30 100644
  
    BlockLayout L = layOutBlocks(R, TII);
    std::vector<unsigned> PosOf = getPositions(R);
-@@ -2275,30 +3635,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2275,30 +3638,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
    };
  
    // The instructions: those of the raw region in the order written, nothing
@@ -1936,7 +1939,7 @@ index 67021e946..c9aeccc30 100644
        if (Pos == Insts.size()) {
          if (IsRaw)
            return Fail("'" + AMDGPU::getFlyMIRRawAsm(MI) +
-@@ -2331,7 +3702,8 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2331,7 +3705,8 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
    if (!Head)
      return Fail("the place where the raw region starts was removed");
    std::vector<const MachineBasicBlock *> Blocks;
@@ -1946,7 +1949,7 @@ index 67021e946..c9aeccc30 100644
    for (unsigned I = 0; I != L.NumBlocks; ++I, ++Next) {
      if (Next == MF.end())
        return Fail("a block of the raw region was removed");
-@@ -2356,6 +3728,71 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2356,6 +3731,71 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
                        Op.Label + "' any more");
        }
      }
@@ -2018,7 +2021,7 @@ index 67021e946..c9aeccc30 100644
  }
  
  /// The code of the compiler that the raw region \p R of \p MF runs into, as
-@@ -2384,7 +3821,8 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
+@@ -2384,7 +3824,8 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
    const MachineInstr *Last = nullptr;
    for (const MachineBasicBlock &MBB : MF)
      for (const MachineInstr &MI : MBB.instrs())
@@ -2028,7 +2031,7 @@ index 67021e946..c9aeccc30 100644
          Last = &MI;
    std::string Text;
    bool Behind = false;
-@@ -2403,110 +3841,173 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
+@@ -2403,110 +3844,173 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
    return Text;
  }
  
@@ -2286,7 +2289,7 @@ index 67021e946..c9aeccc30 100644
      J.attributeArray("findings", [&] {
        for (const SIMachineFunctionInfo::FlyMIRRawFinding &Finding : Findings)
          J.object([&] {
-@@ -2514,12 +4015,10 @@ void AMDGPU::writeFlyMIRRawReport(
+@@ -2514,12 +4018,10 @@ void AMDGPU::writeFlyMIRRawReport(
            unsigned Item = std::min<size_t>(Finding.Item, R.Items.size());
            while (Item != R.Items.size() && R.Items[Item].isLabel())
              ++Item;
@@ -2300,7 +2303,7 @@ index 67021e946..c9aeccc30 100644
            J.attribute("would_add", Finding.WouldAdd);
            if (!Finding.Hazard.empty())
              J.attribute("hazard", Finding.Hazard);
-@@ -2530,28 +4029,225 @@ void AMDGPU::writeFlyMIRRawReport(
+@@ -2530,28 +4032,225 @@ void AMDGPU::writeFlyMIRRawReport(
          J.object([&] {
            J.attribute("pass", DEBUG_TYPE);
            J.attribute("kind", "tail");
@@ -2535,7 +2538,7 @@ index 67021e946..c9aeccc30 100644
    assert(R && "validation removes a raw region that it does not keep");
    return DAG.getMachineNode(AMDGPU::FLY_MIR_RAW, DL, MVT::Other,
                              DAG.getTargetConstant(R->Id, DL, MVT::i32),
-@@ -2559,13 +4255,15 @@ SDNode *AMDGPU::selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG) {
+@@ -2559,13 +4258,15 @@ SDNode *AMDGPU::selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG) {
  }
  
  /// The raw region that the instruction \p MI stands for, or null with an
@@ -2555,7 +2558,7 @@ index 67021e946..c9aeccc30 100644
      return R;
    AMDGPU::reportFlyMIRRaw(MF.getFunction(), MI.getDebugLoc(),
                            "raw region " + Twine(Id) +
-@@ -2574,6 +4272,126 @@ static const RawRegion *getRegionOf(const MachineInstr &MI) {
+@@ -2574,6 +4275,126 @@ static const RawRegion *getRegionOf(const MachineInstr &MI) {
    return nullptr;
  }
  
@@ -2682,7 +2685,7 @@ index 67021e946..c9aeccc30 100644
  MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
                                           MachineBasicBlock *BB,
                                           const GCNSubtarget &ST) {
-@@ -2588,6 +4406,13 @@ MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
+@@ -2588,6 +4409,13 @@ MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
    }
    const RawRegion &R = *Kept;
  
@@ -2696,7 +2699,7 @@ index 67021e946..c9aeccc30 100644
    // What the raw region reads at launch and what it writes, for every pass
    // up to its expansion. A launch register that the hardware would load with
    // an input that the kernel descriptor does not enable is an error: the
-@@ -2631,6 +4456,198 @@ private:
+@@ -2631,6 +4459,207 @@ private:
  
  } // end anonymous namespace
  
@@ -2849,6 +2852,11 @@ index 67021e946..c9aeccc30 100644
 +/// the other side of the marker is an instruction of that region, also where
 +/// it is a move into a bound register or out of one that is read: it is no
 +/// addition, and the mark would take the place of the annotation it has.
++///
++/// A move that the rule above would list and that is kept as written
++/// (SIInstrInfo::isKeptAsWritten) is one the author wrote in the code around
++/// the raw region: it is no addition either and keeps its annotation. It
++/// does not end a list: a move of the compiler can stand on its far side.
 +static void markCopies(MachineInstr &MI, const RawRegion &R,
 +                       MachineBasicBlock &Tail) {
 +  MachineBasicBlock &Head = *MI.getParent();
@@ -2874,6 +2882,8 @@ index 67021e946..c9aeccc30 100644
 +         Copy.getOpcode() != AMDGPU::V_READFIRSTLANE_B32) ||
 +        !IsOneOf(Copy.getOperand(0), R.Bound))
 +      break;
++    if (SIInstrInfo::isKeptAsWritten(Copy))
++      continue;
 +    AMDGPU::markFlyMIRRawEdge(Copy, R.Id, DEBUG_TYPE, "copy",
 +                              /*Behind=*/false);
 +  }
@@ -2888,6 +2898,8 @@ index 67021e946..c9aeccc30 100644
 +      continue;
 +    if (!isRegisterMove(Copy) || !IsOneOf(Copy.getOperand(1), R.Reads))
 +      break;
++    if (SIInstrInfo::isKeptAsWritten(Copy))
++      continue;
 +    AMDGPU::markFlyMIRRawEdge(Copy, R.Id, DEBUG_TYPE, "copy", /*Behind=*/true);
 +  }
 +}
@@ -2895,7 +2907,7 @@ index 67021e946..c9aeccc30 100644
  void AMDGPUFlyMIRRawExpand::expand(
      MachineInstr &MI, SmallPtrSetImpl<MachineBasicBlock *> &Written,
      SmallVectorImpl<MachineBasicBlock *> &New) {
-@@ -2683,6 +4700,13 @@ void AMDGPUFlyMIRRawExpand::expand(
+@@ -2683,6 +4712,13 @@ void AMDGPUFlyMIRRawExpand::expand(
    }
  
    bool Failed = false;
@@ -2909,7 +2921,7 @@ index 67021e946..c9aeccc30 100644
    for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
      const Item &It = R.Items[K];
      if (It.isLabel())
-@@ -2761,10 +4785,17 @@ void AMDGPUFlyMIRRawExpand::expand(
+@@ -2761,10 +4797,17 @@ void AMDGPUFlyMIRRawExpand::expand(
    }
    New.push_back(Tail);
  
@@ -2929,7 +2941,7 @@ index 67021e946..c9aeccc30 100644
      for (const std::string &Err : checkCounts(MF, R, analyzeFlow(R, ST)))
        AMDGPU::reportFlyMIRRaw(F, DL, "raw region " + Twine(Id) + ": " + Err);
  }
-@@ -2773,7 +4804,7 @@ bool AMDGPUFlyMIRRawExpand::runOnMachineFunction(MachineFunction &MF) {
+@@ -2773,7 +4816,7 @@ bool AMDGPUFlyMIRRawExpand::runOnMachineFunction(MachineFunction &MF) {
    SmallVector<MachineInstr *, 1> Regions;
    for (MachineBasicBlock &MBB : MF)
      for (MachineInstr &MI : MBB)
@@ -2938,7 +2950,7 @@ index 67021e946..c9aeccc30 100644
          Regions.push_back(&MI);
    if (Regions.empty())
      return false;
-@@ -2851,7 +4882,7 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
+@@ -2851,7 +4894,7 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
    MachineInstr *Last = nullptr;
    for (MachineBasicBlock &MBB : MF)
      for (MachineInstr &MI : MBB) {
@@ -2947,7 +2959,7 @@ index 67021e946..c9aeccc30 100644
          Head = &MI;
        if (!SIInstrInfo::isFlyMIRRaw(MI))
          continue;
-@@ -2873,6 +4904,17 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
+@@ -2873,6 +4916,17 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
        Head->eraseFromParent();
      return;
    }
@@ -2965,7 +2977,7 @@ index 67021e946..c9aeccc30 100644
    if (How == "tail-block") {
      MachineBasicBlock &Back = MF.back();
      if (Head && Back.empty()) {
-@@ -2913,11 +4955,8 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2913,11 +4967,8 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
    const Function &F = MF.getFunction();
    const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
    const SIInstrInfo &TII = *ST.getInstrInfo();
@@ -2978,7 +2990,7 @@ index 67021e946..c9aeccc30 100644
  
    // Where each block starts, as branch relaxation counts it: the sizes of
    // the instructions, and the alignment of a block with the most padding it
-@@ -2941,9 +4980,12 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2941,9 +4992,12 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
      uint64_t At = StartOf[&MBB];
      for (const MachineInstr &MI : MBB) {
        unsigned Region, Item;
@@ -2992,7 +3004,7 @@ index 67021e946..c9aeccc30 100644
          int64_t Distance =
              int64_t(StartOf[MI.getOperand(0).getMBB()]) - int64_t(At);
          if (!TII.isBranchOffsetInRange(MI.getOpcode(), Distance)) {
-@@ -2953,9 +4995,9 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2953,9 +5007,9 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
            AMDGPU::reportFlyMIRRaw(
                F, MI.getDebugLoc(),
                "raw region " + Twine(R.Id) + ": pos " +
@@ -3006,7 +3018,7 @@ index 67021e946..c9aeccc30 100644
                    ", out of the reach of the branch; the code that reaches "
                    "it would not be the code written");
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
-index ab4265019..b41d80c54 100644
+index ab4265019..d7cf9ea84 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
 @@ -28,6 +28,7 @@ class Function;
@@ -3026,7 +3038,7 @@ index ab4265019..b41d80c54 100644
  FlyMIRRawCounts getFlyMIRRawCounts(const MachineFunction &MF);
  
  /// Record for the report that the pass \p Pass would have added \p WouldAdd
-@@ -65,6 +66,61 @@ void addFlyMIRRawFinding(const MachineInstr &MI, StringRef Pass,
+@@ -65,6 +66,64 @@ void addFlyMIRRawFinding(const MachineInstr &MI, StringRef Pass,
                           bool Behind = false, StringRef Hazard = {},
                           unsigned Nops = 0);
  
@@ -3050,6 +3062,9 @@ index ab4265019..b41d80c54 100644
 +  bool isBehind() const { return Where == "behind"; }
 +  /// Whether it saves or restores EXEC or a field of the mode register.
 +  bool isState() const { return Kind == "save" || Kind == "restore"; }
++  /// Whether it is a move that brings a value into the register it is bound
++  /// to, in front of the raw region.
++  bool isCopyIn() const { return Kind == "copy" && !isBehind(); }
 +};
 +
 +/// The mark of \p MI if the compiler added it for a raw region inside a
@@ -3088,7 +3103,7 @@ index ab4265019..b41d80c54 100644
  /// The assembly text of \p MI as the region report prints an instruction.
  /// Defined with the printer of the region checker (AMDGPUFlyRegionCheck.cpp).
  std::string getFlyMIRRawAsm(const MachineInstr &MI);
-@@ -98,16 +154,35 @@ public:
+@@ -98,16 +157,35 @@ public:
  /// every report about a raw region is.
  void reportFlyMIRRawInst(const MachineInstr &MI, const Twine &Why);
  
@@ -3131,7 +3146,7 @@ index ab4265019..b41d80c54 100644
  /// registers that the hardware loads, the ones it does not load, the
  /// registers written, the highest register of each file, the numbers the
  /// kernel descriptor is made of and where each comes from, the waves per
-@@ -122,6 +197,45 @@ void writeFlyMIRRawReport(
+@@ -122,6 +200,45 @@ void writeFlyMIRRawReport(
      json::OStream &J, const MachineFunction &MF,
      function_ref<std::string(const MachineInstr &)> Print);
  
@@ -3177,7 +3192,7 @@ index ab4265019..b41d80c54 100644
  /// Check the llvm.amdgcn.fly.mir.raw call of the function of \p MF: the
  /// function is a kernel, the call and "ret void" are the whole of it, and the
  /// raw region is well formed.
-@@ -137,23 +251,60 @@ void writeFlyMIRRawReport(
+@@ -137,23 +254,60 @@ void writeFlyMIRRawReport(
  /// already: a raw region is read once.
  void validateFlyMIRRaw(MachineFunction &MF);
  
@@ -3248,7 +3263,7 @@ index ab4265019..b41d80c54 100644
  /// registers of the raw region, which become live into the function, and the
  /// registers it writes, as its implicit operands. A launch register that the
  /// hardware does not load, and would with an input enabled that the kernel
-@@ -176,8 +327,11 @@ getFlyMIRRawListWriter(const GCNSubtarget &ST);
+@@ -176,8 +330,11 @@ getFlyMIRRawListWriter(const GCNSubtarget &ST);
  
  } // end namespace AMDGPU
  
@@ -3658,7 +3673,7 @@ index 832cdc6a5..a2896395f 100644
        return false;
  
 diff --git a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
-index b8e4a087b..ba3f90015 100644
+index b8e4a087b..15bc501d4 100644
 --- a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
 +++ b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
 @@ -454,6 +454,8 @@ void GCNHazardRecognizer::EmitInstruction(MachineInstr *MI) {
@@ -3712,7 +3727,7 @@ index b8e4a087b..ba3f90015 100644
      if (W) {
        AMDGPU::FlyMIRRawTakeBack Added(*MI->getParent(), MI->getIterator());
        TII.insertNoops(*MI->getParent(), MachineBasicBlock::iterator(MI), W);
-@@ -825,6 +840,138 @@ unsigned GCNHazardRecognizer::PreEmitNoops(MachineInstr *MI) {
+@@ -825,6 +840,143 @@ unsigned GCNHazardRecognizer::PreEmitNoops(MachineInstr *MI) {
    return std::max(W, NopPadding.getValue());
  }
  
@@ -3800,16 +3815,20 @@ index b8e4a087b..ba3f90015 100644
 +
 +/// FlyDSL extension: \p MI is emitted, with the nops it needed in front of
 +/// it. If it is an instruction that saves or restores the state of the wave
-+/// around a raw region inside a kernel (AMDGPU::getFlyMIRRawEdge), these
-+/// nops are the compiler's additions at that edge too, and are marked for
-+/// the region report ("edge", kind "nop") on the side of \p MI. A region
-+/// marker ends the walk: a nop on its other side stands in a region or in
-+/// front of one, and is no addition at this edge. As the raw level places
-+/// these instructions (saveState in AMDGPUFlyMIRRaw.cpp), the walk ends
-+/// before it reaches one.
++/// around a raw region inside a kernel, or a move that brings a value into
++/// the register it is bound to (AMDGPU::getFlyMIRRawEdge), these nops are
++/// the compiler's additions at that edge too, and are marked for the region
++/// report ("edge", kind "nop") on the side of \p MI. A region marker ends
++/// the walk: a nop on its other side stands in a region or in front of one,
++/// and is no addition at this edge. As the raw level places the instructions
++/// that save and restore (saveState in AMDGPUFlyMIRRaw.cpp), the walk ends
++/// before it reaches one. The walk in front of a move into a bound register
++/// goes into the code in front of the raw region: a nop that is kept as
++/// written (SIInstrInfo::isKeptAsWritten) ends it. Its author wrote it
++/// there, and the mark would take the place of the annotation that keeps it.
 +void GCNHazardRecognizer::markFlyMIRRawEdgeNoops(MachineInstr &MI) {
 +  std::optional<AMDGPU::FlyMIRRawEdge> Mark = AMDGPU::getFlyMIRRawEdge(MI);
-+  if (!Mark || !Mark->isState())
++  if (!Mark || !(Mark->isState() || Mark->isCopyIn()))
 +    return;
 +  MachineBasicBlock &MBB = *MI.getParent();
 +  for (MachineBasicBlock::instr_iterator I = MI.getIterator();
@@ -3820,7 +3839,8 @@ index b8e4a087b..ba3f90015 100644
 +      break;
 +    if (I->isMetaInstruction())
 +      continue;
-+    if (I->getOpcode() != AMDGPU::S_NOP || AMDGPU::getFlyMIRRawEdge(*I))
++    if (I->getOpcode() != AMDGPU::S_NOP || AMDGPU::getFlyMIRRawEdge(*I) ||
++        SIInstrInfo::isKeptAsWritten(*I))
 +      break;
 +    AMDGPU::markFlyMIRRawEdge(*I, Mark->Region, DEBUG_TYPE, "nop",
 +                              Mark->isBehind());
@@ -3904,7 +3924,7 @@ index 0dce5150f..2138d4f92 100644
    case AMDGPU::SI_INIT_M0: {
      MachineOperand &M0Init = MI.getOperand(0);
 diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
-index ddc7e4ce1..980089a1b 100644
+index ddc7e4ce1..999f65022 100644
 --- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 @@ -62,6 +62,12 @@ static cl::opt<bool> ExpertSchedulingModeFlag(
@@ -4086,7 +4106,7 @@ index ddc7e4ce1..980089a1b 100644
  /// \p Decoded, if given, gets the counts as they are written, for all but
  /// S_WAIT_IDLE.
  bool SIInsertWaitcnts::applyFlyMIRRawWait(const MachineInstr &Inst,
-@@ -3174,15 +3273,192 @@ void SIInsertWaitcnts::addFlyMIRRawFinding(const MachineInstr &MI,
+@@ -3174,15 +3273,202 @@ void SIInsertWaitcnts::addFlyMIRRawFinding(const MachineInstr &MI,
          {&MI, Kind, std::move(WouldAdd), Behind, Region});
  }
  
@@ -4222,9 +4242,13 @@ index ddc7e4ce1..980089a1b 100644
 +/// (AMDGPU::markFlyMIRRawEdge, kind "wait"), in the code as it is when the
 +/// pass is done: the waits at the end of the block in front of the raw
 +/// region (determineFlyMIRRawFrontWait), also where what the raw region is
-+/// owed was merged into a wait that stood there, and the waits directly in
++/// owed was merged into a wait that stood there, the waits directly in
 +/// front of an instruction that saves or restores the state of the wave
-+/// around a raw region, on the side of that instruction.
++/// around a raw region, on the side of that instruction, and the waits
++/// directly in front of a move that brings a value into the register it is
++/// bound to (kind "copy", "front"): the move reads or writes a register that
++/// an outstanding event still writes, and its wait is there because of the
++/// raw region.
 +void SIInsertWaitcnts::markFlyMIRRawEdgeWaits(MachineFunction &MF) const {
 +  if (!MF.getInfo<SIMachineFunctionInfo>()->hasFlyMIRRawCode() ||
 +      AMDGPU::isFlyMIRRawKernel(MF))
@@ -4232,10 +4256,15 @@ index ddc7e4ce1..980089a1b 100644
 +  // The waits that stand directly in front of \p End. A region marker ends
 +  // the walk, as in findFlyRegionEntryWait(): a wait on its other side stands
 +  // in a region, where its author wrote it, or in front of one. As the raw
-+  // level places its instructions, the walk ends before it reaches one: the
-+  // instruction that stands for the raw region is no meta instruction and
-+  // stands in front of the waits at the front and of what saves the state,
-+  // and what restores it stands at the start of the block behind.
++  // level places its instructions, the walks at the front and from what
++  // saves or restores end before they reach one: the instruction that
++  // stands for the raw region is no meta instruction and stands in front of
++  // the waits at the front and of what saves the state, and what restores
++  // it stands at the start of the block behind. The walk in front of a move
++  // into a bound register goes into the code in front of the raw region,
++  // where a marker can stand. A wait that is kept as written
++  // (SIInstrInfo::isKeptAsWritten) ends it too: its author wrote it there,
++  // and the mark would take the place of the annotation that keeps it.
 +  auto MarkWaits = [&](MachineBasicBlock &MBB,
 +                       MachineBasicBlock::instr_iterator End, unsigned Region,
 +                       bool Behind) {
@@ -4246,8 +4275,9 @@ index ddc7e4ce1..980089a1b 100644
 +        break;
 +      if (isNonWaitcntMetaInst(MI))
 +        continue;
-+      if (!isWaitInstr(MI) &&
-+          !(IsExpertMode && MI.getOpcode() == AMDGPU::S_WAITCNT_DEPCTR))
++      if ((!isWaitInstr(MI) &&
++           !(IsExpertMode && MI.getOpcode() == AMDGPU::S_WAITCNT_DEPCTR)) ||
++          SIInstrInfo::isKeptAsWritten(MI))
 +        break;
 +      AMDGPU::markFlyMIRRawEdge(MI, Region, DEBUG_TYPE, "wait", Behind);
 +    }
@@ -4256,7 +4286,7 @@ index ddc7e4ce1..980089a1b 100644
 +    for (auto I = MBB.instr_begin(), E = MBB.instr_end(); I != E; ++I)
 +      if (std::optional<AMDGPU::FlyMIRRawEdge> Mark =
 +              AMDGPU::getFlyMIRRawEdge(*I);
-+          Mark && Mark->isState())
++          Mark && (Mark->isState() || Mark->isCopyIn()))
 +        MarkWaits(MBB, I, Mark->Region, Mark->isBehind());
 +    if (std::optional<AMDGPU::FlyMIRRawFront> Front =
 +            AMDGPU::getFlyMIRRawFront(MBB))
@@ -4282,7 +4312,7 @@ index ddc7e4ce1..980089a1b 100644
  MachineInstr *SIInsertWaitcnts::findFlyRegionEntryWait(
      MachineBasicBlock &Block, MachineBasicBlock::instr_iterator Begin) {
    MachineInstr *First = nullptr;
-@@ -3333,6 +3609,12 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3333,6 +3619,12 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
    FlyMIRRawFindings.erase(&Block);
    FlyForkErasedSLoads.clear();
  
@@ -4295,7 +4325,7 @@ index ddc7e4ce1..980089a1b 100644
    // Walk over the instructions.
    MachineInstr *OldWaitcntInstr = nullptr;
  
-@@ -3399,6 +3681,16 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3399,6 +3691,16 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
      }
      if (isNonWaitcntMetaInst(Inst))
        continue;
@@ -4312,7 +4342,7 @@ index ddc7e4ce1..980089a1b 100644
      // Track pre-existing waitcnts that were added in earlier iterations or by
      // the memory legalizer. FlyDSL extension: a wait of a raw region is not
      // one of them; it is an instruction like any other.
-@@ -3447,19 +3739,24 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3447,19 +3749,24 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
      // FlyDSL extension: nothing is added in front of an instruction of a raw
      // region, and a wait it needs and does not have is a finding of the region
      // report. The wait is the one that would be placed, as it would be
@@ -4345,7 +4375,7 @@ index ddc7e4ce1..980089a1b 100644
          continue;
        }
        AMDGPU::Waitcnt Wait =
-@@ -3614,6 +3911,10 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3614,6 +3921,10 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
        Wait.set(AMDGPU::DS_CNT, 0);
    }
  
@@ -4356,7 +4386,7 @@ index ddc7e4ce1..980089a1b 100644
    // Combine or remove any redundant waitcnts at the end of the block.
    Modified |= generateWaitcnt(Wait, Block.instr_end(), Block, ScoreBrackets,
                                OldWaitcntInstr);
-@@ -3627,6 +3928,213 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3627,6 +3938,213 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
    return Modified;
  }
  
@@ -4570,7 +4600,7 @@ index ddc7e4ce1..980089a1b 100644
  bool SIInsertWaitcnts::removeRedundantSoftXcnts(MachineBasicBlock &Block) {
    if (Block.size() <= 1)
      return false;
-@@ -4112,6 +4620,10 @@ bool SIInsertWaitcnts::run() {
+@@ -4112,6 +4630,10 @@ bool SIInsertWaitcnts::run() {
          Modified |= removeRedundantSoftXcnts(*MBB);
        Modified |= insertWaitcntInBlock(MF, *MBB, *Brackets);
        BI.Dirty = false;
@@ -4581,7 +4611,7 @@ index ddc7e4ce1..980089a1b 100644
  
        if (Brackets->hasPendingEvent()) {
          BlockInfo *MoveBracketsToSucc = nullptr;
-@@ -4185,6 +4697,8 @@ bool SIInsertWaitcnts::run() {
+@@ -4185,6 +4707,8 @@ bool SIInsertWaitcnts::run() {
      }
    }
  
@@ -5334,10 +5364,10 @@ index 000000000..228cc31a5
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-behind-waits.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-behind-waits.ll
 new file mode 100644
-index 000000000..a8776c01e
+index 000000000..11ecbac53
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-behind-waits.ll
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,618 @@
 +; RUN: rm -rf %t && mkdir -p %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
@@ -5685,9 +5715,10 @@ index 000000000..a8776c01e
 +; The state over the back edge of a loop of compiled code. The raw region
 +; loads into the register that its address is bound to, and the code in
 +; front of it writes that register in every round: the load of the round
-+; before is outstanding there, and the compiled instruction gets its wait in
-+; front of itself. That wait stands at an instruction of the compiled code
-+; and is no entry of "edge".
++; before is outstanding there, and the instruction that writes it gets its
++; wait in front of itself. That instruction is the compiler's move of the
++; bound value into its register, so the wait is an entry of "edge", in front
++; of the move.
 +; ASM-LABEL: {{^}}loop_front_code:
 +; ASM: =>This Inner Loop Header
 +; ASM-NEXT: s_waitcnt lgkmcnt(0)
@@ -5704,6 +5735,12 @@ index 000000000..a8776c01e
 +; CHECK-LABEL: "kernel": "loop_front_code"
 +; CHECK: "saved": [],
 +; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt lgkmcnt(0)"
++; CHECK-NEXT: },
 +; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",
@@ -7581,16 +7618,16 @@ index 000000000..625b3f593
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-copies.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-copies.ll
 new file mode 100644
-index 000000000..dd4d5dbc0
+index 000000000..2142c5a43
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-copies.ll
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,306 @@
 +; RUN: rm -rf %t && mkdir -p %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
 +; RUN: cmp %t/on.s %t/off.s
 +; RUN: FileCheck -check-prefix=ASM %s < %t/on.s
-+; RUN: cat %t/moved_in.json %t/moved_out.json %t/in_place.json %t/handed_on.json | FileCheck %s
++; RUN: cat %t/moved_in.json %t/moved_out.json %t/in_place.json %t/handed_on.json %t/kept_front.json %t/kept_behind.json %t/kept_beside_copy.json %t/kept_not_beside.json %t/kept_readfirstlane.json | FileCheck %s
 +
 +; The moves that the compiler makes for the values of a raw region inside
 +; other code are listed under "edge" of the report, kind "copy": the moves
@@ -7604,6 +7641,7 @@ index 000000000..dd4d5dbc0
 +declare i32 @llvm.amdgcn.workitem.id.x()
 +declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
 +declare i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
 +attributes #0 = { nounwind "amdgpu-flat-work-group-size"="1,256" }
 +
 +; One value is bound to two registers: it is computed into one and moved
@@ -7755,6 +7793,139 @@ index 000000000..dd4d5dbc0
 +  %z = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 6, !"v100"})
 +  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
 +  store i32 %z, ptr addrspace(1) %q
++  ret void
++}
++
++; A move that the author wrote in the code around the raw region and marked
++; as kept as written is the author's instruction, also where it stands
++; directly in front of the raw region and writes the register a value is
++; bound to: it is in the code and has no entry.
++; ASM-LABEL: {{^}}kept_front:
++; ASM: v_mov_b32_e32 v170, v0
++; ASM-NEXT: ; fly_mir_raw id(7)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v171, v170, v170
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "kept_front"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [],
++define amdgpu_kernel void @kept_front(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_MOV_B32_e32", !"keep"}, i32 %tid)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 7, !{
++    !{!"V_ADD_U32_e32", !"v171", !"v170", !"v170"}},
++    !{!"v170"}}, i32 %m)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 7, !"v171"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; The same behind the raw region: a kept move of the author's that reads the
++; register a value is read from.
++; ASM-LABEL: {{^}}kept_behind:
++; ASM: ; fly_mir_raw id(8)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v173, v172, v172
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_mov_b32_e32 v{{[0-9]+}}, v173
++; CHECK-LABEL: "kernel": "kept_behind"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [],
++define amdgpu_kernel void @kept_behind(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 8, !{
++    !{!"V_ADD_U32_e32", !"v173", !"v172", !"v172"}},
++    !{!"v172"}}, i32 %tid)
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 8, !"v173"})
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_MOV_B32_e32", !"keep"}, i32 %r)
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; A kept move of the author's stands between a move of the compiler and the
++; raw region: the compiler's is listed, the author's is not. The wait is the
++; one that the author's move needs, and is no entry.
++; ASM-LABEL: {{^}}kept_beside_copy:
++; ASM: v_and_b32_e32 v174, 0x3ff, v0
++; ASM-NEXT: v_mov_b32_e32 v179, v174
++; ASM-NEXT: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: s_mov_b32 s60, s{{[0-9]+}}
++; ASM-NEXT: ; fly_mir_raw id(9)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v175, s60, v174
++; ASM-NEXT: v_add_u32_e32 v175, v175, v179
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "kept_beside_copy"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v179, v174"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++define amdgpu_kernel void @kept_beside_copy(ptr addrspace(1) %out, i32 %a) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"S_MOV_B32", !"keep"}, i32 %a)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 9, !{
++    !{!"V_ADD_U32_e32", !"v175", !"s60", !"v174"},
++    !{!"V_ADD_U32_e32", !"v175", !"v175", !"v179"}},
++    !{!"s60", !"v174", !"v179"}}, i32 %m, i32 %tid, i32 %tid)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 9, !"v175"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; A kept instruction of the author's that is no move stands between the kept
++; move and the raw region: the list of the compiler's moves ends there.
++; ASM-LABEL: {{^}}kept_not_beside:
++; ASM: v_mov_b32_e32 v176, v0
++; ASM-NEXT: v_add_u32_e32 v177, v0, v0
++; ASM-NEXT: ; fly_mir_raw id(10)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v178, v176, v177
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "kept_not_beside"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [],
++define amdgpu_kernel void @kept_not_beside(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_MOV_B32_e32", !"keep"}, i32 %tid)
++  %s = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_ADD_U32_e32", !"keep"}, i32 %tid, i32 %tid)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 10, !{
++    !{!"V_ADD_U32_e32", !"v178", !"v176", !"v177"}},
++    !{!"v176", !"v177"}}, i32 %m, i32 %s)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 10, !"v178"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; The same with V_READFIRSTLANE_B32, the other instruction by which the
++; compiler brings a value into the register it is bound to. The author wrote
++; this one and marked it as kept as written; it stands directly in front of
++; the raw region and writes the register a value is bound to: it is in the
++; code and has no entry.
++; ASM-LABEL: {{^}}kept_readfirstlane:
++; ASM: v_readfirstlane_b32 s60, v0
++; ASM-NEXT: ; fly_mir_raw id(11)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: s_add_u32 s61, s60, s60
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "kept_readfirstlane"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [],
++define amdgpu_kernel void @kept_readfirstlane() #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %m = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_READFIRSTLANE_B32", !"keep"}, i32 %tid)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 11, !{
++    !{!"S_ADD_U32", !"s61", !"s60", !"s60"}},
++    !{!"s60"}}, i32 %m)
 +  ret void
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-emitted.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-emitted.ll
@@ -8430,16 +8601,16 @@ index 000000000..0cdaedbb7
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-nops.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-nops.ll
 new file mode 100644
-index 000000000..73e18b038
+index 000000000..6f0c913ff
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-nops.ll
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,375 @@
 +; RUN: rm -rf %t && mkdir -p %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
 +; RUN: cmp %t/on.s %t/off.s
 +; RUN: FileCheck -check-prefix=ASM %s < %t/on.s
-+; RUN: cat %t/front_nop.json %t/both_inside.json %t/unrelated_between.json %t/later_outside.json %t/later_far.json %t/outside_and_inside.json | FileCheck %s
++; RUN: cat %t/front_nop.json %t/both_inside.json %t/unrelated_between.json %t/later_outside.json %t/later_far.json %t/outside_and_inside.json %t/copy_needs_nop.json %t/kept_nop_at_copy.json | FileCheck %s
 +
 +; The nops in front of a raw region inside other code. The wait states that
 +; an instruction of the raw region is short of because of an instruction of
@@ -8450,11 +8621,18 @@ index 000000000..73e18b038
 +; region. The hazards here are the ones of this subtarget between an
 +; instruction of the vector ALU that writes a register and V_READFIRSTLANE_B32
 +; reading it (one wait state), and between such an instruction writing a
-+; scalar register and one reading it (two). The registers and the constants
-+; of the raw regions are made up for this test.
++; scalar register and one reading it (two). The wait states that the
++; compiler's move of a bound value into its register is short of are nops in
++; front of that move, listed in front of it; the hazard there is the one
++; between a reciprocal that writes a register and an instruction of the
++; vector ALU reading it (one). The registers and the constants of the raw
++; regions are made up for this test.
 +
 +declare i32 @llvm.amdgcn.workitem.id.x()
 +declare i32 @llvm.amdgcn.readfirstlane.i32(i32)
++declare float @llvm.amdgcn.rcp.f32(float)
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
 +declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
 +declare i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata)
 +attributes #0 = { nounwind "amdgpu-flat-work-group-size"="1,256" }
@@ -8567,9 +8745,12 @@ index 000000000..73e18b038
 +; writes s76 is directly in front of the raw region, and the second
 +; instruction of the raw region reads s76. The nop is in front of the raw
 +; region, not in front of that instruction. The instruction that writes s76
-+; brings the value into the register it is bound to and is listed too.
++; brings the value into the register it is bound to and is listed too, and
++; so is the nop in front of it, which it needs because of the instruction
++; that writes the register it reads.
 +; ASM-LABEL: {{^}}later_outside:
-+; ASM: v_readfirstlane_b32 s76, v{{[0-9]+}}
++; ASM: s_nop 0
++; ASM-NEXT: v_readfirstlane_b32 s76, v{{[0-9]+}}
 +; ASM-NEXT: ; fly_mir_raw id(4)
 +; ASM-NEXT: s_nop 0
 +; ASM-NEXT: ; %bb.
@@ -8579,6 +8760,12 @@ index 000000000..73e18b038
 +; CHECK-LABEL: "kernel": "later_outside"
 +; CHECK: "saved": [],
 +; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "gcn-hazard-recognizer",
++; CHECK-NEXT: "kind": "nop",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_nop 0"
++; CHECK-NEXT: },
 +; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",
@@ -8608,9 +8795,11 @@ index 000000000..73e18b038
 +}
 +
 +; The control: two instructions of the raw region stand between the two, and
-+; nothing is short.
++; no instruction of the raw region is short. The one nop is the one in front
++; of the instruction that brings the value into s76.
 +; ASM-LABEL: {{^}}later_far:
-+; ASM: v_readfirstlane_b32 s76, v{{[0-9]+}}
++; ASM: s_nop 0
++; ASM-NEXT: v_readfirstlane_b32 s76, v{{[0-9]+}}
 +; ASM-NEXT: ; fly_mir_raw id(5)
 +; ASM-NEXT: ; %bb.
 +; ASM-NEXT: s_mov_b32 s75, 0x1846
@@ -8620,7 +8809,20 @@ index 000000000..73e18b038
 +; CHECK-LABEL: "kernel": "later_far"
 +; CHECK: "saved": [],
 +; CHECK-NEXT: "edge": [
-+; CHECK-NOT: "kind": "nop"
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "gcn-hazard-recognizer",
++; CHECK-NEXT: "kind": "nop",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_nop 0"
++; CHECK-NEXT: },
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_readfirstlane_b32 s76, v{{[0-9]+}}"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
 +; CHECK: "written": [
 +; CHECK: "findings": [],
 +define amdgpu_kernel void @later_far(ptr addrspace(1) %out, i32 %a) #0 {
@@ -8639,9 +8841,12 @@ index 000000000..73e18b038
 +
 +; One raw region with both: its first instruction is short of two wait
 +; states because of the code in front (nops in front, listed), and its
-+; second of one because of its first (a finding, nothing inserted).
++; second of one because of its first (a finding, nothing inserted). The
++; instruction that brings the value into s76 has its own nop in front of
++; it, listed in front of it.
 +; ASM-LABEL: {{^}}outside_and_inside:
-+; ASM: v_readfirstlane_b32 s76, v{{[0-9]+}}
++; ASM: s_nop 0
++; ASM-NEXT: v_readfirstlane_b32 s76, v{{[0-9]+}}
 +; ASM-NEXT: ; fly_mir_raw id(6)
 +; ASM-NEXT: s_nop 1
 +; ASM-NEXT: ; %bb.
@@ -8651,6 +8856,12 @@ index 000000000..73e18b038
 +; CHECK-LABEL: "kernel": "outside_and_inside"
 +; CHECK: "saved": [],
 +; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "gcn-hazard-recognizer",
++; CHECK-NEXT: "kind": "nop",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_nop 0"
++; CHECK-NEXT: },
 +; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",
@@ -8684,6 +8895,89 @@ index 000000000..73e18b038
 +    !{!"s76", !"v87"}}, i32 %s, i32 %tid)
 +  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 6, !"s78"})
 +  store i32 %y, ptr addrspace(1) %out
++  ret void
++}
++
++; One value, the result of a reciprocal, is bound to two registers: the
++; reciprocal writes one, and the compiler moves it into the other in front
++; of the raw region. The move reads the result one wait state too early: its
++; nop stands in front of it and is listed, in front of the move.
++; ASM-LABEL: {{^}}copy_needs_nop:
++; ASM: v_rcp_f32_e32 v202, v{{[0-9]+}}
++; ASM-NEXT: s_nop 0
++; ASM-NEXT: v_mov_b32_e32 v204, v202
++; ASM-NEXT: ; fly_mir_raw id(7)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v203, v202, v204
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "copy_needs_nop"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "gcn-hazard-recognizer",
++; CHECK-NEXT: "kind": "nop",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_nop 0"
++; CHECK-NEXT: },
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v204, v202"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++; CHECK: "findings": [],
++define amdgpu_kernel void @copy_needs_nop(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %f = uitofp i32 %tid to float
++  %r = call float @llvm.amdgcn.rcp.f32(float %f)
++  %x = bitcast float %r to i32
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 7, !{
++    !{!"V_ADD_U32_e32", !"v203", !"v202", !"v204"}},
++    !{!"v202", !"v204"}}, i32 %x, i32 %x)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 7, !"v203"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; The author wrote the reciprocal and the nop behind it in the code in front
++; of the raw region and marked both as kept as written. The nop stands in
++; front of the compiler's move, which needs no other: it is the author's
++; instruction, is in the code and has no entry.
++; ASM-LABEL: {{^}}kept_nop_at_copy:
++; ASM-NOT: s_nop
++; ASM: v_rcp_f32_e32 v205, v{{[0-9]+}}
++; ASM-NOT: s_nop
++; ASM: s_nop 0
++; ASM-NEXT: v_mov_b32_e32 v207, v205
++; ASM-NEXT: ; fly_mir_raw id(8)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v206, v205, v207
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "kept_nop_at_copy"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v207, v205"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++; CHECK: "findings": [],
++define amdgpu_kernel void @kept_nop_at_copy(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_RCP_F32_e32", !"keep"}, i32 %tid)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"S_NOP", !"keep"}, i32 0)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 8, !{
++    !{!"V_ADD_U32_e32", !"v206", !"v205", !"v207"}},
++    !{!"v205", !"v207"}}, i32 %x, i32 %x)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 8, !"v206"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
 +  ret void
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-waits-gfx12.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-waits-gfx12.ll
@@ -8898,30 +9192,37 @@ index 000000000..968583937
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-waits.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-waits.ll
 new file mode 100644
-index 000000000..31f7b1a04
+index 000000000..65773a258
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-front-waits.ll
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,914 @@
 +; RUN: rm -rf %t && mkdir -p %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
 +; RUN: cmp %t/on.s %t/off.s
 +; RUN: FileCheck -check-prefix=ASM %s < %t/on.s
-+; RUN: cat %t/first_read.json %t/later_read.json %t/behind_written_wait.json %t/own_load.json %t/both.json %t/writes_pending.json %t/writes_other.json %t/older_of_two.json %t/starts_with_label.json %t/second_block.json %t/in_compiled_loop.json %t/whole.json %t/forced_outside.json %t/forced_outside_lds.json %t/own_scalar.json %t/own_lds.json %t/forced_second_block.json %t/outside_and_own.json | FileCheck %s
++; RUN: cat %t/first_read.json %t/later_read.json %t/behind_written_wait.json %t/own_load.json %t/both.json %t/writes_pending.json %t/writes_other.json %t/older_of_two.json %t/starts_with_label.json %t/second_block.json %t/in_compiled_loop.json %t/whole.json %t/forced_outside.json %t/forced_outside_lds.json %t/own_scalar.json %t/own_lds.json %t/forced_second_block.json %t/outside_and_own.json %t/copy_needs_wait.json %t/kept_wait_at_copy.json %t/check_region_at_copy.json %t/written_wait_at_copy.json | FileCheck %s
 +
 +; The wait in front of a raw region inside other code. A wait that an
 +; instruction of the raw region needs because of a load in the code in front
 +; is inserted in front of the first instruction of the raw region and listed
 +; under "edge" of the report; a wait that it needs because of a load of the
 +; raw region itself is a finding and nothing is inserted; nothing is ever
-+; inserted between two instructions of a raw region. The registers and the
++; inserted between two instructions of a raw region. A wait that the
++; compiler's move of a bound value into its register needs stands in front
++; of that move and is listed in front of it. The registers and the
 +; constants of the raw regions are made up for this test.
 +
 +declare i32 @llvm.amdgcn.workitem.id.x()
 +declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
 +declare void @llvm.amdgcn.fly.mir.raw(metadata)
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
 +declare i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata)
 +attributes #0 = { nounwind "amdgpu-flat-work-group-size"="1,256" }
++attributes #1 = { nounwind "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 +
 +; The first instruction reads a register that a load in front is still
 +; writing.
@@ -9030,10 +9331,13 @@ index 000000000..31f7b1a04
 +}
 +
 +; The load is an instruction of the raw region and the raw region reads its
-+; result without a wait: a finding, and no wait anywhere. The move in front
-+; brings the address into the register that it is bound to.
++; result without a wait: a finding, and no wait for it anywhere. The move in
++; front brings the address into the register that it is bound to; the wait
++; for the load of the address, which the move reads, stands in front of the
++; move and is listed there.
 +; ASM-LABEL: {{^}}own_load:
-+; ASM: s_mov_b64 s[70:71], s[{{[0-9:]+}}]
++; ASM: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: s_mov_b64 s[70:71], s[{{[0-9:]+}}]
 +; ASM-NEXT: ; fly_mir_raw id(4)
 +; ASM-NEXT: ; %bb.
 +; ASM-NEXT: v_mov_b32_e32 v66, 0
@@ -9045,6 +9349,12 @@ index 000000000..31f7b1a04
 +; CHECK-LABEL: "kernel": "own_load"
 +; CHECK: "saved": [],
 +; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt lgkmcnt(0)"
++; CHECK-NEXT: },
 +; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",
@@ -9610,6 +9920,194 @@ index 000000000..31f7b1a04
 +    !{!"s74", !"s[76:77]"}}, i32 %n, ptr addrspace(4) %cin2)
 +  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 18, !"s78"})
 +  store i32 %y, ptr addrspace(1) %out
++  ret void
++}
++
++; One loaded value is bound to two registers: the load writes one, and the
++; compiler moves it into the other in front of the raw region. The move
++; reads the register that the load is still writing: its wait stands in
++; front of it and is listed, in front of the move.
++; ASM-LABEL: {{^}}copy_needs_wait:
++; ASM: global_load_dword v190, v{{[0-9]+}}, s[{{[0-9:]+}}]
++; ASM-NEXT: s_waitcnt vmcnt(0)
++; ASM-NEXT: v_mov_b32_e32 v192, v190
++; ASM-NEXT: ; fly_mir_raw id(19)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v191, v190, v192
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "copy_needs_wait"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt vmcnt(0)"
++; CHECK-NEXT: },
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v192, v190"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++; CHECK: "findings": [],
++define amdgpu_kernel void @copy_needs_wait(ptr addrspace(1) %in, ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %in, i32 %tid
++  %x = load i32, ptr addrspace(1) %p
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 19, !{
++    !{!"V_ADD_U32_e32", !"v191", !"v190", !"v192"}},
++    !{!"v190", !"v192"}}, i32 %x, i32 %x)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 19, !"v191"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; The author wrote the wait for the load in the code in front of the raw
++; region and marked it as kept as written. It stands in front of the
++; compiler's move, which needs no other: it is the author's instruction, is
++; in the code and has no entry.
++; ASM-LABEL: {{^}}kept_wait_at_copy:
++; ASM: global_load_dword v193, v{{[0-9]+}}, s[{{[0-9:]+}}]
++; ASM-NEXT: s_waitcnt vmcnt(0)
++; ASM-NEXT: v_mov_b32_e32 v195, v193
++; ASM-NEXT: ; fly_mir_raw id(20)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v194, v193, v195
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "kept_wait_at_copy"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v195, v193"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++; CHECK: "findings": [],
++define amdgpu_kernel void @kept_wait_at_copy(ptr addrspace(1) %in, ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %in, i32 %tid
++  %x = load i32, ptr addrspace(1) %p
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"S_WAITCNT", !"keep"}, i32 3952)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 20, !{
++    !{!"V_ADD_U32_e32", !"v194", !"v193", !"v195"}},
++    !{!"v193", !"v195"}}, i32 %x, i32 %x)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 20, !"v194"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; A region that is emitted as written (region markers with the flags 7) ends
++; directly in front of the raw region. Its load writes the register that the
++; value is bound to, and the compiler moves the value into the second
++; register it is bound to. The move and the wait that it needs stand between
++; the end marker and the raw region and are listed under "edge" of the raw
++; region, the wait in front of the move; nothing is added inside the region.
++; The result of the region's load is given no register in this file, so the
++; report has the region as not fully assigned; what stands between the two
++; regions does not depend on that.
++; ASM-LABEL: {{^}}check_region_at_copy:
++; ASM: ; fly_region_begin id(21) flags(7)
++; ASM-NEXT: ds_read_b32 v196, v{{[0-9]+}}
++; ASM-NEXT: ; fly_region_end id(21)
++; ASM-NEXT: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: v_mov_b32_e32 v198, v196
++; ASM-NEXT: ; fly_mir_raw id(22)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v197, v196, v198
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "check_region_at_copy"
++; CHECK: "id": 21,
++; CHECK: "instructions": 1,
++; CHECK-NEXT: "waits": 0,
++; CHECK-NEXT: "nops": 0,
++; CHECK: "padding": [],
++; CHECK-NEXT: "compiler_adds": false,
++; CHECK-NEXT: "findings": [],
++; CHECK-NEXT: "entry_added": []
++; CHECK: "id": 22,
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt lgkmcnt(0)"
++; CHECK-NEXT: },
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v198, v196"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++; CHECK: "findings": [],
++define amdgpu_kernel void @check_region_at_copy(ptr addrspace(1) %out, i32 %n) #1 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %t4 = shl i32 %tid, 2
++  %addr = add i32 %t4, %n
++  call void @llvm.amdgcn.fly.region.begin(i32 21, i32 7)
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"DS_READ_B32_gfx9", !"keep"}, i32 %addr, i32 0, i1 false)
++  call void @llvm.amdgcn.fly.region.end(i32 21)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 22, !{
++    !{!"V_ADD_U32_e32", !"v197", !"v196", !"v198"}},
++    !{!"v196", !"v198"}}, i32 %r, i32 %r)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 22, !"v197"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
++  ret void
++}
++
++; The author wrote a wait in the code in front of the raw region and did not
++; mark it as kept as written. It waits for the scalar loads and stands
++; directly in front of the compiler's move, which needs the load that writes
++; the register it reads. The written wait is merged with what the move
++; needs into one wait, and that wait is listed as "wait", "front".
++; ASM-LABEL: {{^}}written_wait_at_copy:
++; ASM: global_load_dword v199, v{{[0-9]+}}, s[{{[0-9:]+}}]
++; ASM-NEXT: s_waitcnt vmcnt(0) lgkmcnt(0)
++; ASM-NEXT: v_mov_b32_e32 v201, v199
++; ASM-NEXT: ; fly_mir_raw id(23)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v200, v199, v201
++; ASM-NEXT: ; %bb.
++; CHECK-LABEL: "kernel": "written_wait_at_copy"
++; CHECK: "saved": [],
++; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt vmcnt(0) lgkmcnt(0)"
++; CHECK-NEXT: },
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
++; CHECK-NEXT: "kind": "copy",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "v_mov_b32_e32 v201, v199"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++; CHECK-NEXT: "read_first": [
++; CHECK: "findings": [],
++define amdgpu_kernel void @written_wait_at_copy(ptr addrspace(1) %in, ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %in, i32 %tid
++  %x = load i32, ptr addrspace(1) %p
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"S_WAITCNT"}, i32 49279)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 23, !{
++    !{!"V_ADD_U32_e32", !"v200", !"v199", !"v201"}},
++    !{!"v199", !"v201"}}, i32 %x, i32 %x)
++  %y = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 23, !"v200"})
++  %q = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %y, ptr addrspace(1) %q
 +  ret void
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-loops.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-loops.ll
@@ -12031,10 +12529,10 @@ index 000000000..91ce5fd9d
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state.ll
 new file mode 100644
-index 000000000..b703db553
+index 000000000..6240ab7ad
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state.ll
-@@ -0,0 +1,777 @@
+@@ -0,0 +1,789 @@
 +; RUN: rm -rf %t && mkdir -p %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
@@ -12507,6 +13005,12 @@ index 000000000..b703db553
 +; CHECK-NEXT: ],
 +; CHECK-NEXT: "edge": [
 +; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt lgkmcnt(0)"
++; CHECK-NEXT: },
++; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",
 +; CHECK-NEXT: "where": "front",
@@ -12741,6 +13245,12 @@ index 000000000..b703db553
 +; CHECK: "read": [],
 +; CHECK-NEXT: "saved": [],
 +; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt lgkmcnt(0)"
++; CHECK-NEXT: },
 +; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",
@@ -13373,10 +13883,10 @@ index 000000000..a054692aa
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-values.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-values.ll
 new file mode 100644
-index 000000000..4b8d53d5b
+index 000000000..0a74d9984
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-values.ll
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,575 @@
 +; RUN: rm -rf %t && mkdir -p %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
@@ -13708,7 +14218,8 @@ index 000000000..4b8d53d5b
 +; ASM: s_load_dword s80, s[4:5], 0x8
 +; ASM: v_and_b32_e32 [[TID:v[0-9]+]], 0x3ff, v0
 +; ASM: v_mov_b32_e32 v100, [[TID]]
-+; ASM: s_mov_b32 s82, s80
++; ASM: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: s_mov_b32 s82, s80
 +; ASM-NEXT: ; fly_mir_raw id(10)
 +; ASM-NEXT: ; %bb.
 +; ASM-NEXT: v_add_u32_e32 v101, s80, v100
@@ -13748,6 +14259,12 @@ index 000000000..4b8d53d5b
 +; CHECK-NEXT: ],
 +; CHECK-NEXT: "saved": [],
 +; CHECK-NEXT: "edge": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "where": "front",
++; CHECK-NEXT: "asm": "s_waitcnt lgkmcnt(0)"
++; CHECK-NEXT: },
 +; CHECK-NEXT: {
 +; CHECK-NEXT: "pass": "amdgpu-fly-mir-raw",
 +; CHECK-NEXT: "kind": "copy",

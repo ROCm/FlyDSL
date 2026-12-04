@@ -705,7 +705,7 @@ and `asm`. The kinds:
 | `save` | a copy of EXEC or of a field of the mode register the region writes, in front | `amdgpu-fly-mir-raw` |
 | `restore` | the copy back, behind | `amdgpu-fly-mir-raw` |
 | `copy` | a move of a bound value into its register, in front, or of a read register, behind | `amdgpu-fly-mir-raw` |
-| `wait` | a wait in front of the region, or directly in front of a save or restore | `si-insert-waitcnts` |
+| `wait` | a wait in front of the region, or directly in front of a save, a restore or the copy of a bound value | `si-insert-waitcnts` |
 | `nop` | the same for nops | `gcn-hazard-recognizer` |
 | `fixup` | an instruction the hazard recognizer puts in front of the region's first instruction | `gcn-hazard-recognizer` |
 
@@ -757,8 +757,10 @@ two, under every value of `hazards=`. The compiler adds nothing inside either re
 the two belongs to the region it is added for. A wait, a nop or a fix-up that an instruction of the region
 behind needs for the code before it belongs to the region behind. In front of a none region it stands behind
 the end of the `compiler="check"` region and is listed under `edge` of the none region; when the none region
-binds a value that the compiler has to copy into its register, a wait that this copy needs stands in front of
-the copy and is in no list (`edge` has the copy). In front of a `compiler="check"` region it is what that
+binds a value that the compiler has to copy into its register, a wait or nop that this copy needs stands in
+front of the copy and is listed under `edge` in front of it (`kind` `wait` or `nop`, `where` `front`). A wait
+written without `keep=True` directly in front of that copy is joined with the copy's wait into one
+instruction and listed with it. In front of a `compiler="check"` region it is what that
 region gets for the code before it (`entry_added` in the report), and it is not listed under `edge` of the
 none region. What the compiler places behind a none region for that region itself (the restore of EXEC or of
 a field of the mode register, the copies out of the registers of `r.read`) stays under `edge` of the none
@@ -992,9 +994,10 @@ undefined reads: part1: s92 v104 a60
 ```
 
 `edge: N` counts the `edge` records of the region report, instructions the compiler added in front of or
-behind a region; `undefined reads:`, there only when a register is bound to the undefined value (rule 4),
-names those registers per region. The check fails, with `SPLIT FAILED: <why>` and exit status 1, if an
-instruction differs (but for what the compiler added in a lifted region under `--hazards fix`, below), if the
+behind a region (a wait in front of the copy of a bound value is one); `undefined reads:`, there only when a
+register is bound to the undefined value (rule 4), names those registers per region. The check fails, with
+`SPLIT FAILED: <why>` and exit status 1, if an instruction differs (but for what the compiler added in a
+lifted region under `--hazards fix`, below), if the
 launch state differs (the register counts aside: `SPLIT FAILED: the launch state
 differs (<fields>)`) or if `edge` is not 0. A failed check removes `<kernel>.split.py` and
 `<kernel>.split.hsaco` (a provisional rule) and keeps the report and, where the compile wrote one, the region

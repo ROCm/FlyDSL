@@ -901,3 +901,82 @@ def test_exec_that_a_region_preserves_is_not_saved(monkeypatch):
     words, saved = _text_words(compiled), _text_words(_compile(monkeypatch, _writes_exec()))
     at = saved.index(_MOV_EXEC_ALL)
     assert words == saved[: at - 1] + [_MOV_EXEC_ALL] + saved[at + 2 :]
+
+
+def _compile_stored(monkeypatch, body):
+    """Compile, without launching, a kernel that stores ``body(tid)`` per thread."""
+    _environment(monkeypatch, "gfx942")
+
+    @flyc.kernel
+    def kernel(C: fx.Pointer):
+        tid = fx.thread_idx.x
+        C[tid] = body(tid)
+
+    @flyc.jit
+    def launch(C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    return flyc.compile(launch, flyc.from_c_void_p(fx.Int32, 0), compile_only=True)
+
+
+#: gfx942: v_mov_b32_e32 v100, v0; v_add_u32_e32 v101, v100, v100; v_mov_b32_e32 v101, 7.
+_MOV_V100_V0, _ADD_V101_V100_V100, _MOV_V101_7 = 0x7EC80300, 0x68CAC964, 0x7ECA0287
+
+
+@needs_region_ops
+def test_a_kept_move_directly_in_front_of_a_region_is_the_move_into_the_bound_register(monkeypatch):
+    def body(tid):
+        moved = fx.rocdl.mir("V_MOV_B32_e32", tid, type=fx.Int32, keep=True)
+        with fx.region("k", **NONE) as r:
+            r.bind("v100", moved)
+            fx.rocdl.mir("V_ADD_U32_e32", "v101", "v100", "v100")
+            out = r.read("v101", fx.Int32)
+        return out
+
+    compiled = _compile_stored(monkeypatch, body)
+    # The kept move writes the bound register itself: the compiler adds no move of its own.
+    assert _reported(compiled)["edge"] == []
+    words = _text_words(compiled)
+    at = words.index(_ADD_V101_V100_V100)
+    assert words[at - 1] == _MOV_V100_V0 and words.count(_MOV_V100_V0) == 1
+
+
+@needs_region_ops
+def test_a_kept_move_directly_behind_a_region_reads_the_register_the_value_is_read_from(monkeypatch):
+    def body(tid):
+        with fx.region("k", **NONE) as r:
+            fx.rocdl.mir("V_MOV_B32_e32", "v101", 7)
+            out = r.read("v101", fx.Int32)
+        return fx.rocdl.mir("V_MOV_B32_e32", out, type=fx.Int32, keep=True)
+
+    compiled = _compile_stored(monkeypatch, body)
+    assert _reported(compiled)["edge"] == []
+    # Behind the written instruction: v_mov_b32_e32 vN, v101, the kept move.
+    words = _text_words(compiled)
+    at = words.index(_MOV_V101_7)
+    assert words[at + 1] & 0xFE01FFFF == 0x7E000365
+
+
+@needs_region_ops
+def test_the_wait_that_the_copy_of_a_bound_argument_needs_is_listed_in_front_of_the_copy(monkeypatch):
+    def body(a, n):
+        with fx.region("k", **NONE) as r:
+            # One argument in two registers: it is loaded into one and copied into the other.
+            r.bind("s80", n)
+            r.bind("s82", n)
+            fx.rocdl.mir("S_ADD_U32", "s81", "s80", "s82")
+            r.read("s81", fx.Int32)
+
+    compiled = _compile(monkeypatch, body)
+    (report,) = compiled.region_reports().values()
+    (raw,) = region_report.raw_regions(report).values()
+    assert [(edge["kind"], edge["where"], edge["pass"], edge["asm"]) for edge in raw["edge"]] == [
+        ("wait", "front", "si-insert-waitcnts", "s_waitcnt lgkmcnt(0)"),
+        ("copy", "front", "amdgpu-fly-mir-raw", "s_mov_b32 s82, s80"),
+    ]
+    # In the code: s_waitcnt lgkmcnt(0); s_mov_b32 s82, s80; s_add_u32 s81, s80, s82, the written instruction.
+    words = _text_words(compiled)
+    at = words.index(0x80515250)
+    assert words[at - 2 : at] == [0xBF8CC07F, 0xBED20050]
+    text = region_report.format_report(report)
+    assert "  added by the compiler in front of the region: s_waitcnt lgkmcnt(0) [wait, si-insert-waitcnts]\n" in text
