@@ -43,10 +43,29 @@ index 940e78445..0f8d04605 100644
    using RIK = MCResourceInfo::ResourceInfoKind;
    ProgInfo.NumArchVGPR = RawCounts.VGPRs ? CreateExpr(*RawCounts.VGPRs)
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
-index 67021e946..68d87ca8a 100644
+index 67021e946..96d865471 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
-@@ -202,10 +202,137 @@
+@@ -65,10 +65,14 @@
+ /// kernel descriptor enables (getLaunchState). A launch register is one of
+ ///
+ ///   an input        the hardware loads it;
+-///   an error        it does not, but would with every input enabled (the
+-///                   launch area: the scalar registers from s0 up to where
+-///                   all inputs together reach, and v0 to v2): the code
+-///                   reads an input whose switch is off;
++///   an error        it does not, and the register is in the launch area:
++///                   the scalar registers from s0 up to where all inputs
++///                   together reach, and v0 to v2. The code reads an input
++///                   whose switch is off, or it reads v1 or v2 on a
++///                   subtarget that packs the work-item ids into v0
++///                   (FeaturePackedTID), where LLVM takes every id from v0
++///                   (SITargetLowering::allocateSpecialEntryInputVGPRs)
++///                   and no switch brings one into v1 or v2;
+ ///   an undefined read  any other register: reported, not an error.
+ ///
+ /// Function attributes say what the kernel descriptor declares, each by
+@@ -202,10 +206,137 @@
  /// the kernel: after the error no object is to be written (llc writes none).
  ///
  /// The raw region is read once (validateFlyMIRRaw) and kept in the
@@ -187,7 +206,7 @@ index 67021e946..68d87ca8a 100644
  ///
  /// What the author answers for: nothing branches into or out of a raw region.
  //
-@@ -213,6 +340,7 @@
+@@ -213,6 +344,7 @@
  
  #include "AMDGPUFlyMIRRaw.h"
  #include "AMDGPU.h"
@@ -195,7 +214,7 @@ index 67021e946..68d87ca8a 100644
  #include "AMDGPUISelFlyMachineOp.h"
  #include "AMDGPUResourceUsageAnalysis.h"
  #include "GCNSubtarget.h"
-@@ -239,6 +367,7 @@
+@@ -239,6 +371,7 @@
  #include "llvm/IR/InstIterator.h"
  #include "llvm/IR/IntrinsicInst.h"
  #include "llvm/IR/IntrinsicsAMDGPU.h"
@@ -203,7 +222,7 @@ index 67021e946..68d87ca8a 100644
  #include "llvm/IR/Metadata.h"
  #include "llvm/InitializePasses.h"
  #include "llvm/MC/MCCodeEmitter.h"
-@@ -266,11 +395,37 @@ static cl::opt<std::string> FlyMIRRawTestChange(
+@@ -266,11 +399,37 @@ static cl::opt<std::string> FlyMIRRawTestChange(
               "it behind the last instruction, move the first s_nop that "
               "starts a block into the 'block' in front, let the first branch "
               "go to another 'label', remove the place where the raw region "
@@ -245,7 +264,7 @@ index 67021e946..68d87ca8a 100644
  struct llvm::AMDGPU::FlyMIRRawRegion {
    /// One explicit operand of an instruction of a raw region.
    struct Operand {
-@@ -291,13 +446,33 @@ struct llvm::AMDGPU::FlyMIRRawRegion {
+@@ -291,13 +450,33 @@ struct llvm::AMDGPU::FlyMIRRawRegion {
      bool isLabel() const { return !Label.empty(); }
    };
  
@@ -279,7 +298,7 @@ index 67021e946..68d87ca8a 100644
  
  namespace {
  
-@@ -417,6 +592,60 @@ static MCRegister parseRegister(StringRef Text, const GCNSubtarget &ST) {
+@@ -417,6 +596,60 @@ static MCRegister parseRegister(StringRef Text, const GCNSubtarget &ST) {
    return Reg;
  }
  
@@ -340,7 +359,7 @@ index 67021e946..68d87ca8a 100644
  /// Whether operand \p OpIdx of \p Desc, which takes a register, takes an
  /// immediate as well.
  static bool takesImmediate(const MCInstrDesc &Desc, unsigned OpIdx) {
-@@ -806,11 +1035,20 @@ static std::string parseInst(const MDTuple &Node, const GCNSubtarget &ST,
+@@ -806,11 +1039,20 @@ static std::string parseInst(const MDTuple &Node, const GCNSubtarget &ST,
    return {};
  }
  
@@ -363,7 +382,7 @@ index 67021e946..68d87ca8a 100644
        !isa_and_nonnull<ConstantAsMetadata>(Node->getOperand(0)) ||
        !isa<ConstantInt>(
            cast<ConstantAsMetadata>(Node->getOperand(0))->getValue()) ||
-@@ -828,13 +1066,97 @@ static std::optional<unsigned> getRegionId(const MDNode &Node) {
+@@ -828,13 +1070,97 @@ static std::optional<unsigned> getRegionId(const MDNode &Node) {
    return Id->getZExtValue();
  }
  
@@ -463,7 +482,7 @@ index 67021e946..68d87ca8a 100644
    std::optional<unsigned> Id = getRegionId(*Node);
    if (!Id) {
      const auto *Given = mdconst::extract<ConstantInt>(Node->getOperand(0));
-@@ -876,13 +1198,35 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
+@@ -876,13 +1202,35 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
              .str();
      ++K;
    }
@@ -504,7 +523,7 @@ index 67021e946..68d87ca8a 100644
  }
  
  /// Per item of \p R, and for the place behind the last one: its position
-@@ -953,8 +1297,74 @@ static void getReadsAndWrites(const Item &It, const SIInstrInfo &TII,
+@@ -953,8 +1301,74 @@ static void getReadsAndWrites(const Item &It, const SIInstrInfo &TII,
    Writes.append(Desc.implicit_defs().begin(), Desc.implicit_defs().end());
  }
  
@@ -580,7 +599,7 @@ index 67021e946..68d87ca8a 100644
  static SmallSetVector<MCRegister, 32> getWritten(const RawRegion &R,
                                                   const GCNSubtarget &ST) {
    const SIInstrInfo &TII = *ST.getInstrInfo();
-@@ -965,15 +1375,126 @@ static SmallSetVector<MCRegister, 32> getWritten(const RawRegion &R,
+@@ -965,15 +1379,126 @@ static SmallSetVector<MCRegister, 32> getWritten(const RawRegion &R,
        continue;
      Reads.clear();
      Writes.clear();
@@ -710,7 +729,7 @@ index 67021e946..68d87ca8a 100644
  /// The blocks \p R is emitted in.
  static BlockLayout layOutBlocks(const RawRegion &R, const SIInstrInfo &TII) {
    BlockLayout L;
-@@ -1089,6 +1610,9 @@ struct RegionFlow {
+@@ -1089,6 +1614,9 @@ struct RegionFlow {
    BitVector Indexed;
    /// Written by an instruction.
    BitVector Written;
@@ -720,7 +739,17 @@ index 67021e946..68d87ca8a 100644
    /// The highest register of the vector, the accumulation and the scalar
    /// register file that an instruction names, -1 for none, and the first
    /// item that names it.
-@@ -1286,6 +1810,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+@@ -1108,7 +1636,8 @@ struct LaunchInput {
+ struct LaunchState {
+   /// Loaded under the kernel descriptor of the function.
+   BitVector Loaded;
+-  /// The launch area: loaded if every input were enabled.
++  /// The launch area: the scalar registers that are loaded if every input is
++  /// enabled, and v0 to v2.
+   BitVector Area;
+   /// The inputs in scalar registers that the subtarget has, in the order the
+   /// hardware loads them from s0 on.
+@@ -1286,6 +1815,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
    Flow.IndexedLaunchAt.assign(NumUnits, ~0u);
    Flow.Indexed.resize(R.Items.size());
    Flow.Written.resize(NumUnits);
@@ -728,7 +757,7 @@ index 67021e946..68d87ca8a 100644
  
    BlockLayout L = layOutBlocks(R, TII);
    std::vector<SmallVector<unsigned, 2>> Succs = getBlockSuccessors(R, L, TII);
-@@ -1331,8 +1856,10 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+@@ -1331,8 +1861,10 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
    // The state at the end of a block, or at an instruction that leaves it,
    // joins the state at the start of the block To.
    auto Flows = [&](const BitVector &State, IndexMode Mode, unsigned To) {
@@ -740,7 +769,7 @@ index 67021e946..68d87ca8a 100644
      BitVector Old = Unwritten[To];
      uint8_t OldMode = ModeAt[To].Bits;
      Unwritten[To] |= State;
-@@ -1355,7 +1882,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+@@ -1355,7 +1887,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
        const Item &It = R.Items[K];
        Reads.clear();
        Writes.clear();
@@ -749,7 +778,87 @@ index 67021e946..68d87ca8a 100644
        // What the indexed-register mode makes of the operands.
        IndexedSrcs.clear();
        int IndexedDst = -1;
-@@ -1782,7 +2309,7 @@ static std::string parseInputs(StringRef Text, RawInputs &Inputs) {
+@@ -1474,12 +2006,13 @@ static std::vector<std::string> nameRegisters(const BitVector &Units,
+ /// SIMachineFunctionInfo hands out for a kernel, by the switches the kernel
+ /// descriptor is made of (AMDGPUAsmPrinter::getAmdhsaKernelCodeProperties,
+ /// getSIProgramInfo). The inputs in scalar registers are loaded from s0 on,
+-/// one behind the other, those that are enabled; the work-item ids go to v0,
+-/// and to v1 and v2 with the ids y and z; EXEC is always loaded. A raw kernel
+-/// has no private segment, so its wave offset is not loaded. A function with
+-/// a raw region is a kernel (checkWholeFunction), and its switches are those
+-/// of its attributes "amdgpu-fly-mir-raw-ids" and "amdgpu-fly-mir-raw-inputs"
+-/// where it has them (validateFlyMIRRaw).
++/// one behind the other, those that are enabled; the work-item id x goes to
++/// v0, and the ids y and z to v1 and v2, or all of them to v0 on a subtarget
++/// that packs them (GCNSubtarget::hasPackedTID); EXEC is always loaded. A
++/// raw kernel has no private segment, so its wave offset is not loaded. A
++/// function with a raw region is a kernel (checkWholeFunction), and its
++/// switches are those of its attributes "amdgpu-fly-mir-raw-ids" and
++/// "amdgpu-fly-mir-raw-inputs" where it has them (validateFlyMIRRaw).
+ static LaunchState getLaunchState(const MachineFunction &MF) {
+   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+@@ -1529,12 +2062,19 @@ static LaunchState getLaunchState(const MachineFunction &MF) {
+       Set(LS.Loaded, SGPRs[I]);
+   }
+   // The work-item id x is always loaded: the descriptor has the number of
+-  // ids, x, x and y, or all three.
++  // ids, x, x and y, or all three. On a subtarget that packs the ids
++  // (FeaturePackedTID) LLVM takes each of them from a field of v0
++  // (SITargetLowering::allocateSpecialEntryInputVGPRs), so v0 is all that is
++  // loaded, whatever the number; on any other subtarget the id y is in v1
++  // and the id z in v2. v1 and v2 are in the launch area on both: a read of
++  // one that holds no id is an error (checkLaunch).
+   Set(LS.Loaded, AMDGPU::VGPR0);
+-  if (MFI.hasWorkItemIDY())
+-    Set(LS.Loaded, AMDGPU::VGPR1);
+-  if (MFI.hasWorkItemIDZ())
+-    Set(LS.Loaded, AMDGPU::VGPR2);
++  if (!ST.hasPackedTID()) {
++    if (MFI.hasWorkItemIDY())
++      Set(LS.Loaded, AMDGPU::VGPR1);
++    if (MFI.hasWorkItemIDZ())
++      Set(LS.Loaded, AMDGPU::VGPR2);
++  }
+   for (MCRegister Reg : {AMDGPU::VGPR0, AMDGPU::VGPR1, AMDGPU::VGPR2})
+     Set(LS.Area, Reg);
+   return LS;
+@@ -1573,7 +2113,8 @@ static std::string describeScalarInputs(const LaunchState &LS) {
+ /// The launch registers of \p Flow that the hardware does not load although
+ /// they are in the launch area, each as the text of an error that names the
+ /// first instruction of \p R that reads the register. An input that the code
+-/// of a raw region reads is one the kernel descriptor enables. A register
++/// of a raw region reads is one the kernel descriptor enables, and v1 and v2
++/// are read at launch only where the subtarget has an id in them. A register
+ /// that only an operand of the indexed-register mode may name counts as
+ /// well: nothing says that the index does not lead to it.
+ static std::vector<std::string> checkLaunch(const RawRegion &R,
+@@ -1597,12 +2138,18 @@ static std::vector<std::string> checkLaunch(const RawRegion &R,
+     }
+     bool ByIndex = At == ~0u;
+     // The descriptor holds how many work-item ids are loaded: x, x and y, or
+-    // all three.
+-    std::string Why =
+-        IsVGPR ? std::string("the hardware loads it only with the work-item "
+-                             "id ") +
+-                     (Index == 1 ? "y" : "z") + " enabled"
+-               : describeScalarInputs(LS);
++    // all three. Where the subtarget packs them into v0 no number of ids
++    // brings one into v1 or v2.
++    std::string Why;
++    if (!IsVGPR)
++      Why = describeScalarInputs(LS);
++    else if (ST.hasPackedTID())
++      Why = "this target packs the work-item ids into v0 and loads no id "
++            "into v" +
++            std::to_string(Index);
++    else
++      Why = std::string("the hardware loads it only with the work-item id ") +
++            (Index == 1 ? "y" : "z") + " enabled";
+     Errors.push_back(describeItem(R, ByIndex ? IndexedAt : At) + ": reads " +
+                      (IsVGPR ? "v" : "s") + std::to_string(Index) +
+                      " at launch" +
+@@ -1782,7 +2329,7 @@ static std::string parseInputs(StringRef Text, RawInputs &Inputs) {
  
  AMDGPU::FlyMIRRawCounts
  AMDGPU::getFlyMIRRawCounts(const MachineFunction &MF) {
@@ -758,7 +867,7 @@ index 67021e946..68d87ca8a 100644
      return {};
    return readCounts(MF.getFunction(), MF.getSubtarget<GCNSubtarget>());
  }
-@@ -1988,7 +2515,7 @@ static std::string describeInst(const Instruction &I) {
+@@ -1988,7 +2535,7 @@ static std::string describeInst(const Instruction &I) {
  /// a raw region to a caller.
  static std::string checkWholeFunction(const IntrinsicInst &II) {
    const Function &F = *II.getFunction();
@@ -767,7 +876,7 @@ index 67021e946..68d87ca8a 100644
                               "and 'ret void'; found ";
    static const char NoArgs[] = ": a raw kernel must not use its arguments";
    for (const Argument &Arg : F.args())
-@@ -2082,154 +2609,1043 @@ static std::string checkFunctionInputs(const Function &F,
+@@ -2082,154 +2629,1043 @@ static std::string checkFunctionInputs(const Function &F,
    return {};
  }
  
@@ -1032,10 +1141,6 @@ index 67021e946..68d87ca8a 100644
 -void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
 -  const Function &F = MF.getFunction();
 -  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
--  const SIInstrInfo &TII = *ST.getInstrInfo();
--  // After an error of a pass behind the expansion the code is known not to
--  // be the code written.
--  if (MF.getInfo<SIMachineFunctionInfo>()->isFlyMIRRawReported())
 +/// Why the raw region \p R inside a kernel cannot hold an instruction of the
 +/// indexed-register mode, or an empty string if it has none. With the mode
 +/// on, a vector destination is another register than the one written, which
@@ -1101,7 +1206,10 @@ index 67021e946..68d87ca8a 100644
 +static std::string checkStateWrites(const RawRegion &R,
 +                                    const GCNSubtarget &ST) {
 +  using namespace AMDGPU::Hwreg;
-+  const SIInstrInfo &TII = *ST.getInstrInfo();
+   const SIInstrInfo &TII = *ST.getInstrInfo();
+-  // After an error of a pass behind the expansion the code is known not to
+-  // be the code written.
+-  if (MF.getInfo<SIMachineFunctionInfo>()->isFlyMIRRawReported())
 +  SmallVector<MCRegister, 8> Reads, Writes;
 +  for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
 +    const Item &It = R.Items[K];
@@ -1941,7 +2049,7 @@ index 67021e946..68d87ca8a 100644
  
    BlockLayout L = layOutBlocks(R, TII);
    std::vector<unsigned> PosOf = getPositions(R);
-@@ -2275,30 +3691,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2275,30 +3711,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
    };
  
    // The instructions: those of the raw region in the order written, nothing
@@ -1992,7 +2100,7 @@ index 67021e946..68d87ca8a 100644
        if (Pos == Insts.size()) {
          if (IsRaw)
            return Fail("'" + AMDGPU::getFlyMIRRawAsm(MI) +
-@@ -2331,7 +3758,8 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2331,7 +3778,8 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
    if (!Head)
      return Fail("the place where the raw region starts was removed");
    std::vector<const MachineBasicBlock *> Blocks;
@@ -2002,7 +2110,7 @@ index 67021e946..68d87ca8a 100644
    for (unsigned I = 0; I != L.NumBlocks; ++I, ++Next) {
      if (Next == MF.end())
        return Fail("a block of the raw region was removed");
-@@ -2356,6 +3784,71 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2356,6 +3804,71 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
                        Op.Label + "' any more");
        }
      }
@@ -2074,7 +2182,7 @@ index 67021e946..68d87ca8a 100644
  }
  
  /// The code of the compiler that the raw region \p R of \p MF runs into, as
-@@ -2384,7 +3877,8 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
+@@ -2384,7 +3897,8 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
    const MachineInstr *Last = nullptr;
    for (const MachineBasicBlock &MBB : MF)
      for (const MachineInstr &MI : MBB.instrs())
@@ -2084,7 +2192,7 @@ index 67021e946..68d87ca8a 100644
          Last = &MI;
    std::string Text;
    bool Behind = false;
-@@ -2403,110 +3897,173 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
+@@ -2403,110 +3917,173 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
    return Text;
  }
  
@@ -2342,7 +2450,7 @@ index 67021e946..68d87ca8a 100644
      J.attributeArray("findings", [&] {
        for (const SIMachineFunctionInfo::FlyMIRRawFinding &Finding : Findings)
          J.object([&] {
-@@ -2514,12 +4071,10 @@ void AMDGPU::writeFlyMIRRawReport(
+@@ -2514,12 +4091,10 @@ void AMDGPU::writeFlyMIRRawReport(
            unsigned Item = std::min<size_t>(Finding.Item, R.Items.size());
            while (Item != R.Items.size() && R.Items[Item].isLabel())
              ++Item;
@@ -2356,7 +2464,7 @@ index 67021e946..68d87ca8a 100644
            J.attribute("would_add", Finding.WouldAdd);
            if (!Finding.Hazard.empty())
              J.attribute("hazard", Finding.Hazard);
-@@ -2530,28 +4085,225 @@ void AMDGPU::writeFlyMIRRawReport(
+@@ -2530,28 +4105,225 @@ void AMDGPU::writeFlyMIRRawReport(
          J.object([&] {
            J.attribute("pass", DEBUG_TYPE);
            J.attribute("kind", "tail");
@@ -2591,7 +2699,7 @@ index 67021e946..68d87ca8a 100644
    assert(R && "validation removes a raw region that it does not keep");
    return DAG.getMachineNode(AMDGPU::FLY_MIR_RAW, DL, MVT::Other,
                              DAG.getTargetConstant(R->Id, DL, MVT::i32),
-@@ -2559,13 +4311,15 @@ SDNode *AMDGPU::selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG) {
+@@ -2559,13 +4331,15 @@ SDNode *AMDGPU::selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG) {
  }
  
  /// The raw region that the instruction \p MI stands for, or null with an
@@ -2611,7 +2719,7 @@ index 67021e946..68d87ca8a 100644
      return R;
    AMDGPU::reportFlyMIRRaw(MF.getFunction(), MI.getDebugLoc(),
                            "raw region " + Twine(Id) +
-@@ -2574,6 +4328,127 @@ static const RawRegion *getRegionOf(const MachineInstr &MI) {
+@@ -2574,6 +4348,127 @@ static const RawRegion *getRegionOf(const MachineInstr &MI) {
    return nullptr;
  }
  
@@ -2739,7 +2847,7 @@ index 67021e946..68d87ca8a 100644
  MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
                                           MachineBasicBlock *BB,
                                           const GCNSubtarget &ST) {
-@@ -2588,6 +4463,13 @@ MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
+@@ -2588,10 +4483,17 @@ MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
    }
    const RawRegion &R = *Kept;
  
@@ -2751,9 +2859,16 @@ index 67021e946..68d87ca8a 100644
 +  }
 +
    // What the raw region reads at launch and what it writes, for every pass
-   // up to its expansion. A launch register that the hardware would load with
-   // an input that the kernel descriptor does not enable is an error: the
-@@ -2631,6 +4513,223 @@ private:
+-  // up to its expansion. A launch register that the hardware would load with
+-  // an input that the kernel descriptor does not enable is an error: the
+-  // code reads an input that is off.
++  // up to its expansion. A launch register of the launch area that the
++  // hardware does not load is an error: the code reads an input that is off,
++  // or v1 or v2 where the work-item ids are packed into v0 (checkLaunch).
+   RegionFlow Flow = analyzeFlow(R, ST);
+   for (const std::string &Err : checkLaunch(R, Flow, getLaunchState(MF), ST))
+     AMDGPU::reportFlyMIRRaw(F, MI.getDebugLoc(),
+@@ -2631,6 +4533,222 @@ private:
  
  } // end anonymous namespace
  
@@ -2965,8 +3080,7 @@ index 67021e946..68d87ca8a 100644
 +            AMDGPU::getFlyMIRRawEdge(Copy);
 +        Mark && Mark->isState())
 +      continue;
-+    if (!isRegisterMove(Copy) ||
-+        !isOneOf(Copy.getOperand(1), R.Reads, TRI))
++    if (!isRegisterMove(Copy) || !isOneOf(Copy.getOperand(1), R.Reads, TRI))
 +      break;
 +    if (SIInstrInfo::isKeptAsWritten(Copy))
 +      continue;
@@ -2977,7 +3091,7 @@ index 67021e946..68d87ca8a 100644
  void AMDGPUFlyMIRRawExpand::expand(
      MachineInstr &MI, SmallPtrSetImpl<MachineBasicBlock *> &Written,
      SmallVectorImpl<MachineBasicBlock *> &New) {
-@@ -2683,6 +4782,14 @@ void AMDGPUFlyMIRRawExpand::expand(
+@@ -2683,6 +4801,14 @@ void AMDGPUFlyMIRRawExpand::expand(
    }
  
    bool Failed = false;
@@ -2992,7 +3106,7 @@ index 67021e946..68d87ca8a 100644
    for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
      const Item &It = R.Items[K];
      if (It.isLabel())
-@@ -2761,10 +4868,17 @@ void AMDGPUFlyMIRRawExpand::expand(
+@@ -2761,10 +4887,17 @@ void AMDGPUFlyMIRRawExpand::expand(
    }
    New.push_back(Tail);
  
@@ -3012,7 +3126,7 @@ index 67021e946..68d87ca8a 100644
      for (const std::string &Err : checkCounts(MF, R, analyzeFlow(R, ST)))
        AMDGPU::reportFlyMIRRaw(F, DL, "raw region " + Twine(Id) + ": " + Err);
  }
-@@ -2773,7 +4887,7 @@ bool AMDGPUFlyMIRRawExpand::runOnMachineFunction(MachineFunction &MF) {
+@@ -2773,7 +4906,7 @@ bool AMDGPUFlyMIRRawExpand::runOnMachineFunction(MachineFunction &MF) {
    SmallVector<MachineInstr *, 1> Regions;
    for (MachineBasicBlock &MBB : MF)
      for (MachineInstr &MI : MBB)
@@ -3021,7 +3135,7 @@ index 67021e946..68d87ca8a 100644
          Regions.push_back(&MI);
    if (Regions.empty())
      return false;
-@@ -2851,7 +4965,7 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
+@@ -2851,7 +4984,7 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
    MachineInstr *Last = nullptr;
    for (MachineBasicBlock &MBB : MF)
      for (MachineInstr &MI : MBB) {
@@ -3030,7 +3144,7 @@ index 67021e946..68d87ca8a 100644
          Head = &MI;
        if (!SIInstrInfo::isFlyMIRRaw(MI))
          continue;
-@@ -2873,6 +4987,17 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
+@@ -2873,6 +5006,17 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
        Head->eraseFromParent();
      return;
    }
@@ -3048,7 +3162,7 @@ index 67021e946..68d87ca8a 100644
    if (How == "tail-block") {
      MachineBasicBlock &Back = MF.back();
      if (Head && Back.empty()) {
-@@ -2913,11 +5038,8 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2913,11 +5057,8 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
    const Function &F = MF.getFunction();
    const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
    const SIInstrInfo &TII = *ST.getInstrInfo();
@@ -3061,7 +3175,7 @@ index 67021e946..68d87ca8a 100644
  
    // Where each block starts, as branch relaxation counts it: the sizes of
    // the instructions, and the alignment of a block with the most padding it
-@@ -2941,9 +5063,12 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2941,9 +5082,12 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
      uint64_t At = StartOf[&MBB];
      for (const MachineInstr &MI : MBB) {
        unsigned Region, Item;
@@ -3075,7 +3189,7 @@ index 67021e946..68d87ca8a 100644
          int64_t Distance =
              int64_t(StartOf[MI.getOperand(0).getMBB()]) - int64_t(At);
          if (!TII.isBranchOffsetInRange(MI.getOpcode(), Distance)) {
-@@ -2953,9 +5078,9 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2953,9 +5097,9 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
            AMDGPU::reportFlyMIRRaw(
                F, MI.getDebugLoc(),
                "raw region " + Twine(R.Id) + ": pos " +
@@ -3089,7 +3203,7 @@ index 67021e946..68d87ca8a 100644
                    ", out of the reach of the branch; the code that reaches "
                    "it would not be the code written");
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
-index ab4265019..d7cf9ea84 100644
+index ab4265019..470430bb4 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
 @@ -28,6 +28,7 @@ class Function;
@@ -3263,7 +3377,7 @@ index ab4265019..d7cf9ea84 100644
  /// Check the llvm.amdgcn.fly.mir.raw call of the function of \p MF: the
  /// function is a kernel, the call and "ret void" are the whole of it, and the
  /// raw region is well formed.
-@@ -137,23 +254,60 @@ void writeFlyMIRRawReport(
+@@ -137,27 +254,65 @@ void writeFlyMIRRawReport(
  /// already: a raw region is read once.
  void validateFlyMIRRaw(MachineFunction &MF);
  
@@ -3333,8 +3447,15 @@ index ab4265019..d7cf9ea84 100644
 +/// launch
  /// registers of the raw region, which become live into the function, and the
  /// registers it writes, as its implicit operands. A launch register that the
- /// hardware does not load, and would with an input enabled that the kernel
-@@ -176,8 +330,11 @@ getFlyMIRRawListWriter(const GCNSubtarget &ST);
+-/// hardware does not load, and would with an input enabled that the kernel
+-/// descriptor has off, is reported.
++/// hardware does not load is reported: one that it would load with an input
++/// enabled that the kernel descriptor has off, and v1 or v2 on a target that
++/// packs the work-item ids into v0.
+ MachineBasicBlock *emitFlyMIRRaw(MachineInstr &MI, MachineBasicBlock *BB,
+                                  const GCNSubtarget &ST);
+ 
+@@ -176,8 +331,11 @@ getFlyMIRRawListWriter(const GCNSubtarget &ST);
  
  } // end namespace AMDGPU
  
@@ -3995,7 +4116,7 @@ index 0dce5150f..2138d4f92 100644
    case AMDGPU::SI_INIT_M0: {
      MachineOperand &M0Init = MI.getOperand(0);
 diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
-index ddc7e4ce1..999f65022 100644
+index ddc7e4ce1..c4ac9e096 100644
 --- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 @@ -62,6 +62,12 @@ static cl::opt<bool> ExpertSchedulingModeFlag(
@@ -4022,7 +4143,12 @@ index ddc7e4ce1..999f65022 100644
      bool Dirty = true;
      BlockInfo() = default;
      BlockInfo(BlockInfo &&) = default;
-@@ -505,6 +515,15 @@ public:
+@@ -500,11 +510,19 @@ public:
+   bool isFlyMIRRawWait(MachineInstr &Inst) const;
+   bool applyFlyMIRRawWait(const MachineInstr &Inst,
+                           WaitcntBrackets &ScoreBrackets,
+-                          bool MaxIsNoWait = false,
+                           AMDGPU::Waitcnt *Decoded = nullptr) const;
    void addFlyMIRRawFinding(const MachineInstr &MI, const char *Kind,
                             std::string WouldAdd, bool Behind = false,
                             bool Region = false);
@@ -4038,7 +4164,7 @@ index ddc7e4ce1..999f65022 100644
    MachineInstr *findFlyRegionEntryWait(MachineBasicBlock &Block,
                                         MachineBasicBlock::instr_iterator Begin);
    bool generateWaitcnt(AMDGPU::Waitcnt Wait,
-@@ -582,7 +601,51 @@ public:
+@@ -582,7 +600,51 @@ public:
    /// \Return true if we have no score entries for counter \p T.
    bool empty(AMDGPU::InstCounterType T) const { return getScoreRange(T) == 0; }
  
@@ -4090,7 +4216,7 @@ index ddc7e4ce1..999f65022 100644
    unsigned getScoreLB(AMDGPU::InstCounterType T) const {
      assert(T < AMDGPU::NUM_INST_CNTS);
      return ScoreLBs[T];
-@@ -1431,6 +1494,9 @@ void WaitcntBrackets::purgeEmptyTrackingData() {
+@@ -1431,6 +1493,9 @@ void WaitcntBrackets::purgeEmptyTrackingData() {
  void WaitcntBrackets::determineWaitForScore(AMDGPU::InstCounterType T,
                                              unsigned ScoreToWait,
                                              AMDGPU::Waitcnt &Wait) const {
@@ -4100,7 +4226,7 @@ index ddc7e4ce1..999f65022 100644
    const unsigned LB = getScoreLB(T);
    const unsigned UB = getScoreUB(T);
  
-@@ -1523,6 +1589,7 @@ MCPhysReg WaitcntBrackets::determineVGPR16Dependency(const MachineInstr &MI,
+@@ -1523,6 +1588,7 @@ MCPhysReg WaitcntBrackets::determineVGPR16Dependency(const MachineInstr &MI,
        AMDGPU::isHi16Reg(Reg, Context->TRI) ? AMDGPU::lo16 : AMDGPU::hi16);
  
    AMDGPU::Waitcnt Wait;
@@ -4108,7 +4234,7 @@ index ddc7e4ce1..999f65022 100644
    for (MCRegUnit RU : regunits(OtherHalf))
      determineWaitForScore(T, getVMemScore(toVMEMID(RU), T), Wait);
  
-@@ -1754,6 +1821,23 @@ bool WaitcntGeneratorPreGFX12::applyPreexistingWaitcnt(
+@@ -1754,6 +1820,23 @@ bool WaitcntGeneratorPreGFX12::applyPreexistingWaitcnt(
          ScoreBrackets.simplifyWaitcnt(OldWait);
          ScoreBrackets.simplifyVmemInvOnlyWait(OldWait);
        }
@@ -4132,7 +4258,7 @@ index ddc7e4ce1..999f65022 100644
        Wait = Wait.combined(OldWait);
  
        // Merge consecutive waitcnt of the same type by erasing multiples.
-@@ -3072,18 +3156,33 @@ bool SIInsertWaitcnts::isFlyMIRRawWait(MachineInstr &Inst) const {
+@@ -3072,23 +3155,36 @@ bool SIInsertWaitcnts::isFlyMIRRawWait(MachineInstr &Inst) const {
           (IsExpertMode && Opc == AMDGPU::S_WAITCNT_DEPCTR);
  }
  
@@ -4140,11 +4266,7 @@ index ddc7e4ce1..999f65022 100644
 -/// is neither merged with another wait nor changed. It counts for what it
 -/// waits for. Returns false for a wait that is not known here: what it waits
 -/// for cannot be counted.
-+/// FlyDSL extension: the wait \p Inst is an instruction of a raw region or
-+/// of a region that is emitted as written, so it is neither merged with
-+/// another wait nor changed. It counts for what it waits for. Returns false
-+/// for a wait that is not known here: what it waits for cannot be counted.
- /// With \p MaxIsNoWait a count that is the maximum of its field is not
+-/// With \p MaxIsNoWait a count that is the maximum of its field is not
 -/// applied. That is the model of this pass, and no statement about the
 -/// hardware: determineWaitForScore never asks for more than the maximum
 -/// less one, so a count at the maximum meets no need, and the path that adds
@@ -4152,32 +4274,55 @@ index ddc7e4ce1..999f65022 100644
 -/// the counter. The walk of a region that is emitted as written judges that
 -/// instruction the same way. Counting the written maximum would take the
 -/// oldest of more events than the field holds for done.
-+/// applied: the state is left as without that count. That is the rule for
-+/// every counter type of every target, also from GFX12 on, where the
-+/// generator still applies a written maximum in other code. Applied, it
-+/// would take the oldest of more events than the field holds for done, and a
-+/// later instruction that needs one of them would get no wait. The waits of
-+/// this pass stop below the maximum (determineWaitForScore: "If a counter
-+/// has been maxed out avoid overflow by waiting for MAX(CounterType) - 1
-+/// instead."), so a count at the maximum meets no need of this pass. Before
-+/// GFX12 the path that adds waits does not apply a written maximum of
-+/// LOAD_CNT, EXP_CNT or DS_CNT of an S_WAITCNT either; a written
-+/// S_WAITCNT_VSCNT at the maximum it applies
++/// FlyDSL extension: the wait \p Inst is an instruction of a raw region or
++/// of a region that is emitted as written, so it is neither merged with
++/// another wait nor changed. It counts for what it waits for. Returns false
++/// for a wait that is not known here: what it waits for cannot be counted.
++/// A count that is the maximum of its field is not applied: the state is
++/// left as without that count. That is the rule for every counter type of
++/// every target, also from GFX12 on, where the generator still applies a
++/// written maximum in other code. Applied, it would take the oldest of more
++/// events than the field holds for done, and a later instruction that needs
++/// one of them would get no wait. The waits of this pass stop below the
++/// maximum (determineWaitForScore: "If a counter has been maxed out avoid
++/// overflow by waiting for MAX(CounterType) - 1 instead."), so a count at
++/// the maximum meets no need of this pass. Before GFX12 the path that adds
++/// waits does not apply a written maximum of LOAD_CNT, EXP_CNT or DS_CNT of
++/// an S_WAITCNT either; a written S_WAITCNT_VSCNT at the maximum it applies
 +/// (WaitcntGeneratorPreGFX12::applyPreexistingWaitcnt, behind
 +/// -amdgpu-fly-written-max-is-no-wait, on by default; that switch does not
-+/// act on \p MaxIsNoWait). Not applied, a later instruction that needs an
++/// act on this function). Not applied, a later instruction that needs an
 +/// event that was outstanding at the wait may get one more wait, or be one
 +/// more finding.
-+/// It is passed wherever code that gets its waits from this pass follows on
-+/// the state: for a raw region inside a kernel (both states of
-+/// insertWaitcntInFlyMIRRawBlock and the look-ahead of
-+/// determineFlyMIRRawFrontWait) and for a region that is emitted as written.
-+/// The walk of a raw kernel does not pass it: there every count is applied
-+/// as it is written.
++/// Every state that a wait is counted on here goes on to an instruction
++/// whose need is answered by a wait of this pass or by a finding: for a raw
++/// region inside a kernel (both states of insertWaitcntInFlyMIRRawBlock and
++/// the look-ahead of determineFlyMIRRawFrontWait), for a region that is
++/// emitted as written and for the walk of a raw kernel, where a need that
++/// the written waits do not meet is a finding.
  /// \p Decoded, if given, gets the counts as they are written, for all but
  /// S_WAIT_IDLE.
  bool SIInsertWaitcnts::applyFlyMIRRawWait(const MachineInstr &Inst,
-@@ -3174,15 +3273,202 @@ void SIInsertWaitcnts::addFlyMIRRawFinding(const MachineInstr &MI,
+                                           WaitcntBrackets &ScoreBrackets,
+-                                          bool MaxIsNoWait,
+                                           AMDGPU::Waitcnt *Decoded) const {
+   AMDGPU::IsaVersion IV = AMDGPU::getIsaVersion(ST.getCPU());
+   unsigned Opc = Inst.getOpcode();
+@@ -3153,10 +3249,9 @@ bool SIInsertWaitcnts::applyFlyMIRRawWait(const MachineInstr &Inst,
+   }
+   if (Decoded)
+     *Decoded = Wait;
+-  if (MaxIsNoWait)
+-    for (AMDGPU::InstCounterType T : AMDGPU::inst_counter_types())
+-      if (Wait.get(T) != 0 && Wait.get(T) == Limits.get(T))
+-        Wait.set(T, ~0u);
++  for (AMDGPU::InstCounterType T : AMDGPU::inst_counter_types())
++    if (Wait.get(T) != 0 && Wait.get(T) == Limits.get(T))
++      Wait.set(T, ~0u);
+   ScoreBrackets.applyWaitcnt(Wait);
+   return true;
+ }
+@@ -3174,15 +3269,202 @@ void SIInsertWaitcnts::addFlyMIRRawFinding(const MachineInstr &MI,
          {&MI, Kind, std::move(WouldAdd), Behind, Region});
  }
  
@@ -4258,7 +4403,7 @@ index ddc7e4ce1..999f65022 100644
 +    if (!SIInstrInfo::isFlyRecordOnly(Inst))
 +      break;
 +    if (isFlyMIRRawWait(Inst)) {
-+      applyFlyMIRRawWait(Inst, Ahead, /*MaxIsNoWait=*/true);
++      applyFlyMIRRawWait(Inst, Ahead);
 +      continue;
 +    }
 +    Ahead.applyWaitcnt(Split(Inst));
@@ -4383,7 +4528,7 @@ index ddc7e4ce1..999f65022 100644
  MachineInstr *SIInsertWaitcnts::findFlyRegionEntryWait(
      MachineBasicBlock &Block, MachineBasicBlock::instr_iterator Begin) {
    MachineInstr *First = nullptr;
-@@ -3333,6 +3619,12 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3333,6 +3615,12 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
    FlyMIRRawFindings.erase(&Block);
    FlyForkErasedSLoads.clear();
  
@@ -4396,7 +4541,7 @@ index ddc7e4ce1..999f65022 100644
    // Walk over the instructions.
    MachineInstr *OldWaitcntInstr = nullptr;
  
-@@ -3399,6 +3691,16 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3399,6 +3687,16 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
      }
      if (isNonWaitcntMetaInst(Inst))
        continue;
@@ -4413,7 +4558,20 @@ index ddc7e4ce1..999f65022 100644
      // Track pre-existing waitcnts that were added in earlier iterations or by
      // the memory legalizer. FlyDSL extension: a wait of a raw region is not
      // one of them; it is an instruction like any other.
-@@ -3447,19 +3749,24 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3417,10 +3715,9 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+       // behind the region and never loses one. Neither does a count that is
+       // the maximum of its field, in either state.
+       AMDGPU::Waitcnt Written;
+-      bool Known = applyFlyMIRRawWait(Inst, ScoreBrackets,
+-                                      /*MaxIsNoWait=*/true, &Written);
++      bool Known = applyFlyMIRRawWait(Inst, ScoreBrackets, &Written);
+       if (FlyFork)
+-        applyFlyMIRRawWait(Inst, *FlyFork, /*MaxIsNoWait=*/true);
++        applyFlyMIRRawWait(Inst, *FlyFork);
+       // Only a wait that the pass merges with its neighbours in other code
+       // goes on the run; any other wait is an instruction there and ends it.
+       if (Known &&
+@@ -3447,19 +3744,24 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
      // FlyDSL extension: nothing is added in front of an instruction of a raw
      // region, and a wait it needs and does not have is a finding of the region
      // report. The wait is the one that would be placed, as it would be
@@ -4421,7 +4579,7 @@ index ddc7e4ce1..999f65022 100644
 -    // missing wait is one finding. A wait of the raw region counts for what
 -    // it waits for. A wait is not moved in front of a loop of a raw region.
 +    // placed, and it is taken back. A wait of the raw region counts for what
-+    // it waits for, here also with a count that is the maximum of its field
++    // it waits for; a count that is the maximum of its field is no wait
 +    // (applyFlyMIRRawWait). A wait is not moved in front of a loop of a raw
 +    // region.
 +    // This arm walks a raw kernel: the state goes on as with the wait that
@@ -4446,7 +4604,7 @@ index ddc7e4ce1..999f65022 100644
          continue;
        }
        AMDGPU::Waitcnt Wait =
-@@ -3614,6 +3921,10 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3614,6 +3916,10 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
        Wait.set(AMDGPU::DS_CNT, 0);
    }
  
@@ -4457,7 +4615,7 @@ index ddc7e4ce1..999f65022 100644
    // Combine or remove any redundant waitcnts at the end of the block.
    Modified |= generateWaitcnt(Wait, Block.instr_end(), Block, ScoreBrackets,
                                OldWaitcntInstr);
-@@ -3627,6 +3938,213 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+@@ -3627,6 +3933,213 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
    return Modified;
  }
  
@@ -4557,9 +4715,9 @@ index ddc7e4ce1..999f65022 100644
 +    // maximum would take the oldest of more events than the field holds for
 +    // done there (applyFlyMIRRawWait).
 +    if (isFlyMIRRawWait(Inst)) {
-+      if (!applyFlyMIRRawWait(Inst, ScoreBrackets, /*MaxIsNoWait=*/true))
++      if (!applyFlyMIRRawWait(Inst, ScoreBrackets))
 +        reportFlyMIRRawUnknownWait(Inst);
-+      applyFlyMIRRawWait(Inst, Fork, /*MaxIsNoWait=*/true);
++      applyFlyMIRRawWait(Inst, Fork);
 +      continue;
 +    }
 +
@@ -4671,7 +4829,7 @@ index ddc7e4ce1..999f65022 100644
  bool SIInsertWaitcnts::removeRedundantSoftXcnts(MachineBasicBlock &Block) {
    if (Block.size() <= 1)
      return false;
-@@ -4112,6 +4630,10 @@ bool SIInsertWaitcnts::run() {
+@@ -4112,6 +4625,10 @@ bool SIInsertWaitcnts::run() {
          Modified |= removeRedundantSoftXcnts(*MBB);
        Modified |= insertWaitcntInBlock(MF, *MBB, *Brackets);
        BI.Dirty = false;
@@ -4682,7 +4840,7 @@ index ddc7e4ce1..999f65022 100644
  
        if (Brackets->hasPendingEvent()) {
          BlockInfo *MoveBracketsToSucc = nullptr;
-@@ -4185,6 +4707,8 @@ bool SIInsertWaitcnts::run() {
+@@ -4185,6 +4702,8 @@ bool SIInsertWaitcnts::run() {
      }
    }
  
@@ -4867,6 +5025,19 @@ index 0b5ea4900..c64b7e7a7 100644
    bool hasWorkGroupIDX() const {
      return WorkGroupIDX;
    }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-descriptor-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-descriptor-errors.ll
+index 323bb875b..d7a1c7827 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-descriptor-errors.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-descriptor-errors.ll
+@@ -42,7 +42,7 @@ define amdgpu_kernel void @accumulation(i64 %a, ptr addrspace(1) %p) #3 {
+ ; CHECK: error: {{.*}}in function no_accumulation {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: pos 0 ('V_ACCVGPR_WRITE_B32_e64'): uses a0: "amdgpu-fly-mir-raw-agprs"="0" declares no accumulation register
+ define amdgpu_kernel void @no_accumulation(i64 %a, ptr addrspace(1) %p) #4 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 4, !{
+-    !{!"V_ACCVGPR_WRITE_B32_e64", !"a0", !"v1"},
++    !{!"V_ACCVGPR_WRITE_B32_e64", !"a0", !"v0"},
+     !{!"S_ENDPGM", i64 0}}})
+   ret void
+ }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-errors.ll
 index a8b8e92a9..7b774b2af 100644
 --- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-errors.ll
@@ -4964,6 +5135,569 @@ index a8b8e92a9..7b774b2af 100644
  define void @uses_register_argument(i32 %unused, i32 %n) {
    call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 1, !{!{!"S_NOP", i64 0}}})
    store i32 %n, ptr addrspace(1) @g
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-fences.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-fences.ll
+index d0cc094f3..f53bf80d0 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-fences.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-fences.ll
+@@ -38,7 +38,7 @@ define amdgpu_kernel void @vccz() {
+ ; CHECK-NEXT: s_mov_b32 s5, 0
+ ; CHECK-NEXT: global_load_dword v1, v0, s[6:7]
+ ; CHECK-NEXT: [[LOOP:.LBB[0-9_]+]]:
+-; CHECK-NEXT: v_add_u32_e32 v2, v1, v2
++; CHECK-NEXT: v_add_u32_e32 v3, v1, v3
+ ; CHECK-NEXT: s_add_u32 s5, s5, 1
+ ; CHECK-NEXT: s_cmp_lt_u32 s5, s4
+ ; CHECK-NEXT: s_cbranch_scc1 [[LOOP]]
+@@ -51,7 +51,7 @@ define amdgpu_kernel void @preheader() {
+     !{!"S_MOV_B32", !"s5", i64 0},
+     !{!"GLOBAL_LOAD_DWORD_SADDR", !"v1", !"s[6:7]", !"v0", i64 0, i64 0},
+     !"loop",
+-    !{!"V_ADD_U32_e32", !"v2", !"v1", !"v2"},
++    !{!"V_ADD_U32_e32", !"v3", !"v1", !"v3"},
+     !{!"S_ADD_U32", !"s5", !"s5", i64 1},
+     !{!"S_CMP_LT_U32", !"s5", !"s4"},
+     !{!"S_CBRANCH_SCC1", !"loop"},
+@@ -82,13 +82,13 @@ define amdgpu_kernel void @gpr_idx() {
+ ; CHECK-LABEL: {{^}}packed:
+ ; CHECK: ; fly_mir_raw id(4)
+ ; CHECK-NEXT: ; %bb.
+-; CHECK-NEXT: v_mfma_f32_32x32x8_f16 a[0:15], v[2:3], v[4:5], a[0:15]
++; CHECK-NEXT: v_mfma_f32_32x32x8_f16 a[0:15], v[12:13], v[4:5], a[0:15]
+ ; CHECK-NEXT: v_pk_mul_f32 v[6:7], v[8:9], v[10:11]
+ ; CHECK-NEXT: s_endpgm
+ ; CHECK-NEXT: .Lfunc_end
+ define amdgpu_kernel void @packed() {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 4, !{
+-    !{!"V_MFMA_F32_32X32X8F16_e64", !"a[0:15]", !"v[2:3]", !"v[4:5]", !"a[0:15]", i64 0, i64 0, i64 0},
++    !{!"V_MFMA_F32_32X32X8F16_e64", !"a[0:15]", !"v[12:13]", !"v[4:5]", !"a[0:15]", i64 0, i64 0, i64 0},
+     !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 8, !"v[10:11]", i64 0, i64 0, i64 0, i64 0, i64 0},
+     !{!"S_ENDPGM", i64 0}}})
+   ret void
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-findings.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-findings.ll
+index ccaafbd06..baf78af69 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-findings.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-findings.ll
+@@ -455,8 +455,8 @@ define amdgpu_kernel void @dcache_written() #0 {
+ ; ASM-NEXT: s_mov_b32 s5, 0
+ ; ASM-NEXT: global_load_dword v1, v0, s[6:7]
+ ; ASM-NEXT: [[L0:.LBB[0-9_]+]]:
+-; ASM-NEXT: v_add_u32_e32 v2, v1, v2
+-; ASM-NEXT: global_store_dword v2, v0, s[6:7]
++; ASM-NEXT: v_add_u32_e32 v3, v1, v3
++; ASM-NEXT: global_store_dword v3, v0, s[6:7]
+ ; ASM-NEXT: s_add_u32 s5, s5, 1
+ ; ASM-NEXT: s_cmp_lt_u32 s5, s4
+ ; ASM-NEXT: s_cbranch_scc1 [[L0]]
+@@ -472,7 +472,7 @@ define amdgpu_kernel void @dcache_written() #0 {
+ ; CHECK-NEXT: "pass": "si-insert-waitcnts",
+ ; CHECK-NEXT: "kind": "wait",
+ ; CHECK-NEXT: "pos": 2,
+-; CHECK-NEXT: "asm": "v_add_u32_e32 v2, v1, v2",
++; CHECK-NEXT: "asm": "v_add_u32_e32 v3, v1, v3",
+ ; CHECK-NEXT: "would_add": "s_waitcnt vmcnt(0)"
+ ; CHECK-NEXT: }
+ ; CHECK-NEXT: ],
+@@ -488,8 +488,8 @@ define amdgpu_kernel void @not_applied() #0 {
+     !{!"S_MOV_B32", !"s5", i64 0},
+     !{!"GLOBAL_LOAD_DWORD_SADDR", !"v1", !"s[6:7]", !"v0", i64 0, i64 0},
+     !"loop",
+-    !{!"V_ADD_U32_e32", !"v2", !"v1", !"v2"},
+-    !{!"GLOBAL_STORE_DWORD_SADDR", !"v2", !"v0", !"s[6:7]", i64 0, i64 0},
++    !{!"V_ADD_U32_e32", !"v3", !"v1", !"v3"},
++    !{!"GLOBAL_STORE_DWORD_SADDR", !"v3", !"v0", !"s[6:7]", i64 0, i64 0},
+     !{!"S_ADD_U32", !"s5", !"s5", i64 1},
+     !{!"S_CMP_LT_U32", !"s5", !"s4"},
+     !{!"S_CBRANCH_SCC1", !"loop"},
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-imm.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-imm.ll
+index 665fcb366..8b85f7173 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-imm.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-imm.ll
+@@ -24,16 +24,16 @@
+ ; CHECK-NEXT: v_cvt_f32_f64_e32 v0, 0x40590000 ; encoding: [0xff,0x1e,0x00,0x7e,0x00,0x00,0x59,0x40]
+ ; CHECK-NEXT: v_cvt_f32_f64_e32 v0, 1.0 ; encoding: [0xf2,0x1e,0x00,0x7e]
+ ; 16 bits.
+-; CHECK-NEXT: v_add_f16_e32 v0, 1.0, v1 ; encoding: [0xf2,0x02,0x00,0x3e]
+-; CHECK-NEXT: v_add_f16_e32 v0, 0x3333, v1 ; encoding: [0xff,0x02,0x00,0x3e,0x33,0x33,0x00,0x00]
+-; CHECK-NEXT: v_add_u16_e32 v0, 0xffff, v1 ; encoding: [0xff,0x02,0x00,0x4c,0xff,0xff,0x00,0x00]
+-; CHECK-NEXT: v_add_u16_e32 v0, 0xfc18, v1 ; encoding: [0xff,0x02,0x00,0x4c,0x18,0xfc,0xff,0xff]
++; CHECK-NEXT: v_add_f16_e32 v0, 1.0, v3 ; encoding: [0xf2,0x06,0x00,0x3e]
++; CHECK-NEXT: v_add_f16_e32 v0, 0x3333, v3 ; encoding: [0xff,0x06,0x00,0x3e,0x33,0x33,0x00,0x00]
++; CHECK-NEXT: v_add_u16_e32 v0, 0xffff, v3 ; encoding: [0xff,0x06,0x00,0x4c,0xff,0xff,0x00,0x00]
++; CHECK-NEXT: v_add_u16_e32 v0, 0xfc18, v3 ; encoding: [0xff,0x06,0x00,0x4c,0x18,0xfc,0xff,0xff]
+ ; The literal constant of an instruction.
+-; CHECK-NEXT: v_fmaak_f32 v0, v1, v2, 0xffffffff ; encoding: [0x01,0x05,0x00,0x30,0xff,0xff,0xff,0xff]
+-; CHECK-NEXT: v_madak_f16 v0, v1, v2, 0xffff ; encoding: [0x01,0x05,0x00,0x4a,0xff,0xff,0x00,0x00]
++; CHECK-NEXT: v_fmaak_f32 v0, v3, v4, 0xffffffff ; encoding: [0x03,0x09,0x00,0x30,0xff,0xff,0xff,0xff]
++; CHECK-NEXT: v_madak_f16 v0, v3, v4, 0xffff ; encoding: [0x03,0x09,0x00,0x4a,0xff,0xff,0x00,0x00]
+ ; An operand that the encoding has no field for is 0; the bits are in the
+ ; source modifiers (8: the high half of each source).
+-; CHECK-NEXT: v_pk_add_u16 v0, v1, v1 ; encoding: [0x00,0x40,0x8a,0xd3,0x01,0x03,0x02,0x18]
++; CHECK-NEXT: v_pk_add_u16 v0, v3, v3 ; encoding: [0x00,0x40,0x8a,0xd3,0x03,0x07,0x02,0x18]
+ ; CHECK-NEXT: s_endpgm
+ define amdgpu_kernel void @widths() {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !0)
+@@ -53,8 +53,8 @@ define amdgpu_kernel void @widths() {
+ ; CHECK-NEXT: s_movk_i32 s5, 0xfffb ; encoding: [0xfb,0xff,0x05,0xb0]
+ ; CHECK-NEXT: buffer_load_dword v0, off, s[4:7], s8 offset:4095 sc0 nt sc1 ; encoding: [0xff,0xcf,0x52,0xe0,0x00,0x00,0x01,0x08]
+ ; CHECK-NEXT: tbuffer_load_format_x v0, off, s[4:7], s8 format:[BUF_DATA_FORMAT_RESERVED_15,BUF_NUM_FORMAT_FLOAT] ; encoding: [0x00,0x00,0xf8,0xeb,0x00,0x00,0x01,0x08]
+-; CHECK-NEXT: v_add_f32_e64 v0, -|v1|, -v2 clamp div:2 ; encoding: [0x00,0x81,0x01,0xd1,0x01,0x05,0x02,0x78]
+-; CHECK-NEXT: v_add_u32_sdwa v0, sext(v1), v2 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD ; encoding: [0xf9,0x04,0x00,0x68,0x01,0x06,0x0e,0x06]
++; CHECK-NEXT: v_add_f32_e64 v0, -|v3|, -v4 clamp div:2 ; encoding: [0x00,0x81,0x01,0xd1,0x03,0x09,0x02,0x78]
++; CHECK-NEXT: v_add_u32_sdwa v0, sext(v3), v4 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD ; encoding: [0xf9,0x08,0x00,0x68,0x03,0x06,0x0e,0x06]
+ ; CHECK-NEXT: s_endpgm
+ define amdgpu_kernel void @fields() {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !30)
+@@ -68,16 +68,16 @@ define amdgpu_kernel void @fields() {
+ ; CHECK: ; fly_mir_raw id(3)
+ ; CHECK-NEXT: ; %bb.
+ ; CHECK-NEXT: global_atomic_cmpswap_x2 v[6:7], v5, v[8:11], s[8:9] sc0 sc1 ; encoding: [0x00,0x80,0x85,0xdf,0x05,0x08,0x08,0x06]
+-; CHECK-NEXT: global_atomic_add v0, v[2:3], v1, off sc0 ; encoding: [0x00,0x80,0x09,0xdd,0x02,0x01,0x7f,0x00]
+-; CHECK-NEXT: global_atomic_add v[2:3], v1, off ; encoding: [0x00,0x80,0x08,0xdd,0x02,0x01,0x7f,0x00]
++; CHECK-NEXT: global_atomic_add v0, v[12:13], v3, off sc0 ; encoding: [0x00,0x80,0x09,0xdd,0x0c,0x03,0x7f,0x00]
++; CHECK-NEXT: global_atomic_add v[12:13], v3, off ; encoding: [0x00,0x80,0x08,0xdd,0x0c,0x03,0x7f,0x00]
+ ; CHECK-NEXT: buffer_atomic_add v0, off, s[4:7], s8 sc0 nt ; encoding: [0x00,0x40,0x0a,0xe1,0x00,0x00,0x01,0x08]
+ ; CHECK-NEXT: buffer_atomic_add v0, off, s[4:7], s8 nt ; encoding: [0x00,0x00,0x0a,0xe1,0x00,0x00,0x01,0x08]
+ ; CHECK-NEXT: s_endpgm
+ define amdgpu_kernel void @returning() {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 3, !{
+     !{!"GLOBAL_ATOMIC_CMPSWAP_X2_SADDR_RTN", !"v[6:7]", !"v5", !"v[8:11]", !"s[8:9]", i64 0, i64 17},
+-    !{!"GLOBAL_ATOMIC_ADD_RTN", !"v0", !"v[2:3]", !"v1", i64 0, i64 1},
+-    !{!"GLOBAL_ATOMIC_ADD", !"v[2:3]", !"v1", i64 0, i64 0},
++    !{!"GLOBAL_ATOMIC_ADD_RTN", !"v0", !"v[12:13]", !"v3", i64 0, i64 1},
++    !{!"GLOBAL_ATOMIC_ADD", !"v[12:13]", !"v3", i64 0, i64 0},
+     !{!"BUFFER_ATOMIC_ADD_OFFSET_RTN", !"v0", !"v0", !"s[4:7]", !"s8", i64 0, i64 3},
+     !{!"BUFFER_ATOMIC_ADD_OFFSET", !"v0", !"s[4:7]", !"s8", i64 0, i64 2},
+     !{!"S_ENDPGM", i64 0}}})
+@@ -90,13 +90,13 @@ define amdgpu_kernel void @returning() {
+ ; CHECK-LABEL: {{^}}sdwa:
+ ; CHECK: ; fly_mir_raw id(4)
+ ; CHECK-NEXT: ; %bb.
+-; CHECK-NEXT: v_add_f32_sdwa v0, v1, v2 dst_sel:WORD_1 dst_unused:UNUSED_SEXT src0_sel:WORD_0 src1_sel:DWORD ; encoding: [0xf9,0x04,0x00,0x02,0x01,0x0d,0x04,0x06]
+-; CHECK-NEXT: v_add_f32_sdwa v0, v1, v2 dst_sel:DWORD dst_unused:UNUSED_PRESERVE src0_sel:DWORD src1_sel:DWORD ; encoding: [0xf9,0x04,0x00,0x02,0x01,0x16,0x06,0x06]
++; CHECK-NEXT: v_add_f32_sdwa v0, v3, v4 dst_sel:WORD_1 dst_unused:UNUSED_SEXT src0_sel:WORD_0 src1_sel:DWORD ; encoding: [0xf9,0x08,0x00,0x02,0x03,0x0d,0x04,0x06]
++; CHECK-NEXT: v_add_f32_sdwa v0, v3, v4 dst_sel:DWORD dst_unused:UNUSED_PRESERVE src0_sel:DWORD src1_sel:DWORD ; encoding: [0xf9,0x08,0x00,0x02,0x03,0x16,0x06,0x06]
+ ; CHECK-NEXT: s_endpgm
+ define amdgpu_kernel void @sdwa() {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 4, !{
+-    !{!"V_ADD_F32_sdwa", !"v0", i64 0, !"v1", i64 0, !"v2", i64 0, i64 0, i64 5, i64 1, i64 4, i64 6},
+-    !{!"V_ADD_F32_sdwa", !"v0", i64 0, !"v1", i64 0, !"v2", i64 0, i64 0, i64 6, i64 2, i64 6, i64 6},
++    !{!"V_ADD_F32_sdwa", !"v0", i64 0, !"v3", i64 0, !"v4", i64 0, i64 0, i64 5, i64 1, i64 4, i64 6},
++    !{!"V_ADD_F32_sdwa", !"v0", i64 0, !"v3", i64 0, !"v4", i64 0, i64 0, i64 6, i64 2, i64 6, i64 6},
+     !{!"S_ENDPGM", i64 0}}})
+   ret void
+ }
+@@ -112,18 +112,18 @@ define amdgpu_kernel void @sdwa() {
+ ; ENC-NEXT: s_load_dword s5, s[2:3], s4 ; encoding: [0x41,0x01,0x00,0xc0,0x04,0x00,0x00,0x00]
+ ; ENC-NEXT: s_store_dword s5, s[2:3], s4 glc ; encoding: [0x41,0x01,0x41,0xc0,0x04,0x00,0x00,0x00]
+ ; ENC-NEXT: s_atomic_inc s5, s[2:3], s4 ; encoding: [0x41,0x01,0x2c,0xc2,0x04,0x00,0x00,0x00]
+-; ENC-NEXT: flat_atomic_add_f64 v[2:3], v[4:5] ; encoding: [0x00,0x00,0x3c,0xdd,0x02,0x04,0x00,0x00]
+-; ENC-NEXT: global_atomic_max_f64 v[6:7], v1, v[4:5], s[8:9] sc0 ; encoding: [0x00,0x80,0x45,0xdd,0x01,0x04,0x08,0x06]
+-; ENC-NEXT: v_pk_fmac_f16_e32 v0, v1, v0 ; encoding: [0x01,0x01,0x00,0x78]
++; ENC-NEXT: flat_atomic_add_f64 v[12:13], v[4:5] ; encoding: [0x00,0x00,0x3c,0xdd,0x0c,0x04,0x00,0x00]
++; ENC-NEXT: global_atomic_max_f64 v[6:7], v3, v[4:5], s[8:9] sc0 ; encoding: [0x00,0x80,0x45,0xdd,0x03,0x04,0x08,0x06]
++; ENC-NEXT: v_pk_fmac_f16_e32 v0, v3, v0 ; encoding: [0x03,0x01,0x00,0x78]
+ ; ENC-NEXT: s_endpgm
+ define amdgpu_kernel void @encodings() {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 5, !{
+     !{!"S_LOAD_DWORD_SGPR_vi", !"s5", !"s[2:3]", !"s4", i64 0},
+     !{!"S_STORE_DWORD_SGPR_vi", !"s5", !"s[2:3]", !"s4", i64 1},
+     !{!"S_ATOMIC_INC_SGPR_vi", !"s5", !"s[2:3]", !"s4", i64 0},
+-    !{!"FLAT_ATOMIC_ADD_F64_vi", !"v[2:3]", !"v[4:5]", i64 0, i64 0},
+-    !{!"GLOBAL_ATOMIC_MAX_F64_SADDR_RTN_vi", !"v[6:7]", !"v1", !"v[4:5]", !"s[8:9]", i64 0, i64 1},
+-    !{!"V_PK_FMAC_F16_e32_vi", !"v0", !"v1", !"v0"},
++    !{!"FLAT_ATOMIC_ADD_F64_vi", !"v[12:13]", !"v[4:5]", i64 0, i64 0},
++    !{!"GLOBAL_ATOMIC_MAX_F64_SADDR_RTN_vi", !"v[6:7]", !"v3", !"v[4:5]", !"s[8:9]", i64 0, i64 1},
++    !{!"V_PK_FMAC_F16_e32_vi", !"v0", !"v3", !"v0"},
+     !{!"S_ENDPGM", i64 0}}})
+   ret void
+ }
+@@ -143,13 +143,13 @@ declare void @llvm.amdgcn.fly.mir.raw(metadata)
+ !10 = !{!"S_MOV_B64", !"s[4:5]", i64 4607182418800017408}
+ !11 = !{!"V_CVT_F32_F64_e32", !"v0", i64 4636737291354636288}
+ !12 = !{!"V_CVT_F32_F64_e32", !"v0", i64 4607182418800017408}
+-!13 = !{!"V_ADD_F16_e32", !"v0", i64 15360, !"v1"}
+-!14 = !{!"V_ADD_F16_e32", !"v0", i64 13107, !"v1"}
+-!15 = !{!"V_ADD_U16_e32", !"v0", i64 65535, !"v1"}
+-!16 = !{!"V_ADD_U16_e32", !"v0", i64 -1000, !"v1"}
+-!17 = !{!"V_FMAAK_F32", !"v0", !"v1", !"v2", i64 4294967295}
+-!18 = !{!"V_MADAK_F16", !"v0", !"v1", !"v2", i64 65535}
+-!19 = !{!"V_PK_ADD_U16", !"v0", i64 8, !"v1", i64 8, !"v1", i64 0, i64 0, i64 0, i64 0, i64 0}
++!13 = !{!"V_ADD_F16_e32", !"v0", i64 15360, !"v3"}
++!14 = !{!"V_ADD_F16_e32", !"v0", i64 13107, !"v3"}
++!15 = !{!"V_ADD_U16_e32", !"v0", i64 65535, !"v3"}
++!16 = !{!"V_ADD_U16_e32", !"v0", i64 -1000, !"v3"}
++!17 = !{!"V_FMAAK_F32", !"v0", !"v3", !"v4", i64 4294967295}
++!18 = !{!"V_MADAK_F16", !"v0", !"v3", !"v4", i64 65535}
++!19 = !{!"V_PK_ADD_U16", !"v0", i64 8, !"v3", i64 8, !"v3", i64 0, i64 0, i64 0, i64 0, i64 0}
+ !20 = !{!"S_ENDPGM", i64 0}
+ 
+ !30 = !{i32 2, !31}
+@@ -162,6 +162,6 @@ declare void @llvm.amdgcn.fly.mir.raw(metadata)
+ !37 = !{!"S_MOVK_I32", !"s5", i64 -5}
+ !38 = !{!"BUFFER_LOAD_DWORD_OFFSET", !"v0", !"s[4:7]", !"s8", i64 4095, i64 19, i64 0}
+ !39 = !{!"TBUFFER_LOAD_FORMAT_X_OFFSET", !"v0", !"s[4:7]", !"s8", i64 0, i64 127, i64 0, i64 0}
+-!40 = !{!"V_ADD_F32_e64", !"v0", i64 3, !"v1", i64 1, !"v2", i64 1, i64 3}
+-!41 = !{!"V_ADD_U32_sdwa", !"v0", i64 16, !"v1", i64 0, !"v2", i64 0, i64 6, i64 0, i64 6, i64 6}
++!40 = !{!"V_ADD_F32_e64", !"v0", i64 3, !"v3", i64 1, !"v4", i64 1, i64 3}
++!41 = !{!"V_ADD_U32_sdwa", !"v0", i64 16, !"v3", i64 0, !"v4", i64 0, i64 6, i64 0, i64 6, i64 6}
+ !42 = !{!"S_ENDPGM", i64 0}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-indexed.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-indexed.ll
+index ea8fa292b..d773ec435 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-indexed.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-indexed.ll
+@@ -1,6 +1,6 @@
+ ; RUN: rm -rf %t && mkdir %t
+ ; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs < %s | FileCheck -check-prefix=ASM %s
+-; RUN: cat %t/source.json %t/destination.json %t/old_value.json %t/mode.json %t/around.json %t/in_area.json %t/written_before.json %t/above.json %t/m0_written.json %t/cmov.json | FileCheck %s
++; RUN: cat %t/source.json %t/destination.json %t/old_value.json %t/mode.json %t/around.json %t/written_before.json %t/above.json %t/m0_written.json %t/cmov.json | FileCheck %s
+ 
+ ; What the launch inference of a raw region sees of the indexed-register mode
+ ; of GFX9 and of the conditional moves. While the mode may be on, an operand
+@@ -264,52 +264,13 @@ define amdgpu_kernel void @around(i64 %a, ptr addrspace(1) %p) #0 {
+ ; CHECK-NEXT: ],
+ ; CHECK-NEXT: "highest_vgpr": 20,
+ 
+-; An indexed source in the launch area: with the work-item ids y and z on the
+-; hardware loads v[0:2], and the kernel is accepted. Only v0, which the code
+-; names, is a launch register.
+-define amdgpu_kernel void @in_area(i64 %a, ptr addrspace(1) %p) #0 {
+-  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 6, !{
+-    !{!"S_MOV_B32", !"s66", i64 0},
+-    !{!"S_SET_GPR_IDX_ON", !"s66", i64 1},
+-    !{!"V_MOV_B32_e32", !"v10", !"v0"},
+-    !{!"S_SET_GPR_IDX_OFF"},
+-    !{!"S_ENDPGM", i64 0}}})
+-  ret void
+-}
+-; ASM-LABEL: {{^}}in_area:
+-; ASM-NEXT: ; %bb.
+-; ASM-NEXT: ; fly_mir_raw id(6)
+-; ASM-NEXT: ; %bb.
+-; ASM-NEXT: s_mov_b32 s66, 0
+-; ASM-NEXT: s_set_gpr_idx_on s66, gpr_idx(SRC0)
+-; ASM-NEXT: v_mov_b32_e32 v10, v0
+-; ASM-NEXT: s_set_gpr_idx_off
+-; ASM-NEXT: s_endpgm
+-; CHECK-LABEL: "kernel": "in_area"
+-; CHECK: "launch_registers": [
+-; CHECK-NEXT: "v0",
+-; CHECK-NEXT: "exec"
+-; CHECK-NEXT: ],
+-; CHECK-NEXT: "undefined_reads": [
+-; CHECK-NEXT: "m0"
+-; CHECK-NEXT: ],
+-; CHECK-NEXT: "written": [
+-; CHECK-NEXT: "s66",
+-; CHECK-NEXT: "v10",
+-; CHECK-NEXT: "m0"
+-; CHECK-NEXT: ],
+-; CHECK-NEXT: "indexed": [
+-; CHECK-NEXT: {
+-; CHECK-NEXT: "pos": 2,
+-; CHECK-NEXT: "asm": "v_mov_b32_e32 v10, v0"
+-; CHECK-NEXT: }
+-; CHECK-NEXT: ],
+-; CHECK-NEXT: "highest_vgpr": 10,
+-
+-; With the work-item ids y and z off the hardware loads v0 only. An indexed
++; An indexed source in the launch area: gfx942 packs the work-item ids into
++; v0 and loads none into v1 or v2, whatever ids are enabled. An indexed
+ ; source at v0 is accepted when the code wrote v1 and v2 before, and one at
+ ; v3 is above the launch area (the errors are in
+-; fly-mir-raw-launch-errors.ll).
++; fly-mir-raw-launch-errors.ll; a subtarget that has the ids y and z in v1
++; and v2 accepts the source at v0: @xyz_indexed in
++; fly-mir-raw-launch-ids.ll).
+ define amdgpu_kernel void @written_before(i64 %a, ptr addrspace(1) %p) #1 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 7, !{
+     !{!"S_MOV_B32", !"s67", i64 0},
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-errors.ll
+index 123b75cd9..7ed7f49c5 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-errors.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-errors.ll
+@@ -3,13 +3,17 @@
+ 
+ ; A raw region that reads, at launch, a register of the launch area that the
+ ; hardware does not load: an input whose switch in the kernel descriptor is
+-; off. The launch area is what the hardware would load with every input
+-; enabled: on gfx942 s0 to s12 and v0 to v2. That is an error, also with
+-; -amdgpu-fly-machine-op-warn, and it names the first instruction that reads
+-; the register, the register, what the hardware loads and where, and every
++; off, or v1 or v2, into which gfx942 loads no work-item id because it packs
++; the ids into v0. The launch area is the scalar registers that the hardware
++; would load with every input enabled, and v0 to v2: on gfx942 s0 to s12 and
++; v0 to v2. That is an error, also with -amdgpu-fly-machine-op-warn, and it
++; names the first instruction that reads the register and the register. For
++; a scalar register it names what the hardware loads and where, and every
+ ; input that is off: which of them would bring the register depends on the
+ ; others, so none is singled out. The same code with the input enabled is
+-; accepted (@ids_on in fly-mir-raw-launch.ll).
++; accepted (@ids_on in fly-mir-raw-launch.ll). For v1 and v2 it names the
++; packing: no switch brings an id into them (the subtargets that have the
++; ids y and z there are in fly-mir-raw-launch-ids.ll).
+ 
+ ; The work-group id y is off: the hardware loads the pointer to the arguments
+ ; into s[0:1] and the work-group id x into s2.
+@@ -21,9 +25,10 @@ define amdgpu_kernel void @wg_y_off(i64 %a, ptr addrspace(1) %p) #1 {
+   ret void
+ }
+ 
+-; The work-item ids y and z are off: the hardware loads v0.
+-; CHECK: error: {{.*}}in function wi_yz_off {{.*}}: fly.mir.raw: raw region 2: pos 0 ('V_ADD_U32_e32'): reads v1 at launch: the hardware loads it only with the work-item id y enabled
+-; CHECK: error: {{.*}}in function wi_yz_off {{.*}}: fly.mir.raw: raw region 2: pos 0 ('V_ADD_U32_e32'): reads v2 at launch: the hardware loads it only with the work-item id z enabled
++; The work-item ids y and z are off: the hardware loads v0. The reason is
++; the same with them on (fly-mir-raw-launch-ids.ll).
++; CHECK: error: {{.*}}in function wi_yz_off {{.*}}: fly.mir.raw: raw region 2: pos 0 ('V_ADD_U32_e32'): reads v1 at launch: this target packs the work-item ids into v0 and loads no id into v1{{$}}
++; CHECK: error: {{.*}}in function wi_yz_off {{.*}}: fly.mir.raw: raw region 2: pos 0 ('V_ADD_U32_e32'): reads v2 at launch: this target packs the work-item ids into v0 and loads no id into v2{{$}}
+ define amdgpu_kernel void @wi_yz_off(i64 %a, ptr addrspace(1) %p) #2 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 2, !{
+     !{!"V_ADD_U32_e32", !"v4", !"v1", !"v2"},
+@@ -94,13 +99,12 @@ define amdgpu_kernel void @wg_none(i64 %a, ptr addrspace(1) %p) #4 {
+ ; segment size and the work-group ids, not one of them alone.
+ ; CHECK: error: {{.*}}in function wg_none_all_pointers {{.*}}: fly.mir.raw: raw region 8: pos 0 ('S_ADD_U32'): reads s8 at launch: the hardware loads the dispatch pointer in s[0:1], the queue pointer in s[2:3], the kernel argument pointer in s[4:5], the dispatch id in s[6:7], and a register behind them only with another input enabled; off: the private segment size, the work-group id x, the work-group id y, the work-group id z, the work-group info{{$}}
+ ; CHECK: error: {{.*}}in function wg_none_all_pointers {{.*}}: fly.mir.raw: raw region 8: pos 0 ('S_ADD_U32'): reads s9 at launch:
+-; The work-item ids y and z are on.
++; The work-item ids x, y and z are on, and v0 holds them.
+ ; CHECK-NOT: in function wg_none_all_pointers {{.*}} reads v
+ define amdgpu_kernel void @wg_none_all_pointers(i64 %a, ptr addrspace(1) %p) #5 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 8, !{
+     !{!"S_ADD_U32", !"s40", !"s8", !"s9"},
+-    !{!"V_ADD_U32_e32", !"v10", !"v0", !"v1"},
+-    !{!"V_ADD_U32_e32", !"v10", !"v2", !"v2"},
++    !{!"V_ADD_U32_e32", !"v10", !"v0", !"v0"},
+     !{!"S_ENDPGM", i64 0}}})
+   ret void
+ }
+@@ -134,12 +138,12 @@ define amdgpu_kernel void @cmov(i64 %a, ptr addrspace(1) %p) #2 {
+ 
+ ; In the indexed-register mode of GFX9 a source that an enable bit covers
+ ; names a register plus the index in M0: the move may read every vector
+-; register from v0 upward, and the work-item ids y and z are off. The error
++; register from v0 upward, and v1 and v2 hold no work-item id. The error
+ ; says that the read is one the index may reach. The same code is accepted
+ ; with v1 and v2 written before, and with a source above the launch area
+ ; (@written_before and @above in fly-mir-raw-indexed.ll).
+-; CHECK: error: {{.*}}in function index_reaches {{.*}}: fly.mir.raw: raw region 11: pos 2 ('V_MOV_B32_e32'): reads v1 at launch, which an operand that the indexed-register mode (S_SET_GPR_IDX_ON) indexes may name: the hardware loads it only with the work-item id y enabled
+-; CHECK: error: {{.*}}in function index_reaches {{.*}}: fly.mir.raw: raw region 11: pos 2 ('V_MOV_B32_e32'): reads v2 at launch, which an operand that the indexed-register mode (S_SET_GPR_IDX_ON) indexes may name: the hardware loads it only with the work-item id z enabled
++; CHECK: error: {{.*}}in function index_reaches {{.*}}: fly.mir.raw: raw region 11: pos 2 ('V_MOV_B32_e32'): reads v1 at launch, which an operand that the indexed-register mode (S_SET_GPR_IDX_ON) indexes may name: this target packs the work-item ids into v0 and loads no id into v1{{$}}
++; CHECK: error: {{.*}}in function index_reaches {{.*}}: fly.mir.raw: raw region 11: pos 2 ('V_MOV_B32_e32'): reads v2 at launch, which an operand that the indexed-register mode (S_SET_GPR_IDX_ON) indexes may name: this target packs the work-item ids into v0 and loads no id into v2{{$}}
+ define amdgpu_kernel void @index_reaches(i64 %a, ptr addrspace(1) %p) #2 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 11, !{
+     !{!"S_MOV_B32", !"s51", i64 0},
+@@ -152,7 +156,7 @@ define amdgpu_kernel void @index_reaches(i64 %a, ptr addrspace(1) %p) #2 {
+ 
+ ; An indexed destination defines no register: the write goes to v1 plus the
+ ; index, so the read behind it is a read of what the launch left in v1.
+-; CHECK: error: {{.*}}in function index_destination {{.*}}: fly.mir.raw: raw region 12: pos 4 ('V_MOV_B32_e32'): reads v1 at launch: the hardware loads it only with the work-item id y enabled
++; CHECK: error: {{.*}}in function index_destination {{.*}}: fly.mir.raw: raw region 12: pos 4 ('V_MOV_B32_e32'): reads v1 at launch: this target packs the work-item ids into v0 and loads no id into v1{{$}}
+ define amdgpu_kernel void @index_destination(i64 %a, ptr addrspace(1) %p) #2 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 12, !{
+     !{!"S_MOV_B32", !"s51", i64 0},
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-ids.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-ids.ll
+new file mode 100644
+index 000000000..923874b1a
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch-ids.ll
+@@ -0,0 +1,162 @@
++; RUN: rm -rf %t && split-file %s %t
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null %t/reads.ll 2>&1 | FileCheck -check-prefix=PACKED -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null %t/reads.ll 2>&1 | FileCheck -check-prefix=PACKED -implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx900 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx900. -verify-machineinstrs -o - %t/reads.ll | FileCheck -check-prefix=ASM %s
++; RUN: cat %t/gfx900.xy_v1.json %t/gfx900.xyz_v2.json %t/gfx900.xyz_indexed.json | FileCheck -check-prefix=LOADED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx942. -verify-machineinstrs -o - %t/v0.ll | FileCheck -check-prefix=V0-ASM %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx950. -verify-machineinstrs -o - %t/v0.ll | FileCheck -check-prefix=V0-ASM %s
++; RUN: FileCheck -check-prefix=V0 %s < %t/gfx942.xyz_v0.json
++; RUN: FileCheck -check-prefix=V0 %s < %t/gfx950.xyz_v0.json
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx900 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null %t/off.ll 2>&1 | FileCheck -check-prefix=OFF -implicit-check-not=error: %s
++
++; Where the work-item ids are at the launch of a raw kernel, by subtarget. A
++; subtarget with the feature "packed-tid" (gfx942 and gfx950 here) has all
++; the enabled ids in v0, as the lowering of the work-item ids takes them from
++; there (SITargetLowering::allocateSpecialEntryInputVGPRs): no id is loaded
++; into v1 or v2, whatever ids the function enables, and a read of one of them
++; at launch is an error. A subtarget without the feature (gfx900 here) has
++; the id y in v1 and the id z in v2 once the function enables them. The
++; registers and the constants of the raw regions are made up for this test.
++
++;--- reads.ll
++
++; The work-item ids x and y are enabled, and v1 is read at launch.
++; PACKED: error: {{.*}}in function xy_v1 {{.*}}: fly.mir.raw: raw region 1: pos 0 ('V_ADD_U32_e32'): reads v1 at launch: this target packs the work-item ids into v0 and loads no id into v1{{$}}
++; ASM-LABEL: {{^}}xy_v1:
++; ASM: ; fly_mir_raw id(1)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_add_u32_e32 v171, v0, v1
++; ASM-NEXT: s_endpgm
++; LOADED-LABEL: "kernel": "xy_v1"
++; LOADED: "launch_registers": [
++; LOADED-NEXT: "v[0:1]",
++; LOADED-NEXT: "exec"
++; LOADED-NEXT: ],
++; LOADED-NEXT: "undefined_reads": [],
++define amdgpu_kernel void @xy_v1(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 1, !{
++    !{!"V_ADD_U32_e32", !"v171", !"v0", !"v1"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; All three work-item ids are enabled, and v2 is read at launch.
++; PACKED: error: {{.*}}in function xyz_v2 {{.*}}: fly.mir.raw: raw region 2: pos 0 ('V_MOV_B32_e32'): reads v2 at launch: this target packs the work-item ids into v0 and loads no id into v2{{$}}
++; ASM-LABEL: {{^}}xyz_v2:
++; ASM: ; fly_mir_raw id(2)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: v_mov_b32_e32 v172, v2
++; ASM-NEXT: v_add_u32_e32 v173, v172, v0
++; ASM-NEXT: s_endpgm
++; LOADED-LABEL: "kernel": "xyz_v2"
++; LOADED: "launch_registers": [
++; LOADED-NEXT: "v0",
++; LOADED-NEXT: "v2",
++; LOADED-NEXT: "exec"
++; LOADED-NEXT: ],
++; LOADED-NEXT: "undefined_reads": [],
++define amdgpu_kernel void @xyz_v2(i64 %a, ptr addrspace(1) %p) #1 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 2, !{
++    !{!"V_MOV_B32_e32", !"v172", !"v2"},
++    !{!"V_ADD_U32_e32", !"v173", !"v172", !"v0"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; All three are enabled, and an indexed source at v0 may read v1 and v2. Only
++; v0, which the code names, is a launch register of the report.
++; PACKED: error: {{.*}}in function xyz_indexed {{.*}}: fly.mir.raw: raw region 3: pos 2 ('V_MOV_B32_e32'): reads v1 at launch, which an operand that the indexed-register mode (S_SET_GPR_IDX_ON) indexes may name: this target packs the work-item ids into v0 and loads no id into v1{{$}}
++; PACKED: error: {{.*}}in function xyz_indexed {{.*}}: fly.mir.raw: raw region 3: pos 2 ('V_MOV_B32_e32'): reads v2 at launch, which an operand that the indexed-register mode (S_SET_GPR_IDX_ON) indexes may name: this target packs the work-item ids into v0 and loads no id into v2{{$}}
++; ASM-LABEL: {{^}}xyz_indexed:
++; ASM: ; fly_mir_raw id(3)
++; ASM-NEXT: ; %bb.
++; ASM-NEXT: s_mov_b32 s61, 0
++; ASM-NEXT: s_set_gpr_idx_on s61, gpr_idx(SRC0)
++; ASM-NEXT: v_mov_b32_e32 v174, v0
++; ASM-NEXT: s_set_gpr_idx_off
++; ASM-NEXT: s_endpgm
++; LOADED-LABEL: "kernel": "xyz_indexed"
++; LOADED: "launch_registers": [
++; LOADED-NEXT: "v0",
++; LOADED-NEXT: "exec"
++; LOADED-NEXT: ],
++; LOADED-NEXT: "undefined_reads": [
++; LOADED-NEXT: "m0"
++; LOADED-NEXT: ],
++; LOADED-NEXT: "written": [
++; LOADED-NEXT: "s61",
++; LOADED-NEXT: "v174",
++; LOADED-NEXT: "m0"
++; LOADED-NEXT: ],
++; LOADED-NEXT: "indexed": [
++; LOADED-NEXT: {
++; LOADED-NEXT: "pos": 2,
++; LOADED-NEXT: "asm": "v_mov_b32_e32 v174, v0"
++; LOADED-NEXT: }
++; LOADED-NEXT: ],
++define amdgpu_kernel void @xyz_indexed(i64 %a, ptr addrspace(1) %p) #1 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"s61", i64 0},
++    !{!"S_SET_GPR_IDX_ON", !"s61", i64 1},
++    !{!"V_MOV_B32_e32", !"v174", !"v0"},
++    !{!"S_SET_GPR_IDX_OFF"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw(metadata)
++
++attributes #0 = { nounwind "amdgpu-fly-mir-raw-ids"="x/xy" }
++attributes #1 = { nounwind "amdgpu-fly-mir-raw-ids"="x/xyz" }
++
++;--- v0.ll
++
++; All three are enabled and the code reads v0 only: accepted where the ids
++; are packed.
++; V0-ASM-LABEL: {{^}}xyz_v0:
++; V0-ASM: ; fly_mir_raw id(4)
++; V0-ASM-NEXT: ; %bb.
++; V0-ASM-NEXT: v_mov_b32_e32 v175, v0
++; V0-ASM-NEXT: v_add_u32_e32 v176, v175, v0
++; V0-ASM-NEXT: s_endpgm
++; V0: "launch_registers": [
++; V0-NEXT: "v0",
++; V0-NEXT: "exec"
++; V0-NEXT: ],
++; V0-NEXT: "undefined_reads": [],
++define amdgpu_kernel void @xyz_v0(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 4, !{
++    !{!"V_MOV_B32_e32", !"v175", !"v0"},
++    !{!"V_ADD_U32_e32", !"v176", !"v175", !"v0"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw(metadata)
++
++attributes #0 = { nounwind "amdgpu-fly-mir-raw-ids"="x/xyz" }
++
++;--- off.ll
++
++; Where the ids are not packed, v1 and v2 are inputs whose switch is the id:
++; with the id off the read is an error that names the id.
++; OFF: error: {{.*}}in function y_off {{.*}}: fly.mir.raw: raw region 5: pos 0 ('V_ADD_U32_e32'): reads v1 at launch: the hardware loads it only with the work-item id y enabled{{$}}
++define amdgpu_kernel void @y_off(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 5, !{
++    !{!"V_ADD_U32_e32", !"v177", !"v0", !"v1"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; OFF: error: {{.*}}in function z_off {{.*}}: fly.mir.raw: raw region 6: pos 0 ('V_ADD_U32_e32'): reads v2 at launch: the hardware loads it only with the work-item id z enabled{{$}}
++define amdgpu_kernel void @z_off(i64 %a, ptr addrspace(1) %p) #1 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 6, !{
++    !{!"V_ADD_U32_e32", !"v178", !"v1", !"v2"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw(metadata)
++
++attributes #0 = { nounwind "amdgpu-fly-mir-raw-ids"="x/x" }
++attributes #1 = { nounwind "amdgpu-fly-mir-raw-ids"="x/xy" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch.ll
+index 34aa9a9fd..b0170853b 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-launch.ll
+@@ -245,23 +245,26 @@ define amdgpu_kernel void @undefined(i64 %a, ptr addrspace(1) %p) #0 {
+   ret void
+ }
+ 
+-; The work-group id y in s3, the work-item id y in v1 and the work-item id z
+-; in v2 are inputs once the function enables them (the same code with them
+-; off is an error: fly-mir-raw-launch-errors.ll).
++; The work-group id y in s3 is an input once the function enables it (the
++; same code with it off is an error: fly-mir-raw-launch-errors.ll). The
++; work-item ids y and z are enabled too: gfx942 packs the work-item ids into
++; v0, which is the one vector register that is an input, and loads none into
++; v1 or v2 (the error of a read of them, and a subtarget that has the ids y
++; and z there: fly-mir-raw-launch-ids.ll).
+ ; ISEL-LABEL: name: ids_on
+ ; ISEL: bb.0
+-; ISEL-NEXT: liveins: $sgpr3, $vgpr1, $vgpr2{{$}}
++; ISEL-NEXT: liveins: $sgpr3, $vgpr0{{$}}
+ 
+ ; IDS: "launch_registers": [
+ ; IDS-NEXT: "s3",
+-; IDS-NEXT: "v[1:2]",
++; IDS-NEXT: "v0",
+ ; IDS-NEXT: "exec"
+ ; IDS-NEXT: ],
+ ; IDS-NEXT: "undefined_reads": [],
+ define amdgpu_kernel void @ids_on(i64 %a, ptr addrspace(1) %p) #1 {
+   call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 7, !{
+     !{!"V_MOV_B32_e32", !"v3", !"s3"},
+-    !{!"V_ADD_U32_e32", !"v4", !"v1", !"v2"},
++    !{!"V_ADD_U32_e32", !"v4", !"v0", !"v0"},
+     !{!"S_ENDPGM", i64 0}}})
+   ret void
+ }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-behind-fixup.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-behind-fixup.ll
 new file mode 100644
 index 000000000..efe38a013
@@ -15230,6 +15964,533 @@ index 000000000..beefb0f1c
 +!51 = !{!52}
 +!52 = !{!"S_MOV_B32", !"s20", i64 5}
 +!60 = !{i32 6, !21}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-registers.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-registers.ll
+index 9be4b1b5b..9f3976379 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-registers.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-registers.ll
+@@ -20,7 +20,7 @@
+ ; CHECK-NEXT: s_mov_b32 ttmp15, 1 ; encoding: [0x81,0x00,0xfb,0xbe]
+ ; CHECK-NEXT: s_mov_b64 ttmp[14:15], 1 ; encoding: [0x81,0x01,0xfa,0xbe]
+ ; CHECK-NEXT: v_accvgpr_write_b32 a255, v0 ; encoding: [0xff,0x40,0xd9,0xd3,0x00,0x01,0x00,0x18]
+-; CHECK-NEXT: v_mfma_f32_32x32x8_f16 a[0:15], v[2:3], v[4:5], a[0:15] ; encoding: [0x00,0x80,0xcc,0xd3,0x02,0x09,0x02,0x04]
++; CHECK-NEXT: v_mfma_f32_32x32x8_f16 a[0:15], v[12:13], v[4:5], a[0:15] ; encoding: [0x00,0x80,0xcc,0xd3,0x0c,0x09,0x02,0x04]
+ ; CHECK-NEXT: s_mov_b64 vcc, 1 ; encoding: [0x81,0x01,0xea,0xbe]
+ ; CHECK-NEXT: s_mov_b32 vcc_lo, 1 ; encoding: [0x81,0x00,0xea,0xbe]
+ ; CHECK-NEXT: s_mov_b32 vcc_hi, 1 ; encoding: [0x81,0x00,0xeb,0xbe]
+@@ -48,7 +48,7 @@ declare void @llvm.amdgcn.fly.mir.raw(metadata)
+ !8 = !{!"S_MOV_B32", !"ttmp15", i64 1}
+ !9 = !{!"S_MOV_B64", !"ttmp[14:15]", i64 1}
+ !10 = !{!"V_ACCVGPR_WRITE_B32_e64", !"a255", !"v0"}
+-!11 = !{!"V_MFMA_F32_32X32X8F16_e64", !"a[0:15]", !"v[2:3]", !"v[4:5]", !"a[0:15]", i64 0, i64 0, i64 0}
++!11 = !{!"V_MFMA_F32_32X32X8F16_e64", !"a[0:15]", !"v[12:13]", !"v[4:5]", !"a[0:15]", i64 0, i64 0, i64 0}
+ !12 = !{!"S_MOV_B64", !"vcc", i64 1}
+ !13 = !{!"S_MOV_B32", !"vcc_lo", i64 1}
+ !14 = !{!"S_MOV_B32", !"vcc_hi", i64 1}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-wait-max.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-wait-max.ll
+new file mode 100644
+index 000000000..87b17be40
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-wait-max.ll
+@@ -0,0 +1,477 @@
++; RUN: rm -rf %t && mkdir -p %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -verify-machineinstrs -o %t/on.s < %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -o %t/off.s < %s
++; RUN: cmp %t/on.s %t/off.s
++; RUN: FileCheck -check-prefix=ASM %s < %t/on.s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/obj. -filetype=obj -o %t/on.o < %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -filetype=obj -o %t/off.o < %s
++; RUN: cmp %t/on.o %t/off.o
++; RUN: cat %t/lds_17_max.json %t/lds_15_max.json %t/lds_17_nowait.json %t/lds_17_zero.json %t/glb_65_max.json %t/glb_63_max.json %t/glb_65_nowait.json | FileCheck %s
++
++; A wait written in a raw kernel whose count is the maximum of its field is
++; no wait for that counter. 3952 is s_waitcnt vmcnt(0), which has the
++; lgkmcnt field at its maximum, 15; 49279 is s_waitcnt lgkmcnt(0), which has
++; the vmcnt field at its maximum, 63. Counted as "at most that many are
++; outstanding", such a count would take the oldest of more events than the
++; field holds for done, and an instruction that reads the result of the
++; oldest one would be no finding. The wait that the insertion of waits would
++; place for it stops at the maximum less one. Nothing is added to a raw
++; kernel: the code is the code written, with the report and without it (the
++; two outputs are compared, as text and as objects). The registers and the
++; offsets are made up for this test.
++
++declare void @llvm.amdgcn.fly.mir.raw(metadata)
++attributes #0 = { nounwind }
++
++; 17 reads of the LDS, the written wait, and an instruction that reads the
++; result of the first read. 16 reads are younger than that one, more than
++; lgkmcnt can count: the wait for it is a finding.
++; ASM-LABEL: {{^}}lds_17_max:
++; ASM: ; fly_mir_raw id(1)
++; ASM: ds_read_b32 v170, v169{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: ds_read_b32 v186, v169 offset:128
++; ASM-NEXT: s_waitcnt vmcnt(0)
++; ASM-NEXT: v_add_u32_e32 v197, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "lds_17_max"
++; CHECK: "findings": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "pos": 19,
++; CHECK-NEXT: "asm": "v_add_u32_e32 v197, v170, v170",
++; CHECK-NEXT: "would_add": "s_waitcnt lgkmcnt(14)"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++define amdgpu_kernel void @lds_17_max() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 1, !{
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"DS_READ_B32_gfx9", !"v170", !"v169", i64 0, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v171", !"v169", i64 8, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v172", !"v169", i64 16, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v173", !"v169", i64 24, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v174", !"v169", i64 32, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v175", !"v169", i64 40, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v176", !"v169", i64 48, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v177", !"v169", i64 56, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v178", !"v169", i64 64, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v179", !"v169", i64 72, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v180", !"v169", i64 80, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v181", !"v169", i64 88, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v182", !"v169", i64 96, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v183", !"v169", i64 104, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v184", !"v169", i64 112, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v185", !"v169", i64 120, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v186", !"v169", i64 128, i64 0},
++    !{!"S_WAITCNT", i64 3952},
++    !{!"V_ADD_U32_e32", !"v197", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The control with 15 reads: lgkmcnt can count the 14 that are younger than
++; the first, and the written wait does not wait for any of them either way.
++; The same finding.
++; ASM-LABEL: {{^}}lds_15_max:
++; ASM: ; fly_mir_raw id(2)
++; ASM: ds_read_b32 v170, v169{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: ds_read_b32 v184, v169 offset:112
++; ASM-NEXT: s_waitcnt vmcnt(0)
++; ASM-NEXT: v_add_u32_e32 v195, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "lds_15_max"
++; CHECK: "findings": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "pos": 17,
++; CHECK-NEXT: "asm": "v_add_u32_e32 v195, v170, v170",
++; CHECK-NEXT: "would_add": "s_waitcnt lgkmcnt(14)"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++define amdgpu_kernel void @lds_15_max() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 2, !{
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"DS_READ_B32_gfx9", !"v170", !"v169", i64 0, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v171", !"v169", i64 8, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v172", !"v169", i64 16, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v173", !"v169", i64 24, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v174", !"v169", i64 32, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v175", !"v169", i64 40, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v176", !"v169", i64 48, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v177", !"v169", i64 56, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v178", !"v169", i64 64, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v179", !"v169", i64 72, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v180", !"v169", i64 80, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v181", !"v169", i64 88, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v182", !"v169", i64 96, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v183", !"v169", i64 104, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v184", !"v169", i64 112, i64 0},
++    !{!"S_WAITCNT", i64 3952},
++    !{!"V_ADD_U32_e32", !"v195", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The control without the written wait: the same finding as with it.
++; ASM-LABEL: {{^}}lds_17_nowait:
++; ASM: ; fly_mir_raw id(3)
++; ASM: ds_read_b32 v170, v169{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: ds_read_b32 v186, v169 offset:128
++; ASM-NEXT: v_add_u32_e32 v197, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "lds_17_nowait"
++; CHECK: "findings": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "pos": 18,
++; CHECK-NEXT: "asm": "v_add_u32_e32 v197, v170, v170",
++; CHECK-NEXT: "would_add": "s_waitcnt lgkmcnt(14)"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++define amdgpu_kernel void @lds_17_nowait() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 3, !{
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"DS_READ_B32_gfx9", !"v170", !"v169", i64 0, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v171", !"v169", i64 8, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v172", !"v169", i64 16, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v173", !"v169", i64 24, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v174", !"v169", i64 32, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v175", !"v169", i64 40, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v176", !"v169", i64 48, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v177", !"v169", i64 56, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v178", !"v169", i64 64, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v179", !"v169", i64 72, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v180", !"v169", i64 80, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v181", !"v169", i64 88, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v182", !"v169", i64 96, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v183", !"v169", i64 104, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v184", !"v169", i64 112, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v185", !"v169", i64 120, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v186", !"v169", i64 128, i64 0},
++    !{!"V_ADD_U32_e32", !"v197", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The control with a count below the maximum: 49279 is s_waitcnt lgkmcnt(0),
++; which waits for every read. No finding.
++; ASM-LABEL: {{^}}lds_17_zero:
++; ASM: ; fly_mir_raw id(4)
++; ASM: ds_read_b32 v170, v169{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: ds_read_b32 v186, v169 offset:128
++; ASM-NEXT: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: v_add_u32_e32 v197, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "lds_17_zero"
++; CHECK: "findings": [],
++define amdgpu_kernel void @lds_17_zero() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 4, !{
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"DS_READ_B32_gfx9", !"v170", !"v169", i64 0, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v171", !"v169", i64 8, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v172", !"v169", i64 16, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v173", !"v169", i64 24, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v174", !"v169", i64 32, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v175", !"v169", i64 40, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v176", !"v169", i64 48, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v177", !"v169", i64 56, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v178", !"v169", i64 64, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v179", !"v169", i64 72, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v180", !"v169", i64 80, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v181", !"v169", i64 88, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v182", !"v169", i64 96, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v183", !"v169", i64 104, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v184", !"v169", i64 112, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v185", !"v169", i64 120, i64 0},
++    !{!"DS_READ_B32_gfx9", !"v186", !"v169", i64 128, i64 0},
++    !{!"S_WAITCNT", i64 49279},
++    !{!"V_ADD_U32_e32", !"v197", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The same for vmcnt: 65 loads, a written wait with the vmcnt field at its
++; maximum, and an instruction that reads the result of the first load. 64
++; loads are younger than that one, more than vmcnt can count.
++; ASM-LABEL: {{^}}glb_65_max:
++; ASM: ; fly_mir_raw id(5)
++; ASM: global_load_dword v170, v[168:169], off{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: global_load_dword v234, v[168:169], off offset:512
++; ASM-NEXT: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: v_add_u32_e32 v245, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "glb_65_max"
++; CHECK: "findings": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "pos": 68,
++; CHECK-NEXT: "asm": "v_add_u32_e32 v245, v170, v170",
++; CHECK-NEXT: "would_add": "s_waitcnt vmcnt(62)"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++define amdgpu_kernel void @glb_65_max() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 5, !{
++    !{!"V_MOV_B32_e32", !"v168", i64 0},
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v170", !"v[168:169]", i64 0, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v171", !"v[168:169]", i64 8, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v172", !"v[168:169]", i64 16, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v173", !"v[168:169]", i64 24, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v174", !"v[168:169]", i64 32, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v175", !"v[168:169]", i64 40, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v176", !"v[168:169]", i64 48, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v177", !"v[168:169]", i64 56, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v178", !"v[168:169]", i64 64, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v179", !"v[168:169]", i64 72, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v180", !"v[168:169]", i64 80, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v181", !"v[168:169]", i64 88, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v182", !"v[168:169]", i64 96, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v183", !"v[168:169]", i64 104, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v184", !"v[168:169]", i64 112, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v185", !"v[168:169]", i64 120, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v186", !"v[168:169]", i64 128, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v187", !"v[168:169]", i64 136, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v188", !"v[168:169]", i64 144, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v189", !"v[168:169]", i64 152, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v190", !"v[168:169]", i64 160, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v191", !"v[168:169]", i64 168, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v192", !"v[168:169]", i64 176, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v193", !"v[168:169]", i64 184, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v194", !"v[168:169]", i64 192, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v195", !"v[168:169]", i64 200, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v196", !"v[168:169]", i64 208, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v197", !"v[168:169]", i64 216, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v198", !"v[168:169]", i64 224, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v199", !"v[168:169]", i64 232, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v200", !"v[168:169]", i64 240, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v201", !"v[168:169]", i64 248, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v202", !"v[168:169]", i64 256, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v203", !"v[168:169]", i64 264, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v204", !"v[168:169]", i64 272, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v205", !"v[168:169]", i64 280, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v206", !"v[168:169]", i64 288, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v207", !"v[168:169]", i64 296, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v208", !"v[168:169]", i64 304, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v209", !"v[168:169]", i64 312, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v210", !"v[168:169]", i64 320, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v211", !"v[168:169]", i64 328, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v212", !"v[168:169]", i64 336, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v213", !"v[168:169]", i64 344, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v214", !"v[168:169]", i64 352, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v215", !"v[168:169]", i64 360, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v216", !"v[168:169]", i64 368, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v217", !"v[168:169]", i64 376, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v218", !"v[168:169]", i64 384, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v219", !"v[168:169]", i64 392, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v220", !"v[168:169]", i64 400, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v221", !"v[168:169]", i64 408, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v222", !"v[168:169]", i64 416, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v223", !"v[168:169]", i64 424, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v224", !"v[168:169]", i64 432, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v225", !"v[168:169]", i64 440, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v226", !"v[168:169]", i64 448, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v227", !"v[168:169]", i64 456, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v228", !"v[168:169]", i64 464, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v229", !"v[168:169]", i64 472, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v230", !"v[168:169]", i64 480, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v231", !"v[168:169]", i64 488, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v232", !"v[168:169]", i64 496, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v233", !"v[168:169]", i64 504, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v234", !"v[168:169]", i64 512, i64 0},
++    !{!"S_WAITCNT", i64 49279},
++    !{!"V_ADD_U32_e32", !"v245", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The control with 63 loads: the same finding.
++; ASM-LABEL: {{^}}glb_63_max:
++; ASM: ; fly_mir_raw id(6)
++; ASM: global_load_dword v170, v[168:169], off{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: global_load_dword v232, v[168:169], off offset:496
++; ASM-NEXT: s_waitcnt lgkmcnt(0)
++; ASM-NEXT: v_add_u32_e32 v243, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "glb_63_max"
++; CHECK: "findings": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "pos": 66,
++; CHECK-NEXT: "asm": "v_add_u32_e32 v243, v170, v170",
++; CHECK-NEXT: "would_add": "s_waitcnt vmcnt(62)"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++define amdgpu_kernel void @glb_63_max() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 6, !{
++    !{!"V_MOV_B32_e32", !"v168", i64 0},
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v170", !"v[168:169]", i64 0, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v171", !"v[168:169]", i64 8, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v172", !"v[168:169]", i64 16, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v173", !"v[168:169]", i64 24, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v174", !"v[168:169]", i64 32, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v175", !"v[168:169]", i64 40, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v176", !"v[168:169]", i64 48, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v177", !"v[168:169]", i64 56, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v178", !"v[168:169]", i64 64, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v179", !"v[168:169]", i64 72, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v180", !"v[168:169]", i64 80, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v181", !"v[168:169]", i64 88, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v182", !"v[168:169]", i64 96, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v183", !"v[168:169]", i64 104, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v184", !"v[168:169]", i64 112, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v185", !"v[168:169]", i64 120, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v186", !"v[168:169]", i64 128, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v187", !"v[168:169]", i64 136, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v188", !"v[168:169]", i64 144, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v189", !"v[168:169]", i64 152, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v190", !"v[168:169]", i64 160, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v191", !"v[168:169]", i64 168, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v192", !"v[168:169]", i64 176, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v193", !"v[168:169]", i64 184, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v194", !"v[168:169]", i64 192, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v195", !"v[168:169]", i64 200, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v196", !"v[168:169]", i64 208, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v197", !"v[168:169]", i64 216, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v198", !"v[168:169]", i64 224, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v199", !"v[168:169]", i64 232, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v200", !"v[168:169]", i64 240, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v201", !"v[168:169]", i64 248, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v202", !"v[168:169]", i64 256, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v203", !"v[168:169]", i64 264, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v204", !"v[168:169]", i64 272, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v205", !"v[168:169]", i64 280, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v206", !"v[168:169]", i64 288, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v207", !"v[168:169]", i64 296, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v208", !"v[168:169]", i64 304, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v209", !"v[168:169]", i64 312, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v210", !"v[168:169]", i64 320, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v211", !"v[168:169]", i64 328, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v212", !"v[168:169]", i64 336, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v213", !"v[168:169]", i64 344, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v214", !"v[168:169]", i64 352, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v215", !"v[168:169]", i64 360, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v216", !"v[168:169]", i64 368, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v217", !"v[168:169]", i64 376, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v218", !"v[168:169]", i64 384, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v219", !"v[168:169]", i64 392, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v220", !"v[168:169]", i64 400, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v221", !"v[168:169]", i64 408, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v222", !"v[168:169]", i64 416, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v223", !"v[168:169]", i64 424, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v224", !"v[168:169]", i64 432, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v225", !"v[168:169]", i64 440, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v226", !"v[168:169]", i64 448, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v227", !"v[168:169]", i64 456, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v228", !"v[168:169]", i64 464, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v229", !"v[168:169]", i64 472, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v230", !"v[168:169]", i64 480, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v231", !"v[168:169]", i64 488, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v232", !"v[168:169]", i64 496, i64 0},
++    !{!"S_WAITCNT", i64 49279},
++    !{!"V_ADD_U32_e32", !"v243", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The control without the written wait: the same finding as with it.
++; ASM-LABEL: {{^}}glb_65_nowait:
++; ASM: ; fly_mir_raw id(7)
++; ASM: global_load_dword v170, v[168:169], off{{$}}
++; ASM-NOT: s_waitcnt
++; ASM: global_load_dword v234, v[168:169], off offset:512
++; ASM-NEXT: v_add_u32_e32 v245, v170, v170
++; ASM-NEXT: s_endpgm
++; CHECK-LABEL: "kernel": "glb_65_nowait"
++; CHECK: "findings": [
++; CHECK-NEXT: {
++; CHECK-NEXT: "pass": "si-insert-waitcnts",
++; CHECK-NEXT: "kind": "wait",
++; CHECK-NEXT: "pos": 67,
++; CHECK-NEXT: "asm": "v_add_u32_e32 v245, v170, v170",
++; CHECK-NEXT: "would_add": "s_waitcnt vmcnt(62)"
++; CHECK-NEXT: }
++; CHECK-NEXT: ],
++define amdgpu_kernel void @glb_65_nowait() #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 7, !{
++    !{!"V_MOV_B32_e32", !"v168", i64 0},
++    !{!"V_MOV_B32_e32", !"v169", i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v170", !"v[168:169]", i64 0, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v171", !"v[168:169]", i64 8, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v172", !"v[168:169]", i64 16, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v173", !"v[168:169]", i64 24, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v174", !"v[168:169]", i64 32, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v175", !"v[168:169]", i64 40, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v176", !"v[168:169]", i64 48, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v177", !"v[168:169]", i64 56, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v178", !"v[168:169]", i64 64, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v179", !"v[168:169]", i64 72, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v180", !"v[168:169]", i64 80, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v181", !"v[168:169]", i64 88, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v182", !"v[168:169]", i64 96, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v183", !"v[168:169]", i64 104, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v184", !"v[168:169]", i64 112, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v185", !"v[168:169]", i64 120, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v186", !"v[168:169]", i64 128, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v187", !"v[168:169]", i64 136, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v188", !"v[168:169]", i64 144, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v189", !"v[168:169]", i64 152, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v190", !"v[168:169]", i64 160, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v191", !"v[168:169]", i64 168, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v192", !"v[168:169]", i64 176, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v193", !"v[168:169]", i64 184, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v194", !"v[168:169]", i64 192, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v195", !"v[168:169]", i64 200, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v196", !"v[168:169]", i64 208, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v197", !"v[168:169]", i64 216, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v198", !"v[168:169]", i64 224, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v199", !"v[168:169]", i64 232, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v200", !"v[168:169]", i64 240, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v201", !"v[168:169]", i64 248, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v202", !"v[168:169]", i64 256, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v203", !"v[168:169]", i64 264, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v204", !"v[168:169]", i64 272, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v205", !"v[168:169]", i64 280, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v206", !"v[168:169]", i64 288, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v207", !"v[168:169]", i64 296, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v208", !"v[168:169]", i64 304, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v209", !"v[168:169]", i64 312, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v210", !"v[168:169]", i64 320, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v211", !"v[168:169]", i64 328, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v212", !"v[168:169]", i64 336, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v213", !"v[168:169]", i64 344, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v214", !"v[168:169]", i64 352, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v215", !"v[168:169]", i64 360, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v216", !"v[168:169]", i64 368, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v217", !"v[168:169]", i64 376, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v218", !"v[168:169]", i64 384, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v219", !"v[168:169]", i64 392, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v220", !"v[168:169]", i64 400, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v221", !"v[168:169]", i64 408, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v222", !"v[168:169]", i64 416, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v223", !"v[168:169]", i64 424, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v224", !"v[168:169]", i64 432, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v225", !"v[168:169]", i64 440, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v226", !"v[168:169]", i64 448, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v227", !"v[168:169]", i64 456, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v228", !"v[168:169]", i64 464, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v229", !"v[168:169]", i64 472, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v230", !"v[168:169]", i64 480, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v231", !"v[168:169]", i64 488, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v232", !"v[168:169]", i64 496, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v233", !"v[168:169]", i64 504, i64 0},
++    !{!"GLOBAL_LOAD_DWORD", !"v234", !"v[168:169]", i64 512, i64 0},
++    !{!"V_ADD_U32_e32", !"v245", !"v170", !"v170"},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw.ll
+index ce96be4e0..cfa7277a4 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw.ll
+@@ -89,7 +89,7 @@ define amdgpu_kernel void @mem() #0 {
+ ; GCN-NEXT: ; %bb.
+ ; GCN-NEXT: v_add_f32_e64 v1, v0, v0
+ ; GCN-NEXT: v_add_f32_e64 v1, -v0, |v0|
+-; GCN-NEXT: v_mfma_f32_32x32x8_f16 a[0:15], v[2:3], v[4:5], a[0:15] cbsz:1 abid:2
++; GCN-NEXT: v_mfma_f32_32x32x8_f16 a[0:15], v[12:13], v[4:5], a[0:15] cbsz:1 abid:2
+ ; GCN-NEXT: s_endpgm
+ ; GCN-NEXT: .Lfunc_end
+ define amdgpu_kernel void @mods() #0 {
+@@ -261,7 +261,7 @@ attributes #0 = { nounwind }
+ !42 = !{!43, !44, !45, !12}
+ !43 = !{!"V_ADD_F32_e64", !"v1", !"v0", !"v0"}
+ !44 = !{!"V_ADD_F32_e64", !"v1", i64 1, !"v0", i64 2, !"v0", i64 0, i64 0}
+-!45 = !{!"V_MFMA_F32_32X32X8F16_e64", !"a[0:15]", !"v[2:3]", !"v[4:5]", !"a[0:15]", i64 1, i64 2, i64 0}
++!45 = !{!"V_MFMA_F32_32X32X8F16_e64", !"a[0:15]", !"v[12:13]", !"v[4:5]", !"a[0:15]", i64 1, i64 2, i64 0}
+ 
+ !60 = !{i32 4, !62}
+ !62 = !{!63, !64, !12}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-fix-wait-max.ll b/llvm/test/CodeGen/AMDGPU/fly-region-fix-wait-max.ll
 new file mode 100644
 index 000000000..b20f9aad0
@@ -16095,9 +17356,127 @@ index 000000000..94f332a0b
 +  rocdl.fly.mir.raw.region 13 [["S_NOP", 0]] preserves ["mode", "exec", "mode"]
 +  return
 +}
+diff --git a/mlir/test/Target/LLVMIR/rocdl-fly-machine-op.mlir b/mlir/test/Target/LLVMIR/rocdl-fly-machine-op.mlir
+index e305757d5..4f569354c 100644
+--- a/mlir/test/Target/LLVMIR/rocdl-fly-machine-op.mlir
++++ b/mlir/test/Target/LLVMIR/rocdl-fly-machine-op.mlir
+@@ -6,7 +6,7 @@
+ 
+ // CHECK-LABEL: define i32 @fly_mir_one_result(
+ llvm.func @fly_mir_one_result(%a : i32, %b : i32) -> i32 {
+-  // CHECK: %[[R:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata ![[BFM:[0-9]+]], i32 %{{.*}}, i32 %{{.*}})
++  // CHECK: %[[R:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata ![[$BFM:[0-9]+]], i32 %{{.*}}, i32 %{{.*}})
+   // CHECK: ret i32 %[[R]]
+   %r = rocdl.fly.mir "V_BFM_B32_e64"(%a, %b) : (i32, i32) -> i32
+   llvm.return %r : i32
+@@ -14,10 +14,10 @@ llvm.func @fly_mir_one_result(%a : i32, %b : i32) -> i32 {
+ 
+ // CHECK-LABEL: define i32 @fly_mir_two_results(
+ llvm.func @fly_mir_two_results(%a : i32, %b : i32) -> i32 {
+-  // CHECK: %[[P:.*]] = call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.i32.i1(metadata ![[ADDCO:[0-9]+]], i32 %{{.*}}, i32 %{{.*}})
++  // CHECK: %[[P:.*]] = call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.i32.i1(metadata ![[$ADDCO:[0-9]+]], i32 %{{.*}}, i32 %{{.*}})
+   // CHECK: %[[S:.*]] = extractvalue { i32, i1 } %[[P]], 0
+   // CHECK: %[[C:.*]] = extractvalue { i32, i1 } %[[P]], 1
+-  // CHECK: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata ![[CNDMASK:[0-9]+]], i32 %[[S]], i32 %{{.*}}, i1 %[[C]])
++  // CHECK: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata ![[$CNDMASK:[0-9]+]], i32 %[[S]], i32 %{{.*}}, i1 %[[C]])
+   %s, %c = rocdl.fly.mir "V_ADD_CO_U32_e64"(%a, %b) : (i32, i32) -> (i32, i1)
+   %r = rocdl.fly.mir "V_CNDMASK_B32_e64"(%s, %a, %c) : (i32, i32, i1) -> i32
+   llvm.return %r : i32
+@@ -26,11 +26,11 @@ llvm.func @fly_mir_two_results(%a : i32, %b : i32) -> i32 {
+ // CHECK-LABEL: define i32 @fly_mir_side_effects(
+ llvm.func @fly_mir_side_effects(%addr : i32, %v : i32) -> i32 {
+   %c0 = llvm.mlir.constant(0 : i32) : i32
+-  // CHECK: call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata ![[DSWRITE:[0-9]+]], i32 %{{.*}}, i32 %{{.*}}, i32 0, i32 0)
++  // CHECK: call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata ![[$DSWRITE:[0-9]+]], i32 %{{.*}}, i32 %{{.*}}, i32 0, i32 0)
+   rocdl.fly.mir.se "DS_WRITE_B32_gfx9"(%addr, %v, %c0, %c0) : (i32, i32, i32, i32) -> ()
+-  // CHECK: %[[R:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[DSREAD:[0-9]+]], i32 %{{.*}}, i32 0, i32 0)
++  // CHECK: %[[R:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[$DSREAD:[0-9]+]], i32 %{{.*}}, i32 0, i32 0)
+   %r = rocdl.fly.mir.se "DS_READ_B32_gfx9"(%addr, %c0, %c0) : (i32, i32, i32) -> i32
+-  // CHECK: call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i1(metadata ![[ADDCO]], i32 %[[R]], i32 %{{.*}})
++  // CHECK: call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i1(metadata ![[$ADDCO]], i32 %[[R]], i32 %{{.*}})
+   %s, %c = rocdl.fly.mir.se "V_ADD_CO_U32_e64"(%r, %v) : (i32, i32) -> (i32, i1)
+   llvm.return %s : i32
+ }
+@@ -38,9 +38,9 @@ llvm.func @fly_mir_side_effects(%addr : i32, %v : i32) -> i32 {
+ // `keep` travels as a second string in the name node.
+ // CHECK-LABEL: define i32 @fly_mir_keep(
+ llvm.func @fly_mir_keep(%a : i32, %b : i32) -> i32 {
+-  // CHECK: %[[R:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[KEPT:[0-9]+]], i32 %{{.*}}, i32 %{{.*}})
++  // CHECK: %[[R:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[$KEPT:[0-9]+]], i32 %{{.*}}, i32 %{{.*}})
+   %r = rocdl.fly.mir.se "V_BFM_B32_e64"(%a, %b) keep : (i32, i32) -> i32
+-  // CHECK: call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata ![[KEPTNOP:[0-9]+]], i32 %[[R]])
++  // CHECK: call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata ![[$KEPTNOP:[0-9]+]], i32 %[[R]])
+   rocdl.fly.mir.se "S_NOP"(%r) keep : (i32) -> ()
+   llvm.return %r : i32
+ }
+@@ -55,13 +55,13 @@ llvm.func @fly_mir_implicit(%a : i32, %b : i32, %rsrc : !llvm.ptr<8>) -> i32 {
+   // CHECK: %[[LO:.*]] = extractvalue { i32, i1 } %[[P]], 0
+   // CHECK: %[[CY:.*]] = extractvalue { i32, i1 } %[[P]], 1
+   %lo, %cy = rocdl.fly.mir "S_ADD_U32"(%a, %b) : (i32, i32) -> (i32, i1)
+-  // CHECK: %[[HI:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata ![[ADDC:[0-9]+]], i32 %{{.*}}, i32 %{{.*}}, i1 %[[CY]])
++  // CHECK: %[[HI:.*]] = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata ![[$ADDC:[0-9]+]], i32 %{{.*}}, i32 %{{.*}}, i1 %[[CY]])
+   %hi = rocdl.fly.mir "S_ADDC_U32"(%a, %b, %cy) <props = ["scc"]> : (i32, i32, i1) -> i32
+   %c0 = llvm.mlir.constant(0 : i32) : i32
+   %no = llvm.mlir.constant(false) : i1
+   // CHECK: call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{{[0-9]+}}, i32 %[[LO]], ptr addrspace(8) %{{.*}}, i32 0, i32 0, i32 0, i1 false)
+   %v = rocdl.fly.mir.se "BUFFER_LOAD_DWORDX4_OFFEN"(%lo, %rsrc, %c0, %c0, %c0, %no) : (i32, !llvm.ptr<8>, i32, i32, i32, i1) -> vector<4xi32>
+-  // CHECK: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[KEPTADDC:[0-9]+]], i32 %{{.*}}, i32 %{{.*}}, i1 %[[CY]])
++  // CHECK: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[$KEPTADDC:[0-9]+]], i32 %{{.*}}, i32 %{{.*}}, i1 %[[CY]])
+   %k = rocdl.fly.mir.se "S_ADDC_U32"(%a, %b, %cy) keep <props = ["scc", "def1=s4"]> : (i32, i32, i1) -> i32
+   llvm.return %hi : i32
+ }
+@@ -72,13 +72,13 @@ llvm.func @fly_mir_implicit(%a : i32, %b : i32, %rsrc : !llvm.ptr<8>) -> i32 {
+ llvm.func @fly_mir_alias(%voff : i32, %rsrc : !llvm.ptr<8>, %soff : i32, %m0 : i32) {
+   %c0 = llvm.mlir.constant(0 : i32) : i32
+   %no = llvm.mlir.constant(false) : i1
+-  // CHECK: call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata ![[INTOLDS:[0-9]+]], i32 %{{.*}}, ptr addrspace(8) %{{.*}}, i32 %{{.*}}, i32 0, i32 0, i1 false, i1 false, i32 %{{.*}}), !alias.scope ![[SCOPES_A:[0-9]+]], !noalias ![[SCOPES_B:[0-9]+]]
++  // CHECK: call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata ![[$INTOLDS:[0-9]+]], i32 %{{.*}}, ptr addrspace(8) %{{.*}}, i32 %{{.*}}, i32 0, i32 0, i1 false, i1 false, i32 %{{.*}}), !alias.scope ![[$SCOPES_A:[0-9]+]], !noalias ![[$SCOPES_B:[0-9]+]]
+   rocdl.fly.mir.se "BUFFER_LOAD_DWORD_LDS_OFFEN"(%voff, %rsrc, %soff, %c0, %c0, %no, %no, %m0) <
+       props = ["m0"],
+       alias_scopes = [#llvm.alias_scope<id = "a", domain = #llvm.alias_scope_domain<id = "lds">>],
+       noalias_scopes = [#llvm.alias_scope<id = "b", domain = #llvm.alias_scope_domain<id = "lds">>]>
+     : (i32, !llvm.ptr<8>, i32, i32, i32, i1, i1, i32) -> ()
+-  // CHECK: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[DSREAD]], i32 %{{.*}}, i32 0, i32 0), !alias.scope ![[SCOPES_B]], !noalias ![[SCOPES_A]]
++  // CHECK: call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata ![[$DSREAD]], i32 %{{.*}}, i32 0, i32 0), !alias.scope ![[$SCOPES_B]], !noalias ![[$SCOPES_A]]
+   %r = rocdl.fly.mir.se "DS_READ_B32_gfx9"(%voff, %c0, %c0) <
+       alias_scopes = [#llvm.alias_scope<id = "b", domain = #llvm.alias_scope_domain<id = "lds">>],
+       noalias_scopes = [#llvm.alias_scope<id = "a", domain = #llvm.alias_scope_domain<id = "lds">>]>
+@@ -106,20 +106,20 @@ llvm.func @fly_mir_raw() {
+ // CHECK-DAG: declare i32 @llvm.amdgcn.fly.mir.i32(metadata, ...)
+ // CHECK-DAG: declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
+ // CHECK-DAG: declare void @llvm.amdgcn.fly.mir.raw(metadata)
+-// CHECK-DAG: ![[ADDC]] = !{!"S_ADDC_U32", !"scc"}
+-// CHECK-DAG: ![[KEPTADDC]] = !{!"S_ADDC_U32", !"keep", !"scc", !"def1=s4"}
+-// CHECK-DAG: ![[INTOLDS]] = !{!"BUFFER_LOAD_DWORD_LDS_OFFEN", !"m0"}
+-// CHECK-DAG: ![[SCOPES_A]] = !{![[SCOPE_A:[0-9]+]]}
++// CHECK-DAG: ![[$ADDC]] = !{!"S_ADDC_U32", !"scc"}
++// CHECK-DAG: ![[$KEPTADDC]] = !{!"S_ADDC_U32", !"keep", !"scc", !"def1=s4"}
++// CHECK-DAG: ![[$INTOLDS]] = !{!"BUFFER_LOAD_DWORD_LDS_OFFEN", !"m0"}
++// CHECK-DAG: ![[$SCOPES_A]] = !{![[SCOPE_A:[0-9]+]]}
+ // CHECK-DAG: ![[SCOPE_A]] = !{!"a", !{{[0-9]+}}}
+-// CHECK-DAG: ![[SCOPES_B]] = !{![[SCOPE_B:[0-9]+]]}
++// CHECK-DAG: ![[$SCOPES_B]] = !{![[SCOPE_B:[0-9]+]]}
+ // CHECK-DAG: ![[SCOPE_B]] = !{!"b", !{{[0-9]+}}}
+-// CHECK-DAG: ![[KEPT]] = !{!"V_BFM_B32_e64", !"keep"}
+-// CHECK-DAG: ![[KEPTNOP]] = !{!"S_NOP", !"keep"}
+-// CHECK-DAG: ![[BFM]] = !{!"V_BFM_B32_e64"}
+-// CHECK-DAG: ![[ADDCO]] = !{!"V_ADD_CO_U32_e64"}
+-// CHECK-DAG: ![[CNDMASK]] = !{!"V_CNDMASK_B32_e64"}
+-// CHECK-DAG: ![[DSWRITE]] = !{!"DS_WRITE_B32_gfx9"}
+-// CHECK-DAG: ![[DSREAD]] = !{!"DS_READ_B32_gfx9"}
++// CHECK-DAG: ![[$KEPT]] = !{!"V_BFM_B32_e64", !"keep"}
++// CHECK-DAG: ![[$KEPTNOP]] = !{!"S_NOP", !"keep"}
++// CHECK-DAG: ![[$BFM]] = !{!"V_BFM_B32_e64"}
++// CHECK-DAG: ![[$ADDCO]] = !{!"V_ADD_CO_U32_e64"}
++// CHECK-DAG: ![[$CNDMASK]] = !{!"V_CNDMASK_B32_e64"}
++// CHECK-DAG: ![[$DSWRITE]] = !{!"DS_WRITE_B32_gfx9"}
++// CHECK-DAG: ![[$DSREAD]] = !{!"DS_READ_B32_gfx9"}
+ // CHECK-DAG: ![[REGION]] = !{i32 1, ![[BODY:[0-9]+]]}
+ // CHECK-DAG: ![[BODY]] = !{![[MOV:[0-9]+]], !"loop", ![[ADD:[0-9]+]], ![[BRANCH:[0-9]+]], ![[END:[0-9]+]]}
+ // CHECK-DAG: ![[MOV]] = !{!"S_MOV_B32", !"s5", i64 0}
 diff --git a/mlir/test/Target/LLVMIR/rocdl-fly-mir-raw-region.mlir b/mlir/test/Target/LLVMIR/rocdl-fly-mir-raw-region.mlir
 new file mode 100644
-index 000000000..fa5b8afff
+index 000000000..00b63b5f6
 --- /dev/null
 +++ b/mlir/test/Target/LLVMIR/rocdl-fly-mir-raw-region.mlir
 @@ -0,0 +1,76 @@
@@ -16109,7 +17488,7 @@ index 000000000..fa5b8afff
 +
 +// CHECK-LABEL: define i32 @region(i32 %0)
 +llvm.func @region(%a : i32) -> i32 {
-+  // CHECK-NEXT: call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[PLAIN:[0-9]+]])
++  // CHECK-NEXT: call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$PLAIN:[0-9]+]])
 +  // CHECK-NEXT: ret i32 %0
 +  rocdl.fly.mir.raw.region 1 [
 +      ["S_MOV_B32", "s60", 5], "again",
@@ -16124,10 +17503,10 @@ index 000000000..fa5b8afff
 +
 +// CHECK-LABEL: define i64 @region_values(i32 %0, float %1, i64 %2, ptr addrspace(1) %3)
 +llvm.func @region_values(%n : i32, %f : f32, %w : i64, %p : !llvm.ptr<1>) -> i64 {
-+  // CHECK-NEXT: call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[BOUND:[0-9]+]], i32 %0, float %1, i64 %2, ptr addrspace(1) %3)
-+  // CHECK-NEXT: %[[X:.*]] = call float @llvm.amdgcn.fly.mir.raw.region.read.f32(metadata ![[READ_V:[0-9]+]])
-+  // CHECK-NEXT: %[[Y:.*]] = call i64 @llvm.amdgcn.fly.mir.raw.region.read.i64(metadata ![[READ_S:[0-9]+]])
-+  // CHECK-NEXT: %[[Z:.*]] = call <2 x i32> @llvm.amdgcn.fly.mir.raw.region.read.v2i32(metadata ![[READ_R:[0-9]+]])
++  // CHECK-NEXT: call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$BOUND:[0-9]+]], i32 %0, float %1, i64 %2, ptr addrspace(1) %3)
++  // CHECK-NEXT: %[[X:.*]] = call float @llvm.amdgcn.fly.mir.raw.region.read.f32(metadata ![[$READ_V:[0-9]+]])
++  // CHECK-NEXT: %[[Y:.*]] = call i64 @llvm.amdgcn.fly.mir.raw.region.read.i64(metadata ![[$READ_S:[0-9]+]])
++  // CHECK-NEXT: %[[Z:.*]] = call <2 x i32> @llvm.amdgcn.fly.mir.raw.region.read.v2i32(metadata ![[$READ_R:[0-9]+]])
 +  // CHECK-NEXT: ret i64 %[[Y]]
 +  rocdl.fly.mir.raw.region 2 [
 +      ["V_ADD_F32_e32", "v71", "v70", "v70"],
@@ -16161,16 +17540,16 @@ index 000000000..fa5b8afff
 +// CHECK-DAG: declare float @llvm.amdgcn.fly.mir.raw.region.read.f32(metadata)
 +// CHECK-DAG: declare i64 @llvm.amdgcn.fly.mir.raw.region.read.i64(metadata)
 +// CHECK-DAG: declare <2 x i32> @llvm.amdgcn.fly.mir.raw.region.read.v2i32(metadata)
-+// CHECK-DAG: ![[PLAIN]] = !{i32 1, ![[PLAIN_BODY:[0-9]+]]}
++// CHECK-DAG: ![[$PLAIN]] = !{i32 1, ![[PLAIN_BODY:[0-9]+]]}
 +// CHECK-DAG: ![[PLAIN_BODY]] = !{![[MOV:[0-9]+]], !"again", ![[ADD:[0-9]+]], ![[BRANCH:[0-9]+]]}
 +// CHECK-DAG: ![[MOV]] = !{!"S_MOV_B32", !"s60", i64 5}
 +// CHECK-DAG: ![[ADD]] = !{!"S_ADD_U32", !"s60", !"s60", i64 -1}
 +// CHECK-DAG: ![[BRANCH]] = !{!"S_CBRANCH_SCC1", !"again"}
-+// CHECK-DAG: ![[BOUND]] = !{i32 2, ![[BODY:[0-9]+]], ![[INS:[0-9]+]]}
++// CHECK-DAG: ![[$BOUND]] = !{i32 2, ![[BODY:[0-9]+]], ![[INS:[0-9]+]]}
 +// CHECK-DAG: ![[INS]] = !{!"s60", !"v70", !"s[64:65]", !"s[66:67]"}
-+// CHECK-DAG: ![[READ_V]] = !{i32 2, !"v71"}
-+// CHECK-DAG: ![[READ_S]] = !{i32 2, !"s[62:63]"}
-+// CHECK-DAG: ![[READ_R]] = !{i32 2, !"s[66:67]"}
++// CHECK-DAG: ![[$READ_V]] = !{i32 2, !"v71"}
++// CHECK-DAG: ![[$READ_S]] = !{i32 2, !"s[62:63]"}
++// CHECK-DAG: ![[$READ_R]] = !{i32 2, !"s[66:67]"}
 +// CHECK-DAG: ![[KEEPS]] = !{i32 3, ![[KEEPS_BODY:[0-9]+]], ![[NONE:[0-9]+]], ![[EXEC:[0-9]+]]}
 +// CHECK-DAG: ![[NONE]] = !{}
 +// CHECK-DAG: ![[EXEC]] = !{!"exec"}

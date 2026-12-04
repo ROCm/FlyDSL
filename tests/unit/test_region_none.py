@@ -266,13 +266,13 @@ def test_the_region_entry_says_where_each_item_is_written(monkeypatch):
 def test_an_instruction_on_registers_is_its_encoding(monkeypatch):
     def body(a, n):
         with fx.region("k", **NONE):
-            fx.rocdl.mir("V_ADD_U32_e64", "v2", "v0", "v1")
+            fx.rocdl.mir("V_ADD_U32_e64", "v2", "v0", "s2")
             fx.rocdl.mir("S_ENDPGM", 0)
 
-    # v0 to v2 hold the three work-item ids.
-    compiled = _compile(monkeypatch, body, {"launch_ids": {"workitem": "xyz"}})
-    # v_add_u32_e64 v2, v0, v1
-    assert _text_words(compiled) == [0xD1340002, 0x00020300, 0xBF810000]
+    # v0 holds the work-item id x and s2 the work-group id x.
+    compiled = _compile(monkeypatch, body, IDS)
+    # v_add_u32_e64 v2, v0, s2
+    assert _text_words(compiled) == [0xD1340002, 0x00000500, 0xBF810000]
     assert _raw(compiled)["instructions"] == 2
 
 
@@ -889,6 +889,22 @@ def test_a_branch_reaches_as_far_as_its_field_and_no_further(monkeypatch):
     assert "raw region 1: pos 0 ('S_BRANCH'): the label 'end' is 131076 bytes ahead, out of the reach" in message
 
 
+def test_a_read_of_v1_at_launch_is_refused_where_the_target_packs_the_work_item_ids(monkeypatch):
+    def body(a, n):
+        with fx.region("k", **NONE):
+            fx.rocdl.mir("V_ADD_U32_e64", "v2", "v0", "v1")  # line: reads v1 at launch
+            fx.rocdl.mir("S_ENDPGM", 0)
+
+    # The hint turns on the three work-item ids: gfx942 loads all of them into v0 and no id into v1.
+    with pytest.raises(region_report.RegionError) as no:
+        _compile(monkeypatch, body, {"launch_ids": {"workitem": "xyz"}})
+    message = _refused(no, "reads v1 at launch")
+    assert (
+        "raw region 1: pos 0 ('V_ADD_U32_e64'): reads v1 at launch: this target packs the work-item ids into v0 "
+        "and loads no id into v1" in message
+    )
+
+
 def _reads_an_id(a, n):
     with fx.region("k", **NONE) as r:
         fx.rocdl.mir("S_MOV_B32", "s5", 0)
@@ -911,6 +927,18 @@ def test_a_read_of_a_register_the_hardware_does_not_load_names_its_line_and_the_
     assert "raw region 1: pos 2 ('S_CMP_LT_U32'): reads s4 at launch: the hardware loads" in message
     assert "note: compile hint launch_ids: what the hardware loads into registers at launch" in message
     assert _raw(_compile(monkeypatch, _reads_an_id, IDS))["launch_registers"] == ["s4"]
+
+
+@pytest.mark.parametrize("register", ["v1", "v2"])
+def test_a_read_of_a_register_no_input_loads_gets_no_hint(register):
+    # gfx942 and gfx950 pack the work-item ids into v0: no launch_ids value makes a read of v1 or v2 pass.
+    hint = rocm.RocmBackend(rocm.RocmBackend.make_target("gfx942")).region_refusal_hint
+    why = f"this target packs the work-item ids into v0 and loads no id into {register}"
+    assert hint(f"fly.mir.raw: raw region 1: pos 0 ('V_ADD_U32_e32'): reads {register} at launch: {why}") is None
+    # On a target that loads each id into a register of its own an input loads it: that text keeps the hint.
+    why = f"the hardware loads it only with the work-item id {'y' if register == 'v1' else 'z'} enabled"
+    loaded = hint(f"fly.mir.raw: raw region 1: pos 0 ('V_ADD_U32_e32'): reads {register} at launch: {why}")
+    assert loaded.startswith("compile hint launch_ids: ")
 
 
 def _uses(*instruction):
@@ -1281,6 +1309,25 @@ def test_a_read_of_a_register_nothing_wrote_is_in_the_report(monkeypatch):
     (report,) = _compile(monkeypatch, body).region_reports().values()
     assert report["raw"]["undefined_reads"] == ["s30", "v9"]
     assert "  undefined reads: s30 v9\n" in region_report.format_report(report)
+
+
+def test_a_written_wait_at_the_maximum_of_a_counter_waits_for_no_event_of_that_counter(monkeypatch):
+    def body(a, n):
+        with fx.region("k", **NONE):
+            fx.rocdl.mir("V_MOV_B32_e32", "v1", 0)
+            # 17 reads of the LDS: 16 of them are younger than the first, more than lgkmcnt counts.
+            for k in range(17):
+                fx.rocdl.mir("DS_READ_B32_gfx9", f"v{2 + k}", "v1", 4 * k, 0)
+            fx.rocdl.mir("S_WAITCNT", 0x0F70)  # s_waitcnt vmcnt(0), with lgkmcnt at its maximum, 15
+            fx.rocdl.mir("V_ADD_U32_e64", "v20", "v2", "v2")  # line: reads the first read
+            fx.rocdl.mir("S_ENDPGM", 0)
+
+    raw = _raw(_compile(monkeypatch, body))
+    (wait,) = raw["findings"]
+    assert (wait["kind"], wait["pos"], wait["would_add"]) == ("wait", 19, "s_waitcnt lgkmcnt(14)")
+    assert wait["src"] == f"{__file__}:{_line('reads the first read')}"
+    # Nothing was inserted: the code is the 21 instructions written.
+    assert raw["instructions"] == 21
 
 
 def test_a_cache_hit_has_the_report_with_its_counts_and_gives_no_warning(monkeypatch, tmp_path):

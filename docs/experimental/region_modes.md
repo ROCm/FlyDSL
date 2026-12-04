@@ -396,16 +396,18 @@ is an error, and so is each on a kernel whose none region stands inside other co
 
 | Compile hint | Effect |
 | --- | --- |
-| `launch_ids={"workgroup": "x", "workitem": "x"}` | the work-group id axes the hardware loads into SGPRs (a subset of `"xyz"` in that order, `""` for none) and the work-item id axes it loads into VGPRs (`""`, `"x"`, `"xy"` or `"xyz"`); a key left out is `""` and `"x"`. Without the hint the kernel gets the work-group id x and the work-item id x |
+| `launch_ids={"workgroup": "x", "workitem": "x"}` | the work-group id axes the hardware loads into SGPRs (a subset of `"xyz"` in that order, `""` for none) and the work-item id axes it loads (`"x"`, `"xy"` or `"xyz"`; `""` is the same as `"x"`); a key left out is `""` and `"x"`. gfx942 and gfx950 pack the work-item ids into `v0`, x in bits 0 to 9, y in bits 10 to 19, z in bits 20 to 29, and load no id into `v1` or `v2`. Without the hint the kernel gets the work-group id x and the work-item id x |
 | `launch_ids={..., "dispatch_ptr": True, "queue_ptr": True, "dispatch_id": True}` | the other inputs, `False` when left out. Each one turned on takes SGPRs at launch and moves the registers of the inputs behind it |
 | `descriptor_vgprs=<n>`, `descriptor_agprs=<n>`, `descriptor_sgprs=<n>` | the registers the kernel descriptor declares. Without one LLVM derives the count from the highest register the code names; the report says which (`from the hint`, `from the code`). A register beyond a declared count is a compile error |
 
 With only the ids on, the argument pointer is in `s[0:1]` and the work-group ids follow it (`s2` for x).
 With the dispatch pointer and the dispatch id on, the dispatch pointer is in `s[0:1]`, the argument pointer
 in `s[2:3]` and the dispatch id in `s[4:5]`. A read at launch of a register that only an input that is off
-would load is an error that says where each input is (below). The floating-point mode the
-kernel starts in is that of the compile hints `float_denorm_mode_32`, `float_denorm_mode_16_64`, `ieee_mode`
-and `dx10_clamp`, as for any kernel.
+would load is an error that says where each input is (below). A read of `v1` or `v2` at launch is an error
+under every value of `"workitem"`: `reads v1 at launch: this target packs the work-item ids into v0 and loads
+no id into v1`. With y or z enabled `v0` holds more than the id x: take x with the mask `0x3ff`. The
+floating-point mode the kernel starts in is that of the compile hints `float_denorm_mode_32`,
+`float_denorm_mode_16_64`, `ieee_mode` and `dx10_clamp`, as for any kernel.
 
 **EXEC and the mode register belong to the kernel.** The wave starts with the EXEC and mode the launch gives
 it; an instruction of the region may change either, and nothing saves, restores or sets them again, also not
@@ -425,8 +427,9 @@ runs in an external LLVM (`FLYDSL_COMPILE_LLVM_DIR`). No code object is returned
 - a name of an encoding the target does not use: a `*_gfx12_format` name on gfx942 or gfx950 (`...
   'BUFFER_LOAD_DWORD_VBUFFER_OFFSET_gfx12_format' is not an encoding of gfx942: no code generation
   instruction has it in an encoding family that gfx942 uses`), a name that `is not available on gfx942`;
-- a read at launch of a register that the hardware loads only with an input that is off; a register beyond
-  a count the descriptor declares, or a count the target cannot have;
+- a read at launch of a register that the hardware loads only with an input that is off, or of `v1` or `v2`,
+  into which no work-item id is loaded; a register beyond a count the descriptor declares, or a count the
+  target cannot have;
 - an instruction whose meaning depends on state the compiler would not see: a register named by the index
   in M0 (`S_MOVRELS_B32`), the fork and join branches, a read of a launch register through an indexed
   operand;
@@ -449,7 +452,9 @@ a warning, never an error. Each names the pass, the kind, the instruction (`pos`
 line) and what would have been added. The kinds seen so far are `wait`, `nop`, `vccz`, `dcache`, `mode`,
 `fixup` and `tail`; it is an open set, and a reader of the report counts whatever kinds there are. `tail`
 is the one finding whose instruction is in the code object: the region does not end the program, and the
-compiler's end is emitted behind it.
+compiler's end is emitted behind it. In a kernel that is one none region a count written at the maximum of
+its field waits for nothing, as in a `compiler="check"` region: an instruction that needs an event which was
+outstanding there is a `wait` finding.
 
 ### The report of a `compiler="none"` kernel
 

@@ -634,6 +634,8 @@ with fx.region("shift", mode="manual", compiler="none") as r:
   and work-item id axes, `dispatch_ptr`, `queue_ptr`, `dispatch_id`) and the register counts
   of the descriptor (`descriptor_vgprs` / `_agprs` / `_sgprs`). A read of a register the
   launch does not load is a compile error that names the hint (`references/messages.md` §10).
+  The work-item ids are packed into `v0`; no id is loaded into `v1` or `v2`, and a read of
+  either at launch is refused.
 - **Nothing is checked against hazards.** A wait or nop the compiler would have added is a
   finding of the report (`findings, what the compiler would have added and did not: N`),
   never a warning: read it for every kernel you write by hand. In a whole kernel EXEC and

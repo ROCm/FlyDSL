@@ -279,7 +279,7 @@ inside other code):
 
 | Hint | |
 |---|---|
-| `launch_ids={"workgroup": "x", "workitem": "x"}` | work-group id axes loaded into SGPRs (a subset of `"xyz"` in order, `""` for none), work-item id axes into VGPRs (`""`, `"x"`, `"xy"`, `"xyz"`); a key left out is `""` / `"x"`. Without the hint: work-group id x and work-item id x |
+| `launch_ids={"workgroup": "x", "workitem": "x"}` | work-group id axes loaded into SGPRs (a subset of `"xyz"` in order, `""` for none), work-item id axes (`"x"`, `"xy"`, `"xyz"`; `""` is the same as `"x"`), on gfx942 and gfx950 packed into `v0` (x in bits 0 to 9, y in bits 10 to 19, z in bits 20 to 29): no id is loaded into `v1` / `v2`, and a read of either at launch is refused; a key left out is `""` / `"x"`. Without the hint: work-group id x and work-item id x |
 | `launch_ids={..., "dispatch_ptr": True, "queue_ptr": True, "dispatch_id": True}` | the other inputs (`False` when left out); each moves the registers of the inputs behind it (with the dispatch pointer and the dispatch id: dispatch pointer `s[0:1]`, argument pointer `s[2:3]`, dispatch id `s[4:5]`) |
 | `descriptor_vgprs=<n>`, `descriptor_agprs=<n>`, `descriptor_sgprs=<n>` | the register counts of the kernel descriptor; without one LLVM derives it from the code. A register beyond a declared count is a compile error |
 | `float_denorm_mode_32`, `float_denorm_mode_16_64`, `ieee_mode`, `dx10_clamp` | the float mode the kernel starts in, as for any kernel |

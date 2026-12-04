@@ -71,6 +71,9 @@ RAW_INPUTS_ATTR = "amdgpu-fly-mir-raw-inputs"
 EMIT_RAW_INPUTS_ATTR = True
 #: The boolean keys of the ``launch_ids`` hint, and the name of each in ``RAW_INPUTS_ATTR``.
 _RAW_INPUTS = {"dispatch_ptr": "dispatch-ptr", "queue_ptr": "queue-ptr", "dispatch_id": "dispatch-id"}
+#: What LLVM says of a read of v1 or v2 at launch on a target that packs the work-item ids into v0: no
+#: ``launch_ids`` value loads an id there, so that refusal gets no hint.
+_RAW_PACKED_IDS = "this target packs the work-item ids into v0"
 _RAW_WORKGROUP_IDS = ("", "x", "y", "z", "xy", "xz", "yz", "xyz")
 _RAW_WORKITEM_IDS = ("", "x", "xy", "xyz")
 #: The targets the none level is on.
@@ -689,6 +692,8 @@ class RocmBackend(BaseBackend):
                 "descriptor declares. Raise the count to hold the register, or leave the hint out and it is "
                 "derived from the code"
             )
+        if _RAW_PACKED_IDS in text:
+            return None
         if " at launch: " in text or f'"{RAW_IDS_ATTR}"' in text or f'"{RAW_INPUTS_ATTR}"' in text:
             keys = ", ".join(f'"{key}"' for key in ("workgroup", "workitem", *_RAW_INPUTS))
             return (
