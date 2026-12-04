@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-04T12:31:24Z",
+ "updated": "2026-12-04T18:28:27Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47397274990,
+   "pr": null,
+   "commit": "547fbc2deb9e7274bf7a2408a64bff2dcc25bafe",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47397274990",
+   "created_at": "2026-12-04T18:23:51Z",
+   "updated_at": "2026-12-04T18:24:38Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47300128561,
    "pr": 1571,
@@ -1977,52 +1992,6 @@
    "updated_at": "2026-12-01T01:05:16Z",
    "actor": "thechenli",
    "jobs": []
-  },
-  {
-   "run_id": 46550422337,
-   "pr": null,
-   "commit": "dfdce5af9e79430dd6d2c379bc99f28795f36b64",
-   "branch": "main",
-   "event": "push",
-   "title": "CI: run ATOM and sgl-amd-mono unit tests against the PR wheel (#1482)",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337",
-   "created_at": "2026-12-01T01:04:45Z",
-   "updated_at": "2026-12-01T04:04:30Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T01:37:02Z",
-     "completed_at": "2026-12-01T04:04:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531202"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T02:27:16Z",
-     "completed_at": "2026-12-01T03:04:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531213",
-     "machine": "gbt350-odcdh1-b04-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T01:40:49Z",
-     "completed_at": "2026-12-01T01:52:51Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46550422337/job/142326531221"
-    }
-   ]
   }
  ]
 }
