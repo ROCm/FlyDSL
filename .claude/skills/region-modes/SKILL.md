@@ -227,7 +227,8 @@ as `fx.rocdl.mir`.
   (on gfx9, for `s_waitcnt` / `s_nop`, also the call to write): write it, or change the
   order or the registers. **Write a wait with `fx.rocdl.s_waitcnt(...)` and a nop with
   `fx.rocdl.s_nop(...)`**: the checker tells yours from the compiler's by the op, and
-  `fx.rocdl.mir("S_WAITCNT", ...)` counts as yours. *Padding* is what the
+  `fx.rocdl.mir("S_WAITCNT", ...)` counts as yours too, but under `hazards="fix"` two such
+  waits next to each other are a compile error. *Padding* is what the
   compiler adds (`s_waitcnt`, `s_nop`); reports count it as `written+added`. What the first
   instruction needs because of the code before the region is added in front of the region
   under every `hazards=`; write the wait as the first instruction to own it. A need that was
@@ -691,9 +692,7 @@ C[i] = y
   lanes that are on in front of the region, and reads take the lanes that are on behind it:
   a region that turns on lanes that were off finds no bound value on them, and what it
   writes on them is not read.
-- **Refused**: inside another region, in a kernel that a switch makes `manual`, in a kernel that
-  also has a `compiler="check"` region under `hazards="warn"` / `"error"` (write `hazards="fix"`
-  there);
+- **Refused**: inside another region, in a kernel that a switch makes `manual`;
   in the region an instruction that ends the program or branches through a register
   (`S_ENDPGM`, `S_SETPC_B64`), a flag (`scc`, `vcc`, `m0`) read before the region writes
   it, the indexed-register mode; a value of SCC of kept code across a region that writes

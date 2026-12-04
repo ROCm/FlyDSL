@@ -347,8 +347,9 @@ front of the region: s_waitcnt vmcnt(0) [wait, si-insert-waitcnts]`), and with `
   `fx.ptr_store` no way was found: write them as `DS_READ2_B64_gfx9` / `DS_WRITE_B128_gfx9` with `alias=`.
 - **The promise is the one the inline asm made by being invisible**: the kernel's own wait and barrier in front
   of the first read of the loaded buffer stay, as `fx.rocdl.s_waitcnt(...)` and `fx.rocdl.mir("S_BARRIER")`. Write
-  a wait with `fx.rocdl.s_waitcnt` (a nop with `fx.rocdl.s_nop`): the checker counts a wait written as
-  `fx.rocdl.mir("S_WAITCNT", ...)` as the compiler's.
+  a wait with `fx.rocdl.s_waitcnt` (a nop with `fx.rocdl.s_nop`); a wait written as
+  `fx.rocdl.mir("S_WAITCNT", ...)` counts as the author's too, but under `hazards="fix"` two such waits next
+  to each other are a compile error.
 - **Wide LDS accesses by name**: neighbouring LDS reads and writes are not fused in a region; write
   `fx.rocdl.mir("DS_READ2_B64_gfx9", ...)` where the reference build had the wide form.
 - **Arithmetic as named instructions** is ordered like a memory instruction and keeps its form:
