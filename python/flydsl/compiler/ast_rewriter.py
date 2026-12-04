@@ -18,7 +18,7 @@ from .._mlir import ir
 from .._mlir.dialects import arith, scf
 from ..expr import const_expr
 from ..expr.meta import capture_user_location, file_location, thunk_runner
-from ..expr.numeric import Boolean, Numeric
+from ..expr.numeric import Boolean, Numeric, _resolve_numeric_type, as_numeric
 from ..expr.typing import as_dsl_value, as_ir_value
 from ..utils import env, log
 from .protocol import construct_from_ir_values, extract_to_ir_values, get_ir_types
@@ -781,6 +781,9 @@ class ReplaceIfWithDispatch(Transformer):
 
     @staticmethod
     def _to_i1(cond):
+        cond = as_numeric(cond)
+        if not isinstance(cond, Boolean):
+            cond = cond.__dsl_bool__()
         return as_ir_value(cond)
 
     @staticmethod
@@ -1278,8 +1281,8 @@ class InsertEmptyYieldForSCFFor(Transformer):
     def scf_for_dispatch(
         start, stop, step, body_fn, *, result_names=(), result_values=(), unroll=-1, unroll_full=False
     ):
-        # as_ir_value drops the DSL type, so record which bounds are unsigned first.
-        unsigned = [isinstance(x, Numeric) and x.signed is False for x in (start, stop, step)]
+        # as_ir_value drops the DSL type, so record the bounds' types first.
+        dtypes = [type(x) if isinstance(x, Numeric) else None for x in (start, stop, step)]
         start_val = as_ir_value(start)
         stop_val = as_ir_value(stop)
         step_val = as_ir_value(step)
@@ -1297,12 +1300,18 @@ class InsertEmptyYieldForSCFFor(Transformer):
             bounds.append(val)
         # An i64 bound makes the whole loop i64; narrower bounds are extended to match by their signedness.
         loop_ty = i64_ty if any(val.type == i64_ty for val in bounds) else i32_ty
+        # The loop variable has the bounds' common type: a Python int or raw value counts as its IR type, an index
+        # bound as the signed loop type.
+        for i, val in enumerate(bounds):
+            if dtypes[i] is None or val.type == idx_ty:
+                dtypes[i] = Numeric.from_ir_type(loop_ty if val.type == idx_ty else val.type)
+        iv_type = functools.reduce(_resolve_numeric_type, dtypes)
         for i, (name, val) in enumerate(zip(names, bounds)):
             if val.type == idx_ty:
                 log().warning("for-loop %s is index type, consider using fx.Int32 or fx.Int64 instead", name)
                 bounds[i] = arith.IndexCastOp(loop_ty, val, loc=capture_user_location()).result
             elif val.type != loop_ty:
-                extend = arith.ExtUIOp if unsigned[i] else arith.ExtSIOp
+                extend = arith.ExtUIOp if dtypes[i].signed is False else arith.ExtSIOp
                 bounds[i] = extend(loop_ty, val, loc=capture_user_location()).result
         start_val, stop_val, step_val = bounds
 
@@ -1326,7 +1335,7 @@ class InsertEmptyYieldForSCFFor(Transformer):
             InsertEmptyYieldForSCFFor._apply_loop_unroll(for_op, unroll, unroll_full)
             _locate_block_args(for_op.body, loc)
             with ir.InsertionPoint(for_op.body):
-                iv = for_op.induction_variable
+                iv = iv_type(for_op.induction_variable)
                 _reject_region_return(body_fn(iv, result_names), *InsertEmptyYieldForSCFFor._DYNAMIC_FOR_RETURN)
                 scf.YieldOp([], loc=capture_user_location())
             return ReplaceIfWithDispatch._pack_named_values(result_names, result_values)
@@ -1342,7 +1351,7 @@ class InsertEmptyYieldForSCFFor(Transformer):
         _locate_block_args(for_op.body, loc)
 
         with ir.InsertionPoint(for_op.body):
-            iv = for_op.induction_variable
+            iv = iv_type(for_op.induction_variable)
             # pack the flat inner_iter_args back into each name's container shape
             inner_args = _pack_states(for_op.inner_iter_args, exemplar)
 
@@ -1388,6 +1397,11 @@ class InsertEmptyYieldForSCFFor(Transformer):
     @classmethod
     def _is_range(cls, iter_node):
         return cls._iter_call_name(iter_node) == "range"
+
+    @classmethod
+    def _calls_scf_generator(cls, iter_node):
+        """Whether the iterable calls a generator that builds an scf.for: scf_range or the upstream scf.for_."""
+        return any(cls._iter_call_name(n) in ("scf_range", "for_") for n in ast.walk(iter_node))
 
     @staticmethod
     def _has_init_kwarg(iter_node):
@@ -1575,13 +1589,15 @@ class InsertEmptyYieldForSCFFor(Transformer):
             node = ast.fix_missing_locations(node)
             return node
 
+        if node.orelse and (self._is_range(node.iter) or self._calls_scf_generator(node.iter)):
+            raise NotImplementedError("for...else is not supported in dynamic for loops (scf.for)")
+
         if self._is_range(node.iter) and not self._has_init_kwarg(node.iter):
             return self._transform_for_auto(node)
 
         if self._is_range(node.iter):
             node.iter.func = ast.Name(id="scf_range", ctx=ast.Load())
-        line = ast.dump(node.iter)
-        if "for_" in line or "scf.for_" in line or "scf_range" in line:
+        if self._calls_scf_generator(node.iter):
             with self.symbol_scopes.control_flow_scope():
                 node.iter = self.visit(node.iter)
                 with self.symbol_scopes.control_flow_scope():
@@ -1600,6 +1616,9 @@ class InsertEmptyYieldForSCFFor(Transformer):
                     new_yield = ast.fix_missing_locations(_set_lineno(new_yield, last_statement.end_lineno))
                     node.body.append(new_yield)
                 node = ast.fix_missing_locations(node)
+        else:
+            # A Python loop over any other iterable: its body is still kernel code.
+            node = ast.fix_missing_locations(super().visit_For(node))
         return node
 
 
