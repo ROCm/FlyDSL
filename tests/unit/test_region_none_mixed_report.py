@@ -470,6 +470,10 @@ _REFUSED = {
     "value 1: a value of type { i32, i32 } is not passed in the register v100 as it is": _BIND_1,
     "value 0 is a value per lane and cannot be passed in the scalar register s80": _BIND_0,
     "value 1 is not in a register": _BIND_1,
+    "value 0 is bound to s32, which this function reserves as its stack pointer: no value can be bound to it in a "
+    "raw region inside other code": _BIND_0,
+    'value 1 is bound to v60, which is above the function\'s limit of 48 VGPRs ("amdgpu-num-vgpr"): no value can be '
+    "bound to it in a raw region inside other code": _BIND_1,
     # A read: the read of that register.
     f"the read of v101 {_NOT_BEHIND}": _READ_0,
     "the read of s[82:83]: the type i32 has 32 bits and the register s[82:83] has 64": _READ_1,

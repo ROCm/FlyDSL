@@ -595,9 +595,9 @@ does not write on every path and no bind gives, a register the code reads before
 gives, a flag (`scc`, `vcc`, `m0`) the code reads before it writes it, an instruction that ends the program or
 branches through a register, the indexed-register mode (`S_SET_GPR_IDX_ON`, and a write of a field of the
 mode register in which LLVM places the bit that enables the indexed-register mode), a write of the mode
-register that the compiler cannot save, and a write of a register the kernel keeps for itself (its stack
-pointer `s32` in a kernel with a call, its frame pointer `s33` in a kernel that has one). Each refusal is a
-`flydsl.RegionError` with LLVM's text, a note that names the region, and the line
+register that the compiler cannot save, and a write of, or a bind to, a register the kernel keeps for itself
+(its stack pointer `s32` in a kernel with a call, its frame pointer `s33` in a kernel that has one). Each
+refusal is a `flydsl.RegionError` with LLVM's text, a note that names the region, and the line
 of the bind, the instruction or the read it is about; a text about a bound value names the value by its
 position among the binds, counted from 0 as in the report. The example with `"v103"` in the `r.read` on
 line 16:
@@ -1356,8 +1356,8 @@ stands inside other code.
 - `compiler="none"` inside other code: not inside another region, not in a kernel that a switch makes
   `"manual"`; no instruction that ends the
   program or branches through a register, no flag passed in and no indexed-register mode in the region, no
-  write of the stack or frame pointer the kernel keeps for itself, no value of SCC of kept code across a
-  region that writes SCC (section "A region inside other code").
+  write of, or bind to, the stack or frame pointer the kernel keeps for itself, no value of SCC of kept code
+  across a region that writes SCC (section "A region inside other code").
 - `compiler="none"`: the code is not checked against the hazards and waits the hardware needs: what the
   compiler would have added is in the report, and nothing makes it an error. Nothing checks the code against
   the launch either (the work-group size, the arguments it loads).

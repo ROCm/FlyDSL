@@ -43,7 +43,7 @@ index 940e78445..0f8d04605 100644
    using RIK = MCResourceInfo::ResourceInfoKind;
    ProgInfo.NumArchVGPR = RawCounts.VGPRs ? CreateExpr(*RawCounts.VGPRs)
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
-index 67021e946..3c9dfc0f7 100644
+index 67021e946..68d87ca8a 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
 @@ -202,10 +202,137 @@
@@ -117,8 +117,8 @@ index 67021e946..3c9dfc0f7 100644
 +///   the raw region writes it is an error (a flag cannot be passed into it),
 +///   and so is an instruction that ends the program, returns or branches to
 +///   an address in a register (checkNoWayOut);
-+///   writes no register that the function keeps for itself (checkVectorLimit,
-+///   checkScalarLimit, checkReservedWrites);
++///   writes no register that the function keeps for itself and binds no
++///   value to one (checkVectorLimit, checkScalarLimit, checkReservedWrites);
 +///   says what it writes from selection on: FLY_MIR_RAW_REGION, and
 +///   FLY_MIR_RAW_REGION_FLAGS, whose description defines SCC, VCC and M0, for
 +///   a raw region that writes one of the three. Selection wires a reader of
@@ -767,7 +767,7 @@ index 67021e946..3c9dfc0f7 100644
                               "and 'ret void'; found ";
    static const char NoArgs[] = ": a raw kernel must not use its arguments";
    for (const Argument &Arg : F.args())
-@@ -2082,154 +2609,990 @@ static std::string checkFunctionInputs(const Function &F,
+@@ -2082,154 +2609,1043 @@ static std::string checkFunctionInputs(const Function &F,
    return {};
  }
  
@@ -1153,16 +1153,12 @@ index 67021e946..3c9dfc0f7 100644
 +}
 +
 +/// The registers of 32 bits of the scalar, the vector and the accumulation
-+/// register files that the instruction \p It of \p R writes, by an operand
-+/// or by its description, in the order of the files. A register of several
-+/// of them counts by each: "s[32:33]" is s32 and s33.
-+static SmallVector<MCRegister, 8>
-+getWrittenParts(const RawRegion &R, const Item &It, const GCNSubtarget &ST) {
-+  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
-+  SmallVector<MCRegister, 8> Reads, Writes;
-+  getReadsAndWrites(R, It, *ST.getInstrInfo(), Reads, Writes);
++/// register files that \p Regs are made of, in the order of the files. A
++/// register of several of them counts by each: "s[32:33]" is s32 and s33.
++static SmallVector<MCRegister, 8> getParts(ArrayRef<MCRegister> Regs,
++                                           const SIRegisterInfo &TRI) {
 +  BitVector Units(TRI.getNumRegUnits());
-+  for (MCRegister Reg : Writes)
++  for (MCRegister Reg : Regs)
 +    for (MCRegUnit Unit : TRI.regunits(Reg))
 +      Units.set(static_cast<unsigned>(Unit));
 +  SmallVector<MCRegister, 8> Parts;
@@ -1175,6 +1171,15 @@ index 67021e946..3c9dfc0f7 100644
 +  return Parts;
 +}
 +
++/// The parts (getParts) of what the instruction \p It of \p R writes, by an
++/// operand or by its description.
++static SmallVector<MCRegister, 8>
++getWrittenParts(const RawRegion &R, const Item &It, const GCNSubtarget &ST) {
++  SmallVector<MCRegister, 8> Reads, Writes;
++  getReadsAndWrites(R, It, *ST.getInstrInfo(), Reads, Writes);
++  return getParts(Writes, *ST.getRegisterInfo());
++}
++
 +/// The register of 32 bits \p Reg of a register file as a raw region writes
 +/// it: "s32".
 +static std::string namePart(MCRegister Reg, const SIRegisterInfo &TRI) {
@@ -1183,28 +1188,65 @@ index 67021e946..3c9dfc0f7 100644
 +      .str();
 +}
 +
-+/// Why the raw region \p R inside a kernel cannot write a register of the
-+/// register file \p RC from the number \p Limit on, or an empty string if it
-+/// writes none. \p Limit is the number of registers of the file that LLVM
-+/// gives the function for the attribute that \p What names with them:
-+/// SIRegisterInfo::getReservedRegs reserves the registers from that number
-+/// on, so the code of the compiler has none of them, and the function, which
-+/// said how many it has, would have more.
-+static std::string checkLimit(const RawRegion &R, const GCNSubtarget &ST,
-+                              const TargetRegisterClass &RC, unsigned Limit,
-+                              const char *What) {
++/// The moves by which the compiler brings the values of the raw region \p R
++/// inside a kernel into the registers they are bound to, the nearest first:
++/// the rule "in front" of markCopies. \p MI is the instruction of the raw
++/// region.
++static SmallVector<MachineInstr *, 4> getCopiesIn(MachineInstr &MI,
++                                                  const RawRegion &R);
++
++/// Why the raw region \p R inside a kernel cannot have a register that the
++/// function keeps for itself, or an empty string if it has none. \p WhyKept
++/// says of a register of 32 bits why the function keeps it ("which ..."),
++/// and nothing of one that it does not keep; it is asked with \p Bound for
++/// a register that a value is bound to. The raw region has the registers
++/// that its instructions write and the ones that values are bound to: the
++/// compiler brings a bound value into its register in front of the raw
++/// region, which writes that register in the code of the function. A write
++/// is reported before a bind, and a register of several parts by the first
++/// part that the function keeps.
++static std::string
++refuseKept(const RawRegion &R, const GCNSubtarget &ST,
++           function_ref<std::string(MCRegister, bool Bound)> WhyKept) {
 +  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
 +  for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
 +    if (R.Items[K].isLabel())
 +      continue;
 +    for (MCRegister Reg : getWrittenParts(R, R.Items[K], ST))
-+      if (RC.contains(Reg) && getIndexInFile(Reg, RC, TRI) >= Limit)
-+        return (describeItem(R, K) + " writes " + namePart(Reg, TRI) +
-+                ", which is above the function's limit of " + Twine(Limit) +
-+                " " + What + ": a raw region inside other code cannot write it")
-+            .str();
++      if (std::string Why = WhyKept(Reg, /*Bound=*/false); !Why.empty())
++        return describeItem(R, K) + " writes " + namePart(Reg, TRI) + ", " +
++               Why + ": a raw region inside other code cannot write it";
 +  }
++  for (unsigned I = 0, E = R.Bound.size(); I != E; ++I)
++    for (MCRegister Reg : getParts(R.Bound[I].Reg, TRI))
++      if (std::string Why = WhyKept(Reg, /*Bound=*/true); !Why.empty())
++        return "value " + std::to_string(I) + " is bound to " +
++               namePart(Reg, TRI) + ", " + Why +
++               ": no value can be bound to it in a raw region inside other "
++               "code";
 +  return {};
++}
++
++/// Why the raw region \p R inside a kernel cannot write a register of the
++/// register file \p RC from the number \p Limit on, or bind a value to one,
++/// or an empty string if it does neither (refuseKept). \p Limit is the
++/// number of registers of the file that LLVM gives the function for the
++/// attribute that \p What names with them: SIRegisterInfo::getReservedRegs
++/// reserves the registers from that number on, so the code of the compiler
++/// has none of them, and the function, which said how many it has, would
++/// have more. That holds for the compiler's move into a bound register as
++/// for a write of the raw region.
++static std::string checkLimit(const RawRegion &R, const GCNSubtarget &ST,
++                              const TargetRegisterClass &RC, unsigned Limit,
++                              const char *What) {
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  return refuseKept(R, ST, [&](MCRegister Reg, bool) -> std::string {
++    if (!RC.contains(Reg) || getIndexInFile(Reg, RC, TRI) < Limit)
++      return {};
++    return ("which is above the function's limit of " + Twine(Limit) + " " +
++            What)
++        .str();
++  });
 +}
 +
 +/// checkLimit() for the vector registers of the raw region \p R inside the
@@ -1219,9 +1261,10 @@ index 67021e946..3c9dfc0f7 100644
 +/// follows from the largest work group among other things. Nothing is
 +/// checked against that one: the function did not say it, and the
 +/// descriptor of the kernel counts the registers that a raw region writes
-+/// like any other. Nor are the accumulation registers checked: their number
-+/// is that of "amdgpu-agpr-alloc", which AMDGPUAttributor derives from the
-+/// IR of the function, where the registers of a raw region are not.
++/// or has values bound to like any other. Nor are the accumulation
++/// registers checked: their number is that of "amdgpu-agpr-alloc", which
++/// AMDGPUAttributor derives from the IR of the function, where the
++/// registers of a raw region are not.
 +static std::string checkVectorLimit(const Function &F, const RawRegion &R,
 +                                    const GCNSubtarget &ST) {
 +  if (!F.hasFnAttribute("amdgpu-num-vgpr"))
@@ -1252,11 +1295,21 @@ index 67021e946..3c9dfc0f7 100644
 +
 +/// Why the raw region \p R inside the kernel \p MF cannot write a register
 +/// that the function reserves for a purpose of its own and uses for it, or
-+/// an empty string if it writes none. SIRegisterInfo::getReservedRegs
++/// bind a value to one, or an empty string if it does neither (refuseKept).
++/// \p MI is the instruction of the raw region. SIRegisterInfo::getReservedRegs
 +/// reserves the register of each of these purposes, so the allocator gives
 +/// it to no value and does not follow what is in it: the code of the
 +/// compiler that uses it relies on nothing else writing it, and what the raw
 +/// region says it writes (getWritten) keeps nothing out of its way.
++///
++/// A purpose that counts where the compiler names its register is looked at
++/// twice. For a register that a value is bound to, the moves by which the
++/// compiler brings the values of \p R into their registers (getCopiesIn) do
++/// not count: they name the register because of the raw region, not for the
++/// purpose. So a value can be bound wherever a raw region without that value
++/// could write the register. Only such a move is left out: an instruction of
++/// the compiler that computes the value straight into the bound register is
++/// no move of that list and counts as naming the register.
 +///
 +/// This is for the expansion of the raw region, behind the layout of the
 +/// frame. Up to there a purpose changes its register (the scratch buffer
@@ -1291,63 +1344,63 @@ index 67021e946..3c9dfc0f7 100644
 +/// registers of the trap handler, the null register and the like) are none
 +/// of them and stay the raw region's.
 +static std::string checkReservedWrites(const MachineFunction &MF,
-+                                       const RawRegion &R) {
++                                       const RawRegion &R, MachineInstr &MI) {
 +  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
 +  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
 +  const SIFrameLowering &TFL = *ST.getFrameLowering();
 +  const SIMachineFunctionInfo &MFI = *MF.getInfo<SIMachineFunctionInfo>();
 +  const MachineRegisterInfo &MRI = MF.getRegInfo();
-+  // Whether an instruction of the compiler names \p Reg or a part of it,
-+  // and \p With as well if that is a register.
-+  auto IsNamed = [&](Register Reg, MCRegister With = MCRegister()) {
-+    if (!Reg.isPhysical())
++  SmallVector<MachineInstr *, 4> CopiesIn = getCopiesIn(MI, R);
++  using PurposeList = SmallVector<std::pair<MCRegister, const char *>, 8>;
++  auto GetPurposes = [&](bool Bound) {
++    // Whether an instruction of the compiler names \p Reg or a part of it,
++    // and \p With as well if that is a register.
++    auto IsNamed = [&](Register Reg, MCRegister With = MCRegister()) {
++      if (!Reg.isPhysical())
++        return false;
++      for (MCRegAliasIterator Alias(Reg, &TRI, /*IncludeSelf=*/true);
++           Alias.isValid(); ++Alias)
++        for (const MachineInstr &Inst : MRI.reg_nodbg_instructions(*Alias))
++          if (!SIInstrInfo::isFlyMIRRawPseudo(Inst.getOpcode()) &&
++              !SIInstrInfo::isFlyMIRRaw(Inst) &&
++              !(Bound && is_contained(CopiesIn, &Inst)) &&
++              (!With.isValid() || Inst.readsRegister(With, &TRI) ||
++               Inst.modifiesRegister(With, &TRI)))
++            return true;
 +      return false;
-+    for (MCRegAliasIterator Alias(Reg, &TRI, /*IncludeSelf=*/true);
-+         Alias.isValid(); ++Alias)
-+      for (const MachineInstr &MI : MRI.reg_nodbg_instructions(*Alias))
-+        if (!SIInstrInfo::isFlyMIRRawPseudo(MI.getOpcode()) &&
-+            !SIInstrInfo::isFlyMIRRaw(MI) &&
-+            (!With.isValid() || MI.readsRegister(With, &TRI) ||
-+             MI.modifiesRegister(With, &TRI)))
-+          return true;
-+    return false;
++    };
++    PurposeList Purposes;
++    auto Add = [&](Register Reg, const char *What, bool InEffect) {
++      if (Reg.isPhysical() && InEffect)
++        Purposes.push_back({Reg.asMCReg(), What});
++    };
++    // Machine code that says a kernel is no entry function has the stack
++    // pointer that every other function has.
++    Add(MFI.getStackPtrOffsetReg(), "its stack pointer",
++        !MFI.isEntryFunction() || TFL.requiresStackPointerReference(MF));
++    Add(MFI.getFrameOffsetReg(), "its frame pointer", TFL.hasFP(MF));
++    Add(MFI.getScratchRSrcReg(), "the scratch buffer resource",
++        IsNamed(MFI.getScratchRSrcReg()));
++    Add(MFI.getLongBranchReservedReg(), "the register for long branches",
++        /*InEffect=*/true);
++    Add(MFI.getSGPRForEXECCopy(), "the register that keeps a copy of EXEC",
++        IsNamed(MFI.getSGPRForEXECCopy(), AMDGPU::EXEC));
++    if (ST.hasMAIInsts() && !ST.hasGFX90AInsts())
++      Add(MFI.getVGPRForAGPRCopy(),
++          "the register for copies between accumulation registers",
++          IsNamed(MFI.getVGPRForAGPRCopy()));
++    for (Register Reg : MFI.getWWMReservedRegs())
++      Add(Reg, "a register for values of all lanes", IsNamed(Reg));
++    return Purposes;
 +  };
-+  SmallVector<std::pair<MCRegister, const char *>, 8> Purposes;
-+  auto Add = [&](Register Reg, const char *What, bool InEffect) {
-+    if (Reg.isPhysical() && InEffect)
-+      Purposes.push_back({Reg.asMCReg(), What});
-+  };
-+  // Machine code that says a kernel is no entry function has the stack
-+  // pointer that every other function has.
-+  Add(MFI.getStackPtrOffsetReg(), "its stack pointer",
-+      !MFI.isEntryFunction() || TFL.requiresStackPointerReference(MF));
-+  Add(MFI.getFrameOffsetReg(), "its frame pointer", TFL.hasFP(MF));
-+  Add(MFI.getScratchRSrcReg(), "the scratch buffer resource",
-+      IsNamed(MFI.getScratchRSrcReg()));
-+  Add(MFI.getLongBranchReservedReg(), "the register for long branches",
-+      /*InEffect=*/true);
-+  Add(MFI.getSGPRForEXECCopy(), "the register that keeps a copy of EXEC",
-+      IsNamed(MFI.getSGPRForEXECCopy(), AMDGPU::EXEC));
-+  if (ST.hasMAIInsts() && !ST.hasGFX90AInsts())
-+    Add(MFI.getVGPRForAGPRCopy(),
-+        "the register for copies between accumulation registers",
-+        IsNamed(MFI.getVGPRForAGPRCopy()));
-+  for (Register Reg : MFI.getWWMReservedRegs())
-+    Add(Reg, "a register for values of all lanes", IsNamed(Reg));
-+  if (Purposes.empty())
++  const PurposeList Purposes[] = {GetPurposes(/*Bound=*/false),
++                                  GetPurposes(/*Bound=*/true)};
++  return refuseKept(R, ST, [&](MCRegister Reg, bool Bound) -> std::string {
++    for (const auto &[Kept, What] : Purposes[Bound])
++      if (TRI.regsOverlap(Reg, Kept))
++        return std::string("which this function reserves as ") + What;
 +    return {};
-+
-+  for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
-+    if (R.Items[K].isLabel())
-+      continue;
-+    for (MCRegister Reg : getWrittenParts(R, R.Items[K], ST))
-+      for (const auto &[Kept, What] : Purposes)
-+        if (TRI.regsOverlap(Reg, Kept))
-+          return describeItem(R, K) + " writes " + namePart(Reg, TRI) +
-+                 ", which this function reserves as " + What +
-+                 ": a raw region inside other code cannot write it";
-+  }
-+  return {};
++  });
 +}
 +
 +/// Why the raw region \p R of the llvm.amdgcn.fly.mir.raw.region call \p II
@@ -1515,7 +1568,9 @@ index 67021e946..3c9dfc0f7 100644
 +    for (const IntrinsicInst *II : Reads)
 +      ReportRead(*II, DescribeRead(*II).second, /*HasRegion=*/false);
 +    RemoveCalls();
-+    return;
+     return;
+-  const RawRegion *Kept = getRegion(MF);
+-  if (!Kept)
 +  }
 +
 +  // What holds for the function: one report, at its first raw region.
@@ -1549,8 +1604,7 @@ index 67021e946..3c9dfc0f7 100644
 +                            describeCall(*Calls.front()) + Err);
 +    RemoveCalls();
      return;
--  const RawRegion *Kept = getRegion(MF);
--  if (!Kept)
+-  const RawRegion &R = *Kept;
 +  }
 +
 +  SmallDenseMap<unsigned, unsigned, 4> NumCalls;
@@ -1588,8 +1642,7 @@ index 67021e946..3c9dfc0f7 100644
 +  }
 +  if (Regions.size() != Calls.size()) {
 +    RemoveCalls();
-     return;
--  const RawRegion &R = *Kept;
++    return;
 +  }
 +
 +  // The reads, in the order of the calls: each of a raw region that stands.
@@ -1888,7 +1941,7 @@ index 67021e946..3c9dfc0f7 100644
  
    BlockLayout L = layOutBlocks(R, TII);
    std::vector<unsigned> PosOf = getPositions(R);
-@@ -2275,30 +3638,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2275,30 +3691,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
    };
  
    // The instructions: those of the raw region in the order written, nothing
@@ -1939,7 +1992,7 @@ index 67021e946..3c9dfc0f7 100644
        if (Pos == Insts.size()) {
          if (IsRaw)
            return Fail("'" + AMDGPU::getFlyMIRRawAsm(MI) +
-@@ -2331,7 +3705,8 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2331,7 +3758,8 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
    if (!Head)
      return Fail("the place where the raw region starts was removed");
    std::vector<const MachineBasicBlock *> Blocks;
@@ -1949,7 +2002,7 @@ index 67021e946..3c9dfc0f7 100644
    for (unsigned I = 0; I != L.NumBlocks; ++I, ++Next) {
      if (Next == MF.end())
        return Fail("a block of the raw region was removed");
-@@ -2356,6 +3731,71 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+@@ -2356,6 +3784,71 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
                        Op.Label + "' any more");
        }
      }
@@ -2021,7 +2074,7 @@ index 67021e946..3c9dfc0f7 100644
  }
  
  /// The code of the compiler that the raw region \p R of \p MF runs into, as
-@@ -2384,7 +3824,8 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
+@@ -2384,7 +3877,8 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
    const MachineInstr *Last = nullptr;
    for (const MachineBasicBlock &MBB : MF)
      for (const MachineInstr &MI : MBB.instrs())
@@ -2031,7 +2084,7 @@ index 67021e946..3c9dfc0f7 100644
          Last = &MI;
    std::string Text;
    bool Behind = false;
-@@ -2403,110 +3844,173 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
+@@ -2403,110 +3897,173 @@ getCompilerTail(const MachineFunction &MF, const RawRegion &R,
    return Text;
  }
  
@@ -2289,7 +2342,7 @@ index 67021e946..3c9dfc0f7 100644
      J.attributeArray("findings", [&] {
        for (const SIMachineFunctionInfo::FlyMIRRawFinding &Finding : Findings)
          J.object([&] {
-@@ -2514,12 +4018,10 @@ void AMDGPU::writeFlyMIRRawReport(
+@@ -2514,12 +4071,10 @@ void AMDGPU::writeFlyMIRRawReport(
            unsigned Item = std::min<size_t>(Finding.Item, R.Items.size());
            while (Item != R.Items.size() && R.Items[Item].isLabel())
              ++Item;
@@ -2303,7 +2356,7 @@ index 67021e946..3c9dfc0f7 100644
            J.attribute("would_add", Finding.WouldAdd);
            if (!Finding.Hazard.empty())
              J.attribute("hazard", Finding.Hazard);
-@@ -2530,28 +4032,225 @@ void AMDGPU::writeFlyMIRRawReport(
+@@ -2530,28 +4085,225 @@ void AMDGPU::writeFlyMIRRawReport(
          J.object([&] {
            J.attribute("pass", DEBUG_TYPE);
            J.attribute("kind", "tail");
@@ -2538,7 +2591,7 @@ index 67021e946..3c9dfc0f7 100644
    assert(R && "validation removes a raw region that it does not keep");
    return DAG.getMachineNode(AMDGPU::FLY_MIR_RAW, DL, MVT::Other,
                              DAG.getTargetConstant(R->Id, DL, MVT::i32),
-@@ -2559,13 +4258,15 @@ SDNode *AMDGPU::selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG) {
+@@ -2559,13 +4311,15 @@ SDNode *AMDGPU::selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG) {
  }
  
  /// The raw region that the instruction \p MI stands for, or null with an
@@ -2558,7 +2611,7 @@ index 67021e946..3c9dfc0f7 100644
      return R;
    AMDGPU::reportFlyMIRRaw(MF.getFunction(), MI.getDebugLoc(),
                            "raw region " + Twine(Id) +
-@@ -2574,6 +4275,126 @@ static const RawRegion *getRegionOf(const MachineInstr &MI) {
+@@ -2574,6 +4328,127 @@ static const RawRegion *getRegionOf(const MachineInstr &MI) {
    return nullptr;
  }
  
@@ -2602,7 +2655,8 @@ index 67021e946..3c9dfc0f7 100644
 +  };
 +
 +  // The arguments of the function are lowered: the number of scalar
-+  // registers that it has is known, and the raw region writes none above it.
++  // registers that it has is known. The raw region writes none above it, and
++  // no value is bound to one above it.
 +  if (std::string Err = checkScalarLimit(MF, R); !Err.empty())
 +    Fail(Err);
 +
@@ -2685,7 +2739,7 @@ index 67021e946..3c9dfc0f7 100644
  MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
                                           MachineBasicBlock *BB,
                                           const GCNSubtarget &ST) {
-@@ -2588,6 +4409,13 @@ MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
+@@ -2588,6 +4463,13 @@ MachineBasicBlock *AMDGPU::emitFlyMIRRaw(MachineInstr &MI,
    }
    const RawRegion &R = *Kept;
  
@@ -2699,7 +2753,7 @@ index 67021e946..3c9dfc0f7 100644
    // What the raw region reads at launch and what it writes, for every pass
    // up to its expansion. A launch register that the hardware would load with
    // an input that the kernel descriptor does not enable is an error: the
-@@ -2631,6 +4459,207 @@ private:
+@@ -2631,6 +4513,223 @@ private:
  
  } // end anonymous namespace
  
@@ -2824,6 +2878,44 @@ index 67021e946..3c9dfc0f7 100644
 +  }
 +}
 +
++/// Whether \p MI is the marker of a region.
++static bool isRegionMarker(const MachineInstr &MI) {
++  return MI.getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
++         MI.getOpcode() == AMDGPU::FLY_REGION_END;
++}
++
++/// Whether \p MO is one of the registers \p Regs or a part of one.
++static bool isOneOf(const MachineOperand &MO, ArrayRef<ValueReg> Regs,
++                    const SIRegisterInfo &TRI) {
++  return MO.isReg() && MO.getReg().isPhysical() &&
++         any_of(Regs, [&](const ValueReg &Reg) {
++           return TRI.regsOverlap(Reg.Reg, MO.getReg());
++         });
++}
++
++static SmallVector<MachineInstr *, 4> getCopiesIn(MachineInstr &MI,
++                                                  const RawRegion &R) {
++  MachineBasicBlock &Head = *MI.getParent();
++  const SIRegisterInfo &TRI =
++      *Head.getParent()->getSubtarget<GCNSubtarget>().getRegisterInfo();
++  SmallVector<MachineInstr *, 4> Copies;
++  for (MachineInstr &Copy :
++       reverse(make_range(Head.instr_begin(), MI.getIterator()))) {
++    if (isRegionMarker(Copy))
++      break;
++    if (Copy.isMetaInstruction())
++      continue;
++    if ((!isRegisterMove(Copy) &&
++         Copy.getOpcode() != AMDGPU::V_READFIRSTLANE_B32) ||
++        !isOneOf(Copy.getOperand(0), R.Bound, TRI))
++      break;
++    if (SIInstrInfo::isKeptAsWritten(Copy))
++      continue;
++    Copies.push_back(&Copy);
++  }
++  return Copies;
++}
++
 +/// Mark the moves by which the compiler brings the values of the raw region
 +/// \p R inside a kernel into the registers they are bound to and takes the
 +/// registers that are read behind it out (emitRegionValues), for the region
@@ -2832,8 +2924,8 @@ index 67021e946..3c9dfc0f7 100644
 +/// here: the allocator has run, a copy between two registers is a move or is
 +/// gone, and no pass has put anything at the edges yet. The rule:
 +///
-+///   in front: the instructions that stand directly in front of \p MI, one
-+///   behind the other, each a move between two registers or
++///   in front (getCopiesIn): the instructions that stand directly in front
++///   of \p MI, one behind the other, each a move between two registers or
 +///   V_READFIRSTLANE_B32, whose destination is a register that a value is
 +///   bound to or a part of one. The first instruction that is not one ends
 +///   the list.
@@ -2859,36 +2951,13 @@ index 67021e946..3c9dfc0f7 100644
 +/// does not end a list: a move of the compiler can stand on its far side.
 +static void markCopies(MachineInstr &MI, const RawRegion &R,
 +                       MachineBasicBlock &Tail) {
-+  MachineBasicBlock &Head = *MI.getParent();
 +  const SIRegisterInfo &TRI =
-+      *Head.getParent()->getSubtarget<GCNSubtarget>().getRegisterInfo();
-+  auto IsRegionMarker = [](const MachineInstr &Inst) {
-+    return Inst.getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
-+           Inst.getOpcode() == AMDGPU::FLY_REGION_END;
-+  };
-+  auto IsOneOf = [&](const MachineOperand &MO, ArrayRef<ValueReg> Regs) {
-+    return MO.isReg() && MO.getReg().isPhysical() &&
-+           any_of(Regs, [&](const ValueReg &Reg) {
-+             return TRI.regsOverlap(Reg.Reg, MO.getReg());
-+           });
-+  };
-+  for (MachineInstr &Copy :
-+       reverse(make_range(Head.instr_begin(), MI.getIterator()))) {
-+    if (IsRegionMarker(Copy))
-+      break;
-+    if (Copy.isMetaInstruction())
-+      continue;
-+    if ((!isRegisterMove(Copy) &&
-+         Copy.getOpcode() != AMDGPU::V_READFIRSTLANE_B32) ||
-+        !IsOneOf(Copy.getOperand(0), R.Bound))
-+      break;
-+    if (SIInstrInfo::isKeptAsWritten(Copy))
-+      continue;
-+    AMDGPU::markFlyMIRRawEdge(Copy, R.Id, DEBUG_TYPE, "copy",
++      *Tail.getParent()->getSubtarget<GCNSubtarget>().getRegisterInfo();
++  for (MachineInstr *Copy : getCopiesIn(MI, R))
++    AMDGPU::markFlyMIRRawEdge(*Copy, R.Id, DEBUG_TYPE, "copy",
 +                              /*Behind=*/false);
-+  }
 +  for (MachineInstr &Copy : Tail.instrs()) {
-+    if (IsRegionMarker(Copy))
++    if (isRegionMarker(Copy))
 +      break;
 +    if (Copy.isMetaInstruction())
 +      continue;
@@ -2896,7 +2965,8 @@ index 67021e946..3c9dfc0f7 100644
 +            AMDGPU::getFlyMIRRawEdge(Copy);
 +        Mark && Mark->isState())
 +      continue;
-+    if (!isRegisterMove(Copy) || !IsOneOf(Copy.getOperand(1), R.Reads))
++    if (!isRegisterMove(Copy) ||
++        !isOneOf(Copy.getOperand(1), R.Reads, TRI))
 +      break;
 +    if (SIInstrInfo::isKeptAsWritten(Copy))
 +      continue;
@@ -2907,21 +2977,22 @@ index 67021e946..3c9dfc0f7 100644
  void AMDGPUFlyMIRRawExpand::expand(
      MachineInstr &MI, SmallPtrSetImpl<MachineBasicBlock *> &Written,
      SmallVectorImpl<MachineBasicBlock *> &New) {
-@@ -2683,6 +4712,13 @@ void AMDGPUFlyMIRRawExpand::expand(
+@@ -2683,6 +4782,14 @@ void AMDGPUFlyMIRRawExpand::expand(
    }
  
    bool Failed = false;
 +  // The frame of the function is laid out: the registers that it reserves
-+  // for itself and uses are known, and a raw region inside it writes none.
++  // for itself and uses are known. A raw region inside it writes none, and
++  // no value is bound to one.
 +  if (R.InFunction)
-+    if (std::string Err = checkReservedWrites(MF, R); !Err.empty()) {
++    if (std::string Err = checkReservedWrites(MF, R, MI); !Err.empty()) {
 +      AMDGPU::reportFlyMIRRaw(F, DL, "raw region " + Twine(Id) + ": " + Err);
 +      Failed = true;
 +    }
    for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
      const Item &It = R.Items[K];
      if (It.isLabel())
-@@ -2761,10 +4797,17 @@ void AMDGPUFlyMIRRawExpand::expand(
+@@ -2761,10 +4868,17 @@ void AMDGPUFlyMIRRawExpand::expand(
    }
    New.push_back(Tail);
  
@@ -2941,7 +3012,7 @@ index 67021e946..3c9dfc0f7 100644
      for (const std::string &Err : checkCounts(MF, R, analyzeFlow(R, ST)))
        AMDGPU::reportFlyMIRRaw(F, DL, "raw region " + Twine(Id) + ": " + Err);
  }
-@@ -2773,7 +4816,7 @@ bool AMDGPUFlyMIRRawExpand::runOnMachineFunction(MachineFunction &MF) {
+@@ -2773,7 +4887,7 @@ bool AMDGPUFlyMIRRawExpand::runOnMachineFunction(MachineFunction &MF) {
    SmallVector<MachineInstr *, 1> Regions;
    for (MachineBasicBlock &MBB : MF)
      for (MachineInstr &MI : MBB)
@@ -2950,7 +3021,7 @@ index 67021e946..3c9dfc0f7 100644
          Regions.push_back(&MI);
    if (Regions.empty())
      return false;
-@@ -2851,7 +4894,7 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
+@@ -2851,7 +4965,7 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
    MachineInstr *Last = nullptr;
    for (MachineBasicBlock &MBB : MF)
      for (MachineInstr &MI : MBB) {
@@ -2959,7 +3030,7 @@ index 67021e946..3c9dfc0f7 100644
          Head = &MI;
        if (!SIInstrInfo::isFlyMIRRaw(MI))
          continue;
-@@ -2873,6 +4916,17 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
+@@ -2873,6 +4987,17 @@ static void changeForTest(MachineFunction &MF, StringRef How) {
        Head->eraseFromParent();
      return;
    }
@@ -2977,7 +3048,7 @@ index 67021e946..3c9dfc0f7 100644
    if (How == "tail-block") {
      MachineBasicBlock &Back = MF.back();
      if (Head && Back.empty()) {
-@@ -2913,11 +4967,8 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2913,11 +5038,8 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
    const Function &F = MF.getFunction();
    const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
    const SIInstrInfo &TII = *ST.getInstrInfo();
@@ -2990,7 +3061,7 @@ index 67021e946..3c9dfc0f7 100644
  
    // Where each block starts, as branch relaxation counts it: the sizes of
    // the instructions, and the alignment of a block with the most padding it
-@@ -2941,9 +4992,12 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2941,9 +5063,12 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
      uint64_t At = StartOf[&MBB];
      for (const MachineInstr &MI : MBB) {
        unsigned Region, Item;
@@ -3004,7 +3075,7 @@ index 67021e946..3c9dfc0f7 100644
          int64_t Distance =
              int64_t(StartOf[MI.getOperand(0).getMBB()]) - int64_t(At);
          if (!TII.isBranchOffsetInRange(MI.getOpcode(), Distance)) {
-@@ -2953,9 +5007,9 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
+@@ -2953,9 +5078,9 @@ bool AMDGPUFlyMIRRawReach::runOnMachineFunction(MachineFunction &MF) {
            AMDGPU::reportFlyMIRRaw(
                F, MI.getDebugLoc(),
                "raw region " + Twine(R.Id) + ": pos " +
@@ -11507,10 +11578,10 @@ index 000000000..2cf429933
 +}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-reserved.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-reserved.ll
 new file mode 100644
-index 000000000..607d33393
+index 000000000..66884870c
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-reserved.ll
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,410 @@
 +; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
 +; RUN: rm -f %t.o
 +; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -filetype=obj -o %t.o %s 2>/dev/null
@@ -11522,8 +11593,10 @@ index 000000000..607d33393
 +; function reserves for a purpose of its own and uses for it (its stack
 +; pointer, its frame pointer), and none above the number of vector or scalar
 +; registers that the function says it has ("amdgpu-num-vgpr",
-+; "amdgpu-num-sgpr"). A register of several parts counts by each part. Each
-+; function is the control of its error as well: without the line marked
++; "amdgpu-num-sgpr"). No value is bound to such a register either: the move
++; by which the compiler brings the value into it writes it in the code of
++; the function. A register of several parts counts by each part. Each
++; function is the control of its error as well: without the lines marked
 +; OFFENDING the same function compiles, with the other registers of the raw
 +; region written, which the last RUN line checks. A register that LLVM names
 +; for a purpose that the function has no code for stays the raw region's, and
@@ -11622,6 +11695,75 @@ index 000000000..607d33393
 +  ret void
 +}
 +
++; A value bound to the stack pointer of a kernel with a call: the compiler
++; puts the value into s32 in front of the raw region, and the function that
++; is called behind it would take its frame from that. The frame pointer,
++; which this kernel does not have, is a register a value can be bound to.
++; CHECK: error: {{.*}} in function stack_pointer_bind {{.*}}: fly.mir.raw: raw region 52: value 1 is bound to s32, which this function reserves as its stack pointer: no value can be bound to it in a raw region inside other code{{$}}
++; CTL-LABEL: {{^}}stack_pointer_bind:
++; CTL: s_mov_b32 s32, 0{{$}}
++; CTL: ; fly_mir_raw id(52)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: s_add_u32 s61, s60, s33
++; CTL-NEXT: ; %bb.
++define amdgpu_kernel void @stack_pointer_bind(ptr addrspace(1) %out, i32 %a) {
++  call void @callee(i32 %a)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 52, !{
++    !{!"S_ADD_U32", !"s61", !"s60", !"s33"}},
++    !{!"s60",
++      !"s32", ; OFFENDING
++      !"s33"}}, i32 %a,
++    i32 1234, ; OFFENDING
++    i32 %a)
++  call void @callee(i32 %a)
++  store i32 %a, ptr addrspace(1) %out
++  ret void
++}
++
++; A register of two parts is bound by each part: s[32:33] is s32 and s33.
++; CHECK: error: {{.*}} in function stack_pointer_bind_part {{.*}}: fly.mir.raw: raw region 53: value 0 is bound to s32, which this function reserves as its stack pointer: no value can be bound to it in a raw region inside other code{{$}}
++; CTL-LABEL: {{^}}stack_pointer_bind_part:
++; CTL: ; fly_mir_raw id(53)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: s_add_u32 s62, s64, s65
++; CTL-NEXT: ; %bb.
++define amdgpu_kernel void @stack_pointer_bind_part(ptr addrspace(1) %out, i64 %a) {
++  call void @callee(i32 0)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 53, !{
++    !{!"S_ADD_U32", !"s62", !"s64", !"s65"}},
++    !{
++      !"s[32:33]", ; OFFENDING
++      !"s[64:65]"}},
++    i64 %a, ; OFFENDING
++    i64 %a)
++  call void @callee(i32 0)
++  store i64 %a, ptr addrspace(1) %out
++  ret void
++}
++
++; A raw region that binds a value to the stack pointer and writes it: the
++; write is the one reported.
++; CHECK: error: {{.*}} in function stack_pointer_bind_written {{.*}}: fly.mir.raw: raw region 54: pos 0 ('S_ADD_U32') writes s32, which this function reserves as its stack pointer: a raw region inside other code cannot write it{{$}}
++; CTL-LABEL: {{^}}stack_pointer_bind_written:
++; CTL: ; fly_mir_raw id(54)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: s_add_u32 s67, s66, s66
++; CTL-NEXT: ; %bb.
++define amdgpu_kernel void @stack_pointer_bind_written(ptr addrspace(1) %out, i32 %a) {
++  call void @callee(i32 %a)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 54, !{
++    !{!"S_ADD_U32", !"s32", !"s32", !"s66"}, ; OFFENDING
++    !{!"S_ADD_U32", !"s67", !"s66", !"s66"}},
++    !{
++      !"s32", ; OFFENDING
++      !"s66"}},
++    i32 1234, ; OFFENDING
++    i32 %a)
++  call void @callee(i32 %a)
++  store i32 %a, ptr addrspace(1) %out
++  ret void
++}
++
 +; The frame pointer of a kernel that is to have one is s33; its prologue
 +; sets it up. The register below it, the stack pointer that this kernel has
 +; no use for, and the one above it are the raw region's: of s[32:33] it is
@@ -11642,6 +11784,32 @@ index 000000000..607d33393
 +    !{!"S_MOV_B32", !"s32", i64 3110},
 +    !{!"S_MOV_B64", !"s[32:33]", i64 3112}, ; OFFENDING
 +    !{!"S_MOV_B32", !"s34", i64 3111}}})
++  %v = load volatile i32, ptr addrspace(5) %m
++  store i32 %v, ptr addrspace(1) %out
++  ret void
++}
++
++; A value bound to the frame pointer of a kernel that has one. The stack
++; pointer, which this kernel has no use for, is a register a value can be
++; bound to.
++; CHECK: error: {{.*}} in function frame_pointer_bind {{.*}}: fly.mir.raw: raw region 55: value 0 is bound to s33, which this function reserves as its frame pointer: no value can be bound to it in a raw region inside other code{{$}}
++; CTL-LABEL: {{^}}frame_pointer_bind:
++; CTL: s_mov_b32 s33, 0{{$}}
++; CTL: ; fly_mir_raw id(55)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: s_add_u32 s68, s32, s32
++; CTL-NEXT: ; %bb.
++define amdgpu_kernel void @frame_pointer_bind(ptr addrspace(1) %out, i32 %a, i32 %i) #0 {
++  %m = alloca [12 x i32], align 4, addrspace(5)
++  %p = getelementptr [12 x i32], ptr addrspace(5) %m, i32 0, i32 %i
++  store volatile i32 %a, ptr addrspace(5) %p
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 55, !{
++    !{!"S_ADD_U32", !"s68", !"s32", !"s32"}},
++    !{
++      !"s33", ; OFFENDING
++      !"s32"}},
++    i32 1234, ; OFFENDING
++    i32 %a)
 +  %v = load volatile i32, ptr addrspace(5) %m
 +  store i32 %v, ptr addrspace(1) %out
 +  ret void
@@ -11704,6 +11872,47 @@ index 000000000..607d33393
 +  ret void
 +}
 +
++; A value bound to a vector register from the limit on, and one bound below
++; it.
++; CHECK: error: {{.*}} in function vector_limit_bind {{.*}}: fly.mir.raw: raw region 56: value 0 is bound to v60, which is above the function's limit of 48 VGPRs ("amdgpu-num-vgpr"): no value can be bound to it in a raw region inside other code{{$}}
++; CTL-LABEL: {{^}}vector_limit_bind:
++; CTL: ; fly_mir_raw id(56)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: v_add_u32_e32 v46, v47, v47
++; CTL-NEXT: ; %bb.
++; CTL: .amdhsa_next_free_vgpr 48
++define amdgpu_kernel void @vector_limit_bind(ptr addrspace(1) %out, i32 %a) #1 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 56, !{
++    !{!"V_ADD_U32_e32", !"v46", !"v47", !"v47"}},
++    !{
++      !"v60", ; OFFENDING
++      !"v47"}},
++    i32 1234, ; OFFENDING
++    i32 %a)
++  store i32 %a, ptr addrspace(1) %out
++  ret void
++}
++
++; By parts: of a value bound to v[48:49] in a function with 49 vector
++; registers, v49.
++; CHECK: error: {{.*}} in function vector_limit_bind_part {{.*}}: fly.mir.raw: raw region 57: value 0 is bound to v49, which is above the function's limit of 49 VGPRs ("amdgpu-num-vgpr"): no value can be bound to it in a raw region inside other code{{$}}
++; CTL-LABEL: {{^}}vector_limit_bind_part:
++; CTL: ; fly_mir_raw id(57)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: v_add_u32_e32 v45, v46, v47
++; CTL-NEXT: ; %bb.
++define amdgpu_kernel void @vector_limit_bind_part(ptr addrspace(1) %out, i64 %a) #2 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 57, !{
++    !{!"V_ADD_U32_e32", !"v45", !"v46", !"v47"}},
++    !{
++      !"v[48:49]", ; OFFENDING
++      !"v[46:47]"}},
++    i64 %a, ; OFFENDING
++    i64 %a)
++  store i64 %a, ptr addrspace(1) %out
++  ret void
++}
++
 +; A function that says how many scalar registers it has. LLVM takes
 +; registers off the number in the attribute, six of them in this function.
 +; CHECK: error: {{.*}} in function scalar_limit {{.*}}: fly.mir.raw: raw region 48: pos 1 ('S_MOV_B32') writes s34, which is above the function's limit of 34 SGPRs ("amdgpu-num-sgpr"): a raw region inside other code cannot write it{{$}}
@@ -11718,6 +11927,26 @@ index 000000000..607d33393
 +    !{!"S_MOV_B32", !"s33", i64 3119},
 +    !{!"S_MOV_B32", !"s34", i64 3120}, ; OFFENDING
 +    !{!"S_MOV_B32", !"s32", i64 3128}}})
++  store i32 %a, ptr addrspace(1) %out
++  ret void
++}
++
++; A value bound to a scalar register from the limit on, and one bound below
++; it.
++; CHECK: error: {{.*}} in function scalar_limit_bind {{.*}}: fly.mir.raw: raw region 58: value 0 is bound to s50, which is above the function's limit of 34 SGPRs ("amdgpu-num-sgpr"): no value can be bound to it in a raw region inside other code{{$}}
++; CTL-LABEL: {{^}}scalar_limit_bind:
++; CTL: ; fly_mir_raw id(58)
++; CTL-NEXT: ; %bb.
++; CTL-NEXT: s_add_u32 s32, s33, s33
++; CTL-NEXT: ; %bb.
++define amdgpu_kernel void @scalar_limit_bind(ptr addrspace(1) %out, i32 %a) #3 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 58, !{
++    !{!"S_ADD_U32", !"s32", !"s33", !"s33"}},
++    !{
++      !"s50", ; OFFENDING
++      !"s33"}},
++    i32 1234, ; OFFENDING
++    i32 %a)
 +  store i32 %a, ptr addrspace(1) %out
 +  ret void
 +}
@@ -11765,10 +11994,10 @@ index 000000000..607d33393
 +attributes #3 = { "amdgpu-num-sgpr"="40" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-reserved.mir b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-reserved.mir
 new file mode 100644
-index 000000000..13eb30d5a
+index 000000000..662d0b762
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-reserved.mir
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,227 @@
 +# RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -start-before=amdgpu-fly-mir-raw -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
 +# RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx908 -amdgpu-fly-machine-op -start-before=amdgpu-fly-mir-raw -filetype=null %s 2>&1 | FileCheck -check-prefixes=CHECK,GFX908 -implicit-check-not=error: %s
 +# RUN: sed -e '/OFFENDING/d' %s | llc -x mir -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -start-before=amdgpu-fly-mir-raw -verify-machineinstrs -o - | FileCheck -check-prefix=CTL %s
@@ -11833,6 +12062,19 @@ index 000000000..13eb30d5a
 +# CTL-NEXT: v_mov_b32_e32 v75, 0xc4c
 +# CTL-NEXT: ; %bb.
 +
++# A value bound to a register that the function names for values of all
++# lanes. The move by which the compiler brings the value into the register
++# names it because of the raw region, and is no use of it for the purpose:
++# with that move alone the value is bound, and with another instruction of
++# the compiler that names the register it is not.
++# CHECK: error: {{.*}} in function all_lanes_bound {{.*}}: fly.mir.raw: raw region 67: value 0 is bound to v77, which this function reserves as a register for values of all lanes: no value can be bound to it in a raw region inside other code{{$}}
++# CTL-LABEL: {{^}}all_lanes_bound:
++# CTL: v_mov_b32_e32 v77, v0
++# CTL-NEXT: ; fly_mir_raw id(67)
++# CTL-NEXT: ; %bb.
++# CTL-NEXT: v_add_u32_e32 v76, v77, v77
++# CTL-NEXT: ; %bb.
++
 +# A kernel has no base pointer, whatever it says about the alignment of its
 +# stack: the register that other functions have for it (s34) is the raw
 +# region's, with an instruction of the compiler that names it and without.
@@ -11872,6 +12114,12 @@ index 000000000..13eb30d5a
 +    call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 64, !{
 +      !{!"V_MOV_B32_e32", !"v74", i64 3147},
 +      !{!"V_MOV_B32_e32", !"v75", i64 3148}}})
++    ret void
++  }
++  define amdgpu_kernel void @all_lanes_bound(i32 %x) {
++    call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 67, !{
++      !{!"V_ADD_U32_e32", !"v76", !"v77", !"v77"}},
++      !{!"v77"}}, i32 %x)
 +    ret void
 +  }
 +  define amdgpu_kernel void @base_pointer() #0 {
@@ -11947,6 +12195,22 @@ index 000000000..13eb30d5a
 +  bb.0:
 +    $vgpr75 = V_MOV_B32_e32 0, implicit $exec ; OFFENDING
 +    FLY_MIR_RAW_REGION 64, implicit-def $vgpr74, implicit-def $vgpr75
++    S_ENDPGM 0
++...
++---
++name:            all_lanes_bound
++tracksRegLiveness: true
++machineFunctionInfo:
++  isEntryFunction: true
++  stackPtrOffsetReg: '$sgpr32'
++  wwmReservedRegs:
++    - '$vgpr77'
++body:             |
++  bb.0:
++    liveins: $vgpr0
++    $vgpr77 = V_MOV_B32_e32 0, implicit $exec ; OFFENDING
++    $vgpr77 = V_MOV_B32_e32 $vgpr0, implicit $exec
++    FLY_MIR_RAW_REGION 67, implicit $vgpr77, implicit-def $vgpr76
 +    S_ENDPGM 0
 +...
 +---
