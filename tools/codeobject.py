@@ -17,20 +17,94 @@ from collections import namedtuple
 # --------------------------------------------------------------------------------------------------
 # The ELF file
 
+# EF_AMDGPU_MACH, the low byte of the ELF flags (e_flags) -> the processor it names, as -mcpu= takes it: the
+# AMDGCN values of llvm/include/llvm/BinaryFormat/ELF.h.
+AMDGPU_MACH = {
+    0x20: "gfx600",
+    0x21: "gfx601",
+    0x22: "gfx700",
+    0x23: "gfx701",
+    0x24: "gfx702",
+    0x25: "gfx703",
+    0x26: "gfx704",
+    0x28: "gfx801",
+    0x29: "gfx802",
+    0x2A: "gfx803",
+    0x2B: "gfx810",
+    0x2C: "gfx900",
+    0x2D: "gfx902",
+    0x2E: "gfx904",
+    0x2F: "gfx906",
+    0x30: "gfx908",
+    0x31: "gfx909",
+    0x32: "gfx90c",
+    0x33: "gfx1010",
+    0x34: "gfx1011",
+    0x35: "gfx1012",
+    0x36: "gfx1030",
+    0x37: "gfx1031",
+    0x38: "gfx1032",
+    0x39: "gfx1033",
+    0x3A: "gfx602",
+    0x3B: "gfx705",
+    0x3C: "gfx805",
+    0x3D: "gfx1035",
+    0x3E: "gfx1034",
+    0x3F: "gfx90a",
+    0x41: "gfx1100",
+    0x42: "gfx1013",
+    0x43: "gfx1150",
+    0x44: "gfx1103",
+    0x45: "gfx1036",
+    0x46: "gfx1101",
+    0x47: "gfx1102",
+    0x48: "gfx1200",
+    0x49: "gfx1250",
+    0x4A: "gfx1151",
+    0x4C: "gfx942",
+    0x4E: "gfx1201",
+    0x4F: "gfx950",
+    0x51: "gfx9-generic",
+    0x52: "gfx10-1-generic",
+    0x53: "gfx10-3-generic",
+    0x54: "gfx11-generic",
+    0x55: "gfx1152",
+    0x57: "gfx1154",
+    0x58: "gfx1153",
+    0x59: "gfx12-generic",
+    0x5A: "gfx1251",
+    0x5B: "gfx12-5-generic",
+    0x5C: "gfx1172",
+    0x5D: "gfx1170",
+    0x5E: "gfx1171",
+    0x5F: "gfx9-4-generic",
+    0x62: "gfx11-7-generic",
+    0x63: "gfx13-generic",
+    0xEB: "gfx1250-strict",
+}
+
 
 class Elf:
-    """The sections and symbols of a 64-bit little-endian ELF file."""
+    """The sections and symbols of an AMDGPU code object, a 64-bit little-endian ELF file."""
 
     Section = namedtuple("Section", "name type addr offset size link info entsize")
     Symbol = namedtuple("Symbol", "name value size type shndx")
 
     def __init__(self, data: bytes):
-        if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
-            raise ValueError("not a 64-bit little-endian ELF file")
+        not_elf = "not a 64-bit little-endian ELF file"
+        if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+            bundle = data.startswith(b"__CLANG_OFFLOAD_BUNDLE__")
+            why = " (a clang offload bundle: the code objects in it are not unpacked)" if bundle else ""
+            raise ValueError(not_elf + why)
         self.data = data
-        (self.type,) = struct.unpack_from("<H", data, 0x10)
+        self.type, machine = struct.unpack_from("<HH", data, 0x10)
+        if machine != 224:  # EM_AMDGPU
+            raise ValueError(f"not an AMDGPU code object (e_machine {machine})")
         (shoff,) = struct.unpack_from("<Q", data, 0x28)
+        (self.flags,) = struct.unpack_from("<I", data, 0x30)
         shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+        if shoff + shnum * shentsize > len(data):  # cut short: the section table is not all there
+            raise ValueError(not_elf)
         raw = []
         for i in range(shnum):
             name, type_, _flags, addr, offset, size, link, info, _align, entsize = struct.unpack_from(
@@ -53,6 +127,26 @@ class Elf:
 
     def section(self, name: str):
         return next((s for s in self.sections if s.name == name), None)
+
+    def arch(self):
+        """The processor the ELF flags name (EF_AMDGPU_MACH), as -mcpu= takes it; None if they name none."""
+        return AMDGPU_MACH.get(self.flags & 0xFF)
+
+    def target(self, arch: str = None) -> str:
+        """The processor to lift for: ``arch`` (the --arch of a lifter) if given, else the one the ELF flags name.
+
+        ValueError if neither names one, or if both do and differ.
+        """
+        named, mach = self.arch(), self.flags & 0xFF
+        if arch is None and named is None:
+            raise ValueError(
+                f"the code object's ELF flags name no architecture (EF_AMDGPU_MACH {mach:#04x}): --arch names one"
+            )
+        if arch is not None and named is not None and arch != named:
+            raise ValueError(
+                f"--arch {arch} was given and the code object's ELF flags name {named} (EF_AMDGPU_MACH {mach:#04x})"
+            )
+        return arch or named
 
     def read(self, section, addr: int, size: int) -> bytes:
         start = section.offset + (addr - section.addr)
@@ -296,12 +390,23 @@ def is_code_object(path: str) -> bool:
         return fh.read(4) == b"\x7fELF"
 
 
-def disassemble(path: str, objdump: str = None) -> str:
-    """The text `llvm-objdump -d` gives for the code object; ``objdump``: the tool, else $REF_LLVM's, else PATH's."""
+def lifter_arch(path: str, arch: str = None) -> str:
+    """The processor a lifter works for on its input ``path``: for a code object, Elf.target(arch); for a listing
+    (or "-", standard input), ``arch`` if given, else gfx942."""
+    if path != "-" and is_code_object(path):
+        with open(path, "rb") as fh:
+            return Elf(fh.read()).target(arch)
+    return arch or "gfx942"
+
+
+def disassemble(path: str, objdump: str = None, arch: str = None) -> str:
+    """The text `llvm-objdump -d` gives for the code object; ``objdump``: the tool, else $REF_LLVM's, else PATH's;
+    ``arch``: the processor (default: the one the ELF flags name)."""
     tool = objdump or os.path.join(os.environ.get("REF_LLVM", ""), "bin", "llvm-objdump")
     if not os.path.isfile(tool):
         tool = "llvm-objdump"
-    return subprocess.run([tool, "-d", path], capture_output=True, text=True, check=True).stdout
+    target = ["--triple=amdgcn-amd-amdhsa", f"--mcpu={arch}"] if arch else []
+    return subprocess.run([tool, "-d", path, *target], capture_output=True, text=True, check=True).stdout
 
 
 def instruction_bounds(text: str) -> dict:

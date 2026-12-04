@@ -2695,7 +2695,7 @@ def main(argv=None):
     )
     ap.add_argument("--out", required=True, help="directory for the generated files")
     ap.add_argument("--name", default="frag", help="name of the region and prefix of the files")
-    ap.add_argument("--arch", default="gfx942")
+    ap.add_argument("--arch", help="the target (default: read from the code object's ELF flags; for a listing gfx942)")
     ap.add_argument("--oplist", help="the list LLVM writes with -amdgpu-fly-machine-op-list for the arch")
     ap.add_argument("--func", help="objdump text: the function (default: the largest)")
     ap.add_argument("--addr", metavar="A:B", help="objdump input: the instructions at hex addresses A..B")
@@ -2768,6 +2768,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.hazards and a.compiler != "check":
         ap.error('--hazards is the hazards= of a compiler="check" region: --compiler assist has none')
+    try:
+        a.arch = codeobject.lifter_arch(a.listing, a.arch)
+    except ValueError as err:
+        ap.error(str(err))
 
     flow_oplist_path = a.oplist or os.path.join(HERE, "oplist", f"mi-list-{a.arch}.tsv")
     if flow_oplist_path not in _OPLISTS:  # read once per process (asm2kernel.py lifts block after block)

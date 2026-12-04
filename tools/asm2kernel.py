@@ -4,7 +4,7 @@
 
 """asm2kernel.py: a whole kernel from its code object into FlyDSL regions, and the rebuilt kernel checked against it.
 
-    asm2kernel.py lift ORIG --out DIR --oplist LIST [--arch gfx942] [--func NAME] [--manual B02:4:12]
+    asm2kernel.py lift ORIG --out DIR --oplist LIST [--arch ARCH] [--func NAME] [--manual B02:4:12]
                        [--piece-mode B00=assist,...] [--tail-out B01:2,...]
     asm2kernel.py compare ORIG GOT [--func NAME] [--got-func NAME]
     asm2kernel.py kernarg ORIG [GOT]
@@ -2356,7 +2356,7 @@ def main(argv=None):
     p.add_argument("listing", help="a code object, or llvm-objdump -d text, or a hotloop.py whole-function listing")
     p.add_argument("--out", required=True)
     p.add_argument("--oplist", required=True, help="the instruction list of the arch (see asm2region.py)")
-    p.add_argument("--arch", default="gfx942")
+    p.add_argument("--arch", help="the target (default: read from the code object's ELF flags; for a listing gfx942)")
     p.add_argument("--func")
     p.add_argument(
         "--manual",
@@ -2423,6 +2423,11 @@ def main(argv=None):
     p.add_argument("--got-func")
     p.add_argument("--objdump")
     a = ap.parse_args(argv)
+    if a.cmd == "lift":
+        try:
+            a.arch = A.codeobject.lifter_arch(a.listing, a.arch)
+        except ValueError as err:
+            ap.error(str(err))
     return {"lift": lift, "compare": compare, "kernarg": kernarg}[a.cmd](a)
 
 

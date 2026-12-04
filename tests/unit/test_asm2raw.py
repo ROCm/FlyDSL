@@ -76,11 +76,11 @@ def _note(name: bytes, type_: int, desc: bytes) -> bytes:
     return struct.pack("<III", len(name), len(desc), type_) + pad(name) + pad(desc)
 
 
-def _elf(text: bytes, text_addr: int, funcs, kds, note: dict, relocations=(), type_=3) -> bytes:
+def _elf(text: bytes, text_addr: int, funcs, kds, note: dict, relocations=(), type_=3, flags=0) -> bytes:
     """A 64-bit little-endian ELF file: .text at ``text_addr`` with the functions [(name, addr, size)], .rodata
     with the descriptors {name: 64 bytes} (objects <name>.kd), a note section (another note in front of the
     AMDGPU metadata note), .symtab, .strtab, .shstrtab, and a section of ``relocations`` [(offset, section it
-    names)] with addends."""
+    names)] with addends; ``flags`` is e_flags."""
     rodata = b"".join(kds.values())
     notes = _note(b"AMD", 1, b"\1\2\3\4\5") + _note(b"AMDGPU", 32, _pack(note))
     strtab, symtab = b"\0", b"\0" * 24
@@ -111,7 +111,7 @@ def _elf(text: bytes, text_addr: int, funcs, kds, note: dict, relocations=(), ty
         body += data + b"\0" * (-len(data) % 8)
     shoff = 64 + len(body)
     header = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
-    header += struct.pack("<HHIQQQIHHHHHH", type_, 224, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(headers), 6)
+    header += struct.pack("<HHIQQQIHHHHHH", type_, 224, 1, 0, 0, shoff, flags, 64, 0, 0, 64, len(headers), 6)
     return header + body + b"".join(headers)
 
 
@@ -230,6 +230,83 @@ def test_the_elf_reader_refuses_what_is_not_an_elf_file_and_reads_no_note_as_emp
     data = _elf(b"\0" * 8, 0x1000, [("k", 0x1000, 0)], {}, {})
     elf = co.Elf(data.replace(b"AMDGPU\0", b"NOTAMD\0"))
     assert elf.metadata() == {}
+
+
+_SMALL_ELF = _elf(b"\0" * 8, 0x1000, [("k", 0x1000, 0)], {}, {})
+_NOT_ELF = "not a 64-bit little-endian ELF file"
+
+
+@pytest.mark.l0_backend_agnostic
+@pytest.mark.parametrize(
+    "data, why",
+    [
+        pytest.param(b"\ts_endpgm\n", _NOT_ELF, id="text"),
+        pytest.param(b"\x7fELF", _NOT_ELF, id="magic_alone"),
+        pytest.param(_SMALL_ELF[:20], _NOT_ELF, id="short_header"),
+        pytest.param(_SMALL_ELF[:-1], _NOT_ELF, id="short_section_table"),
+        pytest.param(
+            b"__CLANG_OFFLOAD_BUNDLE__\x02\0\0\0\0\0\0\0",
+            _NOT_ELF + " (a clang offload bundle: the code objects in it are not unpacked)",
+            id="bundle",
+        ),
+        pytest.param(
+            _SMALL_ELF[:0x12] + struct.pack("<H", 62) + _SMALL_ELF[0x14:],
+            "not an AMDGPU code object (e_machine 62)",
+            id="another_machine",
+        ),
+        pytest.param(None, "No such file or directory", id="no_file"),
+    ],
+)
+def test_a_file_that_is_not_a_code_object_is_refused_in_one_line_before_anything_is_run(tmp_path, capsys, data, why):
+    """Exit status 1, one line on stdout, nothing in --out and no llc run."""
+    install, marker = tmp_path / "llvm", tmp_path / "llc-ran"
+    (install / "bin").mkdir(parents=True)
+    (install / "bin" / "llc").write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    (install / "bin" / "llc").chmod(0o755)
+    path, out = tmp_path / "k.co", tmp_path / "out"
+    if data is not None:
+        path.write_bytes(data)
+    assert tool.main([str(path), "--out", str(out), "--llvm", str(install)]) == 1
+    assert capsys.readouterr().out == f"{path}: NOT LIFTED: {why}\n"
+    assert not list(out.glob("*")) and not marker.exists()
+
+
+MISMATCH = "--arch gfx942 was given and the code object's ELF flags name gfx950 (EF_AMDGPU_MACH 0x4f)"
+NO_ARCH = "the code object's ELF flags name no architecture (EF_AMDGPU_MACH 0x00): --arch names one"
+
+
+@pytest.mark.l0_backend_agnostic
+def test_the_elf_flags_name_the_architecture_and_a_given_one_must_agree():
+    def elf(flags):
+        return co.Elf(_elf(b"\0" * 8, 0x1000, [("k", 0x1000, 0)], {}, {}, flags=flags))
+
+    # EF_AMDGPU_MACH is the low byte; the bits above it (the target features) do not change it.
+    assert [elf(flags).arch() for flags in (0x4C, 0x4F, 0x34F, 0)] == ["gfx942", "gfx950", "gfx950", None]
+    assert elf(0x4F).target() == elf(0x4F).target("gfx950") == "gfx950"
+    with pytest.raises(ValueError) as err:
+        elf(0x34F).target("gfx942")
+    assert str(err.value) == MISMATCH
+    assert elf(0).target("gfx942") == "gfx942"
+    with pytest.raises(ValueError) as err:
+        elf(0).target()
+    assert str(err.value) == NO_ARCH
+
+
+@pytest.mark.l0_backend_agnostic
+@pytest.mark.parametrize("flags, arch, message", [(0x4F, "gfx942", MISMATCH), (0x00, None, NO_ARCH)])
+def test_an_architecture_the_flags_contradict_or_do_not_give_is_a_usage_error_before_anything_is_run(
+    tmp_path, capsys, flags, arch, message
+):
+    install, marker = tmp_path / "llvm", tmp_path / "llc-ran"
+    (install / "bin").mkdir(parents=True)
+    (install / "bin" / "llc").write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    (install / "bin" / "llc").chmod(0o755)
+    path, out = tmp_path / "k.co", tmp_path / "out"
+    path.write_bytes(_elf(b"\0" * 8, 0x1000, [("k", 0x1000, 0)], {}, {}, flags=flags))
+    with pytest.raises(SystemExit) as stop:
+        tool.main([str(path), "--out", str(out), "--llvm", str(install)] + (["--arch", arch] if arch else []))
+    assert stop.value.code == 2 and f"error: {message}\n" in capsys.readouterr().err
+    assert not list(out.glob("*")) and not marker.exists()
 
 
 @pytest.mark.l0_backend_agnostic
@@ -1365,12 +1442,12 @@ def llvm(tmp_path_factory):
     return {"tools": TOOLS, "list": str(listing), "work": work}
 
 
-def _assemble(llvm, path: Path, source: str, link=True) -> Path:
+def _assemble(llvm, path: Path, source: str, link=True, arch="gfx942") -> Path:
     """``source`` assembled into the relocatable object ``path``, or linked into the code object ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.with_suffix(".s").write_text(source)
     obj = path.with_suffix(".o") if link else path
-    mc = [llvm["tools"]["llvm-mc"], "-triple=amdgcn-amd-amdhsa", "-mcpu=gfx942", "-filetype=obj"]
+    mc = [llvm["tools"]["llvm-mc"], "-triple=amdgcn-amd-amdhsa", f"-mcpu={arch}", "-filetype=obj"]
     subprocess.run(mc + [str(path.with_suffix(".s")), "-o", str(obj)], check=True, capture_output=True)
     if link:
         subprocess.run([LINKER, "-shared", str(obj), "-o", str(path)], check=True, capture_output=True)
@@ -1664,6 +1741,28 @@ def test_a_relocatable_object_is_refused_as_one(llvm):
 
 
 @end_to_end
+def test_without_arch_the_kernel_is_lifted_for_the_architecture_its_elf_flags_name(llvm):
+    """A gfx950 and a gfx942 code object, no --arch: the instruction list, the IR, the FlyDSL kernel and the
+    check are of the processor the flags name. Flags that name none take the one --arch names."""
+    work = llvm["work"] / "arch"
+    for arch in ("gfx950", "gfx942"):
+        source = TINY.format(ask=POINTER).replace("gfx942", arch)
+        original = _assemble(llvm, work / f"{arch}.co", source, arch=arch)
+        out = work / arch
+        assert tool.main([str(original), "--out", str(out), "--lld", LINKER, "--check"]) == 0
+        assert "instruction identity: same" in (out / "tiny_kernel.report.txt").read_text()
+        assert f'"target-cpu"="{arch}"' in (out / "tiny_kernel.ll").read_text()
+        assert f'ARCH = "{arch}"' in (out / "tiny_kernel.py").read_text()
+        assert [p.name for p in out.glob("machine-op-list-*")] == [f"machine-op-list-{arch}.tsv"]
+    data = bytearray(original.read_bytes())
+    struct.pack_into("<I", data, 0x30, 0)  # e_flags
+    nameless = work / "nameless.co"
+    nameless.write_bytes(bytes(data))
+    rc, report = _lift(llvm, nameless, work / "nameless", "--check", "--arch", "gfx942", name="tiny_kernel")
+    assert rc == 0 and "instruction identity: same" in report
+
+
+@end_to_end
 def test_bytes_llvm_would_not_write_again_are_not_lifted(llvm):
     """A bit set in a field the instruction does not use, a constant in a literal that has an inline encoding:
     no text gives these bytes back."""
@@ -1876,8 +1975,336 @@ def test_a_check_of_the_ir_without_a_linker_is_a_set_up_error_before_any_compile
     )
     assert not marker.exists()
     # The FlyDSL route links nothing itself: it gets past the check, to the instruction list (empty here).
+    code_object.write_bytes(_elf(b"\0" * 8, 0x1000, [("k", 0x1000, 0)], {}, {}, flags=0x4C))
     empty = tmp_path / "list.tsv"
     empty.write_text("")
     with pytest.raises(ValueError, match="holds no instruction"):
         tool.main(argv + ["--emit", "py", "--list", str(empty)])
     assert not marker.exists()
+
+
+# --------------------------------------------------------------------------------------------------
+# Bits that LLVM's encoding does not use: the scaled MFMA of gfx950
+
+SCALED_MFMA = "V_MFMA_SCALE_F32_16X16X128_F8F6F4"
+SCALED_NAME = "scaled_kernel"
+GFX950 = ("--arch", "gfx950")
+
+# Written for this test, for gfx950: three scaled MFMAs with different operands (an AGPR result that is also C,
+# one more with a modifier the encoding has a bit for, a VGPR result) between two other instructions. No register
+# the hardware loads at launch is read; the register counts of the note are the ones LLVM writes.
+SCALED = """\
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.text
+\t.globl\tscaled_kernel
+\t.p2align\t8
+\t.type\tscaled_kernel,@function
+scaled_kernel:
+\tv_mov_b32_e32 v24, 0
+\tv_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[8:15], v[16:23], a[0:3], v24, v25
+\tv_mfma_scale_f32_16x16x128_f8f6f4 a[4:7], v[16:23], v[8:15], a[4:7], v25, v24 op_sel:[1,0,0]
+\tv_mfma_scale_f32_16x16x128_f8f6f4 v[28:31], v[8:15], v[16:23], v[28:31], v26, v27 op_sel_hi:[0,1,0]
+\ts_endpgm
+.Lend:
+\t.size\tscaled_kernel, .Lend-scaled_kernel
+
+\t.rodata
+\t.p2align\t6
+\t.amdhsa_kernel scaled_kernel
+\t\t.amdhsa_kernarg_size 8
+\t\t.amdhsa_user_sgpr_count 2
+\t\t.amdhsa_user_sgpr_kernarg_segment_ptr 1
+\t\t.amdhsa_system_vgpr_workitem_id 0
+\t\t.amdhsa_next_free_vgpr 40
+\t\t.amdhsa_next_free_sgpr 16
+\t\t.amdhsa_accum_offset 32
+\t\t.amdhsa_reserve_vcc 0
+\t.end_amdhsa_kernel
+
+\t.amdgpu_metadata
+---
+amdhsa.version: [ 1, 2 ]
+amdhsa.target: amdgcn-amd-amdhsa--gfx950
+amdhsa.kernels:
+  - .name: scaled_kernel
+    .symbol: scaled_kernel.kd
+    .kernarg_segment_size: 8
+    .kernarg_segment_align: 8
+    .group_segment_fixed_size: 0
+    .private_segment_fixed_size: 0
+    .wavefront_size: 64
+    .sgpr_count: 24
+    .vgpr_count: 40
+    .agpr_count: 8
+    .max_flat_workgroup_size: 256
+    .args:
+      - { .name: out, .offset: 0, .size: 8, .value_kind: global_buffer, .address_space: global }
+...
+\t.end_amdgpu_metadata
+"""
+
+
+def _unused_note(count: int) -> str:
+    return (
+        f"note: {count} instructions have bits set that LLVM's encoding does not use "
+        "(v_mfma_scale_f32_16x16x128_f8f6f4, bits 13 and 14 of the first word); LLVM writes 0 there"
+    )
+
+
+def _unused_words(count: int) -> str:
+    return f"{count} words differ only in unused bits"
+
+
+def _unused_check(count: int) -> str:
+    return f"check: bytes same but for unused bits ({count} words); "
+
+
+@pytest.mark.l0_backend_agnostic
+def test_the_unused_bits_are_two_bits_of_the_first_word_of_the_scaled_mfma():
+    assert tool.UNUSED_BITS == ((SCALED_MFMA, 0, 0x6000),)
+    mask = bytes([0, 0x60]) + bytes(14)
+    for form in ("_f8_f8_gfx940_acd", "_f4_f4_gfx940_vcd", ""):
+        assert tool.unused_bits(SCALED_MFMA + form, 16) == mask
+    # The MFMA without a scale, another instruction: no bit.
+    assert tool.unused_bits("V_MFMA_F32_16X16X128_F8F6F4_f8_f8_gfx940_acd", 8) == bytes(8)
+    assert tool.unused_bits("S_ENDPGM_vi", 4) == bytes(4)
+    word = bytes([0x00, 0x08, 0xAC, 0xD3])
+    for bits, only in ((0x20, True), (0x40, True), (0x60, True), (0x00, False), (0x80, False), (0x10, False)):
+        assert tool.only_unused_differ(bytes([0x00, 0x08 | bits, 0xAC, 0xD3]), word, mask[:4]) is only, hex(bits)
+    # A bit of the mask and one more, in the same byte or in another; bytes of another length.
+    assert not tool.only_unused_differ(bytes([0x00, 0x38, 0xAC, 0xD3]), word, mask[:4])
+    assert not tool.only_unused_differ(bytes([0x01, 0x28, 0xAC, 0xD3]), word, mask[:4])
+    assert not tool.only_unused_differ(bytes([0x00, 0x28, 0xAC]), word, mask[:4])
+    assert not tool.only_unused_differ(bytes([0x00, 0x28, 0xAC, 0xD3]), word, bytes(4))
+
+
+def _scaled_lifted(*words):
+    """A kernel of one 16-byte scaled MFMA per first word given, and s_endpgm, lifted: (lifted, its code)."""
+    row = _row(SCALED_MFMA + "_f8_f8", encoding=SCALED_MFMA + "_f8_f8_gfx940_acd")
+    code = b"".join(struct.pack("<I", word) + bytes(12) for word in words) + b"\0\0\x81\xbf"
+    func = tool.Function("k", 0x1000, len(code), code, _descriptor(entry=0xC00), None, 0x400, {})
+    insts = [
+        tool.Inst(0x1000 + 16 * i, 16, code[16 * i : 16 * i + 16], "v_scaled", row.encoding, [], word == 0xD3AC0000)
+        for i, word in enumerate(words)
+    ]
+    insts = [inst._replace(unused=not inst.canonical and not inst.raw[0] & 1) for inst in insts]
+    insts.append(tool.Inst(0x1000 + 16 * len(words), 4, code[-4:], "s_endpgm", ENDPGM.encoding, [("imm", 0)], True))
+    return tool.lift(func, insts, _table(row, ENDPGM)), code
+
+
+@pytest.mark.l0_backend_agnostic
+def test_an_instruction_that_differs_in_unused_bits_only_is_lifted_and_counted():
+    lifted, _ = _scaled_lifted(0xD3AC0000, 0xD3AC2000, 0xD3AC6000)
+    assert not lifted.problems and lifted.notes == [_unused_note(2)[len("note: ") :]]
+    assert len(lifted.items) == 4 and [item.operands for item in lifted.items[:3]] == [[], [], []]
+    assert tool.report_text(lifted, None).splitlines()[1:] == [_unused_note(2)]
+    # None of them: no note. One that differs in another bit too: refused, and not counted.
+    lifted, _ = _scaled_lifted(0xD3AC0000)
+    assert not lifted.problems and not lifted.notes
+    lifted, _ = _scaled_lifted(0xD3AC4000, 0xD3AC2001)
+    assert lifted.problems == ["0x1010: 'v_scaled' is not encoded the way LLVM encodes it"]
+    assert lifted.notes == [_unused_note(1)[len("note: ") :]]
+
+
+@pytest.mark.l0_backend_agnostic
+def test_the_comparison_takes_a_word_that_differs_in_unused_bits_only_as_the_same_and_counts_it():
+    lifted, code = _scaled_lifted(0xD3AC2000, 0xD3AC6000, 0xD3AC4000, 0xD3AC0000)
+
+    def rebuilt(*words, tail=b"\0\0\x81\xbf"):
+        return b"".join(struct.pack("<I", word) + bytes(12) for word in words) + tail
+
+    # Every word with 0 in the bits: the three that have them set are counted, and the code is the rebuilt one.
+    ours = rebuilt(0xD3AC0000, 0xD3AC0000, 0xD3AC0000, 0xD3AC0000)
+    assert tool.but_unused_bits(lifted, ours) == (ours, 3)
+    # The bits as in the original: nothing to count. Set where the original has 0, or other ones of the two: counted.
+    assert tool.but_unused_bits(lifted, code) == (code, 0)
+    ours = rebuilt(0xD3AC2000, 0xD3AC6000, 0xD3AC2000, 0xD3AC6000)
+    assert tool.but_unused_bits(lifted, ours) == (ours, 2)
+    # One more bit in the word (the same byte, another byte): the word stays the original's, its bytes differ.
+    ours = rebuilt(0xD3AC0800, 0xD3AC0001, 0xD3AC0000, 0xD3AC0000)
+    compared, count = tool.but_unused_bits(lifted, ours)
+    assert count == 1 and compared == code[:32] + ours[32:48] + code[48:]
+    assert sum(a != b for a, b in zip(compared, ours)) == 3
+    # The same bits in a word that is not the first of the instruction, and in another instruction: bytes that differ.
+    ours = bytearray(code)
+    ours[5] |= 0x60
+    ours[65] |= 0x60
+    assert tool.but_unused_bits(lifted, bytes(ours)) == (code, 0)
+    # A rebuilt kernel that is shorter: the words it does not have are not compared.
+    assert tool.but_unused_bits(lifted, rebuilt(0xD3AC0000)[:16]) == (rebuilt(0xD3AC0000)[:16] + code[16:], 1)
+
+
+@pytest.mark.l0_backend_agnostic
+def test_the_verdict_counts_the_words_that_differ_in_unused_bits_only():
+    same = dict(_result(), unused=3)
+    assert tool.identity(same) == f"instruction identity: same ({_unused_words(3)})"
+    assert tool.status(same) == _unused_check(3)[len("check: ") :] + "descriptor same; note same; note counts same"
+    assert tool.identical(same) and tool.passed(same)
+    lines = tool.report_text(tool.Lifted(_function(_descriptor(entry=0xC00))), same).splitlines()
+    assert lines[1] == f"instruction identity: same ({_unused_words(3)})" and lines[3].startswith(_unused_check(3))
+    assert not any(line.startswith("  bytes:") for line in lines)
+    # Other bytes differ: they are the bytes counted, the words are named beside them, and the kernel fails.
+    different = dict(_result(False), unused=3)
+    assert tool.identity(different) == f"instruction identity: DIFFERENT (2 bytes of 8; {_unused_words(3)})"
+    assert tool.status(different).startswith("bytes differ; ") and not tool.passed(different)
+    tail = dict(_result(findings=["tail"]), unused=1)
+    assert tool.identity(tail) == (
+        f"instruction identity: DIFFERENT (a tail finding: the kernel does not end the program; {_unused_words(1)})"
+    )
+    # No such word: every line as without the count.
+    for result in (_result(), _result(False)):
+        zero = dict(result, unused=0)
+        assert tool.identity(zero) == tool.identity(result) and tool.status(zero) == tool.status(result)
+
+
+@pytest.fixture(scope="module")
+def scaled(llvm):
+    """The gfx950 kernel as a code object, the instruction list of gfx950, where its three scaled MFMAs start."""
+    work = llvm["work"] / "scaled"
+    work.mkdir()
+    listing = work / "machine-op-list-gfx950.tsv"
+    try:
+        tool.make_list(TOOLS, "gfx950", str(listing))
+    except (subprocess.CalledProcessError, RuntimeError, OSError) as err:
+        pytest.skip(f"llc has no raw level (fly.mir.raw) for gfx950: {err}")
+    source, obj, original = work / "scaled.s", work / "scaled.o", work / "scaled.co"
+    source.write_text(SCALED)
+    mc = [TOOLS["llvm-mc"], "-triple=amdgcn-amd-amdhsa", "-mcpu=gfx950", "-filetype=obj"]
+    subprocess.run(mc + [str(source), "-o", str(obj)], check=True, capture_output=True)
+    subprocess.run([LINKER, "-shared", str(obj), "-o", str(original)], check=True, capture_output=True)
+    func = _kernel(original, SCALED_NAME)
+    bounds = tool.objdump_bounds(TOOLS["llvm-objdump"], str(original))
+    insts = tool.decode(TOOLS["llvm-mc"], "gfx950", func, bounds)
+    mfmas = [inst.addr - func.addr for inst in insts if inst.text.startswith("v_mfma_scale_f32_16x16x128_f8f6f4 ")]
+    assert mfmas == [4, 20, 36] and func.size == 56
+    return {"llvm": dict(llvm, list=str(listing)), "work": work, "original": original, "mfmas": mfmas}
+
+
+def _flipped(src: Path, dst: Path, words: dict) -> Path:
+    """A copy of the code object with bits flipped in 32-bit words of the kernel: {offset in the kernel: bits}."""
+    data = bytearray(src.read_bytes())
+    code = _kernel(src, SCALED_NAME).code
+    assert data.count(code) == 1
+    start = data.find(code)
+    for at, bits in words.items():
+        (word,) = struct.unpack_from("<I", data, start + at)
+        struct.pack_into("<I", data, start + at, word ^ bits)
+    dst.write_bytes(bytes(data))
+    return dst
+
+
+@pytest.fixture(scope="module")
+def unused(scaled):
+    """The kernel with bit 13 set in its first scaled MFMA and bits 13 and 14 in its third, lifted and checked."""
+    first, _, third = scaled["mfmas"]
+    copy = _flipped(scaled["original"], scaled["work"] / "set.co", {first: 1 << 13, third: 3 << 13})
+    out = scaled["work"] / "set"
+    rc, report = _lift(scaled["llvm"], copy, out, "--check", *GFX950, name=SCALED_NAME)
+    return {"copy": copy, "out": out, "rc": rc, "report": report}
+
+
+@end_to_end
+def test_a_scaled_mfma_with_unused_bits_set_is_lifted_and_counted(scaled):
+    llvm, work, (first, second, third) = scaled["llvm"], scaled["work"], scaled["mfmas"]
+    rc, report = _lift(llvm, scaled["original"], work / "clear", *GFX950, name=SCALED_NAME, emit="ll,py")
+    assert rc == 0 and report.splitlines() == [
+        f"{SCALED_NAME}: 5 instructions, 56 bytes at {_kernel(scaled['original'], SCALED_NAME).addr:#x}"
+    ]
+    written = (work / "clear" / f"{SCALED_NAME}.ll").read_text()
+    assert written.count(f'!{{!"{SCALED_MFMA}') == 3
+    cases = {
+        "13": ({first: 1 << 13}, 1),
+        "14": ({second: 1 << 14}, 1),
+        "both": ({third: 3 << 13}, 1),
+        "all": ({first: 1 << 13, second: 1 << 14, third: 3 << 13}, 3),
+    }
+    for case, (bits, count) in cases.items():
+        copy = _flipped(scaled["original"], work / f"{case}.co", bits)
+        rc, report = _lift(llvm, copy, work / case, *GFX950, name=SCALED_NAME, emit="ll,py")
+        assert rc == 0 and report.splitlines()[1:] == [_unused_note(count)], (case, report)
+        # The files are the ones of the kernel without the bits: nothing in them carries them.
+        assert (work / case / f"{SCALED_NAME}.ll").read_text() == written, case
+        assert (work / case / f"{SCALED_NAME}.py").read_text() == (work / "clear" / f"{SCALED_NAME}.py").read_text()
+
+
+@end_to_end
+def test_a_kernel_with_unused_bits_set_is_rebuilt_the_same_but_for_them(scaled, unused):
+    lines = unused["report"].splitlines()
+    assert lines[1:4] == [
+        f"instruction identity: same ({_unused_words(2)})",
+        "launch state: same",
+        _unused_note(2),
+    ], unused["report"]
+    assert lines[4] == _unused_check(2) + "descriptor same; note same; note counts same" and unused["rc"] == 0
+    # The rebuilt kernel has 0 in the bits: it is the kernel as assembled.
+    rebuilt = _kernel(unused["out"] / f"{SCALED_NAME}.hsaco", SCALED_NAME)
+    assert rebuilt.code == _kernel(scaled["original"], SCALED_NAME).code != _kernel(unused["copy"], SCALED_NAME).code
+    assert [rebuilt.code[at + 1] & 0x60 for at in scaled["mfmas"]] == [0, 0, 0]
+    # The kernel as assembled: no count anywhere.
+    out = scaled["work"] / "plain"
+    rc, report = _lift(scaled["llvm"], scaled["original"], out, "--check", *GFX950, name=SCALED_NAME)
+    assert rc == 0 and report.splitlines()[1:3] == ["instruction identity: same", "launch state: same"]
+    assert "check: same" in report.splitlines() and "unused" not in report
+
+
+@end_to_end
+def test_the_flydsl_kernel_of_a_kernel_with_unused_bits_set_is_the_same_but_for_them(scaled, unused):
+    out = scaled["work"] / "flydsl"
+    rc, report = _lift(scaled["llvm"], unused["copy"], out, "--check", *GFX950, name=SCALED_NAME, emit="py")
+    if "check: the FlyDSL kernel did not compile" in report:
+        detail = [line for line in report.splitlines() if line.startswith("  detail: ")]
+        why = detail[-1] if detail else report
+        if "No module named" in why or "NotImplementedError" in why:
+            pytest.skip(f'needs FlyDSL with compiler="none": {why.strip()}')
+    lines = report.splitlines()
+    assert lines[1:4] == [
+        f"instruction identity: same ({_unused_words(2)})",
+        "launch state: same",
+        _unused_note(2),
+    ], report
+    assert lines[4].startswith(_unused_check(2) + "descriptor same; ") and rc == 0
+    rebuilt = _kernel(out / f"{SCALED_NAME}.hsaco", SCALED_NAME)
+    assert rebuilt.code == _kernel(scaled["original"], SCALED_NAME).code
+    assert (out / f"{SCALED_NAME}.py").read_text().count(f'mir("{SCALED_MFMA}') == 3
+
+
+@end_to_end
+def test_another_bit_llvm_does_not_write_back_keeps_a_scaled_mfma_from_being_lifted(scaled):
+    """Bit 0 of the first word, which the encoding does not use either: alone, and with bit 13."""
+    work, (first, second, third) = scaled["work"], scaled["mfmas"]
+    copy = _flipped(scaled["original"], work / "bit0.co", {first: 1, second: 1 | 1 << 13, third: 1 << 14})
+    at = _kernel(copy, SCALED_NAME).addr
+    rc, report = _lift(scaled["llvm"], copy, work / "bit0", "--check", *GFX950, name=SCALED_NAME)
+    lines = report.splitlines()
+    assert rc == 1 and len(lines) == 4 and lines[1] == _unused_note(1), report
+    for line, addr, result in zip(lines[2:], (at + first, at + second), ("a[0:3]", "a[4:7]")):
+        assert line.startswith(f"NOT LIFTED: {addr:#x}: 'v_mfma_scale_f32_16x16x128_f8f6f4 {result}, "), line
+        assert line.endswith(" is not encoded the way LLVM encodes it")
+    assert not (work / "bit0" / f"{SCALED_NAME}.ll").exists() and not (work / "bit0" / f"{SCALED_NAME}.hsaco").exists()
+
+
+@end_to_end
+def test_a_difference_beside_the_unused_bits_is_different_and_the_same_bits_are_plainly_the_same(scaled, unused):
+    llvm, work, (first, _, third) = scaled["llvm"], scaled["work"], scaled["mfmas"]
+    rebuilt = unused["out"] / f"{SCALED_NAME}.hsaco"
+
+    def compared(case, words):
+        built = _flipped(rebuilt, work / f"{case}.hsaco", words)
+        argv = ("--func", SCALED_NAME, "--compare", str(built), *GFX950)
+        rc, report = _lift(llvm, unused["copy"], work / f"compare-{case}", *argv, name=SCALED_NAME)
+        return rc, report.splitlines()
+
+    # One bit of another instruction: 1 byte, beside the two words; a bit the encoding uses in the first word of
+    # the third scaled MFMA: that word is then not one of them, and its byte is counted once.
+    rc, lines = compared("elsewhere", {0: 1})
+    assert rc == 1 and lines[1] == f"instruction identity: DIFFERENT (1 bytes of 56; {_unused_words(2)})", lines
+    assert next(line for line in lines if line.startswith("check: ")).startswith("check: bytes differ; ")
+    assert "  removed: v_mov_b32_e32 v24, 0" in lines and "  added: v_mov_b32_e32 v24, 1" in lines
+    rc, lines = compared("used", {third: 1 << 11})
+    assert rc == 1 and lines[1] == f"instruction identity: DIFFERENT (1 bytes of 56; {_unused_words(1)})", lines
+    # The bits as the original has them: the same, with nothing to count. Those of one instruction only: one word.
+    rc, lines = compared("set", {first: 1 << 13, third: 3 << 13})
+    assert rc == 0 and lines[1] == "instruction identity: same" and "check: same" in lines, lines
+    assert not any("unused" in line for line in lines if not line.startswith("note: "))
+    rc, lines = compared("one", {third: 3 << 13})
+    assert rc == 0 and lines[1] == f"instruction identity: same ({_unused_words(1)})", lines

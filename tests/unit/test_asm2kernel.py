@@ -837,9 +837,9 @@ def test_a_label_no_branch_names_stays_in_the_function():
     assert [x.target for x in ins] == [None, 2, None, 2]
 
 
-def _code_object(path, symbols):
+def _code_object(path, symbols, flags=0):
     """A minimal ELF64 file with the symbols [(name, value, type[, section])] in its .symtab: of section 1 (.text),
-    or of the section given (0: undefined)."""
+    or of the section given (0: undefined); ``flags``: its ELF flags."""
     strtab = b"\0" + b"".join(n.encode() + b"\0" for n, *_rest in symbols)
     shstr = b"\0.text\0.symtab\0.strtab\0"
     sym, at = b"\0" * 24, 1
@@ -856,7 +856,10 @@ def _code_object(path, symbols):
     ]
     head = bytearray(64)
     head[:4] = b"\x7fELF"
+    head[4:6] = b"\x02\x01"  # 64-bit, little-endian
+    struct.pack_into("<H", head, 0x12, 224)  # EM_AMDGPU
     struct.pack_into("<Q", head, 0x28, o_sym + len(sym))
+    struct.pack_into("<I", head, 0x30, flags)
     struct.pack_into("<HHH", head, 0x3A, 64, len(secs), 4)
     heads = b"".join(
         struct.pack("<IIQQQQIIQQ", n, t, 0, addr, off, size, link, 0, 0, 0) for n, t, addr, off, size, link in secs
@@ -909,6 +912,27 @@ def test_an_undefined_function_symbol_is_no_function_of_the_code_object(tmp_path
     # a function the code object calls and does not define (section 0): it has no code here
     symbols = [("kern", 0x1C00, 2), ("ext", 0x1C08, 2, 0), ("helper", 0x1C18, 2)]
     assert tool.read_elf(_code_object(tmp_path / "ext.co", symbols))["functions"] == {"kern": 0x1C00, "helper": 0x1C18}
+
+
+def test_lift_takes_the_arch_of_a_code_object_from_its_elf_flags(tmp_path, monkeypatch, capsys):
+    """A code object is lifted for the processor its ELF flags name, an --arch they contradict is refused, and a
+    listing is lifted for --arch, else for gfx942."""
+    tool = _tool()
+    seen = []
+    monkeypatch.setattr(tool, "lift", lambda a: seen.append(a.arch) or 0)
+    code = _code_object(tmp_path / "k.co", [("kern", 0x1C00, 2)], flags=0x54F)
+    listing = tmp_path / "k.lst"
+    listing.write_text(_listing(KERN))
+    rest = ["--out", str(tmp_path / "out"), "--oplist", str(tmp_path / "ops.tsv")]
+    assert tool.main(["lift", code, *rest]) == 0
+    assert tool.main(["lift", str(listing), *rest]) == 0
+    assert tool.main(["lift", str(listing), "--arch", "gfx950", *rest]) == 0
+    assert seen == ["gfx950", "gfx942", "gfx950"]
+    with pytest.raises(SystemExit) as refused:
+        tool.main(["lift", code, "--arch", "gfx942", *rest])
+    assert refused.value.code == 2 and len(seen) == 3
+    message = "--arch gfx942 was given and the code object's ELF flags name gfx950 (EF_AMDGPU_MACH 0x4f)"
+    assert message in capsys.readouterr().err
 
 
 def test_lift_and_compare_read_the_function_as_the_symbol_table_of_the_code_object_says(tmp_path):

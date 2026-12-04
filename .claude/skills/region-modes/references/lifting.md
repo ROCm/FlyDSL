@@ -234,5 +234,7 @@ Not lifted (reason in the report): a relocatable object, an instruction LLVM doe
 bytes, a branch out of the kernel or through a register, a last instruction that does not end the program,
 argument preload, a descriptor that enters the kernel elsewhere than at its symbol. Lifted with `launch
 state: DIFFERENT`, no hint expresses it: the work-group info SGPR, a private segment, a float round mode
-other than 0. The code is not checked against hazards: read `findings:` (what LLVM would have added by its
-own rules); whether the hardware needs each one is not checked by anything.
+other than 0. Lifted and counted in a `note:` line: a `v_mfma_scale_f32_16x16x128_f8f6f4` with bit 13 or 14
+of its first word set (LLVM's encoding does not use them and writes 0), for which the verdict reads `same (N
+words differ only in unused bits)`. The code is not checked against hazards: read `findings:` (what LLVM
+would have added by its own rules); whether the hardware needs each one is not checked by anything.

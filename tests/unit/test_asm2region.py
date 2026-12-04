@@ -852,6 +852,33 @@ def test_a_wait_the_region_does_not_hold_warns_by_default_and_is_the_compilers_w
     assert any(pad["origin"] == "compiler" and pad["asm"].startswith("s_waitcnt") for pad in region["padding"])
 
 
+def test_the_arch_of_a_code_object_is_the_one_its_elf_flags_name(tmp_path, capsys):
+    """No compile: without --arch a code object is read for the processor its ELF flags name, an --arch they
+    contradict is a usage error, and a listing keeps gfx942."""
+    bin_dir = os.path.join(os.environ.get("MLIR_PATH") or os.environ.get("REF_LLVM") or "", "bin")
+    if not os.path.isfile(os.path.join(bin_dir, "llvm-mc")):
+        pytest.skip("needs llvm-mc and llvm-objdump ($MLIR_PATH or $REF_LLVM)")
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    names = tmp_path / "ops.tsv"
+    names.write_text(GAP_OPS)
+    source, code_object = tmp_path / "k.s", tmp_path / "k.o"
+    source.write_text("\t.text\n\t.globl\tk\n\t.type\tk,@function\nk:\n\tv_mov_b32_e32 v1, v0\n\ts_endpgm\n")
+    mc = [os.path.join(bin_dir, "llvm-mc"), "-triple=amdgcn-amd-amdhsa", "-mcpu=gfx950", "-filetype=obj"]
+    subprocess.run(mc + [str(source), "-o", str(code_object)], check=True, capture_output=True)
+    argv = ["--name", "k", "--oplist", str(names), "--objdump", os.path.join(bin_dir, "llvm-objdump"), "--census"]
+    assert tool.main([str(code_object), "--out", str(tmp_path / "co"), *argv]) == 0
+    assert "(arch gfx950)" in (tmp_path / "co" / "k_census.txt").read_text().splitlines()[0]
+    with pytest.raises(SystemExit) as stop:
+        tool.main([str(code_object), "--out", str(tmp_path / "given"), "--arch", "gfx942", *argv])
+    message = "--arch gfx942 was given and the code object's ELF flags name gfx950 (EF_AMDGPU_MACH 0x4f)"
+    assert stop.value.code == 2 and message in capsys.readouterr().err
+    assert not (tmp_path / "given").exists()
+    listing = tmp_path / "k.lst"
+    listing.write_text("v_mov_b32_e32 v1, v0\n")
+    assert tool.main([str(listing), "--out", str(tmp_path / "lst"), *argv]) == 0
+    assert "(arch gfx942)" in (tmp_path / "lst" / "k_census.txt").read_text().splitlines()[0]
+
+
 def test_the_generated_files_name_the_listing_without_its_directory(tmp_path):
     """No compile: the files a lift writes name the listing (and the instruction list) by file name; the
     directory, here given as the absolute path, is the machine's and stays out of what a user keeps. Covered:

@@ -31,6 +31,9 @@ with llc and ld.lld, or, where --emit names py and not ll, the FlyDSL kernel by 
     instruction identity: same                the same instruction bytes, the same number of instructions,
     instruction identity: DIFFERENT (...)     and no `tail` finding in the region report (a kernel that
                                               does not end the program)
+    instruction identity: same (N words differ only in unused bits)
+                                              the same but for the unused bits of N scaled MFMAs (below);
+                                              the line `check:` then has `bytes same but for unused bits`
     launch state: same                        what the kernel descriptor asks the hardware for at launch:
     launch state: DIFFERENT (fields)          every enable bit, the user SGPR count, the segment sizes, the
                                               register counts, the float modes, the entry
@@ -48,11 +51,15 @@ is `same`.
     python3 tools/asm2raw.py kernel.co --out out/ --llvm $MLIR_PATH --check
     python3 tools/asm2raw.py kernel.co --out out/ --llvm $MLIR_PATH --emit py --check
 
-Not lifted, with the reason in the report: a relocatable object, an instruction that LLVM does not
+Not lifted, with the reason in the report: a file that cannot be read or is not an AMDGPU code object (not
+a 64-bit little-endian ELF file, such as a clang offload bundle or a file cut short, or the ELF file of
+another machine; the reason on stdout only), a relocatable object, an instruction that LLVM does not
 assemble back to its bytes, a branch out of the kernel or through a register, a kernel whose last
 instruction does not end the program, a kernel whose arguments the hardware preloads into registers, a
 kernel whose descriptor enters it elsewhere than at its symbol (the entry rounded down to 256 bytes). A
-function without a kernel descriptor is not a kernel and is only named.
+function without a kernel descriptor is not a kernel and is only named. One difference from LLVM's bytes is
+lifted: bit 13 or 14 set in the first word of a v_mfma_scale_f32_16x16x128_f8f6f4, which LLVM's encoding of
+it does not use; a `note:` line counts these instructions, and the rebuilt kernel has 0 there.
 
 Experimental, like the rest of region modes (docs/experimental/region_modes.md).
 """
@@ -172,14 +179,42 @@ def complete(operands, row: Row):
 # --------------------------------------------------------------------------------------------------
 # Decoding
 
-Inst = namedtuple("Inst", "addr size raw text encoding operands canonical")
+Inst = namedtuple("Inst", "addr size raw text encoding operands canonical unused", defaults=(False,))
 # operands: ("reg", name) | ("imm", value) | ("lit", value): a constant kept in a literal though it has an
-# inline encoding.
+# inline encoding. unused: not canonical, and the bytes differ from LLVM's in nothing but UNUSED_BITS.
+
+# Bits that LLVM's encoding of an instruction does not use: (how the name of the encoding starts, which 32-bit
+# word of the instruction, the bits of that word). The assembler writes 0 there and the disassembler gives the
+# same text whether they are set or not; code written by hand may have them set. One entry, the scaled MFMA:
+# its encoding class VOP3PXe (llvm/lib/Target/AMDGPU/VOPInstructions.td) assigns nothing to Inst{13} ("unused
+# op_sel") and Inst{14} ("unused op_sel_hi2"). Nothing else is let through: any other bit LLVM does not write
+# back, of this instruction too, keeps the kernel from being lifted.
+UNUSED_BITS = (("V_MFMA_SCALE_F32_16X16X128_F8F6F4", 0, 0x6000),)
+# The note of a lift that has such instructions.
+UNUSED_BITS_NOTE = (
+    "{count} instructions have bits set that LLVM's encoding does not use (v_mfma_scale_f32_16x16x128_f8f6f4, "
+    "bits 13 and 14 of the first word); LLVM writes 0 there"
+)
 
 
-def objdump_bounds(objdump: str, path: str) -> dict:
+def unused_bits(encoding: str, size: int) -> bytes:
+    """What UNUSED_BITS names of an instruction of ``size`` bytes with the encoding ``encoding``, as its bytes."""
+    mask = bytearray(size)
+    for prefix, word, bits in UNUSED_BITS:
+        if encoding.startswith(prefix):
+            for i, byte in enumerate(bits.to_bytes(4, "little")):
+                mask[4 * word + i] |= byte
+    return bytes(mask)
+
+
+def only_unused_differ(a: bytes, b: bytes, mask: bytes) -> bool:
+    """Whether ``a`` and ``b`` differ, and in no bit that is not set in ``mask``."""
+    return a != b and len(a) == len(b) and not any((x ^ y) & ~m for x, y, m in zip(a, b, mask))
+
+
+def objdump_bounds(objdump: str, path: str, arch: str = None) -> dict:
     """Address -> (size, text) of every instruction llvm-objdump decodes in the code object."""
-    return instruction_bounds(disassemble(path, objdump))
+    return instruction_bounds(disassemble(path, objdump, arch))
 
 
 def _llvm_mc(llvm_mc: str, arch: str, source: str, *flags):
@@ -248,7 +283,8 @@ def decode(llvm_mc: str, arch: str, func: Function, bounds: dict):
                 operands.append(("lit", int(value[4:-1], 0)))
             else:
                 raise ValueError(f"operand {value!r} of {text!r} at {addr:#x} is not a register or a number")
-        insts.append(Inst(addr, size, raw, text, name.group(1), operands, again == raw))
+        unused = only_unused_differ(raw, again, unused_bits(name.group(1), size))
+        insts.append(Inst(addr, size, raw, text, name.group(1), operands, again == raw, unused))
     return insts
 
 
@@ -366,7 +402,7 @@ def lift(func: Function, insts, table: dict) -> Lifted:
                     out.problems.append(
                         f"{inst.addr:#x}: {inst.text!r} keeps a constant in a literal that has an inline encoding"
                     )
-        if not inst.canonical:
+        if not inst.canonical and not inst.unused:
             out.problems.append(f"{inst.addr:#x}: {inst.text!r} is not encoded the way LLVM encodes it")
         if "branch" in row.flags and target is None:
             out.problems.append(f"{inst.addr:#x}: {inst.text!r} branches to an address in a register")
@@ -391,6 +427,9 @@ def lift(func: Function, insts, table: dict) -> Lifted:
             + "): data it addresses that way (a table behind the code, .rodata) is not rebuilt, and the rebuilt "
             "code object does not have it at that distance"
         )
+    unused = sum(item.inst.unused for item in out.items)
+    if unused:
+        out.notes.append(UNUSED_BITS_NOTE.format(count=unused))
     preload = descriptor_fields(func.descriptor)["kernarg_preload_length"] if func.descriptor else 0
     if preload:
         # Seen on the device: the rebuilt kernel faults. The preloaded words are user SGPRs, and the
@@ -913,6 +952,25 @@ def compare_note(func: Function, mine: Function):
     return diffs, counts
 
 
+def but_unused_bits(lifted: Lifted, ours: bytes):
+    """(the code of the kernel as it is compared with ``ours``, how many words of it were not taken as they are).
+
+    A word of an instruction of UNUSED_BITS that differs from the word of ``ours`` at its place in those bits
+    only is taken as ``ours`` has it, and counted. Every other word is the original's, one of such an
+    instruction that differs in another bit too included: its bytes are counted as bytes that differ.
+    """
+    func = lifted.func
+    theirs, count = bytearray(func.code), 0
+    for item in lifted.items:
+        mask = unused_bits(item.inst.encoding, item.inst.size)
+        for at in range(0, item.inst.size, 4):
+            lo = item.inst.addr - func.addr + at
+            if only_unused_differ(func.code[lo : lo + 4], ours[lo : lo + 4], mask[at : at + 4]):
+                theirs[lo : lo + 4] = ours[lo : lo + 4]
+                count += 1
+    return bytes(theirs), count
+
+
 def compare(lifted: Lifted, obj: str, tools: dict, region=None) -> dict:
     """Compare the kernel in the code object ``obj`` with the original: instructions, descriptor, note.
 
@@ -927,9 +985,12 @@ def compare(lifted: Lifted, obj: str, tools: dict, region=None) -> dict:
     # Counted on their own: what the disassembler finds in the rebuilt kernel, whatever its bytes are.
     bounds = objdump_bounds(tools["llvm-objdump"], obj)
     rebuilt = [bounds[a][1] for a in sorted(bounds) if mine.addr <= a < mine.addr + mine.size]
+    # The original as it is compared: without the words that differ in bits LLVM's encoding does not use.
+    theirs, unused = but_unused_bits(lifted, mine.code)
     result = {
-        "bytes": (mine.code == func.code, len(func.code), len(mine.code)),
-        "code": (func.code, mine.code),
+        "bytes": (mine.code == theirs, len(func.code), len(mine.code)),
+        "code": (theirs, mine.code),
+        "unused": unused,
         "count": (len(lifted.items), len(rebuilt)),
         "descriptor": [],
         "launch": [],
@@ -977,8 +1038,9 @@ def status(result: dict) -> str:
     """The verdict of a comparison: "same" only if nothing differs, else every part and how it compared."""
     if "failed" in result:
         return result["failed"]
+    unused = f" but for unused bits ({result['unused']} words)" if result.get("unused") else ""
     parts = [
-        "bytes " + ("same" if result["bytes"][0] else "differ"),
+        "bytes " + ("same" + unused if result["bytes"][0] else "differ"),
         "descriptor " + (f"differs ({len(result['descriptor'])})" if result["descriptor"] else "same"),
         "note " + (f"differs ({len(result['note'])})" if result["note"] else "same"),
         "note counts " + (f"differ ({len(result['counts'])})" if result["counts"] else "same"),
@@ -1011,7 +1073,11 @@ def identity(result):
     if not result or "failed" in result:
         return None
     why = _not_identical(result)
-    return "instruction identity: " + (f"DIFFERENT ({'; '.join(why)})" if why else "same")
+    # Beside either verdict: the words that are not among the bytes that differ (but_unused_bits()).
+    unused = [f"{result['unused']} words differ only in unused bits"] if result.get("unused") else []
+    if why:
+        return f"instruction identity: DIFFERENT ({'; '.join(why + unused)})"
+    return "instruction identity: same" + (f" ({unused[0]})" if unused else "")
 
 
 def launch_state(result) -> str:
@@ -1113,7 +1179,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("code_object", help="a code object (.co, .hsaco)")
     ap.add_argument("--out", required=True, help="directory for the generated files")
-    ap.add_argument("--arch", default="gfx942")
+    ap.add_argument("--arch", help="the target (default: read from the code object's ELF flags)")
     ap.add_argument("--func", help="the kernel to lift (default: every kernel of the code object)")
     ap.add_argument("--llvm", help="LLVM install with the fly.mir.raw extension (default: $MLIR_PATH, $REF_LLVM)")
     ap.add_argument("--lld", help="the linker for --check (default: bin/ld.lld of --llvm, else ld.lld on PATH)")
@@ -1139,6 +1205,17 @@ def main(argv=None):
         root = args.llvm or os.environ.get("MLIR_PATH") or os.environ.get("REF_LLVM")
         where = f"not in {os.path.join(root, 'bin')} and not on PATH" if root else "not on PATH"
         ap.error(f"--check of the IR links with ld.lld, which is {where}: --lld names one")
+    try:
+        with open(args.code_object, "rb") as fh:
+            elf = Elf(fh.read())
+    except (OSError, ValueError) as err:
+        why = err.strerror if isinstance(err, OSError) else err
+        sys.stdout.write(f"{args.code_object}: NOT LIFTED: {why}\n")
+        return 1
+    try:
+        args.arch = elf.target(args.arch)  # every use below is of the resolved one
+    except ValueError as err:
+        ap.error(str(err))
     os.makedirs(args.out, exist_ok=True)
     built_dir = args.built or args.out
     os.makedirs(built_dir, exist_ok=True)
@@ -1147,13 +1224,11 @@ def main(argv=None):
         make_list(tools, args.arch, list_path)
     table = read_list(list_path)
 
-    with open(args.code_object, "rb") as fh:
-        elf = Elf(fh.read())
     funcs = [f for f in functions(elf) if args.func in (None, f.name)]
     if not funcs:
         ap.error(f"no function {args.func!r} in {args.code_object}")
     relocations = elf.relocations(elf.section(".text"))
-    bounds = objdump_bounds(tools["llvm-objdump"], args.code_object)
+    bounds = objdump_bounds(tools["llvm-objdump"], args.code_object, args.arch)
     failed = 0
     for func in funcs:
         base = os.path.join(args.out, func.name)

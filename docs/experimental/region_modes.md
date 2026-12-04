@@ -903,7 +903,9 @@ back to its bytes, a branch out of the kernel or through a register, a kernel wh
 not end the program, a kernel whose arguments the hardware preloads into registers, and a kernel whose
 descriptor enters it elsewhere than at its symbol. A function without a kernel descriptor is not a kernel
 and is only named. Lifted, with `launch state: DIFFERENT`, because no compile hint says it: the work-group
-info SGPR, a private segment, and a float round mode other than 0.
+info SGPR, a private segment, and a float round mode other than 0. Lifted, and counted in a `note:` line: a
+`v_mfma_scale_f32_16x16x128_f8f6f4` with bit 13 or 14 of its first word set, bits that LLVM's encoding of it
+does not use and writes as 0, so that the comparison says `same (N words differ only in unused bits)`.
 
 ### The kernel around lifted regions (provisional names)
 
