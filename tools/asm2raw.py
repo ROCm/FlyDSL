@@ -51,6 +51,10 @@ is `same`.
     python3 tools/asm2raw.py kernel.co --out out/ --llvm $MLIR_PATH --check
     python3 tools/asm2raw.py kernel.co --out out/ --llvm $MLIR_PATH --emit py --check
 
+With --func, --ranges lists the loop ranges of the kernel and whether each can be cut, and --split
+A:B[,C:D...] with --emit py writes the kernel cut at these ranges into several such regions,
+<kernel>.split.py (tools/asm2raw_split.py).
+
 Not lifted, with the reason in the report: a file that cannot be read or is not an AMDGPU code object (not
 a 64-bit little-endian ELF file, such as a clang offload bundle or a file cut short, or the ELF file of
 another machine; the reason on stdout only), a relocatable object, an instruction that LLVM does not
@@ -1192,11 +1196,20 @@ def main(argv=None):
     )
     ap.add_argument("--built", help="directory for the code object --check builds, <kernel>.hsaco (default: --out)")
     ap.add_argument("--compare", metavar="BUILT", help="compare the kernel --func with the one in this code object")
+    ap.add_argument("--ranges", action="store_true", help="list the loop ranges of the kernel --func")
+    ap.add_argument("--split", metavar="A:B[,C:D...]", help="write the kernel --func cut at these ranges (--emit py)")
+    ap.add_argument("--lift", metavar="range1[,range2...]", help="with --split: lift these ranges into check regions")
+    ap.add_argument("--hazards", choices=("warn", "fix"), help="with --lift: the hazards= of the lifted regions")
     args = ap.parse_args(argv)
 
     emit = set(args.emit.split(","))
     if not emit or emit - {"ll", "py"}:
         ap.error(f"--emit takes ll, py or both, got {args.emit!r}")
+    # Said before a kernel is read: also of a kernel that is not lifted.
+    if args.lift is not None and args.split is None:
+        ap.error("--lift names ranges of a split: give --split")
+    if args.hazards and args.lift is None:
+        ap.error("--hazards is the hazards= of the lifted ranges: give --lift")
     tools = find_tools(args.llvm, args.lld)
     # The IR route links with ld.lld: a missing one is said before anything is compiled, not as the error of a run.
     if args.check and not args.compare and "ll" in emit and not shutil.which(tools["ld.lld"]):
@@ -1245,6 +1258,10 @@ def main(argv=None):
             except ValueError as err:
                 lifted = Lifted(func)
                 lifted.problems.append(str(err))
+            if (args.ranges or args.split is not None) and not lifted.problems:
+                import asm2raw_split  # beside this file: the kernel cut into several regions
+
+                return asm2raw_split.run(ap, args, lifted, tools, built_dir)
             result = None
             if not lifted.problems:
                 if "py" in emit and not args.compare:

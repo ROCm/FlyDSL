@@ -221,3 +221,22 @@ original and write `<kernel>.report.txt`. Read `instruction identity:` (the verd
 `launch state:` (the descriptor fields the launch depends on; a difference does not change the exit status),
 `findings:` (what LLVM would have added). Without `--check` nothing is compared and the exit status is 0.
 Details: `lifting.md`, last section.
+
+With `--func`, more flags cut the lifted kernel into several none regions, the hot loop one of them:
+
+- `--ranges` lists the loop ranges (`first:last`, instruction count, `can be cut` or the reason; a range
+  that can be cut also `can be lifted` or `not lifted: <reason>`).
+- `--split A:B[,C:D...] --emit py` writes `<kernel>.split.py` (regions `part0`, `range1`, `part1`, ...,
+  values passed with `r.bind` / `r.read`); without `--check` it is neither compiled as it stands nor
+  compared. With `--check` it compiles and compares it and fails on a differing instruction, a differing
+  launch state (register counts aside) or an `edge` record; a failed check removes the `.split.py` and its
+  code object (provisional). A refusal is one line, `NOT SPLIT: ...`.
+- `--lift range1[,...]` with `--split` writes those ranges as loops of compiled code around one
+  `compiler="check"` region each (the range without its back branch, as `tools/asm2region.py` writes it, on
+  the original's registers). Only a counted loop is lifted: a compare of SCC and a conditional branch on SCC
+  back to its top, no other branch, its flag read by nothing behind it, every instruction one the lifter
+  writes; else `NOT SPLIT: range1 A:B cannot be lifted: ...`. `--hazards warn|fix` (default `warn`): under
+  `warn` nothing is added and the `lifted:` line reports what the region needs; under `fix` the compiler adds
+  it, `  added: ...` names each, and a check whose only difference is those instructions passes.
+
+Details: `lifting.md`, "Cutting a lifted kernel at its loops".

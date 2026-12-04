@@ -639,7 +639,13 @@ with fx.region("shift", mode="manual", compiler="none") as r:
   the mode register are the kernel's; nothing restores them.
 - **Lift instead of typing**: `tools/asm2raw.py <code object> --out <dir> --check` writes the
   kernel as `<kernel>.py` and `<kernel>.ll` and says `instruction identity: same` or
-  `DIFFERENT`. Without `--check` it verifies nothing (`references/lifting.md`).
+  `DIFFERENT`. Without `--check` it verifies nothing (`references/lifting.md`). With `--func`,
+  `--ranges` lists the loops and `--split A:B --emit py` cuts the kernel into none regions, the
+  loop one of its own with `r.bind` / `r.read` as its interface; only `--check` compiles the
+  written file and compares it. `--lift range1` writes a counted loop (compare of SCC, branch
+  on SCC back to its top, no other branch) as a loop around one `compiler="check"` region;
+  `--hazards warn` (default) adds nothing and reports what it needs, `--hazards fix` adds it
+  and the check passes where those added instructions are the only difference.
 - gfx942 and gfx950 only. Signature and hints: `references/api.md`; the full rules and the
   report: `docs/experimental/region_modes.md`.
 

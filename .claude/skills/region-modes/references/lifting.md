@@ -185,7 +185,9 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
 ```
 usage: asm2raw.py [-h] --out OUT [--arch ARCH] [--func FUNC] [--llvm LLVM]
                   [--lld LLD] [--list LIST] [--emit EMIT] [--check]
-                  [--built BUILT] [--compare BUILT]
+                  [--built BUILT] [--compare BUILT] [--ranges]
+                  [--split A:B[,C:D...]] [--lift range1[,range2...]]
+                  [--hazards {warn,fix}]
                   code_object
 ```
 
@@ -196,6 +198,8 @@ usage: asm2raw.py [-h] --out OUT [--arch ARCH] [--func FUNC] [--llvm LLVM]
 | `--check` | compile into `<kernel>.hsaco` (`--built`, default `--out`) and compare: the IR with `llc` and `ld.lld` when `ll` is in `--emit`, else the FlyDSL kernel by running `<kernel>.py`. Writes `<kernel>.region.json` (the region report) |
 | `--compare BUILT` | compare `--func` with the kernel in a code object built another way |
 | `--list LIST` | the list of `-amdgpu-fly-machine-op-list`; without it written to `--out` |
+| `--ranges`, `--split A:B[,...]` | with `--func`: list the loop ranges; cut the kernel at the ranges picked (below) |
+| `--lift range1[,...]`, `--hazards warn\|fix` | with `--split`: write these ranges as loops around a `compiler="check"` region; its `hazards=` (default `warn`) (below) |
 
 `<kernel>.report.txt` with `--emit py --check`, on a kernel made from the example of
 `docs/experimental/region_modes.md` (the IR route also lists the argument names and
@@ -238,3 +242,79 @@ other than 0. Lifted and counted in a `note:` line: a `v_mfma_scale_f32_16x16x12
 of its first word set (LLVM's encoding does not use them and writes 0), for which the verdict reads `same (N
 words differ only in unused bits)`. The code is not checked against hazards: read `findings:` (what LLVM
 would have added by its own rules); whether the hardware needs each one is not checked by anything.
+
+### Cutting a lifted kernel at its loops: `--ranges`, `--split`, `--lift`
+
+Use it to move a lifted kernel off the none level piece by piece: the range picked (the hot loop) becomes a
+region of its own with its `r.bind` / `r.read` registers as its interface, the code around it stays none.
+List the ranges first, then split at the ones marked `can be cut`:
+
+```bash
+REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $PWD/raw --llvm $REF_LLVM --func my_kernel --ranges'
+REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $PWD/raw --llvm $REF_LLVM --func my_kernel --emit py --split 0x1520:0x1534 --check'
+REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $PWD/raw --llvm $REF_LLVM --func my_loop_kernel --emit py --split 0x1524:0x154c,0x1554:0x1564 --lift range1 --check'
+```
+
+- `--ranges` prints one line per loop (target of a backward branch to the branch): `0x1520:0x1534  6
+  instructions  can be cut  not lifted: 0x152c: 's_cbranch_scc1 L_1538' leaves the loop: ...`, or the
+  reason, e.g. `0x152c: 's_cbranch_scc1 L_1538' enters the range
+  0x1538:0x1544 from outside it: a range is entered only by falling into it`. `can be cut` is the verdict of
+  the tool's own cut rules; LLVM can still refuse the split (a flag read across the cut). A range that can be
+  cut also says `can be lifted` or `not lifted: <reason>` (`--lift`, below).
+- `--split` writes `<kernel>.split.py`: regions `part0`, `range1`, `part1`, ... (empty parts left out), each a
+  none region inside other code. Without `--check` the file is neither compiled as it stands nor compared
+  (exit 0). `--check` adds `<kernel>.split.hsaco`, `<kernel>.split.region.json` and compares as for the whole
+  kernel; `<kernel>.split.report.txt` adds `regions: ...`, `register counts (reference): ...`, `edge: N` and,
+  where a register is bound to the undefined value, `undefined reads: <region>: <registers>`. It fails
+  (`SPLIT FAILED: ...`, exit 1) if an instruction differs (but for what `--hazards fix` added in a lifted
+  range, below), the launch state differs (register counts aside)
+  or `edge` is not 0; it then removes `<kernel>.split.py` and `<kernel>.split.hsaco` (provisional), keeps
+  the report (and
+  the region report if the compile wrote one), and the line ends `; <kernel>.split.py and its code object
+  are not kept`.
+- The generated file states the four rules it is written by: launch values bound in the region that reads
+  them first, else in the first region (so the hardware loads what the original has it load); the last
+  `s_endpgm` not written; every region `preserves=("exec", "mode")`; a register nothing wrote bound to
+  `_unwritten()`. They are needed, not a proof: only `--check` shows that the compiler added nothing.
+- The bind / read lists are LLVM's: one compile with a placeholder bound to every register a region's
+  instructions name; its region report's `read_first` and `written` per region. In a none region the tool
+  follows no value through the code; for a lifted range the lifter's value flow says what its body takes. A
+  half of the argument pointer that a region reads from the launch, after an earlier region wrote the other
+  half, is bound alone, computed from the pointer in front of the first region.
+- `NOT SPLIT: ...` (exit 1), nothing written: a branch that enters a range from outside, to its first
+  instruction too, leaves it to another place than the first instruction behind it, or goes between the
+  parts; an end of the program in front of the kernel's last instruction; the indexed-register mode; a
+  launch state with anything loaded besides the argument pointer in `s[0:1]`, the work-group ids x / x, y /
+  x, y, z and the work-item id x, or with a rounding mode or a private segment (`the launch state cannot be
+  reproduced: ...`, each named with its descriptor field, also the reason on every `--ranges` line); what
+  LLVM refuses in a region inside other code, in its words (`range1: LLVM refuses: reads scc before the raw
+  region writes it ...: a flag cannot be passed into a raw region`). An empty or malformed `--split`
+  argument is a usage error (exit 2). A branch through a register is not lifted at all. A register one
+  region writes on one path only and a later one reads fails only at `--check`: `the value read from s85 is
+  neither written by the raw region on every path nor bound`, `SPLIT FAILED: it did not compile;
+  my_kernel.split.py and its code object are not kept`.
+- Expect: `launch_ids` and `descriptor_*` are not written in a split kernel, so the descriptor's register
+  counts are the compiler's; read `register counts (reference)` as a reference, not a difference. Most
+  kernels with a loop have a branch that crosses a cut around it; this first form refuses them.
+- `--lift range1[,range2...]` (with `--split`) writes those ranges as a loop of compiled code
+  (`range1_goes_on = fx.Boolean(True)`, `while range1_goes_on:`) whose body is ONE `compiler="check"` region:
+  the range without its back branch, as `tools/asm2region.py` writes it, on values placed in the original's
+  registers; the condition is the result of the range's compare. The parts stay none; the interface is the
+  split's, register by register.
+- Lifted only: a counted loop (last instructions a compare of SCC and a conditional branch on SCC back to its
+  first instruction, no other branch), whose compare's flag nothing behind the loop reads, with every body
+  instruction one `asm2region.py` can write. Else `NOT SPLIT: range2 0x1554:0x1564 cannot be lifted:
+  0x1564: 's_branch L_1554' goes back unconditionally, ...` (exit 1), nothing written. Not lifted: a loop
+  tested at its top, a loop on a per-lane mask.
+- `--hazards warn|fix` (default `warn`) is the lifted regions' `hazards=`. The report adds per lifted range
+  `lifted: range1: check, status ok, violations 0; added by the compiler: 0 waits, 0 nops, 0 copies;
+  reported and not added: 0 waits, 1 nops` (`warn`: nothing added, the region's needs reported; `--check`
+  wants the original instruction for instruction). Under `fix` the compiler adds them, `  added: range1:
+  s_nop 0` names each, and where the instructions differ only by those (nothing removed) the check prints
+  `the instructions differ only by the 1 instructions the compiler added in the lifted regions`, passes
+  (exit 0) and keeps the file and code object; any other difference, launch state or `edge` fails it.
+- `--lift` or `--hazards` without `--split`, or `--hazards` without `--lift`: usage error (exit 2).
+- A result of the body that nothing uses fails only at `--check`: `... is kept as written, but no result of
+  it is used and the instruction would be removed`.
+- A lifted region beside none regions needs a build whose LLVM extensions accept a check region that reports
+  its hazards (`hazards="warn"`) there.
