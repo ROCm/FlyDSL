@@ -521,11 +521,23 @@ def wmma_f32_16x16x128_fp8_fp8(result_type, a, b, c, *, modC=0, reuseA=False, re
 def wave_id():
     """Get wave-id-in-workgroup as SGPR (via TTMP8[29:25]).
 
+    gfx12 and later only: LLVM lowers ``llvm.amdgcn.wave.id`` only for targets
+    with architected SGPRs, and on the others instruction selection aborts the
+    whole process, so they are rejected here.
+
     Returns:
         i32 value (SGPR) with the wave ID within the workgroup.
     """
     from ..._mlir import ir
+    from ...runtime.device import get_rocm_arch
 
+    arch = get_rocm_arch()
+    if arch and not arch.startswith(("gfx12", "gfx13")):
+        raise ValueError(
+            f"wave_id is not supported on target arch {arch!r}: LLVM lowers llvm.amdgcn.wave.id only for "
+            "targets with architected SGPRs (gfx12 and later). For a 1-D workgroup, the wave index is "
+            "readfirstlane(thread_idx.x // wave size)."
+        )
     i32 = ir.IntegerType.get_signless(32)
     return _ods_wave_id(i32)
 
