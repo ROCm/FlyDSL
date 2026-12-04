@@ -1,0 +1,94 @@
+# FlyDSL region lock, format 3. One section per locked region, one ": <part>" block per
+# part of it, in the order of the part names. Checked on every compile; a
+# difference is a RegionError. Rewrite with FLYDSL_REGION_LOCK=update.
+# A register written <class>%<n> is one nobody planned: it stands for a value,
+# numbered by first appearance in the part, so the lock holds which value feeds
+# which instruction and not which register the allocator chose. Planned
+# registers, and every register of a section marked "= check" or "= literal",
+# are literal.
+# Lines starting with "~" are what the compiler added when the lock was written:
+# waits, nops and copies between unplanned registers. A change of them fails the
+# check too (a copy is compared without its register numbers), and so does a change
+# of the waves per SIMD that the registers of the kernel allow ("# occupancy:").
+
+[tile_kernel_0/store@gfx942#c860a676]
+# occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
+= literal
+: 0
+v_lshlrev_b32_e32 v0, 2, v0
+~ s_nop 1
+buffer_store_dword v16, v0, s[0:3], 0 offen
+buffer_store_dword v17, v0, s[0:3], 0 offen offset:256
+buffer_store_dword v18, v0, s[0:3], 0 offen offset:512
+buffer_store_dword v19, v0, s[0:3], 0 offen offset:768
+v_or_b32_e32 v1, 0x2000, v0
+buffer_store_dword v24, v1, s[0:3], 0 offen
+buffer_store_dword v25, v1, s[0:3], 0 offen offset:256
+buffer_store_dword v26, v1, s[0:3], 0 offen offset:512
+buffer_store_dword v27, v1, s[0:3], 0 offen offset:768
+buffer_store_dword v20, v0, s[0:3], 0 offen offset:128
+buffer_store_dword v21, v0, s[0:3], 0 offen offset:384
+buffer_store_dword v22, v0, s[0:3], 0 offen offset:640
+buffer_store_dword v23, v0, s[0:3], 0 offen offset:896
+buffer_store_dword v28, v1, s[0:3], 0 offen offset:128
+buffer_store_dword v29, v1, s[0:3], 0 offen offset:384
+buffer_store_dword v30, v1, s[0:3], 0 offen offset:640
+buffer_store_dword v31, v1, s[0:3], 0 offen offset:896
+
+[tile_kernel_0/store@gfx950#c860a676]
+# occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
+= literal
+: 0
+v_lshlrev_b32_e32 v0, 2, v0
+~ s_nop 1
+buffer_store_dword v16, v0, s[0:3], 0 offen
+buffer_store_dword v17, v0, s[0:3], 0 offen offset:256
+buffer_store_dword v18, v0, s[0:3], 0 offen offset:512
+buffer_store_dword v19, v0, s[0:3], 0 offen offset:768
+v_or_b32_e32 v1, 0x2000, v0
+buffer_store_dword v24, v1, s[0:3], 0 offen
+buffer_store_dword v25, v1, s[0:3], 0 offen offset:256
+buffer_store_dword v26, v1, s[0:3], 0 offen offset:512
+buffer_store_dword v27, v1, s[0:3], 0 offen offset:768
+buffer_store_dword v20, v0, s[0:3], 0 offen offset:128
+buffer_store_dword v21, v0, s[0:3], 0 offen offset:384
+buffer_store_dword v22, v0, s[0:3], 0 offen offset:640
+buffer_store_dword v23, v0, s[0:3], 0 offen offset:896
+buffer_store_dword v28, v1, s[0:3], 0 offen offset:128
+buffer_store_dword v29, v1, s[0:3], 0 offen offset:384
+buffer_store_dword v30, v1, s[0:3], 0 offen offset:640
+buffer_store_dword v31, v1, s[0:3], 0 offen offset:896
+
+[tile_kernel_0/tile@gfx942#c860a676]
+# occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
+: 0
+v_lshlrev_b32_e32 v%1, 2, v%0
+buffer_load_dword v%2, v%1, s%[0:3], 0 offen
+v_lshlrev_b32_e32 v%4, 2, v%3
+buffer_load_dword v%5, v%4, s%[4:7], 0 offen
+~ s_waitcnt vmcnt(0)
+v_mfma_f32_16x16x4_f32 v[16:19], v%2, v%5, v[16:19]
+buffer_load_dword v%6, v%1, s%[0:3], 0 offen offset:512
+~ s_waitcnt vmcnt(0)
+v_mfma_f32_16x16x4_f32 v[24:27], v%6, v%5, v[24:27]
+buffer_load_dword v%7, v%4, s%[4:7], 0 offen offset:512
+~ s_waitcnt vmcnt(0)
+v_mfma_f32_16x16x4_f32 v[20:23], v%2, v%7, v[20:23]
+v_mfma_f32_16x16x4_f32 v[28:31], v%6, v%7, v[28:31]
+
+[tile_kernel_0/tile@gfx950#c860a676]
+# occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
+: 0
+v_lshlrev_b32_e32 v%1, 2, v%0
+buffer_load_dword v%2, v%1, s%[0:3], 0 offen
+v_lshlrev_b32_e32 v%4, 2, v%3
+buffer_load_dword v%5, v%4, s%[4:7], 0 offen
+~ s_waitcnt vmcnt(0)
+v_mfma_f32_16x16x4_f32 v[16:19], v%2, v%5, v[16:19]
+buffer_load_dword v%6, v%1, s%[0:3], 0 offen offset:512
+~ s_waitcnt vmcnt(0)
+v_mfma_f32_16x16x4_f32 v[24:27], v%6, v%5, v[24:27]
+buffer_load_dword v%7, v%4, s%[4:7], 0 offen offset:512
+~ s_waitcnt vmcnt(0)
+v_mfma_f32_16x16x4_f32 v[20:23], v%2, v%7, v[20:23]
+v_mfma_f32_16x16x4_f32 v[28:31], v%6, v%7, v[28:31]

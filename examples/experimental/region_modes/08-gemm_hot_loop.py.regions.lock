@@ -1,0 +1,484 @@
+# FlyDSL region lock, format 3. One section per locked region, one ": <part>" block per
+# part of it, in the order of the part names. Checked on every compile; a
+# difference is a RegionError. Rewrite with FLYDSL_REGION_LOCK=update.
+# A register written <class>%<n> is one nobody planned: it stands for a value,
+# numbered by first appearance in the part, so the lock holds which value feeds
+# which instruction and not which register the allocator chose. Planned
+# registers, and every register of a section marked "= check" or "= literal",
+# are literal.
+# Lines starting with "~" are what the compiler added when the lock was written:
+# waits, nops and copies between unplanned registers. A change of them fails the
+# check too (a copy is compared without its register numbers), and so does a change
+# of the waves per SIMD that the registers of the kernel allow ("# occupancy:").
+
+[gemm_kernel_0/hot@gfx942#339c3ec5]
+# occupancy: vgprs=191 agprs=0 sgprs=22 lds=0 waves=2
+: 0
+ds_read_b128 v[64:67], v%0
+ds_read_b128 v[72:75], v%0 offset:2048
+~ s_waitcnt vmcnt(3) lgkmcnt(1)
+v_mfma_f32_16x16x16_f16 v[0:3], v[64:65], v[128:129], v[0:3]
+v_mfma_f32_16x16x16_f16 v[0:3], v[66:67], v[130:131], v[0:3]
+ds_read_b128 v[80:83], v%0 offset:4096
+~ s_waitcnt vmcnt(2)
+v_mfma_f32_16x16x16_f16 v[4:7], v[64:65], v[136:137], v[4:7]
+ds_read_b128 v[88:91], v%0 offset:6144
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[72:73], v[128:129], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[66:67], v[138:139], v[4:7]
+s_add_i32 s%1, s%0, 0xffffff80
+buffer_load_dwordx4 v[160:163], v%1, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[8:11], v[74:75], v[130:131], v[8:11]
+v_mfma_f32_16x16x16_f16 v[12:15], v[72:73], v[136:137], v[12:15]
+ds_read_b128 v[96:99], v%0 offset:8192
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[80:81], v[128:129], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[74:75], v[138:139], v[12:15]
+buffer_load_dwordx4 v[164:167], v%2, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[16:19], v[82:83], v[130:131], v[16:19]
+v_mfma_f32_16x16x16_f16 v[20:23], v[80:81], v[136:137], v[20:23]
+ds_read_b128 v[104:107], v%0 offset:10240
+v_mfma_f32_16x16x16_f16 v[20:23], v[82:83], v[138:139], v[20:23]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[88:89], v[128:129], v[24:27]
+buffer_load_dwordx4 v[168:171], v%3, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[24:27], v[90:91], v[130:131], v[24:27]
+v_mfma_f32_16x16x16_f16 v[28:31], v[88:89], v[136:137], v[28:31]
+ds_read_b128 v[112:115], v%0 offset:12288
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[32:35], v[96:97], v[128:129], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[90:91], v[138:139], v[28:31]
+buffer_load_dwordx4 v[172:175], v%4, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[36:39], v[96:97], v[136:137], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[98:99], v[130:131], v[32:35]
+ds_read_b128 v[120:123], v%0 offset:14336
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[40:43], v[104:105], v[128:129], v[40:43]
+v_mfma_f32_16x16x16_f16 v[36:39], v[98:99], v[138:139], v[36:39]
+s_add_i32 s%7, s%6, 0xfffff800
+buffer_load_dwordx4 v[144:147], v%5, s%[8:11], s%7 offen
+v_mfma_f32_16x16x16_f16 v[44:47], v[104:105], v[136:137], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[106:107], v[130:131], v[40:43]
+ds_read_b128 v[68:71], v%6
+v_mfma_f32_16x16x16_f16 v[44:47], v[106:107], v[138:139], v[44:47]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[48:51], v[112:113], v[128:129], v[48:51]
+buffer_load_dwordx4 v[152:155], v%7, s%[8:11], s%7 offen
+v_mfma_f32_16x16x16_f16 v[52:55], v[112:113], v[136:137], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[114:115], v[130:131], v[48:51]
+ds_read_b128 v[76:79], v%6 offset:2048
+v_mfma_f32_16x16x16_f16 v[52:55], v[114:115], v[138:139], v[52:55]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[56:59], v[120:121], v[128:129], v[56:59]
+buffer_load_dwordx4 v[148:151], v%8, s%[8:11], s%7 offen
+v_mfma_f32_16x16x16_f16 v[60:63], v[120:121], v[136:137], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[122:123], v[130:131], v[56:59]
+ds_read_b128 v[84:87], v%6 offset:4096
+v_mfma_f32_16x16x16_f16 v[60:63], v[122:123], v[138:139], v[60:63]
+~ s_waitcnt vmcnt(8) lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[0:3], v[68:69], v[132:133], v[0:3]
+buffer_load_dwordx4 v[156:159], v%9, s%[8:11], s%7 offen
+~ s_waitcnt vmcnt(8)
+v_mfma_f32_16x16x16_f16 v[4:7], v[68:69], v[140:141], v[4:7]
+v_mfma_f32_16x16x16_f16 v[0:3], v[70:71], v[134:135], v[0:3]
+ds_read_b128 v[92:95], v%6 offset:6144
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[76:77], v[132:133], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[70:71], v[142:143], v[4:7]
+v_mfma_f32_16x16x16_f16 v[12:15], v[76:77], v[140:141], v[12:15]
+v_mfma_f32_16x16x16_f16 v[8:11], v[78:79], v[134:135], v[8:11]
+ds_read_b128 v[100:103], v%6 offset:8192
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[84:85], v[132:133], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[78:79], v[142:143], v[12:15]
+v_mfma_f32_16x16x16_f16 v[20:23], v[84:85], v[140:141], v[20:23]
+v_mfma_f32_16x16x16_f16 v[16:19], v[86:87], v[134:135], v[16:19]
+ds_read_b128 v[108:111], v%6 offset:10240
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[92:93], v[132:133], v[24:27]
+v_mfma_f32_16x16x16_f16 v[20:23], v[86:87], v[142:143], v[20:23]
+~ s_waitcnt vmcnt(7)
+ds_write_b128 v%10, v[160:163] offset:16384
+v_mfma_f32_16x16x16_f16 v[28:31], v[92:93], v[140:141], v[28:31]
+v_mfma_f32_16x16x16_f16 v[24:27], v[94:95], v[134:135], v[24:27]
+ds_read_b128 v[116:119], v%6 offset:12288
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[32:35], v[100:101], v[132:133], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[94:95], v[142:143], v[28:31]
+~ s_waitcnt vmcnt(6)
+ds_write_b128 v%10, v[164:167] offset:20480
+v_mfma_f32_16x16x16_f16 v[36:39], v[100:101], v[140:141], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[102:103], v[134:135], v[32:35]
+ds_read_b128 v[124:127], v%6 offset:14336
+v_mfma_f32_16x16x16_f16 v[36:39], v[102:103], v[142:143], v[36:39]
+~ s_waitcnt lgkmcnt(4)
+v_mfma_f32_16x16x16_f16 v[40:43], v[108:109], v[132:133], v[40:43]
+~ s_waitcnt vmcnt(5)
+ds_write_b128 v%10, v[168:171] offset:24576
+v_mfma_f32_16x16x16_f16 v[44:47], v[108:109], v[140:141], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[110:111], v[134:135], v[40:43]
+v_mfma_f32_16x16x16_f16 v[44:47], v[110:111], v[142:143], v[44:47]
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[48:51], v[116:117], v[132:133], v[48:51]
+~ s_waitcnt vmcnt(4)
+ds_write_b128 v%10, v[172:175] offset:28672
+~ s_waitcnt lgkmcnt(0)
+s_barrier
+v_mfma_f32_16x16x16_f16 v[52:55], v[116:117], v[140:141], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[118:119], v[134:135], v[48:51]
+v_mfma_f32_16x16x16_f16 v[52:55], v[118:119], v[142:143], v[52:55]
+v_mfma_f32_16x16x16_f16 v[56:59], v[124:125], v[132:133], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[124:125], v[140:141], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[126:127], v[134:135], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[126:127], v[142:143], v[60:63]
+ds_read_b128 v[64:67], v%0 offset:16384
+ds_read_b128 v[72:75], v%0 offset:18432
+~ s_waitcnt vmcnt(3) lgkmcnt(1)
+v_mfma_f32_16x16x16_f16 v[0:3], v[64:65], v[144:145], v[0:3]
+v_mfma_f32_16x16x16_f16 v[0:3], v[66:67], v[146:147], v[0:3]
+ds_read_b128 v[80:83], v%0 offset:20480
+~ s_waitcnt vmcnt(2)
+v_mfma_f32_16x16x16_f16 v[4:7], v[64:65], v[152:153], v[4:7]
+ds_read_b128 v[88:91], v%0 offset:22528
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[72:73], v[144:145], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[66:67], v[154:155], v[4:7]
+buffer_load_dwordx4 v[160:163], v%1, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[8:11], v[74:75], v[146:147], v[8:11]
+v_mfma_f32_16x16x16_f16 v[12:15], v[72:73], v[152:153], v[12:15]
+ds_read_b128 v[96:99], v%0 offset:24576
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[80:81], v[144:145], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[74:75], v[154:155], v[12:15]
+buffer_load_dwordx4 v[164:167], v%2, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[16:19], v[82:83], v[146:147], v[16:19]
+v_mfma_f32_16x16x16_f16 v[20:23], v[80:81], v[152:153], v[20:23]
+ds_read_b128 v[104:107], v%0 offset:26624
+v_mfma_f32_16x16x16_f16 v[20:23], v[82:83], v[154:155], v[20:23]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[88:89], v[144:145], v[24:27]
+buffer_load_dwordx4 v[168:171], v%3, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[24:27], v[90:91], v[146:147], v[24:27]
+v_mfma_f32_16x16x16_f16 v[28:31], v[88:89], v[152:153], v[28:31]
+ds_read_b128 v[112:115], v%0 offset:28672
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[32:35], v[96:97], v[144:145], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[90:91], v[154:155], v[28:31]
+buffer_load_dwordx4 v[172:175], v%4, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[36:39], v[96:97], v[152:153], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[98:99], v[146:147], v[32:35]
+ds_read_b128 v[120:123], v%0 offset:30720
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[40:43], v[104:105], v[144:145], v[40:43]
+v_mfma_f32_16x16x16_f16 v[36:39], v[98:99], v[154:155], v[36:39]
+buffer_load_dwordx4 v[128:131], v%5, s%[8:11], s%6 offen
+v_mfma_f32_16x16x16_f16 v[44:47], v[104:105], v[152:153], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[106:107], v[146:147], v[40:43]
+ds_read_b128 v[68:71], v%11
+v_mfma_f32_16x16x16_f16 v[44:47], v[106:107], v[154:155], v[44:47]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[48:51], v[112:113], v[144:145], v[48:51]
+buffer_load_dwordx4 v[136:139], v%7, s%[8:11], s%6 offen
+v_mfma_f32_16x16x16_f16 v[52:55], v[112:113], v[152:153], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[114:115], v[146:147], v[48:51]
+ds_read_b128 v[76:79], v%11 offset:2048
+v_mfma_f32_16x16x16_f16 v[52:55], v[114:115], v[154:155], v[52:55]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[56:59], v[120:121], v[144:145], v[56:59]
+buffer_load_dwordx4 v[132:135], v%8, s%[8:11], s%6 offen
+v_mfma_f32_16x16x16_f16 v[60:63], v[120:121], v[152:153], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[122:123], v[146:147], v[56:59]
+ds_read_b128 v[84:87], v%11 offset:4096
+v_mfma_f32_16x16x16_f16 v[60:63], v[122:123], v[154:155], v[60:63]
+~ s_waitcnt vmcnt(8) lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[0:3], v[68:69], v[148:149], v[0:3]
+buffer_load_dwordx4 v[140:143], v%9, s%[8:11], s%6 offen
+~ s_waitcnt vmcnt(8)
+v_mfma_f32_16x16x16_f16 v[4:7], v[68:69], v[156:157], v[4:7]
+v_mfma_f32_16x16x16_f16 v[0:3], v[70:71], v[150:151], v[0:3]
+ds_read_b128 v[92:95], v%11 offset:6144
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[76:77], v[148:149], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[70:71], v[158:159], v[4:7]
+v_mfma_f32_16x16x16_f16 v[12:15], v[76:77], v[156:157], v[12:15]
+v_mfma_f32_16x16x16_f16 v[8:11], v[78:79], v[150:151], v[8:11]
+ds_read_b128 v[100:103], v%11 offset:8192
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[84:85], v[148:149], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[78:79], v[158:159], v[12:15]
+v_mfma_f32_16x16x16_f16 v[20:23], v[84:85], v[156:157], v[20:23]
+v_mfma_f32_16x16x16_f16 v[16:19], v[86:87], v[150:151], v[16:19]
+ds_read_b128 v[108:111], v%11 offset:10240
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[92:93], v[148:149], v[24:27]
+v_mfma_f32_16x16x16_f16 v[20:23], v[86:87], v[158:159], v[20:23]
+~ s_waitcnt vmcnt(7)
+ds_write_b128 v%10, v[160:163]
+v_mfma_f32_16x16x16_f16 v[28:31], v[92:93], v[156:157], v[28:31]
+v_mfma_f32_16x16x16_f16 v[24:27], v[94:95], v[150:151], v[24:27]
+ds_read_b128 v[116:119], v%11 offset:12288
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[32:35], v[100:101], v[148:149], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[94:95], v[158:159], v[28:31]
+~ s_waitcnt vmcnt(6)
+ds_write_b128 v%10, v[164:167] offset:4096
+v_mfma_f32_16x16x16_f16 v[36:39], v[100:101], v[156:157], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[102:103], v[150:151], v[32:35]
+ds_read_b128 v[124:127], v%11 offset:14336
+v_mfma_f32_16x16x16_f16 v[36:39], v[102:103], v[158:159], v[36:39]
+~ s_waitcnt lgkmcnt(4)
+v_mfma_f32_16x16x16_f16 v[40:43], v[108:109], v[148:149], v[40:43]
+~ s_waitcnt vmcnt(5)
+ds_write_b128 v%10, v[168:171] offset:8192
+v_mfma_f32_16x16x16_f16 v[44:47], v[108:109], v[156:157], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[110:111], v[150:151], v[40:43]
+v_mfma_f32_16x16x16_f16 v[44:47], v[110:111], v[158:159], v[44:47]
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[48:51], v[116:117], v[148:149], v[48:51]
+~ s_waitcnt vmcnt(4)
+ds_write_b128 v%10, v[172:175] offset:12288
+~ s_waitcnt lgkmcnt(0)
+s_barrier
+v_mfma_f32_16x16x16_f16 v[52:55], v[116:117], v[156:157], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[118:119], v[150:151], v[48:51]
+v_mfma_f32_16x16x16_f16 v[52:55], v[118:119], v[158:159], v[52:55]
+v_mfma_f32_16x16x16_f16 v[56:59], v[124:125], v[148:149], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[124:125], v[156:157], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[126:127], v[150:151], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[126:127], v[158:159], v[60:63]
+
+[gemm_kernel_0/hot@gfx950#339c3ec5]
+# occupancy: vgprs=191 agprs=0 sgprs=22 lds=0 waves=2
+: 0
+ds_read_b128 v[64:67], v%0
+ds_read_b128 v[72:75], v%0 offset:2048
+~ s_waitcnt vmcnt(3) lgkmcnt(1)
+v_mfma_f32_16x16x16_f16 v[0:3], v[64:65], v[128:129], v[0:3]
+v_mfma_f32_16x16x16_f16 v[0:3], v[66:67], v[130:131], v[0:3]
+ds_read_b128 v[80:83], v%0 offset:4096
+~ s_waitcnt vmcnt(2)
+v_mfma_f32_16x16x16_f16 v[4:7], v[64:65], v[136:137], v[4:7]
+ds_read_b128 v[88:91], v%0 offset:6144
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[72:73], v[128:129], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[66:67], v[138:139], v[4:7]
+s_add_i32 s%1, s%0, 0xffffff80
+buffer_load_dwordx4 v[160:163], v%1, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[8:11], v[74:75], v[130:131], v[8:11]
+v_mfma_f32_16x16x16_f16 v[12:15], v[72:73], v[136:137], v[12:15]
+ds_read_b128 v[96:99], v%0 offset:8192
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[80:81], v[128:129], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[74:75], v[138:139], v[12:15]
+buffer_load_dwordx4 v[164:167], v%2, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[16:19], v[82:83], v[130:131], v[16:19]
+v_mfma_f32_16x16x16_f16 v[20:23], v[80:81], v[136:137], v[20:23]
+ds_read_b128 v[104:107], v%0 offset:10240
+v_mfma_f32_16x16x16_f16 v[20:23], v[82:83], v[138:139], v[20:23]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[88:89], v[128:129], v[24:27]
+buffer_load_dwordx4 v[168:171], v%3, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[24:27], v[90:91], v[130:131], v[24:27]
+v_mfma_f32_16x16x16_f16 v[28:31], v[88:89], v[136:137], v[28:31]
+ds_read_b128 v[112:115], v%0 offset:12288
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[32:35], v[96:97], v[128:129], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[90:91], v[138:139], v[28:31]
+buffer_load_dwordx4 v[172:175], v%4, s%[2:5], s%1 offen
+v_mfma_f32_16x16x16_f16 v[36:39], v[96:97], v[136:137], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[98:99], v[130:131], v[32:35]
+ds_read_b128 v[120:123], v%0 offset:14336
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[40:43], v[104:105], v[128:129], v[40:43]
+v_mfma_f32_16x16x16_f16 v[36:39], v[98:99], v[138:139], v[36:39]
+s_add_i32 s%7, s%6, 0xfffff800
+buffer_load_dwordx4 v[144:147], v%5, s%[8:11], s%7 offen
+v_mfma_f32_16x16x16_f16 v[44:47], v[104:105], v[136:137], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[106:107], v[130:131], v[40:43]
+ds_read_b128 v[68:71], v%6
+v_mfma_f32_16x16x16_f16 v[44:47], v[106:107], v[138:139], v[44:47]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[48:51], v[112:113], v[128:129], v[48:51]
+buffer_load_dwordx4 v[152:155], v%7, s%[8:11], s%7 offen
+v_mfma_f32_16x16x16_f16 v[52:55], v[112:113], v[136:137], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[114:115], v[130:131], v[48:51]
+ds_read_b128 v[76:79], v%6 offset:2048
+v_mfma_f32_16x16x16_f16 v[52:55], v[114:115], v[138:139], v[52:55]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[56:59], v[120:121], v[128:129], v[56:59]
+buffer_load_dwordx4 v[148:151], v%8, s%[8:11], s%7 offen
+v_mfma_f32_16x16x16_f16 v[60:63], v[120:121], v[136:137], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[122:123], v[130:131], v[56:59]
+ds_read_b128 v[84:87], v%6 offset:4096
+v_mfma_f32_16x16x16_f16 v[60:63], v[122:123], v[138:139], v[60:63]
+~ s_waitcnt vmcnt(8) lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[0:3], v[68:69], v[132:133], v[0:3]
+buffer_load_dwordx4 v[156:159], v%9, s%[8:11], s%7 offen
+~ s_waitcnt vmcnt(8)
+v_mfma_f32_16x16x16_f16 v[4:7], v[68:69], v[140:141], v[4:7]
+v_mfma_f32_16x16x16_f16 v[0:3], v[70:71], v[134:135], v[0:3]
+ds_read_b128 v[92:95], v%6 offset:6144
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[76:77], v[132:133], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[70:71], v[142:143], v[4:7]
+v_mfma_f32_16x16x16_f16 v[12:15], v[76:77], v[140:141], v[12:15]
+v_mfma_f32_16x16x16_f16 v[8:11], v[78:79], v[134:135], v[8:11]
+ds_read_b128 v[100:103], v%6 offset:8192
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[84:85], v[132:133], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[78:79], v[142:143], v[12:15]
+v_mfma_f32_16x16x16_f16 v[20:23], v[84:85], v[140:141], v[20:23]
+v_mfma_f32_16x16x16_f16 v[16:19], v[86:87], v[134:135], v[16:19]
+ds_read_b128 v[108:111], v%6 offset:10240
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[92:93], v[132:133], v[24:27]
+v_mfma_f32_16x16x16_f16 v[20:23], v[86:87], v[142:143], v[20:23]
+~ s_waitcnt vmcnt(7)
+ds_write_b128 v%10, v[160:163] offset:16384
+v_mfma_f32_16x16x16_f16 v[28:31], v[92:93], v[140:141], v[28:31]
+v_mfma_f32_16x16x16_f16 v[24:27], v[94:95], v[134:135], v[24:27]
+ds_read_b128 v[116:119], v%6 offset:12288
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[32:35], v[100:101], v[132:133], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[94:95], v[142:143], v[28:31]
+~ s_waitcnt vmcnt(6)
+ds_write_b128 v%10, v[164:167] offset:20480
+v_mfma_f32_16x16x16_f16 v[36:39], v[100:101], v[140:141], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[102:103], v[134:135], v[32:35]
+ds_read_b128 v[124:127], v%6 offset:14336
+v_mfma_f32_16x16x16_f16 v[36:39], v[102:103], v[142:143], v[36:39]
+~ s_waitcnt lgkmcnt(4)
+v_mfma_f32_16x16x16_f16 v[40:43], v[108:109], v[132:133], v[40:43]
+~ s_waitcnt vmcnt(5)
+ds_write_b128 v%10, v[168:171] offset:24576
+v_mfma_f32_16x16x16_f16 v[44:47], v[108:109], v[140:141], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[110:111], v[134:135], v[40:43]
+v_mfma_f32_16x16x16_f16 v[44:47], v[110:111], v[142:143], v[44:47]
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[48:51], v[116:117], v[132:133], v[48:51]
+~ s_waitcnt vmcnt(4)
+ds_write_b128 v%10, v[172:175] offset:28672
+~ s_waitcnt lgkmcnt(0)
+s_barrier
+v_mfma_f32_16x16x16_f16 v[52:55], v[116:117], v[140:141], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[118:119], v[134:135], v[48:51]
+v_mfma_f32_16x16x16_f16 v[52:55], v[118:119], v[142:143], v[52:55]
+v_mfma_f32_16x16x16_f16 v[56:59], v[124:125], v[132:133], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[124:125], v[140:141], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[126:127], v[134:135], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[126:127], v[142:143], v[60:63]
+ds_read_b128 v[64:67], v%0 offset:16384
+ds_read_b128 v[72:75], v%0 offset:18432
+~ s_waitcnt vmcnt(3) lgkmcnt(1)
+v_mfma_f32_16x16x16_f16 v[0:3], v[64:65], v[144:145], v[0:3]
+v_mfma_f32_16x16x16_f16 v[0:3], v[66:67], v[146:147], v[0:3]
+ds_read_b128 v[80:83], v%0 offset:20480
+~ s_waitcnt vmcnt(2)
+v_mfma_f32_16x16x16_f16 v[4:7], v[64:65], v[152:153], v[4:7]
+ds_read_b128 v[88:91], v%0 offset:22528
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[72:73], v[144:145], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[66:67], v[154:155], v[4:7]
+buffer_load_dwordx4 v[160:163], v%1, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[8:11], v[74:75], v[146:147], v[8:11]
+v_mfma_f32_16x16x16_f16 v[12:15], v[72:73], v[152:153], v[12:15]
+ds_read_b128 v[96:99], v%0 offset:24576
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[80:81], v[144:145], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[74:75], v[154:155], v[12:15]
+buffer_load_dwordx4 v[164:167], v%2, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[16:19], v[82:83], v[146:147], v[16:19]
+v_mfma_f32_16x16x16_f16 v[20:23], v[80:81], v[152:153], v[20:23]
+ds_read_b128 v[104:107], v%0 offset:26624
+v_mfma_f32_16x16x16_f16 v[20:23], v[82:83], v[154:155], v[20:23]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[88:89], v[144:145], v[24:27]
+buffer_load_dwordx4 v[168:171], v%3, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[24:27], v[90:91], v[146:147], v[24:27]
+v_mfma_f32_16x16x16_f16 v[28:31], v[88:89], v[152:153], v[28:31]
+ds_read_b128 v[112:115], v%0 offset:28672
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[32:35], v[96:97], v[144:145], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[90:91], v[154:155], v[28:31]
+buffer_load_dwordx4 v[172:175], v%4, s%[2:5], s%0 offen
+v_mfma_f32_16x16x16_f16 v[36:39], v[96:97], v[152:153], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[98:99], v[146:147], v[32:35]
+ds_read_b128 v[120:123], v%0 offset:30720
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[40:43], v[104:105], v[144:145], v[40:43]
+v_mfma_f32_16x16x16_f16 v[36:39], v[98:99], v[154:155], v[36:39]
+buffer_load_dwordx4 v[128:131], v%5, s%[8:11], s%6 offen
+v_mfma_f32_16x16x16_f16 v[44:47], v[104:105], v[152:153], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[106:107], v[146:147], v[40:43]
+ds_read_b128 v[68:71], v%11
+v_mfma_f32_16x16x16_f16 v[44:47], v[106:107], v[154:155], v[44:47]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[48:51], v[112:113], v[144:145], v[48:51]
+buffer_load_dwordx4 v[136:139], v%7, s%[8:11], s%6 offen
+v_mfma_f32_16x16x16_f16 v[52:55], v[112:113], v[152:153], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[114:115], v[146:147], v[48:51]
+ds_read_b128 v[76:79], v%11 offset:2048
+v_mfma_f32_16x16x16_f16 v[52:55], v[114:115], v[154:155], v[52:55]
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[56:59], v[120:121], v[144:145], v[56:59]
+buffer_load_dwordx4 v[132:135], v%8, s%[8:11], s%6 offen
+v_mfma_f32_16x16x16_f16 v[60:63], v[120:121], v[152:153], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[122:123], v[146:147], v[56:59]
+ds_read_b128 v[84:87], v%11 offset:4096
+v_mfma_f32_16x16x16_f16 v[60:63], v[122:123], v[154:155], v[60:63]
+~ s_waitcnt vmcnt(8) lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[0:3], v[68:69], v[148:149], v[0:3]
+buffer_load_dwordx4 v[140:143], v%9, s%[8:11], s%6 offen
+~ s_waitcnt vmcnt(8)
+v_mfma_f32_16x16x16_f16 v[4:7], v[68:69], v[156:157], v[4:7]
+v_mfma_f32_16x16x16_f16 v[0:3], v[70:71], v[150:151], v[0:3]
+ds_read_b128 v[92:95], v%11 offset:6144
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[8:11], v[76:77], v[148:149], v[8:11]
+v_mfma_f32_16x16x16_f16 v[4:7], v[70:71], v[158:159], v[4:7]
+v_mfma_f32_16x16x16_f16 v[12:15], v[76:77], v[156:157], v[12:15]
+v_mfma_f32_16x16x16_f16 v[8:11], v[78:79], v[150:151], v[8:11]
+ds_read_b128 v[100:103], v%11 offset:8192
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[16:19], v[84:85], v[148:149], v[16:19]
+v_mfma_f32_16x16x16_f16 v[12:15], v[78:79], v[158:159], v[12:15]
+v_mfma_f32_16x16x16_f16 v[20:23], v[84:85], v[156:157], v[20:23]
+v_mfma_f32_16x16x16_f16 v[16:19], v[86:87], v[150:151], v[16:19]
+ds_read_b128 v[108:111], v%11 offset:10240
+~ s_waitcnt lgkmcnt(2)
+v_mfma_f32_16x16x16_f16 v[24:27], v[92:93], v[148:149], v[24:27]
+v_mfma_f32_16x16x16_f16 v[20:23], v[86:87], v[158:159], v[20:23]
+~ s_waitcnt vmcnt(7)
+ds_write_b128 v%10, v[160:163]
+v_mfma_f32_16x16x16_f16 v[28:31], v[92:93], v[156:157], v[28:31]
+v_mfma_f32_16x16x16_f16 v[24:27], v[94:95], v[150:151], v[24:27]
+ds_read_b128 v[116:119], v%11 offset:12288
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[32:35], v[100:101], v[148:149], v[32:35]
+v_mfma_f32_16x16x16_f16 v[28:31], v[94:95], v[158:159], v[28:31]
+~ s_waitcnt vmcnt(6)
+ds_write_b128 v%10, v[164:167] offset:4096
+v_mfma_f32_16x16x16_f16 v[36:39], v[100:101], v[156:157], v[36:39]
+v_mfma_f32_16x16x16_f16 v[32:35], v[102:103], v[150:151], v[32:35]
+ds_read_b128 v[124:127], v%11 offset:14336
+v_mfma_f32_16x16x16_f16 v[36:39], v[102:103], v[158:159], v[36:39]
+~ s_waitcnt lgkmcnt(4)
+v_mfma_f32_16x16x16_f16 v[40:43], v[108:109], v[148:149], v[40:43]
+~ s_waitcnt vmcnt(5)
+ds_write_b128 v%10, v[168:171] offset:8192
+v_mfma_f32_16x16x16_f16 v[44:47], v[108:109], v[156:157], v[44:47]
+v_mfma_f32_16x16x16_f16 v[40:43], v[110:111], v[150:151], v[40:43]
+v_mfma_f32_16x16x16_f16 v[44:47], v[110:111], v[158:159], v[44:47]
+~ s_waitcnt lgkmcnt(3)
+v_mfma_f32_16x16x16_f16 v[48:51], v[116:117], v[148:149], v[48:51]
+~ s_waitcnt vmcnt(4)
+ds_write_b128 v%10, v[172:175] offset:12288
+~ s_waitcnt lgkmcnt(0)
+s_barrier
+v_mfma_f32_16x16x16_f16 v[52:55], v[116:117], v[156:157], v[52:55]
+v_mfma_f32_16x16x16_f16 v[48:51], v[118:119], v[150:151], v[48:51]
+v_mfma_f32_16x16x16_f16 v[52:55], v[118:119], v[158:159], v[52:55]
+v_mfma_f32_16x16x16_f16 v[56:59], v[124:125], v[148:149], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[124:125], v[156:157], v[60:63]
+v_mfma_f32_16x16x16_f16 v[56:59], v[126:127], v[150:151], v[56:59]
+v_mfma_f32_16x16x16_f16 v[60:63], v[126:127], v[158:159], v[60:63]
