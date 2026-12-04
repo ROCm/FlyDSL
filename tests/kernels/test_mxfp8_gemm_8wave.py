@@ -42,6 +42,17 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA/ROCm not available. Skipping GPU tests.", allow_module_level=True)
 
 
+def _pad_rows_to_32(x):
+    """Zero-pad rows to a whole 32-row scale group (shuffle_scale_w4's unit)."""
+    rows = x.shape[0]
+    padded = -(-rows // 32) * 32
+    if padded == rows:
+        return x
+    out = torch.zeros((padded, *x.shape[1:]), dtype=x.dtype, device=x.device)
+    out[:rows] = x
+    return out
+
+
 def _ref_mxfp8(a_q, b_q, a_scale, b_scale):
     """Dequantize fp8 + per-1x32 E8M0 scale, then mm in fp32."""
     a_f32 = a_q.to(torch.float32) * gemm_common_utils.e8m0_to_f32(a_scale).repeat_interleave(32, dim=1)
@@ -64,7 +75,7 @@ def _run_mxfp8_gemm(
 ):
     if ARCH != "gfx950":
         pytest.skip(f"MXFP8 8-wave GEMM requires gfx950, got {ARCH}")
-    assert M % 256 == 0 and N % 256 == 0, "kernel requires M/N aligned to 256"
+    assert K % 256 == 0, "kernel requires K aligned to 256"
 
     device = torch.device("cuda")
     torch.manual_seed(0)
@@ -81,8 +92,8 @@ def _run_mxfp8_gemm(
 
     b_in = preshuffle_b(b_q.view(torch.int8)).view(torch.float8_e4m3fn) if b_preshuffled else b_q
     if scale_preshuffled:
-        a_scale_in = gemm_common_utils.shuffle_scale_w4(a_scale, 1, False)
-        b_scale_in = gemm_common_utils.shuffle_scale_w4(b_scale, 1, False)
+        a_scale_in = gemm_common_utils.shuffle_scale_w4(_pad_rows_to_32(a_scale), 1, False)
+        b_scale_in = gemm_common_utils.shuffle_scale_w4(_pad_rows_to_32(b_scale), 1, False)
     else:
         a_scale_in, b_scale_in = a_scale, b_scale
     launch_fn = compile_mxfp8_gemm_8w(
@@ -127,6 +138,8 @@ def _run_mxfp8_gemm(
     [
         (256, 256, 512, 0, None),
         (256, 256, 768, 0, None),
+        (6, 256, 512, 0, None),
+        (40, 48, 512, 0, None),
         (1024, 1024, 2048, 0, None),
         (1024, 1024, 2048, 4, None),
         (8192, 8192, 512, 4, None),
