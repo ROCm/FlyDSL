@@ -35,6 +35,10 @@ namespace mlir::fly_rocdl {
 /// Attach fly::GPUTargetInfoAttrInterface to #rocdl.target.
 void registerTargetInfoExternalModels(DialectRegistry &registry);
 
+/// Whether the LLVM AMDGPU subtarget of `target` (chip plus features) has `feature`, e.g.
+/// "wmma-f4-insts". std::nullopt when LLVM does not know the chip.
+std::optional<bool> targetHasFeature(ROCDL::ROCDLTargetAttr target, StringRef feature);
+
 } // namespace mlir::fly_rocdl
 
 #endif // FLYDSL_DIALECT_FLYROCDL_IR_DIALECT_H
