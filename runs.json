@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-04T03:28:51Z",
+ "updated": "2026-12-04T06:30:00Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47281413750,
+   "pr": null,
+   "commit": "547fbc2deb9e7274bf7a2408a64bff2dcc25bafe",
+   "branch": "main",
+   "event": "push",
+   "title": "[Bugfix] Raise the errors a pass reports without failing (#1566)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47281413750",
+   "created_at": "2026-12-04T06:27:06Z",
+   "updated_at": "2026-12-04T06:27:24Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
+  {
+   "run_id": 47280640348,
+   "pr": null,
+   "commit": "5cba1c3a60b7552f09cdbf672ddb1547c5fa0379",
+   "branch": "main",
+   "event": "push",
+   "title": "[Doc] Say which instructions take AGPRs, and how to choose between VG\u2026",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47280640348",
+   "created_at": "2026-12-04T06:21:09Z",
+   "updated_at": "2026-12-04T06:27:12Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 47257170640,
    "pr": 1375,
@@ -412,7 +442,7 @@
   },
   {
    "run_id": 47089091429,
-   "pr": 1564,
+   "pr": null,
    "commit": "7e802994361eeea03b8f5b1e7b2907f85d2e3e9e",
    "branch": "doc/register-allocation-vgpr-agpr",
    "event": "pull_request",
@@ -553,7 +583,7 @@
   },
   {
    "run_id": 47071287052,
-   "pr": 1564,
+   "pr": null,
    "commit": "7e802994361eeea03b8f5b1e7b2907f85d2e3e9e",
    "branch": "doc/register-allocation-vgpr-agpr",
    "event": "pull_request",
@@ -1909,86 +1939,6 @@
    "updated_at": "2026-12-01T00:55:28Z",
    "actor": "thechenli",
    "jobs": []
-  },
-  {
-   "run_id": 46513615190,
-   "pr": null,
-   "commit": "3450013a162a622ca7950e432411cb3ea5a04975",
-   "branch": "yz/preshuffle-prefill-tile-count",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Pick the gfx950 fp8 preshuffle prefill launch from the tile count",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46513615190",
-   "created_at": "2026-11-30T21:08:57Z",
-   "updated_at": "2026-11-30T23:33:40Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T21:41:39Z",
-     "completed_at": "2026-11-30T22:05:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46513615190/job/142198640401",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T21:34:20Z",
-     "completed_at": "2026-11-30T22:43:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46513615190/job/142198640427"
-    }
-   ]
-  },
-  {
-   "run_id": 46454509937,
-   "pr": null,
-   "commit": "9aadba95b5a0077a3b87513e8a0d2566c80d2efd",
-   "branch": "enh-gfx1250-wmma-reuse-per-call",
-   "event": "pull_request",
-   "title": "[ROCDL] Move WMMA operand-reuse hints from the atom to the call",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46454509937",
-   "created_at": "2026-11-30T15:48:12Z",
-   "updated_at": "2026-11-30T17:36:03Z",
-   "actor": "xudoyuan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-11-30T16:07:29Z",
-     "completed_at": "2026-11-30T16:20:32Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46454509937/job/141985638660"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T16:06:28Z",
-     "completed_at": "2026-11-30T17:36:02Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46454509937/job/141985638667"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-11-30T16:16:08Z",
-     "completed_at": "2026-11-30T16:27:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46454509937/job/141985638765"
-    }
-   ]
   }
  ]
 }
