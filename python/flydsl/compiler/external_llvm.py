@@ -154,10 +154,12 @@ def link_external_assembly(module: ir.Module, binary_fragment: str) -> None:
     if toolkit:
         link_opts = f'toolkit="{toolkit}" {link_opts}'
     link_pipeline = f"builtin.module({FLY_GPU_BINARY_PASS}{{{link_opts}}})"
+    from .jit_function import _run_pass_manager
+
     try:
         pm = PassManager.parse(link_pipeline, context=module.context)
         pm.enable_verifier(True)
-        pm.run(module.operation)
+        _run_pass_manager(pm, module)
     except Exception as exc:
         raise ExternalLLVMError(
             "In-process LLD failed to link the external LLVM Assembly into a fatbin.\n"
