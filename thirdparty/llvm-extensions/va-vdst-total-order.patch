@@ -1,0 +1,398 @@
+diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
+index 1226ea0ac5..9c64b82187 100644
+--- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
+@@ -60,6 +60,14 @@ static cl::opt<bool> ExpertSchedulingModeFlag(
+     cl::desc("Enable expert scheduling mode 2 for all functions (GFX12+ only)"),
+     cl::init(false), cl::Hidden);
+ 
++static cl::opt<bool> VaVdstTotalOrderFlag(
++    "amdgpu-waitcnt-va-vdst-total-order",
++    cl::desc("Keep the computed distance for a VA_VDST wait whose span is "
++             "totally ordered (same VALU pipeline, or XDL instructions with "
++             "eight or more destination VGPRs) even though the bracket mixes "
++             "VALU pipeline classes"),
++    cl::init(true), cl::Hidden);
++
+ namespace {
+ 
+ template <typename EmitWaitcntFn>
+@@ -106,6 +114,30 @@ static constexpr VMEMID toVMEMID(MCRegUnit RU) {
+   return static_cast<unsigned>(RU);
+ }
+ 
++/// The VALU pipeline classes that decrement VA_VDST out of order with respect
++/// to each other in expert scheduling mode, matching the events assigned by
++/// AMDGPU::getEventsFor(). Unknown is used where the class of the instruction
++/// a wait is for cannot be pinned down.
++enum VaVdstClass : unsigned {
++  VAVDST_UNKNOWN = 0,
++  VAVDST_CSMACC,
++  VAVDST_DPMACC,
++  VAVDST_TRANS,
++  VAVDST_XDL,
++  NUM_VAVDST_CLASSES
++};
++
++/// Classify the single VA_VDST event \p E.
++static VaVdstClass getVaVdstClass(HWEvents E) {
++  if (E == HWEvents::VGPR_XDL_READ || E == HWEvents::VGPR_XDL_WRITE)
++    return VAVDST_XDL;
++  if (E == HWEvents::VGPR_TRANS_READ || E == HWEvents::VGPR_TRANS_WRITE)
++    return VAVDST_TRANS;
++  if (E == HWEvents::VGPR_DPMACC_READ || E == HWEvents::VGPR_DPMACC_WRITE)
++    return VAVDST_DPMACC;
++  return VAVDST_CSMACC;
++}
++
+ } // namespace
+ 
+ namespace {
+@@ -543,6 +575,12 @@ private:
+     return It != VMem.end() ? It->second.Scores[T] : 0;
+   }
+ 
++  unsigned getVaVdstCls(VMEMID TID, AMDGPU::InstCounterType T) const {
++    auto It = VMem.find(TID);
++    return It != VMem.end() ? It->second.VaVdstCls[vaVdstIndex(T)]
++                            : VAVDST_UNKNOWN;
++  }
++
+ public:
+   // Do some internal consistency checks.
+   void verify() {
+@@ -555,6 +593,41 @@ public:
+   bool merge(const WaitcntBrackets &Other);
+ 
+   bool counterOutOfOrder(AMDGPU::InstCounterType T) const;
++
++  // The four VALU pipelines decrement VA_VDST out of order with respect to
++  // each other, so a bracket holding more than one pipeline class normally
++  // forces a full drain. Return true if the instruction at \p ScoreToWait,
++  // belonging to pipeline class \p Cls, nevertheless cannot still be
++  // outstanding once the counter has dropped to the computed distance, because
++  // every instruction issued after it decrements VA_VDST after it does:
++  //
++  //  * an instruction of the same pipeline class, which is in order with it;
++  //  * an XDL instruction whose destination is eight or more VGPRs. It uses
++  //    every VGPR bank, and because the destination buffer maintains order its
++  //    decrement happens after the decrement of every instruction issued
++  //    before it, whatever pipeline they used.
++  //
++  // Were the instruction at \p ScoreToWait still outstanding, each of those
++  // would be outstanding too, so the counter would exceed their number and
++  // waiting for the computed distance is sufficient.
++  bool isVaVdstTotallyOrderedAfter(AMDGPU::InstCounterType T,
++                                   unsigned ScoreToWait,
++                                   unsigned Cls = VAVDST_UNKNOWN) const {
++    return ScoreToWait >= getLastUnorderedVaVdst(T, Cls);
++  }
++
++  // The number of instructions at the end of the bracket that all decrement
++  // VA_VDST after anything of class \p Cls issued before them, i.e. the
++  // instructions after the most recent one that may decrement ahead of such an
++  // instruction. Waiting for this many outstanding is safe for a dependency of
++  // class \p Cls anywhere in the bracket, whether or not the span back to it
++  // is itself ordered.
++  unsigned getVaVdstOrderedSuffix(AMDGPU::InstCounterType T,
++                                  unsigned Cls) const {
++    if (T != AMDGPU::VA_VDST_RD && T != AMDGPU::VA_VDST_WR)
++      return 0;
++    return getScoreUB(T) - getLastUnorderedVaVdst(T, Cls);
++  }
+   void simplifyWaitcnt(AMDGPU::Waitcnt &Wait) const {
+     simplifyWaitcnt(Wait, Wait);
+   }
+@@ -681,6 +754,24 @@ private:
+     return Context->getLimits().get(T);
+   }
+ 
++  // Index into LastUnorderedVaVdst for the two counters that share the
++  // hardware VA_VDST counter.
++  static unsigned vaVdstIndex(AMDGPU::InstCounterType T) {
++    assert(T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR);
++    return T == AMDGPU::VA_VDST_WR;
++  }
++
++  // Score of the most recent instruction in the bracket that may decrement
++  // VA_VDST ahead of an instruction of class \p Cls issued before it, or the
++  // lower bound when the rule is switched off.
++  unsigned getLastUnorderedVaVdst(AMDGPU::InstCounterType T,
++                                  unsigned Cls) const {
++    if (!VaVdstTotalOrderFlag ||
++        (T != AMDGPU::VA_VDST_RD && T != AMDGPU::VA_VDST_WR))
++      return getScoreUB(T);
++    return LastUnorderedVaVdst[vaVdstIndex(T)][Cls];
++  }
++
+   struct MergeInfo {
+     unsigned OldLB;
+     unsigned OtherLB;
+@@ -691,7 +782,8 @@ private:
+   using CounterValueArray = std::array<unsigned, AMDGPU::NUM_INST_CNTS>;
+ 
+   void determineWaitForScore(AMDGPU::InstCounterType T, unsigned Score,
+-                             AMDGPU::Waitcnt &Wait) const;
++                             AMDGPU::Waitcnt &Wait,
++                             unsigned Cls = VAVDST_UNKNOWN) const;
+ 
+   static bool mergeScore(const MergeInfo &M, unsigned &Score,
+                          unsigned OtherScore);
+@@ -754,6 +846,14 @@ private:
+   unsigned LastFlatLoadCnt = 0;
+   // Remember the last GDS operation.
+   unsigned LastGDS = 0;
++  // Expert scheduling mode only. For each of the two counters that share the
++  // hardware VA_VDST counter, and for each VALU pipeline class, the score of
++  // the most recent instruction in the bracket that neither belongs to that
++  // class nor is an XDL instruction with eight or more destination VGPRs, i.e.
++  // the most recent instruction that may decrement the counter before an
++  // instruction of that class issued before it. The VAVDST_UNKNOWN entry only
++  // excludes the wide XDL instructions. See isVaVdstTotallyOrderedAfter().
++  unsigned LastUnorderedVaVdst[2][NUM_VAVDST_CLASSES] = {};
+ 
+   // The score tracking logic is fragmented as follows:
+   // - VMem: VGPR RegUnits and LDS DMA IDs, see the VMEMID encoding.
+@@ -771,6 +871,10 @@ private:
+   struct VMEMInfo {
+     // Scores for all instruction counters. Zero-initialized.
+     CounterValueArray Scores{};
++    // Expert scheduling mode only. VALU pipeline class of the instruction that
++    // set Scores[VA_VDST_RD] / Scores[VA_VDST_WR]. Only meaningful while that
++    // score is inside the bracket.
++    uint8_t VaVdstCls[2] = {VAVDST_UNKNOWN, VAVDST_UNKNOWN};
+     // For VGPRs, we need to track an additional fine-grained set of pending
+     // events.
+     HWEvents VGPRPendingEvents;
+@@ -889,6 +993,24 @@ bool WaitcntBrackets::hasPointSamplePendingVmemTypes(const MachineInstr &MI,
+   return hasDifferentVGPRPendingEvents(Reg, HWEvents::VMEM_READ_ACCESS);
+ }
+ 
++// Return true if \p Inst is an XDL instruction writing eight or more
++// destination VGPRs, which makes its VA_VDST decrement ordered after that of
++// every instruction issued before it. See isVaVdstTotallyOrderedAfter().
++static bool isWideXDL(const MachineInstr &Inst, const SIInstrInfo &TII,
++                      const SIRegisterInfo &TRI,
++                      const MachineRegisterInfo &MRI) {
++  if (!TII.isXDL(Inst))
++    return false;
++  for (const MachineOperand &Op : Inst.all_defs()) {
++    if (Op.isImplicit() || !Op.getReg())
++      continue;
++    if (TRI.isVectorRegister(MRI, Op.getReg()) &&
++        TRI.getRegSizeInBits(Op.getReg(), MRI) >= 8 * 32)
++      return true;
++  }
++  return false;
++}
++
+ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+   assert(E.size() == 1 && "Expected singular event!");
+   AMDGPU::InstCounterType T = Context->getCounterFromEvent(E);
+@@ -916,6 +1038,19 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+   const MachineRegisterInfo &MRI = Context->MRI;
+   const SIInstrInfo &TII = Context->TII;
+ 
++  const unsigned Cls = (T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR)
++                           ? getVaVdstClass(E)
++                           : VAVDST_UNKNOWN;
++  if (T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR) {
++    // Track, per pipeline class, where the counter stops being totally
++    // ordered. A VOP3PX2 instruction increments VA_VDST twice; leave it out of
++    // the ordered span rather than reason about a double decrement.
++    bool Wide = Increment == 1 && isWideXDL(Inst, TII, TRI, MRI);
++    for (unsigned C = 0; C != NUM_VAVDST_CLASSES; ++C)
++      if (!Wide && C != Cls)
++        LastUnorderedVaVdst[vaVdstIndex(T)][C] = CurrScore;
++  }
++
+   if (T == AMDGPU::EXP_CNT) {
+     // Put score on the source vgprs. If this is a store, just use those
+     // specific register(s).
+@@ -1016,8 +1151,14 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+       if (T == AMDGPU::VM_VSRC && Op.isDef())
+         continue;
+ 
+-      if (TRI.isVectorRegister(Context->MRI, Op.getReg()))
+-        setScoreByOperand(Op, T, CurrScore);
++      if (!TRI.isVectorRegister(Context->MRI, Op.getReg()))
++        continue;
++      for (MCRegUnit RU : regunits(Op.getReg())) {
++        VMEMInfo &Info = VMem[toVMEMID(RU)];
++        Info.Scores[T] = CurrScore;
++        if (T != AMDGPU::VM_VSRC)
++          Info.VaVdstCls[vaVdstIndex(T)] = Cls;
++      }
+     }
+   } else /* LGKM_CNT || EXP_CNT || VS_CNT || NUM_INST_CNTS */ {
+     // Match the score to the destination registers.
+@@ -1366,7 +1507,8 @@ void WaitcntBrackets::purgeEmptyTrackingData() {
+ 
+ void WaitcntBrackets::determineWaitForScore(AMDGPU::InstCounterType T,
+                                             unsigned ScoreToWait,
+-                                            AMDGPU::Waitcnt &Wait) const {
++                                            AMDGPU::Waitcnt &Wait,
++                                            unsigned Cls) const {
+   const unsigned LB = getScoreLB(T);
+   const unsigned UB = getScoreUB(T);
+ 
+@@ -1379,10 +1521,14 @@ void WaitcntBrackets::determineWaitForScore(AMDGPU::InstCounterType T,
+       // to force a waitcnt 0.
+       Wait.add(T, 0);
+     } else if (counterOutOfOrder(T)) {
+-      // Counter can get decremented out-of-order when there
+-      // are multiple types event in the bracket. Also emit an s_wait counter
+-      // with a conservative value of 0 for the counter.
+-      Wait.add(T, 0);
++      // Counter can get decremented out-of-order when there are multiple
++      // types of event in the bracket, so the distance alone says nothing.
++      // Only the ordered suffix of the bracket is guaranteed to still be
++      // outstanding while the dependency is; for VA_VDST that can be more
++      // than nothing, and is the whole distance where the span back to the
++      // dependency is itself ordered.
++      Wait.add(T, std::min({UB - ScoreToWait, getVaVdstOrderedSuffix(T, Cls),
++                            getLimit(T) - 1}));
+     } else {
+       // If a counter has been maxed out avoid overflow by waiting for
+       // MAX(CounterType) - 1 instead.
+@@ -1489,10 +1635,11 @@ void WaitcntBrackets::determineWaitForPhysReg(AMDGPU::InstCounterType T,
+     bool IsVGPR = Context->TRI.isVectorRegister(Context->MRI, Reg);
+     if (IsVGPR)
+       Reg = determineVGPR16Dependency(MI, T, Reg);
++    bool IsVaVdst = T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR;
+     for (MCRegUnit RU : regunits(Reg))
+       determineWaitForScore(
+-          T, IsVGPR ? getVMemScore(toVMEMID(RU), T) : getSGPRScore(RU, T),
+-          Wait);
++          T, IsVGPR ? getVMemScore(toVMEMID(RU), T) : getSGPRScore(RU, T), Wait,
++          IsVaVdst ? getVaVdstCls(toVMEMID(RU), T) : VAVDST_UNKNOWN);
+   }
+ }
+ 
+@@ -1539,7 +1686,11 @@ void WaitcntBrackets::applyWaitcnt(AMDGPU::InstCounterType T, unsigned Count) {
+   if (Count >= UB)
+     return;
+   if (Count != 0) {
+-    if (counterOutOfOrder(T))
++    // The wait leaves Count instructions outstanding. For an out-of-order
++    // counter that says nothing about which ones, unless the span the wait
++    // covers is totally ordered, in which case everything at or below
++    // UB - Count has retired.
++    if (counterOutOfOrder(T) && !isVaVdstTotallyOrderedAfter(T, UB - Count))
+       return;
+     setScoreLB(T, std::max(getScoreLB(T), UB - Count));
+   } else {
+@@ -2910,6 +3061,13 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
+       StrictDom |= mergeScore(M, LastGDS, Other.LastGDS);
+     }
+ 
++    if (T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR) {
++      unsigned Idx = vaVdstIndex(T);
++      for (unsigned C = 0; C != NUM_VAVDST_CLASSES; ++C)
++        StrictDom |= mergeScore(M, LastUnorderedVaVdst[Idx][C],
++                                Other.LastUnorderedVaVdst[Idx][C]);
++    }
++
+     if (T == AMDGPU::KM_CNT) {
+       StrictDom |= mergeScore(M, SCCScore, Other.SCCScore);
+       if (Other.hasPendingEvent(HWEvents::SCC_WRITE)) {
+@@ -2921,8 +3079,22 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
+       }
+     }
+ 
+-    for (auto &[RegID, Info] : VMem)
+-      StrictDom |= mergeScore(M, Info.Scores[T], Other.getVMemScore(RegID, T));
++    for (auto &[RegID, Info] : VMem) {
++      const unsigned OtherScore = Other.getVMemScore(RegID, T);
++      const bool MineLive = Info.Scores[T] > M.OldLB;
++      const bool OtherLive = OtherScore > M.OtherLB;
++      StrictDom |= mergeScore(M, Info.Scores[T], OtherScore);
++      // The merged score only stands in for the dependency of both paths if
++      // they agree on its pipeline class; otherwise fall back to the class
++      // that is in order with respect to nothing.
++      if (T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR) {
++        uint8_t &Cls = Info.VaVdstCls[vaVdstIndex(T)];
++        if (!MineLive)
++          Cls = OtherLive ? Other.getVaVdstCls(RegID, T) : VAVDST_UNKNOWN;
++        else if (OtherLive && Cls != Other.getVaVdstCls(RegID, T))
++          Cls = VAVDST_UNKNOWN;
++      }
++    }
+ 
+     if (isSmemCounter(T)) {
+       for (auto &[RegID, Info] : SGPRs) {
+diff --git a/llvm/test/CodeGen/AMDGPU/expert_scheduling_gfx1250.mir b/llvm/test/CodeGen/AMDGPU/expert_scheduling_gfx1250.mir
+index 959e53e12b..43540ef2ef 100644
+--- a/llvm/test/CodeGen/AMDGPU/expert_scheduling_gfx1250.mir
++++ b/llvm/test/CodeGen/AMDGPU/expert_scheduling_gfx1250.mir
+@@ -130,3 +130,70 @@ body: |
+     $vgpr2 = BUFFER_LOAD_DWORD_ADDR64 $vgpr0_vgpr1, $sgpr0_sgpr1_sgpr2_sgpr3, 0, 0, 0, 0, implicit $exec
+     $vgpr0 = V_MOV_B32_e32 1, implicit $exec
+ ...
++
++# A VA_VDST bracket that mixes VALU pipeline classes normally forces a full
++# drain, but an XDL instruction with eight or more destination VGPRs
++# decrements VA_VDST after every instruction issued before it, so a span made
++# up only of those keeps the computed distance.
++---
++name: va_vdst_core_then_wide_xdl
++body: |
++  bb.0:
++    ; CHECK-LABEL: name: va_vdst_core_then_wide_xdl
++    ; CHECK: S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode
++    ; CHECK-NEXT: S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0
++    ; CHECK-NEXT: S_WAIT_KMCNT 0
++    ; CHECK-NEXT: $vgpr200 = V_ADD_F32_e32 $vgpr75, $vgpr76, implicit $mode, implicit $exec
++    ; CHECK-NEXT: early-clobber $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107, 0, 0, 0, 0, implicit $exec
++    ; CHECK-NEXT: early-clobber $vgpr110_vgpr111_vgpr112_vgpr113_vgpr114_vgpr115_vgpr116_vgpr117 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr110_vgpr111_vgpr112_vgpr113_vgpr114_vgpr115_vgpr116_vgpr117, 0, 0, 0, 0, implicit $exec
++    ; CHECK-NEXT: early-clobber $vgpr120_vgpr121_vgpr122_vgpr123_vgpr124_vgpr125_vgpr126_vgpr127 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr120_vgpr121_vgpr122_vgpr123_vgpr124_vgpr125_vgpr126_vgpr127, 0, 0, 0, 0, implicit $exec
++    ; CHECK-NEXT: S_WAITCNT_DEPCTR .VaVdst_3
++    ; CHECK-NEXT: $vgpr72_vgpr73_vgpr74_vgpr75 = DS_LOAD_TR16_B128 $vgpr10, 160, 0, implicit $exec
++    $vgpr200 = V_ADD_F32_e32 $vgpr75, $vgpr76, implicit $mode, implicit $exec
++    $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107, 0, 0, 0, 0, implicit $exec
++    $vgpr110_vgpr111_vgpr112_vgpr113_vgpr114_vgpr115_vgpr116_vgpr117 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr110_vgpr111_vgpr112_vgpr113_vgpr114_vgpr115_vgpr116_vgpr117, 0, 0, 0, 0, implicit $exec
++    $vgpr120_vgpr121_vgpr122_vgpr123_vgpr124_vgpr125_vgpr126_vgpr127 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr120_vgpr121_vgpr122_vgpr123_vgpr124_vgpr125_vgpr126_vgpr127, 0, 0, 0, 0, implicit $exec
++    $vgpr72_vgpr73_vgpr74_vgpr75 = DS_LOAD_TR16_B128 $vgpr10, 160, 0, implicit $exec
++...
++
++# An XDL instruction with fewer than eight destination VGPRs does not force
++# the total order, so the mixed bracket still drains.
++---
++name: va_vdst_core_then_narrow_xdl
++body: |
++  bb.0:
++    ; CHECK-LABEL: name: va_vdst_core_then_narrow_xdl
++    ; CHECK: S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode
++    ; CHECK-NEXT: S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0
++    ; CHECK-NEXT: S_WAIT_KMCNT 0
++    ; CHECK-NEXT: $vgpr200 = V_ADD_F32_e32 $vgpr75, $vgpr76, implicit $mode, implicit $exec
++    ; CHECK-NEXT: early-clobber $vgpr100_vgpr101_vgpr102_vgpr103 = V_WMMA_F16_16X16X32_F16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr100_vgpr101_vgpr102_vgpr103, 0, 0, 0, 0, implicit $exec
++    ; CHECK-NEXT: early-clobber $vgpr110_vgpr111_vgpr112_vgpr113 = V_WMMA_F16_16X16X32_F16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr110_vgpr111_vgpr112_vgpr113, 0, 0, 0, 0, implicit $exec
++    ; CHECK-NEXT: S_WAITCNT_DEPCTR .VaVdst_0
++    ; CHECK-NEXT: $vgpr72_vgpr73_vgpr74_vgpr75 = DS_LOAD_TR16_B128 $vgpr10, 160, 0, implicit $exec
++    $vgpr200 = V_ADD_F32_e32 $vgpr75, $vgpr76, implicit $mode, implicit $exec
++    $vgpr100_vgpr101_vgpr102_vgpr103 = V_WMMA_F16_16X16X32_F16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr100_vgpr101_vgpr102_vgpr103, 0, 0, 0, 0, implicit $exec
++    $vgpr110_vgpr111_vgpr112_vgpr113 = V_WMMA_F16_16X16X32_F16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr110_vgpr111_vgpr112_vgpr113, 0, 0, 0, 0, implicit $exec
++    $vgpr72_vgpr73_vgpr74_vgpr75 = DS_LOAD_TR16_B128 $vgpr10, 160, 0, implicit $exec
++...
++
++# A TRANS instruction in the span breaks the total order, so the mixed bracket
++# still drains.
++---
++name: va_vdst_trans_breaks_chain
++body: |
++  bb.0:
++    ; CHECK-LABEL: name: va_vdst_trans_breaks_chain
++    ; CHECK: S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode
++    ; CHECK-NEXT: S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0
++    ; CHECK-NEXT: S_WAIT_KMCNT 0
++    ; CHECK-NEXT: $vgpr200 = V_ADD_F32_e32 $vgpr75, $vgpr76, implicit $mode, implicit $exec
++    ; CHECK-NEXT: early-clobber $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107, 0, 0, 0, 0, implicit $exec
++    ; CHECK-NEXT: $vgpr201 = V_EXP_F32_e32 $vgpr40, implicit $mode, implicit $exec
++    ; CHECK-NEXT: S_WAITCNT_DEPCTR .VaVdst_0
++    ; CHECK-NEXT: $vgpr72_vgpr73_vgpr74_vgpr75 = DS_LOAD_TR16_B128 $vgpr10, 160, 0, implicit $exec
++    $vgpr200 = V_ADD_F32_e32 $vgpr75, $vgpr76, implicit $mode, implicit $exec
++    $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr30_vgpr31_vgpr32_vgpr33_vgpr34_vgpr35_vgpr36_vgpr37, $vgpr20_vgpr21_vgpr22_vgpr23_vgpr24_vgpr25_vgpr26_vgpr27, 8, $vgpr100_vgpr101_vgpr102_vgpr103_vgpr104_vgpr105_vgpr106_vgpr107, 0, 0, 0, 0, implicit $exec
++    $vgpr201 = V_EXP_F32_e32 $vgpr40, implicit $mode, implicit $exec
++    $vgpr72_vgpr73_vgpr74_vgpr75 = DS_LOAD_TR16_B128 $vgpr10, 160, 0, implicit $exec
++...

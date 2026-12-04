@@ -34,6 +34,12 @@
         "upstream_status": "not yet submitted; adapted from jli/xnack-perf (LLVM 1df311a6)"
       }
     ],
-    "extensions": []
+    "extensions": [
+      {
+        "file": "va-vdst-total-order.patch",
+        "description": "Keep the computed distance for a totally-ordered VA_VDST wait in expert scheduling mode (ROCm/FlyDSL#1559, ROCm/FlyDSL#1561). The four VALU pipelines decrement VA_VDST out of order with respect to each other, so SIInsertWaitcnts drops the distance and emits s_wait_alu depctr_va_vdst(0) whenever the bracket mixes pipeline classes. It now tracks, per counter and per pipeline class, the most recent instruction that may decrement ahead of an earlier instruction of that class; an instruction of the same class (in order with it) or an XDL instruction writing eight or more destination VGPRs (MI400 SPG 4.3.7.1: it uses all VGPR banks and the destination buffer maintains order, so it decrements after everything issued before it) does not. The wait is then the ordered suffix of the bracket rather than a drain, which is the whole distance where the dependency sits at or above that watermark, and applyWaitcnt may advance the lower bound for a wait covering a totally ordered span. On the aiter gfx1250 fmha m32x8 kernel the va_vdst(0) before the WMMA ring refill becomes va_vdst(7) / va_vdst(9), measured up to ~2% faster. On by default; switch off with -amdgpu-waitcnt-va-vdst-total-order=0.",
+        "upstream_status": "not yet submitted"
+      }
+    ]
   }
 }
