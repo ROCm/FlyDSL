@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-04T21:59:53Z",
+ "updated": "2026-12-04T23:09:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -56,20 +56,20 @@
    "branch": "doc/range-loops-and-compile-only",
    "event": "pull_request",
    "title": "[Doc] Say that every range() loop is a runtime scf.for; document range_constexpr and compile_only",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47416542434",
    "created_at": "2026-12-04T20:14:26Z",
-   "updated_at": "2026-12-04T21:50:23Z",
+   "updated_at": "2026-12-04T23:06:46Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-04T21:19:50Z",
-     "completed_at": null,
+     "completed_at": "2026-12-04T22:48:07Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47416542434/job/145344214515"
     },
     {
@@ -148,11 +148,11 @@
    "branch": "fix/wave-id-before-gfx12",
    "event": "pull_request",
    "title": "[Bugfix] Reject fx.rocdl.wave_id() before gfx12 instead of aborting in instruction selection",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47416532273",
    "created_at": "2026-12-04T20:14:22Z",
-   "updated_at": "2026-12-04T20:31:50Z",
+   "updated_at": "2026-12-04T21:58:34Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -179,10 +179,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-04T21:08:05Z",
-     "completed_at": null,
+     "completed_at": "2026-12-04T22:34:54Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47416532273/job/145344006905"
     }
    ]
