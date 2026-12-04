@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-04T10:46:09Z",
+ "updated": "2026-12-04T11:15:35Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -47,21 +47,24 @@
    "branch": "phil/gfx950-pk-f32-invalid-op-sel",
    "event": "pull_request",
    "title": "[LLVM] Backport the gfx950 v_pk_{add,mul,fma}_f32 op_sel fix",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799",
    "created_at": "2026-12-04T07:35:24Z",
-   "updated_at": "2026-12-04T10:40:59Z",
+   "updated_at": "2026-12-04T11:13:14Z",
    "actor": "Phil-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-04T10:40:59Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799/job/144986684584"
+     "completed_at": "2026-12-04T11:13:13Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799/job/144986684584",
+     "machine": "gbt350-odcdh1-b08-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
