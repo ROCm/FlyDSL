@@ -58,7 +58,8 @@ not transparent: its two ends are scheduling boundaries.
 one atom; a load or store of a pointer or tensor (`A[i]`, `C[i] = x`, `view.load()` of one atom); `fx.gemm` on one
 atom and the raw MMA ops; `fx.rocdl.s_waitcnt(vmcnt=n, lgkmcnt=n)`, `fx.rocdl.s_nop(n)`, `fx.rocdl.s_barrier()`,
 `fx.gpu.barrier()`, `fx.rocdl.s_setprio`; `fx.rocdl.mir(...)`. `fx.rocdl.s_barrier()` is deleted by LLVM when the
-work-group has one wave; `fx.rocdl.mir("S_BARRIER")` is emitted. Scheduling hints are refused in manual-mode code,
+work-group has one wave, except in manual-mode code, where it is emitted; `fx.rocdl.mir("S_BARRIER")` is emitted.
+Scheduling hints are refused in manual-mode code,
 except `sched_barrier(0)`. Inline asm (`llvm.inline_asm`, also from `fx.rocdl.cvt_off_f32_i4` /
 `cvt_pk_bf16_f32`) is refused in a `compiler="check"` region under every `hazards=`, a `ValueError` at the end of
 the `with`: write each instruction as `fx.rocdl.mir(..., out=...)`, or the inline asm in front of or behind the

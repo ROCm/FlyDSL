@@ -1,0 +1,904 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp b/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp
+index 317484c28..ca142bdc7 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp
+@@ -22,6 +22,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "llvm/Analysis/DomTreeUpdater.h"
+ #include "llvm/Analysis/UniformityAnalysis.h"
+@@ -151,6 +152,22 @@ PreservedAnalyses AMDGPUAtomicOptimizerPass::run(Function &F,
+   return PA;
+ }
+ 
++/// FlyDSL extension: true if \p I stands between the markers of a region.
++/// Every block of a region has markers of its own when this pass runs.
++static bool isInFlyRegion(const Instruction &I) {
++  for (const Instruction *Prev = I.getPrevNode(); Prev;
++       Prev = Prev->getPrevNode()) {
++    const auto *II = dyn_cast<IntrinsicInst>(Prev);
++    if (!II)
++      continue;
++    if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_region_begin)
++      return true;
++    if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_region_end)
++      return false;
++  }
++  return false;
++}
++
+ bool AMDGPUAtomicOptimizerImpl::run() {
+   // Scan option None disables the Pass
+   if (ScanImpl == ScanOptions::None)
+@@ -159,6 +176,15 @@ bool AMDGPUAtomicOptimizerImpl::run() {
+     return false;
+ 
+   visit(F);
++
++  // FlyDSL extension: the rewrite splits the block of the atomic, and a
++  // region is checked block by block against what is written. An atomic
++  // between the markers of a region stays as it is written.
++  if (AMDGPU::flyRegionModesEnabled())
++    erase_if(ToReplace, [](const ReplacementInfo &Info) {
++      return isInFlyRegion(*Info.I);
++    });
++
+   if (ToReplace.empty())
+     return false;
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+index 490782751..330f3b189 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -58,7 +58,12 @@ static cl::opt<unsigned> FlyManualFences(
+     "amdgpu-fly-manual-fences", cl::Hidden, cl::init(AMDGPU::FlyFenceAll),
+     cl::desc("FlyDSL: mask of the fences applied to manual-mode code (for "
+              "testing): 1 chain edges, 2 IGLP, 4 hoist, 8 sink, 16 load/store "
+-             "merging, 32 loop metadata"));
++             "merging, 32 loop metadata, 64 loads put together in selection"));
++
++static cl::opt<bool> FlyManualMarks(
++    "amdgpu-fly-manual-marks", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: mark the tag of an instruction of manual-mode code, "
++             "for the places that ask the tag itself (off for testing)"));
+ 
+ static cl::opt<bool> FlyRegionTags(
+     "amdgpu-fly-region-tags", cl::Hidden, cl::init(true),
+@@ -86,6 +91,8 @@ static cl::opt<bool> FlyRegionReportPassesAdd(
+ static const char *const ModeAttr = "amdgpu-fly-region-mode";
+ static const char *const RegionsAttr = "amdgpu-fly-regions";
+ static const char *const TagsMD = "amdgpu.fly.tags";
++// The file of the scope every tag is a location in.
++static const char *const TagsFile = "<fly-region-tags>";
+ static const char *const PartsMD = "amdgpu.fly.parts";
+ static const char *const FencedMD = "amdgpu.fly.fenced";
+ 
+@@ -185,6 +192,17 @@ const MDTuple *AMDGPU::getFlyTagTable(const Function &F) {
+   return dyn_cast_or_null<MDTuple>(F.getMetadata(TagsMD));
+ }
+ 
++bool AMDGPU::isFlyManualTag(const DebugLoc &DL) {
++  if (!EnableFlyRegionModes || !DL || DL.getInlinedAt() || !DL.isImplicitCode())
++    return false;
++  const auto *Scope = dyn_cast<DILexicalBlockFile>(DL.getScope());
++  return Scope && Scope->getFilename() == TagsFile;
++}
++
++bool AMDGPU::isFlyManualTag(const DebugLoc &DL, FlyFence Fence) {
++  return (FlyManualFences & Fence) && isFlyManualTag(DL);
++}
++
+ unsigned AMDGPU::getFlyTag(const MachineInstr &MI) {
+   const DebugLoc &DL = MI.getDebugLoc();
+   if (!DL || DL.getInlinedAt())
+@@ -312,6 +330,10 @@ static bool isInstructionLevelOp(const Instruction &I) {
+ /// it back, so emitted line tables are unaffected. It also keeps where the
+ /// instruction was written, its region and its innermost loop: a pass that
+ /// has no hook to ask may still move it, and the checker reports that.
++/// The tag of an instruction of manual-mode code is marked as implicit code,
++/// a flag of the location that code generation does not read: a place that
++/// has the instruction and no block around it asks the tag
++/// (AMDGPU::isFlyManualTag).
+ static void tagInstructions(Function &F, LoopInfo &LI) {
+   Module &M = *F.getParent();
+   LLVMContext &Ctx = F.getContext();
+@@ -333,8 +355,8 @@ static void tagInstructions(Function &F, LoopInfo &LI) {
+       M.addModuleFlag(Module::Warning, "Debug Info Version",
+                       DEBUG_METADATA_VERSION);
+   }
+-  DIScope *Scope = DILexicalBlockFile::get(
+-      Ctx, SP, DIFile::get(Ctx, "<fly-region-tags>", "."), 0);
++  DIScope *Scope =
++      DILexicalBlockFile::get(Ctx, SP, DIFile::get(Ctx, TagsFile, "."), 0);
+ 
+   bool Default = isDefaultManual(F);
+   Type *I32 = Type::getInt32Ty(Ctx);
+@@ -348,11 +370,13 @@ static void tagInstructions(Function &F, LoopInfo &LI) {
+   unsigned K = 0;
+   for (BasicBlock &BB : F) {
+     unsigned Region = 0;
++    bool Manual = Default;
+     unsigned LoopId = LoopIds.lookup(LI.getLoopFor(&BB));
+     for (Instruction &I : BB) {
+       unsigned Flags = 0;
+       if (int Marker = regionMarker(I, Flags)) {
+         Region = Marker > 0 ? Marker : 0;
++        Manual = Marker > 0 ? Flags & AMDGPU::FlyRegionManual : Default;
+         continue;
+       }
+       if (isa<PHINode>(I) || (!Default && !Region))
+@@ -367,7 +391,9 @@ static void tagInstructions(Function &F, LoopInfo &LI) {
+           ConstantAsMetadata::get(
+               ConstantInt::get(I32, isInstructionLevelOp(I) ? 1 : 2))};
+       Table.push_back(MDTuple::get(Ctx, Entry));
+-      I.setDebugLoc(DILocation::get(Ctx, K, Region & 0xffff, Scope));
++      I.setDebugLoc(DILocation::get(Ctx, K, Region & 0xffff, Scope,
++                                    /*InlinedAt=*/nullptr,
++                                    /*ImplicitCode=*/Manual && FlyManualMarks));
+     }
+   }
+   F.setMetadata(TagsMD, MDTuple::get(Ctx, Table));
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+index dd0431362..89a68c324 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+@@ -29,6 +29,7 @@
+ 
+ namespace llvm {
+ 
++class DebugLoc;
+ class Function;
+ class FunctionPass;
+ class MachineInstr;
+@@ -46,7 +47,9 @@ enum FlyFence : unsigned {
+   FlyFenceSink = 1 << 3,     ///< Machine sinking, rematerialization by sinking.
+   FlyFenceMemMerge = 1 << 4, ///< Load/store merging, IR and machine level.
+   FlyFenceLoops = 1 << 5,    ///< IR LICM, unrolling and loop vectorization.
+-  FlyFenceAll = (1 << 6) - 1,
++  /// Loads on one base put together in instruction selection.
++  FlyFenceLoadCluster = 1 << 6,
++  FlyFenceAll = (1 << 7) - 1,
+ };
+ 
+ /// Flags of a region marker.
+@@ -145,6 +148,16 @@ const MDTuple *getFlyTagTable(const Function &F);
+ /// The tag of the IR instruction \p MI was selected from, 0 if it has none.
+ unsigned getFlyTag(const MachineInstr &MI);
+ 
++/// True if region modes are enabled and \p DL is the tag of an instruction of
++/// manual-mode code. The tag says so itself, for a place that has an
++/// instruction or a selection node and no block to look for a region marker
++/// in: a hook of instruction selection, an IR pass behind the preparation.
++bool isFlyManualTag(const DebugLoc &DL);
++
++/// True if region modes are enabled, \p Fence is enabled and \p DL is the tag
++/// of an instruction of manual-mode code.
++bool isFlyManualTag(const DebugLoc &DL, FlyFence Fence);
++
+ } // namespace AMDGPU
+ 
+ /// Makes the current order the only schedule of a manual-mode scheduling
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+index 21990fe3d..fd7052637 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+@@ -241,6 +241,11 @@ Padding paddingKind(unsigned Opc) {
+   if (SIInstrInfo::isWaitcnt(Opc))
+     return Padding::Wait;
+   switch (Opc) {
++  case AMDGPU::S_WAITCNT_lds_direct:
++    // The wait for loads into LDS that the memory legalizer asks for at a
++    // fence. The insertion of waits turns it into a wait or drops it; where
++    // it is still there, it is a wait of the compiler.
++    return Padding::Wait;
+   case AMDGPU::S_WAITCNT_DEPCTR:
+     return Padding::WaitALU;
+   case AMDGPU::S_NOP:
+@@ -735,6 +740,73 @@ void findRebuilt(const MachineFunction &MF, const std::vector<Span> &Spans,
+   }
+ }
+ 
++/// An instruction-level op of manual-mode code that selection put in front of
++/// one that was written before it. The order of selection is the order every
++/// later check holds on to, so nothing else would see it. Selection does this
++/// to loads on one base whose offsets are close: it puts them together
++/// (TargetInstrInfo::shouldScheduleLoadsNear). Against that stands
++/// AMDGPU::FlyFenceLoadCluster; this is the check that it held and that
++/// nothing else in selection did the same. An access that selection built
++/// again at its user is findRebuilt()'s.
++void findSelectedEarly(const MachineFunction &MF,
++                       const std::vector<Span> &Spans,
++                       const std::vector<const MachineInstr *> &Rebuilt,
++                       bool Default, Snapshot &Snap) {
++  const Function &F = MF.getFunction();
++  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
++  const SIInstrInfo &TII = *MF.getSubtarget<GCNSubtarget>().getInstrInfo();
++  for (const Span &S : Spans) {
++    if (!(S.Region ? S.Flags & AMDGPU::FlyRegionManual : Default))
++      continue;
++    // The op with the highest tag so far, and whether it is reported.
++    const MachineInstr *Last = nullptr;
++    unsigned LastK = 0;
++    bool Reported = false;
++    for (const MachineInstr *MI : S.Insts) {
++      // The op itself, as in findRebuilt().
++      unsigned K = AMDGPU::getFlyTag(*MI);
++      if (!K || tagRegion(Table, K) != S.Region ||
++          !tagIsInstructionLevel(Table, K) || MI->isTransient() ||
++          isMove(*MI) || is_contained(Rebuilt, MI))
++        continue;
++      StringRef Desc = tagDescription(Table, K);
++      if (isAccessTag(Desc) ? accessKind(*MI).empty() : !mustBeEmitted(Desc))
++        continue;
++      if (K >= LastK) {
++        Reported &= K == LastK;
++        Last = MI;
++        LastK = K;
++        continue;
++      }
++      if (Reported)
++        continue;
++      Reported = true;
++      std::string What = "'" + tagDescription(Table, LastK).str() + "'";
++      if (const DILocation *Loc = tagOriginal(Table, LastK))
++        What += (" (" + Loc->getFilename() + ":" + Twine(Loc->getLine()) + ")")
++                    .str();
++      bool Loads = Last->mayLoad() && MI->mayLoad() && !Last->mayStore() &&
++                   !MI->mayStore();
++      // The two endings: loads that selection put together, and the rest.
++      const char *Ending =
++          Loads ? ": instruction selection put loads on one base together. In "
++                  "manual-mode code an access is emitted where it is written"
++                : ". In manual-mode code what is written is emitted in the "
++                  "written order";
++      std::string Text;
++      raw_string_ostream OS(Text);
++      OS << What << " was written behind '" << Desc << "' and is selected in "
++         << "front of it (" << TII.getName(Last->getOpcode()) << " in front of "
++         << TII.getName(MI->getOpcode()) << ")" << Ending;
++      Problem P = {"moved", Text};
++      if (S.Region)
++        Snap.RegionProblems[S.Region].push_back(std::move(P));
++      else
++        Snap.Problems.push_back(std::move(P));
++    }
++  }
++}
++
+ /// Instruction-level ops of manual-mode code that are not in the IR that was
+ /// selected: an IR pass merged one with an identical op (two loads of one
+ /// address become one), removed it, or moved it and dropped its tag on the
+@@ -852,6 +924,7 @@ public:
+     findDisplaced(MF, Spans, MLI, Default, Snap);
+     findLost(MF, Spans, Default, Snap);
+     findRebuilt(MF, Spans, Rebuilt, Default, Snap);
++    findSelectedEarly(MF, Spans, Rebuilt, Default, Snap);
+ 
+     // A pass that drops the tag of what it moves is not seen by that. IR LICM
+     // does, and against it stands the loop fence, so the fence must still be
+@@ -984,7 +1057,10 @@ public:
+   }
+ 
+   std::string print(const MachineInstr &MI) {
+-    int Opc = TII.pseudoToMCOpcode(MI.getOpcode());
++    // A wait that the insertion of waits may still keep or drop is printed
++    // as the wait it stands for: it has no encoding of its own.
++    int Opc = TII.pseudoToMCOpcode(
++        SIInstrInfo::getNonSoftWaitcntOpcode(MI.getOpcode()));
+     // A pseudo that is still here has no assembly form; name it.
+     if (Opc >= 0 && IP && !TII.get(Opc).isPseudo()) {
+       MCInst Inst;
+@@ -1819,11 +1895,21 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+ 
+   // Put back what the tags replaced, so that emitted line tables are those of
+   // the kernel source, or none.
++  // A request for a wait that is still here stands in a region that is
++  // emitted as written, where the insertion of waits leaves every wait as it
++  // is. It is reported above, as added; it has no encoding, so it is taken
++  // out.
++  bool Changed = false;
+   for (MachineBasicBlock &MBB : MF)
+-    for (MachineInstr &MI : MBB.instrs())
+-      if (unsigned Tag = AMDGPU::getFlyTag(MI))
++    for (MachineInstr &MI : make_early_inc_range(MBB.instrs())) {
++      if (MI.getOpcode() == AMDGPU::S_WAITCNT_lds_direct) {
++        MI.eraseFromParent();
++        Changed = true;
++      } else if (unsigned Tag = AMDGPU::getFlyTag(MI)) {
+         MI.setDebugLoc(DebugLoc(tagOriginal(Table, Tag)));
+-  return false;
++      }
++    }
++  return Changed;
+ }
+ 
+ char AMDGPUFlyRegionSnapshot::ID = 0;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
+index e8c42bd05..65196cadb 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
+@@ -12,6 +12,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
+ #include "llvm/IR/DiagnosticInfo.h"
+@@ -201,6 +202,13 @@ bool AMDGPULowerIntrinsicsImpl::visitBarrier(IntrinsicInst &I) {
+     IsWorkgroupScope = true;
+   }
+ 
++  // FlyDSL extension: a barrier written in manual-mode code is emitted, as
++  // every instruction written there is.
++  if (IsWorkgroupScope && IsSingleWaveWG &&
++      I.getIntrinsicID() == Intrinsic::amdgcn_s_barrier &&
++      AMDGPU::isFlyManualTag(I.getDebugLoc()))
++    IsSingleWaveWG = false;
++
+   if (IsWorkgroupScope && IsSingleWaveWG) {
+     // Down-grade waits, remove split signals.
+     if (I.getIntrinsicID() == Intrinsic::amdgcn_s_barrier ||
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index c4e6fff6f..dd9a901fa 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -31,6 +31,7 @@
+ #include "llvm/CodeGen/RegisterScavenging.h"
+ #include "llvm/CodeGen/ScheduleDAG.h"
+ #include "llvm/IR/DiagnosticInfo.h"
++#include "llvm/IR/IntrinsicInst.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/MC/MCContext.h"
+ #include "llvm/Support/CommandLine.h"
+@@ -377,12 +378,34 @@ bool SIInstrInfo::isSafeToSink(MachineInstr &MI,
+   return true;
+ }
+ 
++/// FlyDSL extension: whether \p Load is a load written in manual-mode code. A
++/// load of a kernel argument carries the tag of the code it is placed in front
++/// of, and it is the compiler's.
++static bool isFlyWrittenLoad(const SDNode *Load) {
++  if (!AMDGPU::isFlyManualTag(Load->getDebugLoc(), AMDGPU::FlyFenceLoadCluster))
++    return false;
++  for (const MachineMemOperand *MMO :
++       cast<MachineSDNode>(Load)->memoperands()) {
++    const Value *V = MMO->getValue();
++    const auto *II =
++        V ? dyn_cast<IntrinsicInst>(getUnderlyingObject(V)) : nullptr;
++    if (II && II->getIntrinsicID() == Intrinsic::amdgcn_kernarg_segment_ptr)
++      return false;
++  }
++  return true;
++}
++
+ bool SIInstrInfo::areLoadsFromSameBasePtr(SDNode *Load0, SDNode *Load1,
+                                           int64_t &Offset0,
+                                           int64_t &Offset1) const {
+   if (!Load0->isMachineOpcode() || !Load1->isMachineOpcode())
+     return false;
+ 
++  // FlyDSL extension: a load of manual-mode code is emitted where it is
++  // written, so selection does not put it beside another load of its base.
++  if (isFlyWrittenLoad(Load0) || isFlyWrittenLoad(Load1))
++    return false;
++
+   unsigned Opc0 = Load0->getMachineOpcode();
+   unsigned Opc1 = Load1->getMachineOpcode();
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-atomic.ll b/llvm/test/CodeGen/AMDGPU/fly-region-atomic.ll
+new file mode 100644
+index 000000000..19df82911
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-atomic.ll
+@@ -0,0 +1,100 @@
++; FlyDSL region modes: an atomic between the markers of a region stays as it
++; is written. The atomic optimizer turns an atomic whose pointer is the same
++; for every lane into one operation of one lane under a condition, which
++; splits the block; a region is checked block by block, so the region would
++; be refused ("one-block") in every mode, the auto mode (flags 0) included.
++; Between markers the atomic is selected as it is: one instruction, once per
++; lane, in the block of its region. An atomic outside a region is rewritten
++; as without region modes (function "outside").
++;
++; A check region (flags 7) holds instructions on placed registers, so an IR
++; atomic there is still refused, with the reason that applies ("unassigned")
++; and not with "one-block".
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/auto.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/auto.gfx942. -o - %t/auto.gfx942.bc | FileCheck --check-prefixes=ASM %s
++; RUN: cat %t/auto.gfx942.lds.json %t/auto.gfx942.global.json | FileCheck --implicit-check-not=one-block --check-prefixes=JSON,JSON-OK %s
++; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/man.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/man.gfx942. -o - %t/man.gfx942.bc | FileCheck --check-prefixes=ASM %s
++; RUN: cat %t/man.gfx942.lds.json %t/man.gfx942.global.json | FileCheck --implicit-check-not=one-block --check-prefixes=JSON,JSON-OK %s
++; RUN: sed -e 's/@FLAGS@/7/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/rep.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/rep.gfx942. -o - %t/rep.gfx942.bc | FileCheck --check-prefixes=ASM %s
++; RUN: cat %t/rep.gfx942.lds.json %t/rep.gfx942.global.json | FileCheck --implicit-check-not=one-block --check-prefixes=JSON,JSON-REP %s
++; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/auto.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/auto.gfx950. -o - %t/auto.gfx950.bc | FileCheck --check-prefixes=ASM %s
++; RUN: cat %t/auto.gfx950.lds.json %t/auto.gfx950.global.json | FileCheck --implicit-check-not=one-block --check-prefixes=JSON,JSON-OK %s
++; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/man.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/man.gfx950. -o - %t/man.gfx950.bc | FileCheck --check-prefixes=ASM %s
++; RUN: cat %t/man.gfx950.lds.json %t/man.gfx950.global.json | FileCheck --implicit-check-not=one-block --check-prefixes=JSON,JSON-OK %s
++; RUN: sed -e 's/@FLAGS@/7/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/rep.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/rep.gfx950. -o - %t/rep.gfx950.bc | FileCheck --check-prefixes=ASM %s
++; RUN: cat %t/rep.gfx950.lds.json %t/rep.gfx950.global.json | FileCheck --implicit-check-not=one-block --check-prefixes=JSON,JSON-REP %s
++
++; ASM-LABEL: lds:
++; ASM-NOT:   v_mbcnt
++; ASM:       ; fly_region_begin id(1)
++; ASM:       ds_add_rtn_u32
++; ASM-NEXT:  ; fly_region_end id(1)
++; ASM-LABEL: global:
++; ASM-NOT:   v_mbcnt
++; ASM:       ; fly_region_begin id(1)
++; ASM:       global_atomic_add
++; ASM-NEXT:  ; fly_region_end id(1)
++; ASM-LABEL: outside:
++; ASM:       ; fly_region_end id(1)
++; ASM-NEXT:  v_mbcnt_lo_u32_b32
++; ASM:       s_and_saveexec_b64
++; ASM:       ds_add_rtn_u32
++
++; JSON-LABEL:     "kernel": "lds",
++; JSON:           "status": "ok",
++; JSON-OK:        "status": "ok",
++; JSON-REP:       "status": "violation",
++; JSON-REP:       "check": "unassigned",
++; JSON:           "asm": "ds_add_rtn_u32 {{.*}}",
++; JSON:           "ir": "atomicrmw"
++; JSON-LABEL:     "kernel": "global",
++; JSON:           "status": "ok",
++; JSON-OK:        "status": "ok",
++; JSON-REP:       "status": "violation",
++; JSON-REP:       "check": "unassigned",
++; JSON:           "asm": "global_atomic_add {{.*}}",
++; JSON:           "ir": "atomicrmw"
++
++define amdgpu_kernel void @lds(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %slot = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %old = atomicrmw add ptr addrspace(3) null, i32 1 syncscope("workgroup") monotonic, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  store i32 %old, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++define amdgpu_kernel void @global(ptr addrspace(1) %counter, ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %slot = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %old = atomicrmw add ptr addrspace(1) %counter, i32 1 syncscope("workgroup") monotonic, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  store i32 %old, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++define amdgpu_kernel void @outside(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %slot = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  store i32 %tid, ptr addrspace(1) %slot, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %old = atomicrmw add ptr addrspace(3) null, i32 1 syncscope("workgroup") monotonic, align 4
++  store i32 %old, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="auto" "uniform-work-group-size" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll
+new file mode 100644
+index 000000000..8111921ae
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll
+@@ -0,0 +1,79 @@
++; FlyDSL region modes: a barrier written in manual-mode code of a work-group
++; of one wave is emitted. Outside manual-mode code such a barrier
++; synchronises nothing and is dropped, as without region modes (flags 0, an
++; "auto" region). In manual-mode code what is written is emitted: flags 1
++; (manual), 3 and 7.
++;
++; A place that has the call and no block around it asks the tag of the call
++; whether it is manual-mode code. With that mark of the tags switched off
++; (-amdgpu-fly-manual-marks=0, for tests) the barrier is dropped as in auto
++; code.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/auto.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/auto.gfx942. -o - %t/auto.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
++; RUN: cat %t/auto.gfx942.barrier.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
++; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/man.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/man.gfx942. -o - %t/man.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: cat %t/man.gfx942.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
++; RUN: sed -e 's/@FLAGS@/3/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/fix.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/fix.gfx942. -o - %t/fix.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: cat %t/fix.gfx942.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
++; RUN: sed -e 's/@FLAGS@/7/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/rep.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/rep.gfx942. -o - %t/rep.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: cat %t/rep.gfx942.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
++; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -amdgpu-fly-manual-marks=0 -passes='default<O2>' -o %t/nomark.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/nomark.gfx942. -o - %t/nomark.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
++; RUN: cat %t/nomark.gfx942.barrier.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
++; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/auto.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/auto.gfx950. -o - %t/auto.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
++; RUN: cat %t/auto.gfx950.barrier.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
++; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/man.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/man.gfx950. -o - %t/man.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: cat %t/man.gfx950.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
++; RUN: sed -e 's/@FLAGS@/3/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/fix.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/fix.gfx950. -o - %t/fix.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: cat %t/fix.gfx950.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
++; RUN: sed -e 's/@FLAGS@/7/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/rep.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/rep.gfx950. -o - %t/rep.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: cat %t/rep.gfx950.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
++
++; ASM-LABEL: barrier:
++; ASM:            ; fly_region_begin id(1)
++; ASM-NEXT:       v_add_u32_e64 v20, v0, v0
++; ASM-KEPT-NEXT:  s_barrier
++; ASM-AUTO-NEXT:  ; wave barrier
++; ASM-NEXT:       v_add_u32_e64 v21, v20, v0
++; ASM-NEXT:       ; fly_region_end id(1)
++;
++; JSON-LABEL: "kernel": "barrier",
++; JSON:           "status": "ok",
++; JSON-KEPT:      "asm": "s_barrier",
++; JSON-KEPT-NEXT: "ir": "llvm.amdgcn.s.barrier"
++; JSON-AUTO-NOT:  s_barrier
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare void @llvm.amdgcn.s.barrier()
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32 immarg, i32 immarg)
++
++define amdgpu_kernel void @barrier(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %x = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %tid, i32 %tid)
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 20, i32 1)
++  call void @llvm.amdgcn.s.barrier()
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %x.p, i32 %tid)
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y, i32 21, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %y.p, ptr addrspace(1) %g
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
++
++!0 = !{!"V_ADD_U32_e64", !"keep", !"def1=v20"}
++!1 = !{!"V_ADD_U32_e64", !"keep", !"def1=v21"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
+new file mode 100644
+index 000000000..902101cc1
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
+@@ -0,0 +1,179 @@
++; FlyDSL region modes: loads on one base in manual-mode code. Instruction
++; selection puts loads on one base whose offsets are close together beside
++; each other. In manual-mode code it does not: a load is emitted where it is
++; written (buffer loads, LDS reads, scalar loads; flags 1). Without that
++; fence (-amdgpu-fly-manual-fences=63) the load written first is selected
++; behind the load of the other base, and the region checker reports it: the
++; violation "moved" of the region. In an "auto" region (flags 0) the loads
++; are put together as without region modes and nothing is checked. At a
++; distance of 64 bytes the loads are not put together at all.
++;
++; The fence asks the tag of the load whether it is manual-mode code. A tag
++; that lost that mark on the way (here: taken out of the IR between opt and
++; llc) is still a tag, so the loads are put together and the checker reports
++; it as above.
++; The same with the mark of the tags switched off (-amdgpu-fly-manual-marks=0,
++; for tests).
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/keep.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/keep.gfx942. -o - %t/keep.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-KEEP %s
++; RUN: cat %t/keep.gfx942.buffer.json %t/keep.gfx942.lds.json %t/keep.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-KEEP %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/nofence.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/nofence.gfx942. -o - %t/nofence.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-MOVED %s
++; RUN: cat %t/nofence.gfx942.buffer.json %t/nofence.gfx942.lds.json %t/nofence.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -S | sed -e 's/, isImplicitCode: true//' > %t/nomark.gfx942.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/nomark.gfx942. -o - %t/nomark.gfx942.ll | FileCheck --check-prefixes=ASM,ASM-MOVED %s
++; RUN: cat %t/nomark.gfx942.buffer.json %t/nomark.gfx942.lds.json %t/nomark.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
++; RUN: sed -e 's/@FLAGS@/0/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/auto.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/auto.gfx942. -o - %t/auto.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
++; RUN: cat %t/auto.gfx942.buffer.json %t/auto.gfx942.lds.json %t/auto.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/64/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/far.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/far.gfx942. -o - %t/far.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-FAR %s
++; RUN: cat %t/far.gfx942.buffer.json %t/far.gfx942.lds.json %t/far.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-FAR %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/keep.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/keep.gfx950. -o - %t/keep.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-KEEP %s
++; RUN: cat %t/keep.gfx950.buffer.json %t/keep.gfx950.lds.json %t/keep.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-KEEP %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/nofence.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/nofence.gfx950. -o - %t/nofence.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-MOVED %s
++; RUN: cat %t/nofence.gfx950.buffer.json %t/nofence.gfx950.lds.json %t/nofence.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -S | sed -e 's/, isImplicitCode: true//' > %t/nomark.gfx950.ll
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/nomark.gfx950. -o - %t/nomark.gfx950.ll | FileCheck --check-prefixes=ASM,ASM-MOVED %s
++; RUN: cat %t/nomark.gfx950.buffer.json %t/nomark.gfx950.lds.json %t/nomark.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -amdgpu-fly-manual-marks=0 -passes='default<O2>' -o %t/off.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/off.gfx942. -o - %t/off.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-MOVED %s
++; RUN: cat %t/off.gfx942.buffer.json %t/off.gfx942.lds.json %t/off.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
++; RUN: sed -e 's/@FLAGS@/0/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/auto.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/auto.gfx950. -o - %t/auto.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
++; RUN: cat %t/auto.gfx950.buffer.json %t/auto.gfx950.lds.json %t/auto.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
++; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/64/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/far.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/far.gfx950. -o - %t/far.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-FAR %s
++; RUN: cat %t/far.gfx950.buffer.json %t/far.gfx950.lds.json %t/far.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-FAR %s
++
++; ASM-LABEL: buffer:
++; ASM:             ; fly_region_begin id(1)
++; ASM-KEEP:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-KEEP:        buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-KEEP:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:16
++; ASM-FAR:         buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-FAR:         buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-FAR:         buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:64
++; ASM-MOVED:       buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-MOVED:       buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-MOVED:       buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:16
++; ASM-AUTO:        buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-AUTO:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
++; ASM-AUTO:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:16
++; ASM:             ; fly_region_end id(1)
++;
++; ASM-LABEL: lds:
++; ASM:             ; fly_region_begin id(1)
++; ASM-KEEP:        ds_read_b32 v{{[0-9]+}}, v[[A:[0-9]+]]{{$}}
++; ASM-KEEP:        ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
++; ASM-KEEP:        ds_read_b32 v{{[0-9]+}}, v[[A]] offset:16
++; ASM-FAR:         ds_read_b32 v{{[0-9]+}}, v[[A:[0-9]+]]{{$}}
++; ASM-FAR:         ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
++; ASM-FAR:         ds_read_b32 v{{[0-9]+}}, v[[A]] offset:64
++; ASM-MOVED:       ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
++; ASM-MOVED:       ds_read_b32 v{{[0-9]+}}, v[[A:[0-9]+]]{{$}}
++; ASM-MOVED:       ds_read_b32 v{{[0-9]+}}, v[[A]] offset:16
++; ASM-AUTO:        ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
++; ASM-AUTO:        ds_read2_b32 v[{{[0-9]+:[0-9]+}}], v{{[0-9]+}} offset1:4
++; ASM:             ; fly_region_end id(1)
++;
++; ASM-LABEL: scalar:
++; ASM:             ; fly_region_begin id(1)
++; ASM-KEEP:        s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
++; ASM-KEEP:        s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
++; ASM-KEEP:        s_load_dword s{{[0-9]+}}, s[[[A]]], 0x10
++; ASM-FAR:         s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
++; ASM-FAR:         s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
++; ASM-FAR:         s_load_dword s{{[0-9]+}}, s[[[A]]], 0x40
++; ASM-MOVED:       s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
++; ASM-MOVED:       s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
++; ASM-MOVED:       s_load_dword s{{[0-9]+}}, s[[[A]]], 0x10
++; ASM-AUTO:        s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
++; ASM-AUTO:        s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
++; ASM-AUTO:        s_load_dword s{{[0-9]+}}, s[[[A]]], 0x10
++; ASM:             ; fly_region_end id(1)
++;
++; JSON-LABEL: "kernel": "buffer",
++; JSON-KEEP:       "status": "ok",
++; JSON-FAR:        "status": "ok",
++; JSON-AUTO:       "status": "ok",
++; JSON-MOVED:      "status": "violation",
++; JSON-MOVED:      "check": "moved",
++; JSON-MOVED-NEXT: "message": "'llvm.amdgcn.raw.ptr.buffer.load.i32' was written behind 'llvm.amdgcn.raw.ptr.buffer.load.i32' and is selected in front of it (BUFFER_LOAD_DWORD_OFFEN in front of BUFFER_LOAD_DWORD_OFFEN): instruction selection put loads on one base together. In manual-mode code an access is emitted where it is written"
++; JSON-LABEL: "kernel": "lds",
++; JSON-KEEP:       "status": "ok",
++; JSON-FAR:        "status": "ok",
++; JSON-AUTO:       "status": "ok",
++; JSON-MOVED:      "status": "violation",
++; JSON-MOVED:      "check": "moved",
++; JSON-MOVED-NEXT: "message": "'load.as3' was written behind 'load.as3' and is selected in front of it (DS_READ_B32_gfx9 in front of DS_READ_B32_gfx9): instruction selection put loads on one base together. In manual-mode code an access is emitted where it is written"
++; JSON-LABEL: "kernel": "scalar",
++; JSON-KEEP:       "status": "ok",
++; JSON-FAR:        "status": "ok",
++; JSON-AUTO:       "status": "ok",
++; JSON-MOVED:      "status": "violation",
++; JSON-MOVED:      "check": "moved",
++; JSON-MOVED-NEXT: "message": "'load.as4' was written behind 'load.as4' and is selected in front of it (S_LOAD_DWORD_IMM in front of S_LOAD_DWORD_IMM): instruction selection put loads on one base together. In manual-mode code an access is emitted where it is written"
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1), i16, i64, i32)
++declare i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8), i32, i32, i32 immarg)
++declare void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32, ptr addrspace(8), i32, i32, i32 immarg)
++
++define amdgpu_kernel void @buffer(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ra = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1) %pa, i16 0, i64 4294967295, i32 159744)
++  %rb = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1) %pb, i16 0, i64 4294967295, i32 159744)
++  %rc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1) %pc, i16 0, i64 4294967295, i32 159744)
++  %o = shl i32 %tid, 2
++  %o.far = add i32 %o, @DIST@
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %a0 = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %ra, i32 %o, i32 0, i32 0)
++  %b0 = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %rb, i32 %o, i32 0, i32 0)
++  %a1 = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %ra, i32 %o.far, i32 0, i32 0)
++  %x = xor i32 %a0, %b0
++  %y = xor i32 %x, %a1
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %y, ptr addrspace(8) %rc, i32 %o, i32 0, i32 0)
++  ret void
++}
++
++define amdgpu_kernel void @lds(ptr addrspace(3) %la, ptr addrspace(3) %lb, ptr addrspace(1) %pc) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga0 = getelementptr i32, ptr addrspace(3) %la, i32 %tid
++  %gb0 = getelementptr i32, ptr addrspace(3) %lb, i32 %tid
++  %ga1 = getelementptr i8, ptr addrspace(3) %ga0, i32 @DIST@
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %a0 = load i32, ptr addrspace(3) %ga0
++  %b0 = load i32, ptr addrspace(3) %gb0
++  %a1 = load i32, ptr addrspace(3) %ga1
++  %x = xor i32 %a0, %b0
++  %y = xor i32 %x, %a1
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %pc, i32 %tid
++  store i32 %y, ptr addrspace(1) %g
++  ret void
++}
++
++define amdgpu_kernel void @scalar(ptr addrspace(4) %ka, ptr addrspace(4) %kb, ptr addrspace(1) %pc) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ga1 = getelementptr i8, ptr addrspace(4) %ka, i32 @DIST@
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %a0 = load i32, ptr addrspace(4) %ka
++  %b0 = load i32, ptr addrspace(4) %kb
++  %a1 = load i32, ptr addrspace(4) %ga1
++  %x = xor i32 %a0, %b0
++  %y = xor i32 %x, %a1
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %pc, i32 %tid
++  store i32 %y, ptr addrspace(1) %g
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="256,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-report-fence.ll b/llvm/test/CodeGen/AMDGPU/fly-region-report-fence.ll
+new file mode 100644
+index 000000000..0f5922005
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-report-fence.ll
+@@ -0,0 +1,131 @@
++; FlyDSL region modes: a fence in a region whose written waits are recorded
++; (flags 7, emitted as written; flags 3 with the region report). The memory
++; legalizer turns the fence into a wait that the insertion of waits may keep
++; or drop. Such a wait is recorded and printed as the wait it stands for.
++; In a region that is emitted as written it is kept, and it is not the
++; author's: the region has the violation "added". In a region with the
++; flags 3 the insertion of waits treats it as in any other code.
++; For a release fence the legalizer also asks for the wait for loads into
++; LDS, with an instruction that has no encoding and that the insertion of
++; waits resolves. In a region that is emitted as written it is left, so it
++; is reported as added and taken out before emission. A fence of one
++; address space has that request alone.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: sed -e 's/@FLAGS@/7/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/rep.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/rep.gfx942. -o - %t/rep.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-REP %s
++; RUN: cat %t/rep.gfx942.fence.json | FileCheck --check-prefixes=JSON,JSON-REP %s
++; RUN: cat %t/rep.gfx942.release.json | FileCheck --check-prefixes=REL,REL-REP --implicit-check-not=written-wait %s
++; RUN: cat %t/rep.gfx942.release_one_as.json | FileCheck --check-prefixes=ONE,ONE-REP --implicit-check-not=written-wait %s
++; RUN: sed -e 's/@FLAGS@/3/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/fix.gfx942.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/fix.gfx942. -o - %t/fix.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-FIX %s
++; RUN: cat %t/fix.gfx942.fence.json | FileCheck --check-prefixes=JSON,JSON-FIX %s
++; RUN: cat %t/fix.gfx942.release.json | FileCheck --check-prefixes=REL,REL-FIX --implicit-check-not=written-wait %s
++; RUN: cat %t/fix.gfx942.release_one_as.json | FileCheck --check-prefixes=ONE,ONE-FIX --implicit-check-not=written-wait %s
++; RUN: sed -e 's/@FLAGS@/7/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/rep.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/rep.gfx950. -o - %t/rep.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-REP %s
++; RUN: cat %t/rep.gfx950.fence.json | FileCheck --check-prefixes=JSON,JSON-REP %s
++; RUN: cat %t/rep.gfx950.release.json | FileCheck --check-prefixes=REL,REL-REP --implicit-check-not=written-wait %s
++; RUN: cat %t/rep.gfx950.release_one_as.json | FileCheck --check-prefixes=ONE,ONE-REP --implicit-check-not=written-wait %s
++; RUN: sed -e 's/@FLAGS@/3/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -passes='default<O2>' -o %t/fix.gfx950.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -amdgpu-fly-regplan -amdgpu-fly-region-plan -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-machine-op -O2 -amdgpu-fly-region-report=%t/fix.gfx950. -o - %t/fix.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-FIX %s
++; RUN: cat %t/fix.gfx950.fence.json | FileCheck --check-prefixes=JSON,JSON-FIX %s
++; RUN: cat %t/fix.gfx950.release.json | FileCheck --check-prefixes=REL,REL-FIX --implicit-check-not=written-wait %s
++; RUN: cat %t/fix.gfx950.release_one_as.json | FileCheck --check-prefixes=ONE,ONE-FIX --implicit-check-not=written-wait %s
++
++; ASM-LABEL: fence:
++; ASM-REP:       ; fly_region_begin id(1) flags(7)
++; ASM-FIX:       ; fly_region_begin id(1) flags(3)
++; ASM-NEXT:      v_add_u32_e64 v20, v0, v0
++; ASM-NEXT:      s_waitcnt lgkmcnt(0)
++; ASM-NEXT:      v_add_u32_e64 v21, v20, v0
++; ASM-NEXT:      ; fly_region_end id(1)
++;
++; JSON-LABEL: "kernel": "fence",
++; JSON-FIX:       "status": "ok",
++; JSON-REP:       "status": "violation",
++; JSON-REP:       "check": "added",
++; JSON-REP-NEXT:  "message": "'s_waitcnt {{.*}}' was added by the compiler in a region that is emitted as written"
++; JSON-NOT:       written-wait
++;
++; ASM-LABEL: release:
++; ASM-REP:       ; fly_region_begin id(1) flags(7)
++; ASM-FIX:       ; fly_region_begin id(1) flags(3)
++; ASM-NEXT:      v_add_u32_e64 v20, v0, v0
++; ASM-NEXT:      s_waitcnt lgkmcnt(0)
++; ASM-NEXT:      v_add_u32_e64 v21, v20, v0
++; ASM-NEXT:      ; fly_region_end id(1)
++;
++; REL-LABEL: "kernel": "release",
++; REL-FIX:       "status": "ok",
++; REL-REP:       "status": "violation",
++; REL-REP:       "check": "added",
++; REL-REP-NEXT:  "message": "'s_waitcnt lgkmcnt(0)' was added by the compiler in a region that is emitted as written"
++; REL-REP:       "check": "added",
++; REL-REP-NEXT:  "message": "'s_waitcnt_lds_direct' was added by the compiler in a region that is emitted as written"
++;
++; ASM-LABEL: release_one_as:
++; ASM-REP:       ; fly_region_begin id(1) flags(7)
++; ASM-FIX:       ; fly_region_begin id(1) flags(3)
++; ASM-NEXT:      v_add_u32_e64 v20, v0, v0
++; ASM-NEXT:      v_add_u32_e64 v21, v20, v0
++; ASM-NEXT:      ; fly_region_end id(1)
++;
++; ONE-LABEL: "kernel": "release_one_as",
++; ONE-FIX:       "status": "ok",
++; ONE-REP:       "status": "violation",
++; ONE-REP:       "check": "added",
++; ONE-REP-NEXT:  "message": "'s_waitcnt_lds_direct' was added by the compiler in a region that is emitted as written"
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32 immarg, i32 immarg)
++
++define amdgpu_kernel void @fence(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %x = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %tid, i32 %tid)
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 20, i32 1)
++  fence syncscope("workgroup") acquire
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %x.p, i32 %tid)
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y, i32 21, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %y.p, ptr addrspace(1) %g
++  ret void
++}
++
++define amdgpu_kernel void @release(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %x = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %tid, i32 %tid)
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 20, i32 1)
++  fence syncscope("workgroup") release
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %x.p, i32 %tid)
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y, i32 21, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %y.p, ptr addrspace(1) %g
++  ret void
++}
++
++define amdgpu_kernel void @release_one_as(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %x = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %tid, i32 %tid)
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 20, i32 1)
++  fence syncscope("workgroup-one-as") release
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %x.p, i32 %tid)
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y, i32 21, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %y.p, ptr addrspace(1) %g
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
++
++!0 = !{!"V_ADD_U32_e64", !"keep", !"def1=v20"}
++!1 = !{!"V_ADD_U32_e64", !"keep", !"def1=v21"}

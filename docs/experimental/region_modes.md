@@ -164,6 +164,14 @@ for k in range(0, n, 2):
   loop. Other target intrinsics (a thread index, a register placement, a math function) are arithmetic
   to the first check: two identical ones may become one. Not detected: such an intrinsic that a pass moves
   to another block while losing track of where it was written.
+  An instruction-level op that instruction selection puts in front of one written before it is `moved:
+  '<op>' (<file>:<line>) was written behind '<op2>' and is selected in front of it (<OPC> in front of
+  <OPC2>)`, which for two loads goes on `: instruction selection put loads on one base together. In
+  manual-mode code an access is emitted where it is written`.
+  Instruction selection puts loads on one base whose offsets are close beside each other, but not a load
+  written in manual-mode code: such a load is emitted where it is written, and the `moved` text above is a
+  defect of the compiler. The loads of the kernel's arguments are the compiler's and stand where it places
+  them, also in a kernel that is `"manual"` as a whole.
 - **Waits and nops are added.** LLVM adds the `s_waitcnt` and `s_nop` the final order needs. The report lists
   them apart from the instructions, with `origin: "compiler"`; one the author wrote has `origin: "author"`.
   A wait the author writes can only add to what LLVM requires. Write a wait with `fx.rocdl.s_waitcnt(...)`
@@ -275,8 +283,8 @@ result. In a `compiler="check"` region such ops are kept as written: not shrunk,
   the written ones. In a `compiler="check"` region under `"warn"` or `"error"` on gfx942 and gfx950 the compiler
   adds none: keep the written nops, or write the ones the warning names. In a `compiler="none"` region nothing
   is added and nothing is a warning or an error: the author writes every wait and nop.
-- `fx.rocdl.s_barrier()` is deleted by LLVM when the work-group has one wave; `fx.rocdl.mir("S_BARRIER")` is
-  emitted.
+- `fx.rocdl.s_barrier()` is deleted by LLVM when the work-group has one wave, except in manual-mode code, where
+  it is emitted; `fx.rocdl.mir("S_BARRIER")` is emitted.
 - An instruction that reads SCC, VCC or M0 takes the value by keyword (`scc=`, `vcc=`, `m0=`; see
   [`machine_instructions.md`](machine_instructions.md)). The write of M0 for a load into LDS is then an
   instruction of the author's, where the author puts it: `m0 = fx.rocdl.mir("S_MOV_B32", destination,
@@ -1288,14 +1296,14 @@ switch name that is no region) comes before any check: made an error, it stops t
 | Check | Meaning |
 | --- | --- |
 | `order: reordered` / `duplicated` / `created` / `moved out of the region` | the emitted order of a part is not the written one |
-| `moved` | an instruction-level op is in another block, loop or region than it was written in |
+| `moved` | an instruction-level op is in another block, loop or region than it was written in, or instruction selection put it in front of one written before it |
 | `removed` | an instruction-level op of manual-mode code is in no emitted instruction |
 | `shape` | the region holds control flow other than `if` / `else` and loops with one exit |
 | `one-block` | a region begins and ends in different blocks and the LLVM in use has no `fly-region-spans.patch` |
 | `sched-hint` | a scheduling hint reached the code generator in manual-mode code (one written through the DSL is stopped earlier, see below) |
 | `loop-fence` | a loop that holds manual-mode code lost the metadata that keeps code motion off it |
 | `exact` | an instruction of a `compiler="check"` region is arithmetic, was added by the compiler, or is the copy of a placement |
-| `added:` | a pass added a wait or nop in a `compiler="check"` region it should have left alone: a defect of the compiler, not of the source. One case comes from the source: on gfx942 and gfx950 a 64-bit shift by a register (`V_LSHLREV_B64_e64`, `V_LSHRREV_B64_e64`, `V_ASHRREV_I64_e64`) whose amount is in the last register of a block of eight (`v7`, `v15`, ...) with the next register unused gets a fix-up from the compiler (a wait and two `v_swap_b32`), and under `"warn"` / `"error"` that wait is this violation: put the amount in another register |
+| `added:` | a pass added a wait or nop in a `compiler="check"` region it should have left alone: a defect of the compiler, not of the source. One case comes from the source: on gfx942 and gfx950 a 64-bit shift by a register (`V_LSHLREV_B64_e64`, `V_LSHRREV_B64_e64`, `V_ASHRREV_I64_e64`) whose amount is in the last register of a block of eight (`v7`, `v15`, ...) with the next register unused gets a fix-up from the compiler (a wait and two `v_swap_b32`), and under `"warn"` / `"error"` that wait is this violation: put the amount in another register. A second: the wait of an `fx.memory_fence` in the region is the compiler's, and under `"warn"` / `"error"` on gfx942 and gfx950 it is this violation (`added: 's_waitcnt lgkmcnt(0)' was added by the compiler in a region that is emitted as written` for an acquire fence of the work-group; a `Release`, `AcqRel` or `SeqCst` fence of the work-group has a second violation behind it, `added: 's_waitcnt_lds_direct' was added by the compiler in a region that is emitted as written`, which names the compiler's request for the wait for loads into LDS, not an instruction that can be written); under `hazards="fix"` or in `compiler="assist"` code the region compiles and the report lists that wait as the compiler's |
 | `written-wait:` | a wait the author wrote was changed or is gone; the message gives the written and the emitted text: a defect of the compiler, not of the source |
 | `unassigned` | a register defined in a `compiler="check"` region has no placement |
 | `plan: ...` | a placement, group or cap of the register plan was not met |
