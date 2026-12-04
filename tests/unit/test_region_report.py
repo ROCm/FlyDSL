@@ -1908,7 +1908,7 @@ def test_a_refusal_of_llvm_gets_the_line_of_what_it_names():
         # Both kernels have a region 1: the function says which.
         f"{other}{region}: pos 0 ('S_MOV_B32'): uses s50": ("other.py", 12),
         # Neither an item nor a pos: the region, also when the text has no number for it.
-        f"{count}{region}: a raw region is the whole function, the call and 'ret void'; found 2 basic blocks": (
+        f"{count}{region}: a raw kernel is the whole function, the call and 'ret void'; found 2 basic blocks": (
             "kernel.py",
             11,
         ),

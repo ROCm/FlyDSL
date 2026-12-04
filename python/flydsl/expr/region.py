@@ -134,11 +134,9 @@ nowhere else; not written it is ``"assist"``, whatever is around the region.
     write a register the kernel keeps for itself (its stack pointer, in a
     kernel that calls a function; its frame pointer). Such a region
     stands in ``"auto"`` code: inside another region, or in a kernel whose
-    mode a switch sets to ``"manual"``, it is not supported yet, and neither
-    is a ``compiler="check"`` region in the same kernel that reports hazards
-    (``hazards="warn"`` or ``"error"``): write ``hazards="fix"`` for that
-    one. What the compiler refuses of such a region is a
-    :class:`flydsl.RegionError` with its text and the line.
+    mode a switch sets to ``"manual"``, it is not supported yet. What the
+    compiler refuses of such a region is a :class:`flydsl.RegionError` with
+    its text and the line.
 
 An ``"auto"`` or ``"manual"`` region may hold dynamic branches (``if``) and
 loops, and other regions::

@@ -945,24 +945,18 @@ def _beside_a_checked_region(**hazards):
     def body(a, n):
         with fx.region("checked", mode="manual", compiler="check", **hazards):
             fx.rocdl.s_waitcnt(vmcnt=0)
-        with fx.region("step", **NONE):  # line: the none region
+        with fx.region("step", **NONE):
             fx.rocdl.mir("S_MOV_B32", "s80", 5)
 
     return body
 
 
 @compiled
-def test_a_compiled_none_region_beside_a_region_that_reports_hazards_is_refused_with_both_names(monkeypatch):
-    with pytest.raises(rr.RegionError) as no:
-        _compile(monkeypatch, _beside_a_checked_region())
-    (record,) = no.value.diagnostics
-    assert (
-        "fly.mir.raw: raw region 2: a raw region beside the region 1, which reports hazards instead of fixing "
-        'them, is not supported yet: use hazards="fix" for the region 1'
-    ) in record.message
-    assert [(frame.filename, frame.line) for frame in record.chain] == [(__file__, _line("the none region"))]
-    assert record.notes == ['raw region 2 is the region "step"', 'region 1 is the region "checked"']
-    # With what the text says to write, both regions are in the report.
-    result, _ = _compile(monkeypatch, _beside_a_checked_region(hazards="fix"))
+@pytest.mark.parametrize("hazards", [{}, {"hazards": "error"}, {"hazards": "fix"}], ids=["default", "error", "fix"])
+def test_a_compiled_none_region_beside_a_region_that_reports_hazards_has_both_regions_in_the_report(
+    monkeypatch, hazards
+):
+    # The region "checked" reports what it needs instead of getting it, but for hazards="fix".
+    result, _ = _compile(monkeypatch, _beside_a_checked_region(**hazards))
     (report,) = result.region_reports().values()
     assert [region["name"] for region in (*report["regions"], *report["raw_regions"])] == ["checked", "step"]

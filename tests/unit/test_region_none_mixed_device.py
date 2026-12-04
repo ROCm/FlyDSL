@@ -160,7 +160,7 @@ def _inputs():
 
 
 def _run(launch, *args):
-    """Launch ``launch`` on the device with an output of -1s in front of ``args``; returns (compiled, output)."""
+    """Launch ``launch`` on the device with an output of -1s behind the first of ``args``; return (compiled, output)."""
     out = torch.full((_N,), -1, dtype=torch.int32, device="cuda")
     head, tail = args[:1], args[1:]
     compiled = flyc.compile(launch, *head, out, *tail, torch.cuda.current_stream())

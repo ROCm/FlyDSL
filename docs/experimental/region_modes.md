@@ -576,10 +576,9 @@ does not write on every path and no bind gives, a register the code reads before
 gives, a flag (`scc`, `vcc`, `m0`) the code reads before it writes it, an instruction that ends the program or
 branches through a register, the indexed-register mode (`S_SET_GPR_IDX_ON`, and a write of a field of the
 mode register in which LLVM places the bit that enables the indexed-register mode), a write of the mode
-register that the compiler cannot save, a write of a register the kernel keeps for itself (its stack
-pointer `s32` in a kernel with a call, its frame pointer `s33` in a kernel that has one), and the region in
-a kernel that also has a
-`compiler="check"` region that reports its hazards (below). Each refusal is a `flydsl.RegionError` with LLVM's text, a note that names the region, and the line
+register that the compiler cannot save, and a write of a register the kernel keeps for itself (its stack
+pointer `s32` in a kernel with a call, its frame pointer `s33` in a kernel that has one). Each refusal is a
+`flydsl.RegionError` with LLVM's text, a note that names the region, and the line
 of the bind, the instruction or the read it is about; a text about a bound value names the value by its
 position among the binds, counted from 0 as in the report. The example with `"v103"` in the `r.read` on
 line 16:
@@ -649,7 +648,10 @@ The report: the JSON of a kernel with regions inside other code has the none reg
 object per region in the order written, and no `"raw"`. An object has the keys of the whole-kernel form but
 `launch_registers`, `undefined_reads`, `descriptor` and `occupancy`, and `bound` and `read`: one record per
 `r.bind` and `r.read` in the order written, with `reg`, `value` (the number of the bind or the read, from 0) and
-`src`. The printed report of the example, with `--listing` (`format_report(report, listing=True)`):
+`src`. `read_first` lists the registers the region reads before it writes them, on some path from its start,
+named as `written` names them: of the bound registers the ones whose value the region takes, and `exec` when it
+reads EXEC as the code in front left it. The printed report of the example, with `--listing`
+(`format_report(report, listing=True)`):
 
 ```
 kernel scale_kernel_0  arch gfx942  llvm 24.0.0git+fly  mode auto  VGPR budget 256
@@ -727,12 +729,19 @@ The limits of this form:
   registers (fx.region(name, mode="manual", compiler="none")), and region "scale" of this kernel stands
   inside other code: what the hardware loads and what the descriptor declares come from the compiled code.
   Drop the hint`). `keep_hidden_args` is accepted.
-- A `compiler="check"` region in the same kernel, next to the region or with other code between the two, is
-  written with `hazards="fix"`. Under `"warn"` or
-  `"error"` (a region that reports what it needs instead of getting it) LLVM refuses the none region: `a raw
-  region beside the region 2, which reports hazards instead of fixing them, is not supported yet: use
-  hazards="fix" for the region 2`, with the notes `raw region 1 is the region "half"` and `region 2 is the
-  region "sum"`.
+
+A `compiler="check"` region may stand in the same kernel, next to the region or with other code between the
+two, under every value of `hazards=`. The compiler adds nothing inside either region, and what it adds between
+the two belongs to the region it is added for. A wait, a nop or a fix-up that an instruction of the region
+behind needs for the code before it belongs to the region behind. In front of a none region it stands behind
+the end of the `compiler="check"` region and is listed under `edge` of the none region; when the none region
+binds a value that the compiler has to copy into its register, a wait that this copy needs stands in front of
+the copy and is in no list (`edge` has the copy). In front of a `compiler="check"` region it is what that
+region gets for the code before it (`entry_added` in the report), and it is not listed under `edge` of the
+none region. What the compiler places behind a none region for that region itself (the restore of EXEC or of
+a field of the mode register, the copies out of the registers of `r.read`) stays under `edge` of the none
+region, `where` `behind`. What a region leaves unwaited at its end is not a finding of that region;
+what an instruction needs because of its own region's code stays a finding of that region.
 
 ## Lifting assembly into a region
 
@@ -1154,7 +1163,7 @@ stands inside other code.
   `saved` and `edge` (`save`, `wait` in front, `nop`, `restore` behind; only the `wait` under `preserves=`):
   compiled, not run on the device.
 - `compiler="none"` inside other code: not inside another region, not in a kernel that a switch makes
-  `"manual"`, not in a kernel with a `compiler="check"` region that reports its hazards; no instruction that ends the
+  `"manual"`; no instruction that ends the
   program or branches through a register, no flag passed in and no indexed-register mode in the region, no
   write of the stack or frame pointer the kernel keeps for itself, no value of SCC of kept code across a
   region that writes SCC (section "A region inside other code").
