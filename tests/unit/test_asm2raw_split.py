@@ -12,9 +12,11 @@ instructions as the original, and no instruction of the compiler at the edge of 
 
 import ast
 import contextlib
+import hashlib
 import importlib
 import io
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -138,49 +140,155 @@ def test_a_branch_stays_in_its_region_or_goes_to_the_first_instruction_behind_it
     assert '        mir("S_CBRANCH_SCC1", "L_1018")  # s_cbranch_scc1 L_1018\n' in text
 
 
+def _planned(lifted, *ranges):
+    """[(name, first address, behind)] of the regions of ``lifted`` cut at ``ranges``, and their labels."""
+    regions, labels = split.plan(lifted, list(ranges))
+    return [(r.name, r.items[0].inst.addr, r.behind) for r in regions], labels
+
+
+def _ways(lifted, *ranges):
+    return split.ways(*split.plan(lifted, list(ranges)))
+
+
+# Kernels without an exit, which are written with no place and no exit: the regions (name, first
+# address, instructions, span, behind), the labels, and the sha256 of the generated file.
+WITHOUT_EXITS = [
+    (
+        LOOP,
+        [RANGE],
+        [("part0", 0x1000, 2, None, 0x1008), ("range1", 0x1008, 3, RANGE, 0x1014), ("part1", 0x1014, 2, None, 0x101C)],
+        {0x1010: "L_1008"},
+        "f8c734b7f0239a89b65761a2804cf66a76d7305747b522df16eea128666b4fee",
+    ),
+    (
+        ("mov", "mov", "mov", ("cbranch", 6), "mov", ("cbranch", 2), "mov", ("branch", 8), "end"),
+        [(0x1008, 0x1014)],
+        [
+            ("part0", 0x1000, 2, None, 0x1008),
+            ("range1", 0x1008, 4, (0x1008, 0x1014), 0x1018),
+            ("part1", 0x1018, 2, None, 0x1020),
+        ],
+        {0x100C: "L_1018", 0x1014: "L_1008", 0x101C: "L_1020"},
+        "416483b8839ff602bda27e78127c3bfb8af99623a42784d875d2e4361e29d485",
+    ),
+    (
+        ("mov", ("cbranch", 0), "mov", "mov", ("cbranch", 3), ("cbranch", 6), "mov", ("cbranch", 8), "end"),
+        [(0x1000, 0x1004), (0x100C, 0x1010)],
+        [
+            ("range1", 0x1000, 2, (0x1000, 0x1004), 0x1008),
+            ("part1", 0x1008, 1, None, 0x100C),
+            ("range2", 0x100C, 2, (0x100C, 0x1010), 0x1014),
+            ("part2", 0x1014, 3, None, 0x1020),
+        ],
+        {0x1004: "L_1000", 0x1010: "L_100c", 0x1014: "L_1018", 0x101C: "L_1020"},
+        "6631689acf102fb1af8b8531cf8fe015253fe265143ea358658af7412ac905fa",
+    ),
+    # The last part ends in an unconditional branch to a label of its own.
+    (
+        ("mov", "mov", "mov", "mov", ("cbranch", 2), "mov", ("branch", 6), "end"),
+        [RANGE],
+        [("part0", 0x1000, 2, None, 0x1008), ("range1", 0x1008, 3, RANGE, 0x1014), ("part1", 0x1014, 2, None, 0x101C)],
+        {0x1010: "L_1008", 0x1018: "L_1018"},
+        "9f1c9bc7f90cfcf15cad5a635c96ea5b5b530be239e595838f3f23218b869a11",
+    ),
+]
+
+
 @pytest.mark.l0_backend_agnostic
-def test_a_branch_into_a_range_from_outside_is_refused():
-    # From the part in front into the range, and to its first instruction; from the part behind into it.
+@pytest.mark.parametrize("code, ranges, regions, labels, digest", WITHOUT_EXITS)
+def test_a_kernel_cut_without_an_exit_is_planned_and_written_with_no_place(code, ranges, regions, labels, digest):
+    lifted = _made_up(*code)
+    planned, given = split.plan(lifted, ranges)
+    assert [(r.name, r.items[0].inst.addr, len(r.items), r.span, r.behind) for r in planned] == regions
+    assert given == labels and all(isinstance(label, str) for label in given.values())
+    text = split.write(lifted, "gfx942", planned, given)
+    assert hashlib.sha256(text.encode()).hexdigest() == digest
+    # With values passed, as split() writes it.
+    if code == LOOP:
+        wires = {
+            "part0": split.Wires([], [("s[0:1]", "kernarg")], [("s80", "part0_s80")]),
+            "part1": split.Wires(
+                ["    unwritten_v104 = _unwritten()"], [("s80", "part0_s80"), ("v104", "unwritten_v104")], []
+            ),
+        }
+        launch = ["    kernarg = fx.rocdl.kernarg_segment_ptr()"]
+        text = split.write(lifted, "gfx942", planned, given, wires, launch, "_unwritten")
+        assert hashlib.sha256(text.encode()).hexdigest() == (
+            "10ff600b7b8c853cfb652014905aa100462f25b812c6b0265a55692212c07189"
+        )
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_branch_into_a_range_from_outside_cuts_it_or_ends_the_region_in_front():
+    # Into the middle of the range: it is cut there, and its loop is entered at both pieces.
     inside = _made_up("mov", ("cbranch", 3), "mov", "mov", ("cbranch", 2), "mov", "end")
-    said = _refusal(inside, RANGE)
-    assert said.startswith("0x1004: 's_cbranch_scc1 L_100c' enters the range 0x1008:0x1010 from outside it"), said
+    assert _refusal(inside, RANGE) == (
+        "0x1004: 's_cbranch_scc1 L_100c' cannot be an exit: two entries: the loop range1, range1_2 is entered at "
+        "range1 and at range1_2"
+    )
+    # To the range's first instruction from the part in front: a label at that part's end, and no exit.
     top = _made_up(("cbranch", 2), "mov", "mov", "mov", ("cbranch", 2), "mov", "end")
-    assert _refusal(top, RANGE).startswith("0x1000: 's_cbranch_scc1 L_1008' enters the range 0x1008:0x1010")
+    assert _planned(top, RANGE)[1] == {0x1000: "L_1008", 0x1010: "L_1008"}
+    # From the part behind into the range: an exit to its second piece, which the range's back branch leaves.
     back = _made_up("mov", "mov", "mov", "mov", ("cbranch", 2), "mov", ("branch", 3), "end")
-    assert _refusal(back, RANGE).startswith("0x1018: 's_branch L_100c' enters the range 0x1008:0x1010")
-    # Out of one range into the next one: the first instruction behind it, and still a way into a range.
+    assert _planned(back, RANGE) == (
+        [
+            ("part0", 0x1000, 0x1008),
+            ("range1", 0x1008, 0x100C),
+            ("range1_2", 0x100C, 0x1014),
+            ("part1", 0x1014, 0x101C),
+        ],
+        {0x1010: split.Exit("range1"), 0x1018: split.Exit("range1_2")},
+    )
+    # Out of one range to the first instruction of the next one, which is behind it: a label, no exit.
     pair = _made_up("mov", ("cbranch", 3), ("cbranch", 0), "mov", ("cbranch", 3), "end")
-    assert _refusal(pair, (0x1000, 0x1008), (0x100C, 0x1010)).startswith(
-        "0x1004: 's_cbranch_scc1 L_100c' enters the range 0x100c:0x1010 from outside it"
+    assert _planned(pair, (0x1000, 0x1008), (0x100C, 0x1010))[1] == {
+        0x1004: "L_100c",
+        0x1008: "L_1000",
+        0x1010: "L_100c",
+    }
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_branch_out_of_a_range_to_another_place_than_behind_it_is_an_exit():
+    far = _made_up("mov", "mov", "mov", ("cbranch", 6), ("cbranch", 2), "mov", "mov", "end")
+    regions, labels = _planned(far, RANGE)
+    assert [name for name, *_ in regions] == ["part0", "range1", "part1", "part1_2"]
+    assert labels == {0x100C: split.Exit("part1_2"), 0x1010: "L_1008"}
+    assert _ways(far, RANGE)["range1"] == ["part1_2", "part1"]
+    # To the kernel's end: no cut, and the exit goes to END.
+    end = _made_up("mov", "mov", "mov", ("cbranch", 7), ("cbranch", 2), "mov", "mov", "end")
+    assert _planned(end, RANGE)[1] == {0x100C: split.Exit(split.END), 0x1010: "L_1008"}
+    assert _ways(end, RANGE) == {"part0": ["range1"], "range1": ["end", "part1"], "part1": ["end"], "end": []}
+    # Back to the kernel's first instruction, in front of which the compiler writes code of its own.
+    front = _made_up("mov", "mov", "mov", ("cbranch", 0), ("cbranch", 2), "mov", "mov", "end")
+    assert _refusal(front, RANGE) == (
+        "0x100c: 's_cbranch_scc1 L_1000' cannot be an exit: it goes to the kernel's first instruction, and code "
+        "that is no region stands in front of it"
     )
 
 
 @pytest.mark.l0_backend_agnostic
-def test_a_branch_out_of_a_range_to_another_place_than_behind_it_is_refused():
-    far = _made_up("mov", "mov", "mov", ("cbranch", 6), ("cbranch", 2), "mov", "mov", "end")
-    said = _refusal(far, RANGE)
-    assert said.startswith("0x100c: 's_cbranch_scc1 L_1018' leaves the range 0x1008:0x1010 to another place"), said
-    assert "the first instruction behind it (0x1014)" in said
-    # To the kernel's end, and back in front of the range.
-    end = _made_up("mov", "mov", "mov", ("cbranch", 7), ("cbranch", 2), "mov", "mov", "end")
-    assert _refusal(end, RANGE).startswith("0x100c: 's_cbranch_scc1 L_101c' leaves the range 0x1008:0x1010")
-    front = _made_up("mov", "mov", "mov", ("cbranch", 0), ("cbranch", 2), "mov", "mov", "end")
-    assert _refusal(front, RANGE).startswith("0x100c: 's_cbranch_scc1 L_1000' leaves the range 0x1008:0x1010")
-
-
-@pytest.mark.l0_backend_agnostic
-def test_a_branch_between_the_parts_in_front_of_and_behind_a_range_is_refused():
+def test_a_branch_between_the_parts_in_front_of_and_behind_a_range_is_an_exit():
     over = _made_up("mov", ("cbranch", 6), "mov", "mov", ("cbranch", 2), "mov", "mov", "end")
-    said = _refusal(over, RANGE)
-    assert said.startswith("0x1004: 's_cbranch_scc1 L_1018' goes between the parts in front of and behind a range")
-    assert "from part0 to part1" in said
+    regions, labels = _planned(over, RANGE)
+    assert [name for name, *_ in regions] == ["part0", "range1", "part1", "part1_2"]
+    assert labels == {0x1004: split.Exit("part1_2"), 0x1010: "L_1008"}
+    # Back from the part behind into the part in front: a loop of regions entered at its first one.
     around = _made_up("mov", "mov", "mov", "mov", ("cbranch", 2), "mov", ("cbranch", 1), "end")
-    said = _refusal(around, RANGE)
-    assert said.startswith("0x1018: 's_cbranch_scc1 L_1004' goes between the parts") and "from part1 to part0" in said
-    # The end of the kernel is the first instruction behind the last part only.
+    regions, labels = _planned(around, RANGE)
+    assert [name for name, *_ in regions] == ["part0", "part0_2", "range1", "part1"]
+    assert labels == {0x1010: "L_1008", 0x1018: split.Exit("part0_2")}
+    graph = _ways(around, RANGE)
+    assert graph["part1"] == ["part0_2", "end"]
+    assert split.loops(graph) == [({"part0_2", "range1", "part1"}, {"part0_2"})]
+    # An early way out to the kernel's end from a region that is not the last one goes to END.
     leave = _made_up("mov", ("cbranch", 7), "mov", "mov", ("cbranch", 2), "mov", "mov", "end")
-    assert "0x1004: 's_cbranch_scc1 L_101c' goes between" in _refusal(leave, RANGE)
-    assert "from part0 to the end of the kernel" in _refusal(leave, RANGE)
+    assert _planned(leave, RANGE)[1] == {0x1004: split.Exit(split.END), 0x1010: "L_1008"}
+    assert _ways(leave, RANGE)["part0"] == ["end", "range1"]
+    # From the last region the kernel's end is the first instruction behind it: a label at its end, no exit.
+    last = _made_up("mov", "mov", "mov", "mov", ("cbranch", 2), "mov", ("cbranch", 8), "mov", "end")
+    assert _planned(last, RANGE)[1] == {0x1010: "L_1008", 0x1018: "L_1020"}
 
 
 @pytest.mark.l0_backend_agnostic
@@ -262,20 +370,174 @@ def test_the_launch_values_follow_the_descriptor():
 @pytest.mark.l0_backend_agnostic
 def test_the_loop_ranges_are_listed_with_what_refuses_each():
     # 0x1008..0x1010 inside 0x1004..0x1018, whose back branch goes around it, and a loop behind them that the
-    # branch at 0x101c enters. The outer and the inner range are both listed.
+    # branch at 0x101c enters. The outer and the inner range are both listed: the outer without an exit, the
+    # inner with the outer's back branch as one, and the loop behind is entered at two places.
     code = ("mov", "mov", "mov", "mov", ("cbranch", 2), "mov", ("cbranch", 1), ("cbranch", 9), "mov", "mov")
     lifted = _made_up(*code, ("cbranch", 8), "end")
     assert split.ranges_text(lifted).splitlines() == [
         "0x1004:0x1018  6 instructions  can be cut",
-        "0x1008:0x1010  3 instructions  0x1018: 's_cbranch_scc1 L_1004' goes between the parts in front of and "
-        "behind a range, from part1 to part0: a branch goes to a label of its region",
-        "0x1020:0x1028  3 instructions  0x101c: 's_cbranch_scc1 L_1024' enters the range 0x1020:0x1028 from outside "
-        "it: a range is entered only by falling into it",
+        "0x1008:0x1010  3 instructions  can be cut with exits: 4 regions, 1 exits",
+        "0x1020:0x1028  3 instructions  0x101c: 's_cbranch_scc1 L_1024' cannot be an exit: two entries: the loop "
+        "range1, range1_2 is entered at range1 and at range1_2",
     ]
+    # A range whose cut has exits has no lift verdict: a lifted range and exits do not go together yet.
+    listed = split.ranges_text(lifted, oplist=object()).splitlines()
+    assert "  not lifted: " in listed[0] and listed[1].endswith("can be cut with exits: 4 regions, 1 exits")
     assert split.ranges_text(_made_up("mov", "end")) == "no loop range: the kernel has no backward branch\n"
     # What no cut gets past is the reason of every range.
     early = _made_up("mov", "end", ("cbranch", 2), "end")
     assert split.ranges_text(early).startswith("0x1008:0x1008  1 instructions  0x1004: 's_endpgm' ends the program")
+
+
+# A branch over a loop of regions to the region the loop leaves for (0x1018), which two ways reach.
+JOINED = (("cbranch", 6), "mov", "mov", ("cbranch", 2), "mov", ("cbranch", 1), "mov", "end")
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_range_whose_cut_has_exits_is_listed_with_its_regions_and_exits_alone():
+    lifted = _made_up(*JOINED)
+    regions, labels = split.plan(lifted, [(0x1008, 0x100C)])
+    assert [r.name for r in regions] == ["part0", "part0_2", "range1", "part1", "part1_2"]
+    # Cut at the outer loop the branch goes around a range to the region behind it.
+    regions, labels = split.plan(lifted, [(0x1004, 0x1014)])
+    assert split.ways(regions, labels)["part0"] == ["part1", "range1"]
+    assert split.ranges_text(lifted).splitlines() == [
+        "0x1004:0x1014  5 instructions  can be cut with exits: 3 regions, 1 exits",
+        "0x1008:0x100c  2 instructions  can be cut with exits: 5 regions, 2 exits",
+    ]
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_loop_tested_at_its_top_cut_as_two_ranges_has_an_exit_from_each():
+    # 0x1004 a compare, 0x1008 the test that leaves the loop, 0x100c..0x1014 the body and its branch back to the top.
+    lifted = _made_up("mov", "mov", ("cbranch", 6), "mov", "mov", ("branch", 1), "mov", "end")
+    regions, labels = _planned(lifted, (0x1004, 0x1008), (0x100C, 0x1014))
+    # The part between the two ranges has no instruction.
+    assert regions == [
+        ("part0", 0x1000, 0x1004),
+        ("range1", 0x1004, 0x100C),
+        ("range2", 0x100C, 0x1018),
+        ("part2", 0x1018, 0x101C),
+    ]
+    assert labels == {0x1008: split.Exit("part2"), 0x1014: split.Exit("range1")}
+    # The body ends in its branch back: it does not fall into the part behind it.
+    assert _ways(lifted, (0x1004, 0x1008), (0x100C, 0x1014)) == {
+        "part0": ["range1"],
+        "range1": ["part2", "range2"],
+        "range2": ["range1"],
+        "part2": ["end"],
+        "end": [],
+    }
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_region_that_ends_in_an_unconditional_branch_goes_on_only_by_its_branches_where_the_kernel_has_exits():
+    # part1 ends in a branch to itself; its branch back to range1 is its one way on.
+    lifted = _made_up("mov", "mov", ("cbranch", 1), "mov", ("cbranch", 1), ("branch", 5), "end")
+    regions, labels = _planned(lifted, (0x1004, 0x1008))
+    assert labels == {0x1008: "L_1004", 0x1010: split.Exit("range1"), 0x1014: "L_1014"}
+    assert _ways(lifted, (0x1004, 0x1008)) == {
+        "part0": ["range1"],
+        "range1": ["part1"],
+        "part1": ["range1"],
+        "end": [],
+    }
+    # part1 also branches to the kernel's end, the first instruction behind it. Without an exit in the kernel that
+    # is a label at its end; with one, an exit, and part1 has no label at its end.
+    code = ("mov", "mov", "mov", "mov", ("cbranch", 2), ("cbranch", 8), "mov", ("branch", 7), "end")
+    assert _planned(_made_up(*code), RANGE)[1] == {0x1010: "L_1008", 0x1014: "L_1020", 0x101C: "L_101c"}
+    assert _ways(_made_up(*code), RANGE)["part1"] == ["end"]
+    early = _made_up(("cbranch", 8), *code[1:])
+    assert _planned(early, RANGE)[1] == {
+        0x1000: split.Exit("end"),
+        0x1010: "L_1008",
+        0x1014: split.Exit("end"),
+        0x101C: "L_101c",
+    }
+    assert _ways(early, RANGE) == {"part0": ["end", "range1"], "range1": ["part1"], "part1": ["end"], "end": []}
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_region_cut_again_is_named_in_the_kernels_order_and_keeps_no_span():
+    # Two exits of the range at the kernel's start into the part behind it, which is cut twice; part0 has no
+    # instruction and is left out.
+    lifted = _made_up(("cbranch", 5), ("cbranch", 4), ("cbranch", 0), "mov", "mov", "mov", "end")
+    regions, labels = split.plan(lifted, [(0x1000, 0x1008)])
+    assert [(r.name, r.items[0].inst.addr, r.span, r.behind) for r in regions] == [
+        ("range1", 0x1000, (0x1000, 0x1008), 0x100C),
+        ("part1", 0x100C, None, 0x1010),
+        ("part1_2", 0x1010, None, 0x1014),
+        ("part1_3", 0x1014, None, 0x1018),
+    ]
+    assert labels == {0x1000: split.Exit("part1_3"), 0x1004: split.Exit("part1_2"), 0x1008: "L_1000"}
+    # A range cut again is no range --split was given: none of its pieces keeps its span.
+    inside = _made_up("mov", ("cbranch", 4), "mov", ("cbranch", 2), "mov", "mov", "end")
+    regions, _labels = split.plan(inside, [(0x1008, 0x1010)])
+    assert [(r.name, r.span) for r in regions] == [
+        ("part0", None),
+        ("range1", None),
+        ("range1_2", None),
+        ("part1", None),
+    ]
+    assert split.SUB.format("range1", 2) == "range1_2"
+    # The branch at 0x1014 over the else part leaves part1 only once part1 is cut at the else part (0x1018), which
+    # the branch at 0x1004 goes to: cut until nothing changes.
+    ifelse = _made_up("mov", ("cbranch", 6), "mov", ("cbranch", 2), "mov", ("branch", 8), "mov", "mov", "mov", "end")
+    regions, labels = _planned(ifelse, (0x1008, 0x100C))
+    assert [name for name, *_ in regions] == ["part0", "range1", "part1", "part1_2", "part1_3"]
+    assert labels == {0x1004: split.Exit("part1_2"), 0x100C: "L_1008", 0x1014: split.Exit("part1_3")}
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_graph_of_regions_the_compiler_cannot_take_is_refused_in_one_line():
+    # The second entry of the loop of range1 and range2 is reached by falling into it from part1.
+    fall = _made_up(("cbranch", 3), "mov", ("branch", 4), "mov", "mov", ("cbranch", 1), "mov", "end")
+    assert _refusal(fall, (0x1004, 0x1008), (0x1010, 0x1014)) == (
+        "two entries: the loop range1, range2 is entered at range1 and at range2"
+    )
+    # A loop inside a loop of regions with one entry, entered at two of its regions.
+    code = ("mov", "mov", ("cbranch", 7), "mov", "mov", "mov", ("cbranch", 5), "mov", ("cbranch", 4), "mov")
+    nested = _made_up(*code, ("cbranch", 1), "mov", "end")
+    assert _refusal(nested, (0x1014, 0x1018)) == (
+        "0x1008: 's_cbranch_scc1 L_101c' cannot be an exit: two entries: the loop part0_3, range1, part1 is entered "
+        "at part0_3 and at part1"
+    )
+    # A loop of regions that leaves for part1_2 first, then for the kernel's end.
+    code = ("mov", "mov", "mov", ("cbranch", 7), ("cbranch", 2), ("cbranch", 9), ("cbranch", 1), "mov", "mov", "end")
+    assert _refusal(_made_up(*code), RANGE) == (
+        "0x1014: 's_cbranch_scc1 L_1024' cannot be an exit: two exit blocks: the loop part0_2, range1, part1 leaves "
+        "for part1_2 and for end"
+    )
+    # For the kernel's end first, then by falling into a region outside it: no exit to name.
+    code = ("mov", "mov", "mov", ("cbranch", 9), ("cbranch", 2), "mov", ("cbranch", 1), "mov", "mov", "end")
+    assert _refusal(_made_up(("cbranch", 7), *code[1:]), RANGE) == (
+        "two exit blocks: the loop part0_2, range1, part1 leaves for end and for part1_2"
+    )
+    # part0 branches over range1, which nothing else reaches.
+    over = _made_up("mov", ("branch", 5), "mov", "mov", ("cbranch", 2), "mov", "end")
+    assert _refusal(over, RANGE) == "range1 (0x1008 to 0x1010) is never reached: the compiler would not write it"
+    # part1 ends in a branch to itself, behind an exit of part0 to the kernel's end.
+    stuck = _made_up(("cbranch", 7), "mov", "mov", "mov", ("cbranch", 2), "mov", ("branch", 6), "end")
+    assert _refusal(stuck, RANGE) == (
+        "0x1018: 's_branch L_1018' ends part1, which has no way out: where the kernel has exits, every region "
+        "needs a way on"
+    )
+    assert (split.TWO_ENTRIES, split.TWO_EXIT_BLOCKS) == ("two entries", "two exit blocks")
+    # The notes of the region report name the two shapes by the same words.
+    report = importlib.import_module("flydsl.compiler.region_report")
+    assert (split.TWO_ENTRIES, split.TWO_EXIT_BLOCKS) == (report.RAW_TWO_ENTRIES, report.RAW_TWO_EXIT_BLOCKS)
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_range_of_a_kernel_cut_with_exits_is_not_lifted(tmp_path):
+    lifted = _made_up("mov", "mov", "mov", ("cbranch", 6), ("cbranch", 2), "mov", "mov", "end")
+    with pytest.raises(split.Refused) as refused:
+        split.split(lifted, "gfx942", [RANGE], str(tmp_path), ["range1"])
+    assert str(refused.value) == (
+        "range1 0x1008:0x1010 cannot be lifted: the kernel is cut with exits (a lifted range and exits do not go "
+        "together yet)"
+    )
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.l0_backend_agnostic
@@ -538,6 +800,311 @@ def test_a_region_llvm_refuses_in_that_compile_is_refused_in_its_words(tmp_path)
     assert refused(_trial(ok=True)[0]).endswith("does not have the region part0, range1, part1")
 
 
+# A kernel cut with exits: every region but the first behind its place, where it reads what it takes over.
+
+
+def _mov(to: int, source: int):
+    """s_mov_b32 s<to>, s<source>: the instruction names the registers it writes and reads."""
+    return (f"s_mov_b32 s{to}, s{source}", base.MOV, [("reg", f"SGPR{to}"), ("reg", f"SGPR{source}")])
+
+
+# A loop tested at its top, given as two ranges: range1 the test, which leaves for part2; range2 the body, which
+# branches back to range1.
+TOP = (_mov(80, 0), _mov(81, 80), ("cbranch", 6), _mov(82, 81), _mov(81, 82), ("branch", 1), _mov(83, 81), "end")
+TOP_RANGES = [(0x1004, 0x1008), (0x100C, 0x1014)]
+# What LLVM says each region reads first and writes: range2 also reads s90, which nothing writes.
+TOP_NEED = {"part0": ["s0"], "range1": ["s80"], "range2": ["s81", "s90"], "part2": ["s81"]}
+TOP_WRITTEN = {"part0": {"s80"}, "range1": {"s81"}, "range2": {"s81", "s82"}, "part2": {"s83"}}
+# The registers the hardware loads for the kernels of _made_up().
+LOADED = {"s0", "s1", "s2", "v0"}
+
+
+def _carried(code, ranges, need, written):
+    """The kernel of ``code`` cut at ``ranges`` and written with what carry() makes of ``need`` and ``written``:
+    (one line per statement of the kernel, a region as the registers it binds; the generated file)."""
+    lifted = _made_up(*code)
+    regions, labels = split.plan(lifted, list(ranges))
+    launch = split.launch_values(base.co.descriptor_fields(lifted.func.descriptor))
+    text = split.write(lifted, "gfx942", regions, labels, *split.carry(regions, labels, need, written, launch, set()))
+    (kernel,) = [node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef) and node.name == "k"]
+    shape = []
+    for node in kernel.body[1:]:
+        if isinstance(node, ast.With):
+            statements = [ast.unparse(statement) for statement in node.body]
+            binds = [s[len("r.bind(") : -1].replace("'", "").replace(", ", "=") for s in statements if "r.bind(" in s]
+            shape.append(f"region {ast.unparse(node.items[0]).split(chr(39))[1]}: {' '.join(binds)}")
+        else:
+            shape.append(ast.unparse(node))
+    return shape, text
+
+
+def _carry_refusal(code, ranges, need, written) -> str:
+    with pytest.raises(split.Refused) as refused:
+        _carried(code, ranges, need, written)
+    assert "\n" not in str(refused.value)
+    return str(refused.value)
+
+
+# Ways out of part0 to part1_2 in front of and behind the write of s88; in range1 a branch over the write of s82;
+# in part1 a loop that writes the pair s[86:87].
+LEFT = (
+    _mov(80, 0),
+    ("cbranch", 10),
+    _mov(88, 80),
+    ("cbranch", 10),
+    _mov(81, 80),
+    ("cbranch", 7),
+    _mov(82, 80),
+    _mov(83, 80),
+    ("s_mov_b64 s[86:87], exec", MOV64, [("reg", "SGPR86_SGPR87"), ("reg", "EXEC")]),
+    ("cbranch", 8),
+    _mov(85, 86),
+    "end",
+)
+
+
+@pytest.mark.l0_backend_agnostic
+def test_what_a_region_leaves_on_a_way_out_is_what_it_writes_on_every_path_there():
+    regions, labels = split.plan(_made_up(*LEFT), [(0x1010, 0x101C)])
+    assert split.ways(regions, labels)["part0"] == ["part1_2", "part1_2", "range1"]
+    assert split.left(regions, labels) == {
+        # Two ways to part1_2: what both leave. s88 is written behind the first and in front of the end.
+        "part0": {"part1_2": {"s80"}, "range1": {"s80", "s88"}},
+        # s82 is written on one of the two paths to the end only.
+        "range1": {"part1": {"s81", "s83"}},
+        # A loop inside the region; the pair is two registers.
+        "part1": {"part1_2": {"s86", "s87"}},
+        "part1_2": {"end": {"s85"}},
+    }
+    # The instruction list has range1 write s83 on every path, and the compiler does not have it write s83.
+    need = {"part0": ["s0"], "range1": ["s80"], "part1": [], "part1_2": ["s86"]}
+    written = {"part0": {"s80", "s88"}, "range1": {"s81", "s82"}, "part1": {"s86", "s87"}, "part1_2": {"s85"}}
+    assert _carry_refusal(LEFT, [(0x1010, 0x101C)], need, written) == (
+        "the instruction list and the compiler do not agree on what range1 writes: s83"
+    )
+
+
+@pytest.mark.l0_backend_agnostic
+def test_what_is_live_may_be_written_and_is_surely_written_settles_over_the_graph_of_regions():
+    lifted = _made_up(*TOP)
+    regions, labels = split.plan(lifted, TOP_RANGES)
+    gone, live, may, sure = split.flow(regions, labels, TOP_NEED, TOP_WRITTEN, LOADED)
+    assert gone["range2"] == {"range1": {"s81", "s82"}}
+    # s90 is read in the loop's body and passes through its test from the kernel's start; s80 is read in the test
+    # and passes through the body.
+    assert live == {
+        "part0": {"s0", "s90"},
+        "range1": {"s80", "s90"},
+        "range2": {"s80", "s81", "s90"},
+        "part2": {"s81"},
+        "end": set(),
+    }
+    body = {"s80", "s81", "s82"}
+    assert may == {"part0": set(), "range1": body, "range2": body, "part2": body}
+    # The body does not run on the way from part0 to part2: s82 is not surely written behind the loop.
+    assert sure == {
+        "part0": LOADED,
+        "range1": LOADED | {"s80"},
+        "range2": LOADED | {"s80", "s81"},
+        "part2": LOADED | {"s80", "s81"},
+    }
+    # A loop tested at its bottom: s9, written in front of it and not named in it, passes through it; s82, written
+    # in its body, is read behind it; s81, written in the body before it is read there, goes nowhere.
+    code = (_mov(80, 0), _mov(9, 0), _mov(81, 80), _mov(82, 81), ("cbranch", 2), _mov(83, 82), _mov(84, 9), "end")
+    need = {"part0": ["s0"], "range1": ["s80"], "range2": [], "part2": ["s9", "s82"]}
+    written = {"part0": {"s9", "s80"}, "range1": {"s81", "s82"}, "range2": set(), "part2": {"s83", "s84"}}
+    shape, _text = _carried(code, [(0x1008, 0x100C), (0x1010, 0x1010)], need, written)
+    assert shape[3:] == [
+        "region part0: s[0:1]=kernarg s2=group_x v0=item_x",
+        "at_range1 = fx.place('range1')",
+        "range1_s9 = at_range1.read('s9', fx.Int32)",
+        "range1_s80 = at_range1.read('s80', fx.Int32)",
+        "region range1: s9=range1_s9 s80=range1_s80",
+        "at_range2 = fx.place('range2')",
+        "range2_s9 = at_range2.read('s9', fx.Int32)",
+        "range2_s80 = at_range2.read('s80', fx.Int32)",
+        "range2_s82 = at_range2.read('s82', fx.Int32)",
+        "region range2: s9=range2_s9 s80=range2_s80 s82=range2_s82",
+        "at_part2 = fx.place('part2')",
+        "part2_s9 = at_part2.read('s9', fx.Int32)",
+        "part2_s82 = at_part2.read('s82', fx.Int32)",
+        "region part2: s9=part2_s9 s82=part2_s82",
+    ]
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_region_binds_what_was_read_at_its_place_else_the_launch_value_else_an_undefined_value():
+    shape, text = _carried(TOP, TOP_RANGES, TOP_NEED, TOP_WRITTEN)
+    assert shape == [
+        # Every line that is neither a place nor a place read in front of the first region.
+        "kernarg = fx.rocdl.kernarg_segment_ptr()",
+        "group_x = fx.Int32(fx.block_idx.x)",
+        "item_x = fx.Int32(fx.thread_idx.x)",
+        "unwritten_s90 = _unwritten()",
+        # (b) s0 from the launch; what no region binds from the launch in the first region.
+        "region part0: s[0:1]=kernarg s2=group_x v0=item_x",
+        # (a) what a region in front may have written, read at the place.
+        "at_range1 = fx.place('range1')",
+        "range1_s80 = at_range1.read('s80', fx.Int32)",
+        "region range1: s80=range1_s80",
+        "at_range2 = fx.place('range2')",
+        "range2_s80 = at_range2.read('s80', fx.Int32)",
+        "range2_s81 = at_range2.read('s81', fx.Int32)",
+        # (c) s90, which nothing writes on any way, where it is read; not where it only passes.
+        "region range2: s80=range2_s80 s81=range2_s81 s90=unwritten_s90",
+        "at_part2 = fx.place('part2')",
+        "part2_s81 = at_part2.read('s81', fx.Int32)",
+        "region part2: s81=part2_s81",
+    ]
+    assert '        mir("S_CBRANCH_SCC1", r.exit("part2"))  # s_cbranch_scc1 L_1018\n' in text
+    assert '        mir("S_BRANCH", r.exit("range1"))  # s_branch L_1004\n' in text
+    assert "r.read(" not in text and "r.label(" not in text and 'fx.place("end")' not in text
+    # part0 wrote s1, the high half of the argument pointer: range1 and part1 bind the low half alone.
+    half = (_mov(1, 80), ("cbranch", 4), _mov(81, 0), _mov(82, 81), _mov(83, 0), "end")
+    need = {"part0": ["s80"], "range1": ["s0"], "part1": ["s0"]}
+    written = {"part0": {"s1"}, "range1": {"s81", "s82"}, "part1": {"s83"}}
+    assert _carried(half, [(0x1008, 0x100C)], need, written)[0] == [
+        "kernarg = fx.rocdl.kernarg_segment_ptr()",
+        "group_x = fx.Int32(fx.block_idx.x)",
+        "item_x = fx.Int32(fx.thread_idx.x)",
+        "kernarg_s0 = kernarg.to(fx.Int32)",
+        "unwritten_s80 = _unwritten()",
+        # part0 passes s0 on before anything wrote it: the pair.
+        "region part0: s[0:1]=kernarg s80=unwritten_s80 s2=group_x v0=item_x",
+        "at_range1 = fx.place('range1')",
+        "region range1: s0=kernarg_s0",
+        "at_part1 = fx.place('part1')",
+        "region part1: s0=kernarg_s0",
+    ]
+
+
+# part0 branches over range1 to part1, which reads s81: written by range1 only.
+DIAMOND = (_mov(80, 0), ("cbranch", 4), _mov(81, 80), _mov(82, 80), _mov(83, 81), "end")
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_register_written_on_one_way_in_only_is_refused_where_it_is_taken_over():
+    need = {"part0": ["s0"], "range1": ["s80"], "part1": ["s81"]}
+    written = {"part0": {"s80"}, "range1": {"s81", "s82"}, "part1": {"s83"}}
+    assert _carry_refusal(DIAMOND, [(0x1008, 0x100C)], need, written) == (
+        "part1 (0x1010) takes s81 over at its start: a value written on one way in only: range1 leaves it there and "
+        "part0 does not"
+    )
+    # Written on both ways: read at part1's place.
+    both = (_mov(81, 0),) + DIAMOND[1:]
+    written["part0"] = {"s81"}
+    shape, _text = _carried(both, [(0x1008, 0x100C)], dict(need, part0=["s0"], range1=["s80"]), written)
+    assert shape[-3:] == [
+        "at_part1 = fx.place('part1')",
+        "part1_s81 = at_part1.read('s81', fx.Int32)",
+        "region part1: s81=part1_s81",
+    ]
+    # A loop tested at its top: the body's s82 is not written on the way from part0, and range1 passes it on.
+    need = dict(TOP_NEED, part2=["s82"])
+    assert _carry_refusal(TOP, TOP_RANGES, need, TOP_WRITTEN) == (
+        "range1 (0x1004) takes s82 over at its start: a value written on one way in only: range2 leaves it there "
+        "and part0 does not"
+    )
+    # Written on one arm of a branch inside the one region in front: no way in leaves it.
+    arm = (("cbranch", 6), ("cbranch", 3), _mov(81, 80), _mov(82, 80), _mov(83, 81), _mov(84, 83), "end")
+    need = {"part0": ["s0"], "range1": ["s81"], "part1": ["s83"]}
+    written = {"part0": {"s81", "s82"}, "range1": {"s83"}, "part1": {"s84"}}
+    assert _carry_refusal(arm, [(0x1010, 0x1010)], need, written) == (
+        "range1 (0x1010) takes s81 over at its start: a value written on one way in only: part0 does not leave it "
+        "there on every path"
+    )
+    assert split.ONE_WAY == "a value written on one way in only"
+
+
+# part1 leaves the loop of part0_2, range1 and part1 for part1_2, which part0 branches to as well.
+LEAVES_LOOP = (_mov(80, 0), ("cbranch", 7), _mov(81, 80), _mov(82, 81), ("cbranch", 3), _mov(83, 82), ("cbranch", 2))
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_region_reached_by_leaving_a_loop_and_another_way_reads_at_its_place_what_every_way_leaves():
+    need = {"part0": ["s0"], "part0_2": ["s80"], "range1": ["s81"], "part1": ["s82"], "part1_2": ["s80"]}
+    written = {"part0": {"s80"}, "part0_2": {"s81"}, "range1": {"s82"}, "part1": {"s83"}, "part1_2": {"s84"}}
+    shape, _text = _carried(LEAVES_LOOP + (_mov(84, 80), "end"), [(0x100C, 0x1010)], need, written)
+    assert shape[-3:] == [
+        "at_part1_2 = fx.place('part1_2')",
+        "part1_2_s80 = at_part1_2.read('s80', fx.Int32)",
+        "region part1_2: s80=part1_2_s80",
+    ]
+    # part1_2 reads the argument pointer, which the hardware loads: bound from the launch, nothing read there.
+    code = LEAVES_LOOP + (_mov(84, 0), "end")
+    shape, _text = _carried(code, [(0x100C, 0x1010)], dict(need, part1_2=["s0"]), written)
+    assert shape[-2:] == ["at_part1_2 = fx.place('part1_2')", "region part1_2: s[0:1]=kernarg"]
+
+
+# part0 leaves for the kernel's end; part1 ends in a branch to a label of its own and leaves for range2 only.
+STUCK = (("cbranch", 7), _mov(81, 0), ("cbranch", 1), ("cbranch", 6), _mov(82, 81), ("branch", 4), _mov(83, 81), "end")
+STUCK_RANGES = [(0x1004, 0x1008), (0x1018, 0x1018)]
+
+
+@pytest.mark.l0_backend_agnostic
+def test_the_place_of_the_kernels_end_is_the_last_statement_where_an_exit_names_it():
+    need = {"part0": [], "range1": ["s0"], "part1": ["s81"], "range2": ["s81"]}
+    written = {"part0": set(), "range1": {"s81"}, "part1": {"s82"}, "range2": {"s83"}}
+    shape, text = _carried(STUCK, STUCK_RANGES, need, written)
+    assert shape[3:] == [
+        "region part0: s[0:1]=kernarg s2=group_x v0=item_x",
+        "at_range1 = fx.place('range1')",
+        "region range1: s[0:1]=kernarg",
+        "at_part1 = fx.place('part1')",
+        "part1_s81 = at_part1.read('s81', fx.Int32)",
+        "region part1: s81=part1_s81",
+        # Directly behind part1, which has no label at its end.
+        "at_range2 = fx.place('range2')",
+        "range2_s81 = at_range2.read('s81', fx.Int32)",
+        "region range2: s81=range2_s81",
+        "at_end = fx.place('end')",
+    ]
+    assert '        mir("S_CBRANCH_SCC1", r.exit("end"))  # s_cbranch_scc1 L_101c\n' in text
+    assert '        mir("S_CBRANCH_SCC1", r.exit("range2"))  # s_cbranch_scc1 L_1018\n' in text
+    part1 = text[text.index('fx.region("part1"') : text.index("at_range2 =")]
+    assert part1.rstrip().endswith('mir("S_BRANCH", "L_1010")  # s_branch L_1010') and 'L_1018")' not in part1
+
+
+def _compiled(monkeypatch, said):
+    """split() with a compile that writes a region report of ``said`` {name: (read first, written)}: the files it
+    was given, in order."""
+    given = []
+
+    def compile_py(py_path, built, arch, workdir):
+        given.append(Path(py_path).read_text())
+        report = Path(workdir) / "report.json"
+        entries = [{"name": name, "read_first": first, "written": sorted(w)} for name, (first, w) in said.items()]
+        report.write_text(json.dumps({"raw_regions": entries}))
+        return True, subprocess.CompletedProcess([], 0, "", ""), str(report)
+
+    monkeypatch.setattr(split, "compile_py", compile_py)
+    return given
+
+
+@pytest.mark.l0_backend_agnostic
+def test_a_kernel_cut_with_exits_is_written_with_its_places_after_one_compile(tmp_path, monkeypatch):
+    given = _compiled(monkeypatch, {name: (TOP_NEED[name], TOP_WRITTEN[name]) for name in TOP_NEED})
+    regions, text, report = split.split(_made_up(*TOP), "gfx942", TOP_RANGES, str(tmp_path))
+    assert [region.name for region in regions] == ["part0", "range1", "range2", "part2"]
+    assert report == ["undefined reads: range2: s90"]
+    # The compile that says what each region reads and writes: the places and the exits, a placeholder bound to
+    # every register a region names, and nothing read at a place.
+    (trial,) = given
+    assert trial.count('fx.place("') == 3 and trial.count('r.exit("') == 2 and ".read(" not in trial
+    assert (
+        'at_range2 = fx.place("range2")\n' in trial and '        r.bind("s82", 0)\n        r.bind("s81", 0)\n' in trial
+    )
+    # The file: Python, every exit names a place of it, nothing read out of a region.
+    ast.parse(text)
+    exits, places = re.findall(r'r\.exit\("(\w+)"\)', text), re.findall(r'fx\.place\("(\w+)"\)', text)
+    assert exits == ["part2", "range1"] and places == ["range1", "range2", "part2"] and "r.read(" not in text
+    doc = ast.get_docstring(ast.parse(text)).replace("\n", " ")
+    assert "cut into 4 regions, in the kernel's order: part0, range1, range2, part2." in doc
+    assert "bound in every region that reads it or passes it on before    anything wrote it" in doc
+    assert "nothing wrote on any way to it is bound to an undefined value" in doc
+    assert "behind its place (fx.place, named as the region)" in doc and "written r.exit(place)" in doc
+
+
 # --------------------------------------------------------------------------------------------------
 # End to end: kernels assembled here, cut, compiled again, compared
 
@@ -703,6 +1270,149 @@ HALF = """\
 \ts_endpgm
 """
 
+# Kernels cut with exits. A loop tested at its top: a compare and a branch out at its top, the body and a branch
+# back. The body counts in s83 and sums in v100; the code behind the loop reads both and stores.
+AT_TOP = """\
+\ts_load_dwordx2 s[80:81], s[0:1], 0x0
+\ts_load_dword s82, s[0:1], 0x8
+\ts_mov_b32 s83, 0
+\tv_mov_b32_e32 v100, 0
+\ts_waitcnt lgkmcnt(0)
+.Ltop:
+\ts_cmp_ge_u32 s83, s82
+\ts_cbranch_scc1 .Lbehind
+\tv_add_u32_e32 v100, s83, v100
+\ts_add_u32 s83, s83, 1
+\ts_branch .Ltop
+.Lbehind:
+\tv_add_u32_e32 v101, s83, v100
+\tv_lshlrev_b32_e32 v103, 2, v0
+\tglobal_store_dword v103, v101, s[80:81]
+\ts_endpgm
+"""
+# The same loop; the work-group id is read only behind it.
+LAUNCHED = """\
+\ts_mov_b32 s83, 0
+.Ltop:
+\ts_cmp_ge_u32 s83, 5
+\ts_cbranch_scc1 .Lbehind
+\ts_add_u32 s83, s83, 1
+\ts_branch .Ltop
+.Lbehind:
+\tv_mov_b32_e32 v100, s2
+\tv_add_u32_e32 v100, s83, v100
+\ts_endpgm
+"""
+# The code in front of the loop goes to the kernel's end where the argument it loads is 0.
+EARLY = """\
+\ts_load_dword s82, s[0:1], 0x8
+\ts_waitcnt lgkmcnt(0)
+\ts_cmp_eq_u32 s82, 0
+\ts_cbranch_scc1 .Ldone
+\ts_mov_b32 s83, 0
+.Lloop:
+\ts_add_u32 s83, s83, 1
+\ts_cmp_lt_u32 s83, s82
+\ts_cbranch_scc1 .Lloop
+\tv_mov_b32_e32 v100, s83
+.Ldone:
+\ts_endpgm
+"""
+# The loop branches over the first instruction behind it to the second.
+SKIP = """\
+\ts_load_dword s82, s[0:1], 0x8
+\ts_mov_b32 s83, 0
+\ts_waitcnt lgkmcnt(0)
+.Lloop:
+\ts_add_u32 s83, s83, 1
+\ts_cmp_eq_u32 s83, 7
+\ts_cbranch_scc1 .Lskip
+\ts_cmp_lt_u32 s83, s82
+\ts_cbranch_scc1 .Lloop
+\tv_mov_b32_e32 v100, s83
+.Lskip:
+\tv_mov_b32_e32 v101, s82
+\ts_endpgm
+"""
+# A loop tested at its top that the code in front of it also enters at its body.
+ENTERED = """\
+\ts_mov_b32 s83, 0
+\ts_cmp_eq_u32 s2, 0
+\ts_cbranch_scc1 .Lbody
+.Ltop:
+\ts_cmp_ge_u32 s83, 5
+\ts_cbranch_scc1 .Lbehind
+.Lbody:
+\ts_add_u32 s83, s83, 1
+\ts_branch .Ltop
+.Lbehind:
+\tv_mov_b32_e32 v100, s83
+\ts_endpgm
+"""
+# A loop tested at its top whose body leaves it for another place than its test does.
+LEFT_TWICE = """\
+\ts_mov_b32 s83, 0
+.Ltop:
+\ts_cmp_ge_u32 s83, 9
+\ts_cbranch_scc1 .Lbehind
+\ts_add_u32 s83, s83, 1
+\ts_cmp_eq_u32 s83, s2
+\ts_cbranch_scc1 .Lother
+\ts_branch .Ltop
+.Lbehind:
+\tv_mov_b32_e32 v100, s83
+.Lother:
+\tv_mov_b32_e32 v101, s83
+\ts_endpgm
+"""
+# A loop tested at its top whose body writes s85, which nothing in front of the loop writes, read behind it.
+BODY_ONLY = """\
+\ts_mov_b32 s83, 0
+.Ltop:
+\ts_cmp_ge_u32 s83, 9
+\ts_cbranch_scc1 .Lbehind
+\ts_add_u32 s83, s83, 1
+\ts_mov_b32 s85, s83
+\ts_branch .Ltop
+.Lbehind:
+\tv_mov_b32_e32 v100, s85
+\ts_endpgm
+"""
+# An if and an else, the if cut out as a range: it branches over the else, which only the branch in front of the
+# if reaches, to the code behind both.
+IF_ELSE = """\
+\ts_load_dword s82, s[0:1], 0x8
+\ts_waitcnt lgkmcnt(0)
+\ts_cmp_eq_u32 s82, 0
+\ts_cbranch_scc1 .Lelse
+\tv_mov_b32_e32 v100, 1
+\ts_branch .Ljoin
+.Lelse:
+\tv_mov_b32_e32 v100, 2
+.Ljoin:
+\tv_add_u32_e32 v101, v100, v0
+\ts_endpgm
+"""
+# A loop tested at its top that the code in front of it may branch over. The loop's test leaves it for the code
+# that reads s80, which the code the branch goes to falls into: both write s80.
+JOINED_BEHIND = """\
+\ts_mov_b32 s80, 0
+\ts_mov_b32 s83, 0
+\ts_cmp_eq_u32 s2, 0
+\ts_cbranch_scc1 .Lother
+.Ltop:
+\ts_cmp_ge_u32 s83, 5
+\ts_cbranch_scc1 .Ljoin
+\ts_add_u32 s83, s83, 1
+\ts_add_u32 s80, s80, 2
+\ts_branch .Ltop
+.Lother:
+\ts_mov_b32 s80, 9
+.Ljoin:
+\tv_mov_b32_e32 v100, s80
+\ts_endpgm
+"""
+
 
 def _run(llvm, code_object: Path, out: Path, *extra):
     """(exit status, what the tool printed) of the tool on ``code_object`` with the flags ``extra``."""
@@ -744,11 +1454,10 @@ def test_a_kernel_cut_at_one_range_compiles_to_the_same_instructions_with_nothin
     work = llvm["work"] / "one"
     original = base._assemble(llvm, work / "one.co", FRAME.format(name="one_kernel", body=ONE, **ONE_ASKS))
     loops = _loops(llvm, original, work / "out", "one_kernel")
-    # The second loop is not one to cut at: the first loop's branch out goes to its top.
+    # The first loop's branch out goes to the top of the second, the first instruction behind the part in front of
+    # it: a label at that part's end, and the second loop can be cut too.
     assert loops[0][1].split("  ")[:2] == ["6 instructions", "can be cut"]
-    assert (
-        loops[1][1].startswith("4 instructions  ") and f"enters the range {loops[1][0]} from outside it" in loops[1][1]
-    )
+    assert loops[1][1].split("  ")[:2] == ["4 instructions", "can be cut"]
     rc, report = _cut(llvm, original, work / "out", "one_kernel", [loops[0][0]], "--check")
     lines = report.splitlines()
     assert (
@@ -1018,3 +1727,239 @@ def test_the_two_flags_take_one_kernel_and_one_at_a_time(llvm, capsys):
             assert not (work / "out").exists(), flags  # nothing is left where the outputs would go
     assert f"{split.RANGES_FLAG} lists" in tool.__doc__ and split.SPLIT_FLAG in tool.__doc__
     assert f"<kernel>{split.SUFFIX}.py" in tool.__doc__
+
+
+def _assembled(llvm, key: str, body: str, arch="gfx942"):
+    """(the code object, its work directory) of the kernel ``<key>_kernel`` written with ``body``."""
+    work = llvm["work"] / f"{key}_{arch}"
+    source = FRAME.format(name=f"{key}_kernel", body=body, **PLAIN).replace("gfx942", arch)
+    return base._assemble(llvm, work / f"{key}.co", source, arch=arch), work
+
+
+def _test_and_body(loop: str):
+    """The two ranges of a loop tested at its top as --ranges lists it: its compare and branch out, its body."""
+    first, last = (int(address, 16) for address in loop.split(":"))
+    return [f"{first:#x}:{first + 4:#x}", f"{first + 8:#x}:{last:#x}"]
+
+
+def _place(name: str, *reads: str) -> str:
+    """The lines of the generated kernel from the place of the region ``name`` to the region."""
+    lines = [f'    at_{name} = fx.place("{name}")']
+    lines += [f'    {name}_{reg} = at_{name}.read("{reg}", fx.Int32)' for reg in reads]
+    return "\n".join([*lines, f'    with fx.region("{name}", '])
+
+
+def _same(original: Path, work: Path, name: str, report: str, rc: int):
+    """The regions of the region report of a check that passed, and the generated file; the code is the original's."""
+    lines = report.splitlines()
+    assert lines[2:4] == ["instruction identity: same", "launch state: same"], report
+    assert "edge: 0" in lines and "SPLIT FAILED" not in report and rc == 0, report
+    rebuilt = base._kernel(work / "out" / f"{name}{split.SUFFIX}.hsaco", name)
+    assert rebuilt.code == base._kernel(original, name).code
+    regions = _regions(work / "out", name)
+    assert all(edge == [] for _bound, _read, edge in regions.values()), regions
+    return regions, (work / "out" / f"{name}{split.SUFFIX}.py").read_text()
+
+
+@base.end_to_end
+def test_a_loop_tested_at_its_top_cut_as_its_test_and_its_body_compiles_to_the_same_instructions(llvm):
+    original, work = _assembled(llvm, "top", AT_TOP)
+    ((loop, _verdict),) = _loops(llvm, original, work / "out", "top_kernel")
+    test, body = _test_and_body(loop)
+    rc, report = _cut(llvm, original, work / "out", "top_kernel", [test, body], "--check")
+    assert report.splitlines()[1] == (
+        f"regions: part0 (5 instructions), range1 {test} (2 instructions), range2 {body} (3 instructions), "
+        "part2 (3 instructions)"
+    ), report
+    regions, text = _same(original, work, "top_kernel", report, rc)
+    # The test leaves for the code behind the loop, the body goes back to the test.
+    assert re.findall(r'r\.exit\("(\w+)"\)', text) == ["part2", "range1"]
+    # A place in front of every region but the first, in their order. The loop's regions read what the loop reads
+    # and what the code behind it reads; behind the loop, s82 (the bound of the counter) is read no more.
+    assert re.findall(r"^    at_(\w+) = fx\.place\(", text, re.M) == ["range1", "range2", "part2"]
+    loop_reads = ("s80", "s81", "s82", "s83", "v100")
+    for name, reads in (("range1", loop_reads), ("range2", loop_reads), ("part2", ("s80", "s81", "s83", "v100"))):
+        assert _place(name, *reads) in text, name
+        assert all(f'        r.bind("{reg}", {name}_{reg})\n' in text for reg in reads), name
+        assert regions[name][0] == sorted([*reads, "v0"], key=lambda reg: (reg[0], int(reg[1:]))), regions
+    # The work-item id, which the code behind the loop reads, is bound from the launch in every region.
+    assert text.count('        r.bind("v0", item_x)\n') == 4
+    assert regions["part0"][0] == ["s[0:1]", "v0", "s2"]
+
+
+@base.end_to_end
+def test_an_exit_to_the_kernels_end_from_a_region_in_front_of_the_last_has_the_end_place_last(llvm):
+    original, work = _assembled(llvm, "early", EARLY)
+    ((loop, _verdict),) = _loops(llvm, original, work / "out", "early_kernel")
+    rc, report = _cut(llvm, original, work / "out", "early_kernel", [loop], "--check")
+    assert (
+        report.splitlines()[1]
+        == f"regions: part0 (5 instructions), range1 {loop} (3 instructions), part1 (1 instructions)"
+    )
+    regions, text = _same(original, work, "early_kernel", report, rc)
+    assert list(regions) == ["part0", "range1", "part1"]
+    end = base._kernel(original, "early_kernel").addr + 0x28
+    assert f'        mir("S_CBRANCH_SCC1", r.exit("end"))  # s_cbranch_scc1 L_{end:x}\n' in text
+    kernel, _values = base._kernel_of(text)
+    assert ast.unparse(kernel.body[-1]) == "at_end = fx.place('end')"
+
+
+@base.end_to_end
+def test_a_branch_out_of_a_range_over_a_part_to_the_part_behind_it_compiles_to_the_same_instructions(llvm):
+    original, work = _assembled(llvm, "skip", SKIP)
+    ((loop, _verdict),) = _loops(llvm, original, work / "out", "skip_kernel")
+    rc, report = _cut(llvm, original, work / "out", "skip_kernel", [loop], "--check")
+    assert report.splitlines()[1] == (
+        f"regions: part0 (3 instructions), range1 {loop} (5 instructions), part1 (1 instructions), "
+        "part1_2 (1 instructions)"
+    ), report
+    regions, text = _same(original, work, "skip_kernel", report, rc)
+    assert list(regions) == ["part0", "range1", "part1", "part1_2"]
+    assert re.findall(r'r\.exit\("(\w+)"\)', text) == ["part1_2"]
+    assert _place("part1", "s82", "s83") in text and _place("part1_2", "s82") in text
+
+
+@base.end_to_end
+def test_a_launch_value_read_behind_a_loop_cut_with_exits_is_bound_in_every_region_it_passes(llvm):
+    original, work = _assembled(llvm, "launched", LAUNCHED)
+    ((loop, _verdict),) = _loops(llvm, original, work / "out", "launched_kernel")
+    rc, report = _cut(llvm, original, work / "out", "launched_kernel", _test_and_body(loop), "--check")
+    regions, text = _same(original, work, "launched_kernel", report, rc)
+    assert list(regions) == ["part0", "range1", "range2", "part2"]
+    # The work-group id: from the launch in every region, never read at a place.
+    assert all("s2" in bound for bound, _read, _edge in regions.values()), regions
+    assert text.count('        r.bind("s2", group_x)\n') == 4 and '.read("s2"' not in text
+    assert [regions[name][0] for name in ("range1", "range2", "part2")] == [["s2", "s83"]] * 3
+
+
+@base.end_to_end
+def test_a_cut_with_exits_the_compiler_cannot_take_is_refused_in_one_line_and_nothing_is_written(llvm):
+    entered, entered_work = _assembled(llvm, "entered", ENTERED)
+    left, left_work = _assembled(llvm, "left", LEFT_TWICE)
+    top, top_work = _assembled(llvm, "lift", AT_TOP)
+    at = {name: base._kernel(code, f"{name}_kernel").addr for name, code in (("entered", entered), ("left", left))}
+    test, body = _test_and_body(_loops(llvm, top, top_work / "out", "lift_kernel")[0][0])
+    cases = [
+        (
+            entered,
+            entered_work,
+            "entered",
+            (),
+            f"{at['entered'] + 8:#x}: 's_cbranch_scc1 L_{at['entered'] + 0x14:x}' cannot be an exit: two entries: "
+            "the loop range1, range2 is entered at range1 and at range2",
+        ),
+        (
+            left,
+            left_work,
+            "left",
+            (),
+            f"{at['left'] + 0x14:#x}: 's_cbranch_scc1 L_{at['left'] + 0x20:x}' cannot be an exit: two exit blocks: "
+            "the loop range1, range2 leaves for part2 and for part2_2",
+        ),
+        (
+            top,
+            top_work,
+            "lift",
+            (split.LIFT_FLAG, "range2"),
+            f"range2 {body} cannot be lifted: the kernel is cut with exits (a lifted range and exits do not go "
+            "together yet)",
+        ),
+    ]
+    for code_object, work, key, extra, said in cases:
+        ((loop, _verdict),) = _loops(llvm, code_object, work / "out", f"{key}_kernel")
+        rc, printed = _cut(llvm, code_object, work / "out", f"{key}_kernel", _test_and_body(loop), "--check", *extra)
+        assert rc == 1 and printed.splitlines()[-1] == f"NOT SPLIT: {said}", printed
+        assert not [path.name for path in (work / "out").iterdir() if split.SUFFIX in path.name or path.is_dir()]
+
+
+@base.end_to_end
+def test_a_value_written_on_one_way_into_a_region_only_is_refused_at_the_command_line(llvm):
+    original, work = _assembled(llvm, "body_only", BODY_ONLY)
+    ((loop, _verdict),) = _loops(llvm, original, work / "out", "body_only_kernel")
+    test, _body = _test_and_body(loop)
+    rc, printed = _cut(llvm, original, work / "out", "body_only_kernel", _test_and_body(loop), "--check")
+    assert rc == 1 and printed.splitlines()[-1] == (
+        f"NOT SPLIT: range1 ({test.split(':')[0]}) takes s85 over at its start: a value written on one way in "
+        "only: range2 leaves it there and part0 does not"
+    ), printed
+    assert not [path.name for path in (work / "out").iterdir() if split.SUFFIX in path.name or path.is_dir()]
+
+
+@base.end_to_end
+def test_the_loop_ranges_whose_cut_has_exits_are_listed_with_their_regions_and_exits(llvm):
+    for key, body, at, said in (
+        ("early", EARLY, (0x18, 0x20), "3 instructions  can be cut with exits: 3 regions, 1 exits"),
+        ("skip", SKIP, (0x10, 0x20), "5 instructions  can be cut with exits: 4 regions, 1 exits"),
+        ("left", LEFT_TWICE, (0x4, 0x18), "6 instructions  can be cut with exits: 4 regions, 2 exits"),
+    ):
+        original, work = _assembled(llvm, key, body)
+        first = base._kernel(original, f"{key}_kernel").addr
+        assert _loops(llvm, original, work / "out", f"{key}_kernel") == [
+            (f"{first + at[0]:#x}:{first + at[1]:#x}", said)
+        ], key
+
+
+@base.end_to_end
+def test_an_else_reached_only_by_an_exit_is_moved_by_the_compiler_and_fails_the_check_with_a_branch_at_an_edge(llvm):
+    """Block placement puts the else behind the code both reach, and a branch behind the else: the split is written,
+    compiles, and is not the original."""
+    original, work = _assembled(llvm, "if_else", IF_ELSE)
+    first = base._kernel(original, "if_else_kernel").addr
+    span = f"{first + 0x14:#x}:{first + 0x18:#x}"
+    rc, report = _cut(llvm, original, work / "out", "if_else_kernel", [span], "--check")
+    lines = report.splitlines()
+    assert rc == 1 and lines[1] == (
+        f"regions: part0 (4 instructions), range1 {span} (2 instructions), part1 (1 instructions), "
+        "part1_2 (1 instructions)"
+    ), report
+    assert lines[2] == "instruction identity: DIFFERENT (18 bytes of 40; 10 instructions for 9)", report
+    check = lines.index("check: bytes differ; descriptor differs (1); note same; note counts differ (3)")
+    assert lines[check + 1 : check + 4] == [
+        "  added: v_mov_b32_e32 v100, 2",
+        "  added: s_branch",
+        "  removed: v_mov_b32_e32 v100, 2",
+    ], report
+    assert lines[-3:] == [
+        "edge: 1 instructions of the compiler in front of or behind a region",
+        "  edge: part1: behind branch [amdgpu-fly-mir-raw]: s_branch",
+        "SPLIT FAILED: the instructions differ; the compiler added 1 instructions at the edges of the regions; the "
+        f"region report has the regions part0, range1, part1_2, part1; if_else_kernel{split.SUFFIX}.py and its code "
+        "object are not kept",
+    ], report
+    produced = sorted(path.name for path in (work / "out").iterdir() if split.SUFFIX in path.name)
+    assert produced == [f"if_else_kernel{split.SUFFIX}.{kind}" for kind in ("region.json", "report.txt")]
+    # The region report has the regions in the compiled order, and the branch the compiler added.
+    regions = _regions(work / "out", "if_else_kernel")
+    assert list(regions) == ["part0", "range1", "part1_2", "part1"]
+    edges = [(name, edge) for name, (_bound, _read, edge) in regions.items() if edge]
+    assert edges == [
+        ("part1", [{"pass": "amdgpu-fly-mir-raw", "kind": "branch", "where": "behind", "asm": "s_branch"}])
+    ], regions
+
+
+@base.end_to_end
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_a_region_reached_by_leaving_a_loop_and_from_another_region_reads_its_value_at_its_place(llvm, arch):
+    """The code behind the loop reads s80, which the loop and the code the branch in front of it goes to write."""
+    if arch != "gfx942":
+        listing = llvm["work"] / f"machine-op-list-{arch}.tsv"
+        try:
+            tool.make_list(base.TOOLS, arch, str(listing))
+        except (subprocess.CalledProcessError, RuntimeError, OSError) as err:
+            pytest.skip(f"llc has no raw level (fly.mir.raw) for {arch}: {err}")
+        llvm = dict(llvm, list=str(listing))
+    original, work = _assembled(llvm, "joined", JOINED_BEHIND, arch)
+    ((loop, verdict),) = _loops(llvm, original, work / "out", "joined_kernel")
+    assert verdict == "5 instructions  can be cut with exits: 4 regions, 2 exits"
+    test, body = _test_and_body(loop)
+    rc, report = _cut(llvm, original, work / "out", "joined_kernel", [test, body], "--check", "--arch", arch)
+    assert report.splitlines()[1] == (
+        f"regions: part0 (4 instructions), range1 {test} (2 instructions), range2 {body} (3 instructions), "
+        "part2 (1 instructions), part2_2 (1 instructions)"
+    ), report
+    regions, text = _same(original, work, "joined_kernel", report, rc)
+    assert re.findall(r'r\.exit\("(\w+)"\)', text) == ["part2", "part2_2", "range1"]
+    # part2 writes s80 and does not read it: its place reads nothing. part2_2 reads at its place what either way left.
+    assert _place("part2") in text and _place("part2_2", "s80") in text
+    assert '        r.bind("s80", part2_2_s80)\n' in text
+    assert regions["part2"][0] == [] and regions["part2_2"][0] == ["s80"], regions

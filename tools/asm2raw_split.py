@@ -8,10 +8,12 @@ Reached through tools/asm2raw.py, with --func: --ranges lists the loop ranges of
 writes the kernel cut in front of and behind each range of addresses. The instructions stay as they are and
 in their order; the kernel becomes the regions part0, range1, part1, range2, ... (a part without an
 instruction is left out), each a region of the none level inside other code: a value goes into it with
-`r.bind` and comes out of it with `r.read`.
+`r.bind` and comes out of it with `r.read`, or, in a kernel cut with exits, is read at the place of the region that
+takes it over.
 
 The file is written by four rules, meant to keep the compiler from adding an instruction in a region or in
-front of or behind one; the generated file states them:
+front of or behind one; the generated file states them (1 and 4 in other words for a kernel cut with exits, see
+below):
 
     1. what the hardware loads at launch is bound to its register in the region that reads it first, and
        what no region takes from the launch in the first region: the compiled kernel has the hardware load
@@ -33,14 +35,25 @@ the whole kernel; it fails if an instruction differs (but for what the compiler 
 lists an instruction of the compiler at the edge of a region (`edge`). A failed check keeps the report and the
 region report, and removes the FlyDSL kernel and its code object.
 
-A branch goes to a label of its own region, or leaves it for the first instruction behind it, unless that
-is the first instruction of a range: a range is entered only by falling into it. Any other branch, an
-instruction that ends the program in front of the kernel's last and the indexed-register mode are refused
+A branch goes to a label of its own region, or leaves it for the first instruction behind it, a range's too.
+Any other branch is an exit of its region: the regions are cut again in front of its target until nothing
+changes (range1 cut so is range1, range1_2, ...), and a graph of regions the compiler cannot take is refused
+in one line: a loop of regions entered at two of them or left for two places, an exit to the kernel's first
+instruction, a region no way reaches, a region with no way out. Such a kernel is written with a place
+(fx.place) in front of every region but the first, where the region reads what it takes over, and a branch that
+leaves its region names the place it goes to (r.exit). A region takes a register over where a region on a way
+to it wrote it; else it binds what the hardware loads, also where it only passes it on, or, where it reads it,
+an undefined value. A register a region takes over that is written on one way into it and not on another is
+refused in one line.
+An instruction that ends the program in front of the kernel's last and the indexed-register mode are refused
 in one line that names the instruction; a launch state with anything but the argument pointer in s[0:1],
 the work-group ids x, x and y or x, y and z and the work-item id x is refused in one line that names each
 descriptor field, as is a rounding mode or a private segment, which no compile hint sets. Nothing is then
-written. `can be cut` in the list of --ranges is the verdict of these rules: LLVM can still refuse the
-split, a flag read across a cut for one.
+written. `can be cut` in the list of --ranges is the verdict of these rules except the one on a value written
+on one way in only and the one that the instruction list and the compiler agree on what a region writes, which
+only the compile of --split shows: --split can still refuse the range for them, and LLVM can still refuse the
+split, a flag read across a cut for one. `can be cut with exits` counts an exit once for each region and place it
+goes to.
 
 --lift range1[,range2...] beside --split writes these ranges one level up: a range that is a counted loop (its
 last instructions are a compare of SCC and a conditional branch on SCC back to its first instruction, and it
@@ -85,6 +98,23 @@ RANGES_FLAG, SPLIT_FLAG = "--ranges", "--split"
 LIFT_FLAG, HAZARDS_FLAG = "--lift", "--hazards"
 SUFFIX = ".split"  # <kernel>.split.py, and the files of its check under the same name
 PART, RANGE = "part{}", "range{}"
+# A region cut again in front of the target of a branch: the first piece keeps its name, the others are numbered
+# from 2 in the kernel's order.
+SUB = "{}_{}"
+# Where an exit to the kernel's last instruction goes: the compiler writes that instruction, and the kernel ends.
+END = "end"
+# The branch whose region the front end takes as one that does not reach its end, by that instruction alone.
+UNCONDITIONAL = "S_BRANCH"
+# The shapes of the graph of regions the compiler cannot take.
+TWO_ENTRIES, TWO_EXIT_BLOCKS = "two entries", "two exit blocks"
+# What --ranges says of a range whose cut has exits: no lift verdict, since a lifted range and exits do not go
+# together yet.
+WITH_EXITS = "can be cut with exits: {} regions, {} exits"
+EXITS_NOT_LIFTED = "the kernel is cut with exits (a lifted range and exits do not go together yet)"
+# A kernel cut with exits: every region but the first stands behind a place of its name, where it reads what it
+# takes over. The variable of a place, by the name of its region.
+PLACE = "at_{}"
+ONE_WAY = "a value written on one way in only"
 COUNTS_REFERENCE = "register counts (reference)"
 # The hazards= of a lifted region where --hazards names none: the region reports the waits and nops it needs and
 # the compiler adds none, so that a lifted loop compiles to the instructions of the original.
@@ -146,8 +176,14 @@ class NotLifted(Refused):
 
 
 Region = namedtuple("Region", "name items span behind")
-# span: the addresses of the first and the last instruction of a range; None for a part.
+# span: the addresses of the first and the last instruction of a range; None for a part, and for every piece of
+# a range that is cut again: none of them is the range --split was given.
 # behind: the address of the first instruction behind the region.
+
+Exit = namedtuple("Exit", "to")
+# A branch that leaves its region for the first instruction of another region than the one behind it, or for the
+# kernel's end; where the kernel has exits, also a branch to the first instruction behind a region that ends in an
+# unconditional branch. to: the name of that region, or END.
 
 Loop = namedtuple("Loop", "flow module setup lines goes_on")
 # A lifted range. flow: the values of its body, as the lifter follows them; module, setup, lines: what the
@@ -265,53 +301,226 @@ def cut(lifted, ranges) -> list:
     return [Region(name, body[lo:hi], span, lifted.items[hi].inst.addr) for name, lo, hi, span in pieces if lo < hi]
 
 
-def branch_label(item, region: Region, home: dict) -> str:
-    """The label the branch ``item`` of ``region`` is written with; Refused where it cannot be written.
+def _pieces(regions, cuts) -> list:
+    """``regions`` cut in front of each address of ``cuts``; a region with no cut in it stays as it is."""
+    pieces = []
+    for region in regions:
+        at = [n for n, item in enumerate(region.items) if n == 0 or item.inst.addr in cuts] + [len(region.items)]
+        if len(at) == 2:
+            pieces.append(region)
+            continue
+        for number, (lo, hi) in enumerate(zip(at, at[1:]), 1):
+            name = region.name if number == 1 else SUB.format(region.name, number)
+            behind = region.items[hi].inst.addr if hi < len(region.items) else region.behind
+            pieces.append(Region(name, region.items[lo:hi], None, behind))
+    return pieces
 
-    The one place that decides it. ``home`` gives the region of an address; the kernel's last instruction
-    has none. A label of the region itself is in front of an instruction of it, or at its end: the branch
-    then leaves the region for the first instruction behind it.
+
+def cut_at_targets(lifted, regions) -> list:
+    """``regions`` cut again, until nothing changes, in front of the target of every branch that goes to another
+    place than an instruction of its region or the first instruction behind it: such a branch is an exit, and an
+    exit goes to the first instruction of a region. Never behind a branch. A branch to the kernel's last
+    instruction needs no cut: it goes to the kernel's end."""
+    end = lifted.items[-1].inst.addr
+    cuts = set()
+    while True:
+        pieces = _pieces(regions, cuts)
+        more = {
+            item.target
+            for piece in pieces
+            for item in piece.items
+            if item.target not in (None, end) and not piece.items[0].inst.addr <= item.target <= piece.behind
+        } - {piece.items[0].inst.addr for piece in pieces}
+        if not more:
+            return pieces
+        cuts |= more
+
+
+def branch_label(item, region: Region, first: dict):
+    """The label the branch ``item`` of ``region`` is written with, or the Exit it is.
+
+    The one place that decides it. ``first`` gives the region an address is the first instruction of; the
+    kernel's last instruction has none. A label of the region itself is in front of an instruction of it, or at
+    its end: the branch then leaves the region for the first instruction behind it, which is entered by falling
+    into it, a range too. With the regions cut at the targets, any other branch goes to the first instruction of
+    a region or to the kernel's end.
     """
-    where = f"{item.inst.addr:#x}: {_text(item)!r}"
-    to = home.get(item.target)
-    if to is region:
+    if region.items[0].inst.addr <= item.target <= region.behind:
         return raw._label(item.target)
-    if to is not None and to.span:
-        raise Refused(
-            f"{where} enters the range {_span(to)} from outside it: a range is entered only by falling into it"
-        )
-    if item.target == region.behind:
-        return raw._label(item.target)
-    if region.span:
-        raise Refused(
-            f"{where} leaves the range {_span(region)} to another place than the first instruction behind it "
-            f"({region.behind:#x}): a branch goes to a label of its region"
-        )
-    raise Refused(
-        f"{where} goes between the parts in front of and behind a range, from {region.name} to "
-        f"{to.name if to else 'the end of the kernel'}: a branch goes to a label of its region"
-    )
+    to = first.get(item.target)
+    return Exit(to.name if to else END)
+
+
+def _exits(regions, labels: dict) -> list:
+    """[(region, branch, Exit)] of every exit of ``regions``, in the kernel's order."""
+    return [
+        (region, item, labels[item.inst.addr])
+        for region in regions
+        for item in region.items
+        if isinstance(labels.get(item.inst.addr), Exit)
+    ]
+
+
+def _behind(regions, number: int) -> str:
+    """The name of the region behind the region ``number``, END behind the last one."""
+    return regions[number + 1].name if number + 1 < len(regions) else END
+
+
+def _falls(regions, labels: dict, number: int):
+    """The name of the region the region ``number`` goes on to at its end, or None: it falls into the region
+    behind it, or a branch to the label at its end goes there, unless its last instruction is an unconditional
+    branch and no branch goes to that label."""
+    region = regions[number]
+    at_end = raw._label(region.behind)
+    if region.items[-1].row.name != UNCONDITIONAL or at_end in (labels.get(item.inst.addr) for item in region.items):
+        return _behind(regions, number)
+    return None
+
+
+def ways(regions, labels: dict) -> dict:
+    """{region name: the names of the regions it goes on to}, END among them without a way on: one per exit, in
+    the kernel's order (two to one place are two), and the one it goes on to at its end."""
+    graph = {region.name: [] for region in regions}
+    for region, _item, label in _exits(regions, labels):
+        graph[region.name].append(label.to)
+    for number, region in enumerate(regions):
+        graph[region.name] += [to for to in [_falls(regions, labels, number)] if to]
+    graph[END] = []
+    return graph
+
+
+def _reached(graph: dict) -> dict:
+    """``graph`` without the regions that no way from the first one reaches."""
+    start = next(iter(graph))
+    seen, todo = {start}, [start]
+    while todo:
+        for to in graph[todo.pop()]:
+            if to not in seen:
+                seen.add(to)
+                todo.append(to)
+    return {name: out for name, out in graph.items() if name in seen}
+
+
+def _cycles(nodes: set, graph: dict) -> list:
+    """The strongly connected parts of ``graph`` on ``nodes`` that hold a cycle, in the kernel's order."""
+    reach = {}
+    for node in nodes:
+        seen, todo = set(), [node]
+        while todo:
+            for to in graph[todo.pop()]:
+                if to in nodes and to not in seen:
+                    seen.add(to)
+                    todo.append(to)
+        reach[node] = seen
+    found, done = [], set()
+    for node in [name for name in graph if name in nodes]:
+        if node not in done and node in reach[node]:
+            found.append({other for other in reach[node] if node in reach[other]})
+            done |= found[-1]
+    return found
+
+
+def loops(graph: dict) -> list:
+    """[(the names of a loop's regions, its entries)] of ``graph``, outer loops first: every strongly connected
+    part is a loop, and so is every one of what is left of a loop without its entries. An entry is a region of
+    the loop with a way in from outside it; the kernel's start is a way into the first region."""
+    start = next(iter(graph))
+    into = {}
+    for name, out in graph.items():
+        for to in out:
+            into.setdefault(to, set()).add(name)
+    found, work = [], [set(graph)]
+    for nodes in work:  # what is appended is looked at too: the loops inside, one level deeper
+        for loop in _cycles(nodes, graph):
+            entries = {name for name in loop if name == start or into.get(name, set()) - loop}
+            found.append((loop, entries))
+            work.append(loop - entries)
+    return found
+
+
+def refuse_shapes(regions, labels: dict) -> None:
+    """Refused for a graph of the regions that the compiler cannot take, in one line, which names the exit to blame
+    where one is: a loop with two entries, then one left for two places, an exit to the kernel's first
+    instruction, a region no way reaches, a region with no way out."""
+    graph = ways(regions, labels)
+    reached = _reached(graph)
+    nest = loops(reached)
+    exits = [(region, item, label) for region, item, label in _exits(regions, labels) if region.name in reached]
+
+    def listed(names):
+        return [name for name in reached if name in names]
+
+    def blamed(item, why):
+        return f"{item.inst.addr:#x}: {_text(item)!r} cannot be an exit: {why}" if item else why
+
+    for loop, entries in nest:
+        if len(entries) > 1:
+            head, *more = listed(entries)
+            item = next((item for region, item, (to,) in exits if region.name not in loop and to in more), None)
+            said = f"the loop {', '.join(listed(loop))} is entered at {' and at '.join([head, *more])}"
+            raise Refused(blamed(item, f"{TWO_ENTRIES}: {said}"))
+    for loop, _entries in nest:
+        # Every way out, where it leaves: a branch at its address, the end of a region at its last instruction.
+        out = [(item.inst.addr, 0, to, item) for region, item, (to,) in exits if region.name in loop and to not in loop]
+        for number, region in enumerate(regions):
+            to = _falls(regions, labels, number)
+            if region.name in loop and to and to not in loop:
+                out.append((region.items[-1].inst.addr, 1, to, None))
+        out.sort(key=lambda way: way[:2])
+        places = list(dict.fromkeys(to for _addr, _kind, to, _item in out))
+        if len(places) > 1:
+            item = next((item for _addr, _kind, to, item in out if item and to != places[0]), None)
+            said = f"the loop {', '.join(listed(loop))} leaves for {' and for '.join(places)}"
+            raise Refused(blamed(item, f"{TWO_EXIT_BLOCKS}: {said}"))
+    for _region, item, (to,) in exits:
+        if to == regions[0].name:
+            front = "it goes to the kernel's first instruction, and code that is no region stands in front of it"
+            raise Refused(blamed(item, front))
+    for region in regions:
+        if region.name not in reached:
+            first, last = region.items[0].inst.addr, region.items[-1].inst.addr
+            raise Refused(f"{region.name} ({first:#x} to {last:#x}) is never reached: the compiler would not write it")
+    for region in regions:
+        if not graph[region.name]:
+            last = region.items[-1]
+            raise Refused(
+                f"{last.inst.addr:#x}: {_text(last)!r} ends {region.name}, which has no way out: where the kernel has "
+                "exits, every region needs a way on"
+            )
 
 
 def plan(lifted, ranges):
-    """(the regions, {address of a branch: its label}) of the kernel cut at ``ranges``; Refused if it cannot be."""
+    """(the regions, {address of a branch: its label, or the Exit it is}) of the kernel cut at ``ranges``, and
+    again at the targets of the branches that leave their region for another place than behind it; Refused if it
+    cannot be."""
     not_cut_anywhere(lifted)
-    regions = cut(lifted, ranges)
-    home = {item.inst.addr: region for region in regions for item in region.items}
+    regions = cut_at_targets(lifted, cut(lifted, ranges))
+    first = {region.items[0].inst.addr: region for region in regions}
     labels = {
-        item.inst.addr: branch_label(item, region, home)
+        item.inst.addr: branch_label(item, region, first)
         for region in regions
         for item in region.items
         if item.target is not None
     }
+    if not _exits(regions, labels):
+        return regions, labels
+    # The front end takes a region that ends in an unconditional branch as one that does not reach its end, by
+    # that instruction alone: where the kernel has exits, such a region has no label at its end, and a branch to
+    # the first instruction behind it is an exit too.
+    for number, region in enumerate(regions):
+        if region.items[-1].row.name == UNCONDITIONAL:
+            for item in region.items:
+                if item.target == region.behind:
+                    labels[item.inst.addr] = Exit(_behind(regions, number))
+    refuse_shapes(regions, labels)
     return regions, labels
 
 
 def ranges_text(lifted, oplist=None) -> str:
     """The loop ranges of the kernel, one line each: from the target of a backward branch to the branch.
 
-    ``oplist``: the instruction list as the lifter reads it; with it, a range that can be cut is listed with
-    whether it is a counted loop the lifter can write.
+    ``oplist``: the instruction list as the lifter reads it; with it, a range that can be cut without an exit is
+    listed with whether it is a counted loop the lifter can write.
     """
     index = {item.inst.addr: n for n, item in enumerate(lifted.items)}
     branches = [item for item in lifted.items if item.target is not None]
@@ -319,12 +528,16 @@ def ranges_text(lifted, oplist=None) -> str:
     lines = []
     for first, last in loops:
         try:
-            regions, _labels = plan(lifted, [(first, last)])
+            regions, labels = plan(lifted, [(first, last)])
             verdict = "can be cut"
         except Refused as why:
             verdict = str(why)
         else:
-            if oplist is not None:
+            exits = _exits(regions, labels)
+            if exits:
+                # An exit is counted once per region and place it goes to: two branches there are one way.
+                verdict = WITH_EXITS.format(len(regions), len({(region.name, to) for region, _item, (to,) in exits}))
+            elif oplist is not None:
                 try:
                     lift_loop(lifted, next(region for region in regions if region.span), oplist)
                     verdict += f"  {LIFTABLE}"
@@ -454,11 +667,39 @@ def loop_registers(loop: Loop):
 NO_WIRES = Wires([], [], [])
 
 
+def _exit(to: str) -> str:
+    """The operand of a branch that leaves its region for the place ``to``: the front end numbers the exits."""
+    return f'r.exit("{to}")'
+
+
+def _place(variable: str, name: str) -> str:
+    """The line of the place ``name``, the block a region of that name begins, or the kernel's end."""
+    return f'    {variable} = fx.place("{name}")'
+
+
+def _place_read(variable: str, place: str, register: str) -> str:
+    """The line that reads ``register`` at the place in ``place``: one of the first statements there."""
+    return f'    {variable} = {place}.read("{register}", fx.Int32)'
+
+
+def _order(register: str):
+    """Where ``register`` stands among the registers a region takes over: a, s, v, then by number."""
+    return "asv".index(register[0]), int(register[1:])
+
+
 def _mir(item, label=None) -> str:
-    """The line of one instruction. The one place that spells a branch: ``label`` is what branch_label gave."""
+    """The line of one instruction. The one place that spells a branch: ``label`` is what branch_label gave; an
+    exit keeps its label in the comment."""
     operands = [label if takes == "label" else given for given, takes in zip(item.operands, item.row.operands)]
-    ops = "".join(f', "{o}"' if isinstance(o, str) else f", {raw._literal(o)}" for o in operands)
-    text = item.inst.text if label is None else f"{item.inst.text.split()[0]} {label}"
+    ops = "".join(
+        f", {_exit(o.to)}" if isinstance(o, Exit) else f', "{o}"' if isinstance(o, str) else f", {raw._literal(o)}"
+        for o in operands
+    )
+    text = (
+        item.inst.text
+        if label is None
+        else _text(item) if isinstance(label, Exit) else f"{item.inst.text.split()[0]} {label}"
+    )
     return f'        mir("{item.row.name}"{ops})  # {text}'
 
 
@@ -539,7 +780,8 @@ def _loop_lines(region: Region, loop: Loop, wires: Wires, hazards: str, helper) 
 def write(lifted, arch: str, regions, labels: dict, wires=None, launch=(), helper=None, loops=None, hazards=HAZARDS):
     """The kernel as a FlyDSL kernel of ``regions``.
 
-    ``wires``: {region name: Wires}; ``launch``: the lines in front of the first region; ``helper``: the name
+    ``wires``: {region name: Wires}, and under END the place of the kernel's end where an exit names it;
+    ``launch``: the lines in front of the first region; ``helper``: the name
     of the function that gives an undefined value, where one is bound; ``loops``: {range name: Loop} of the
     ranges that are lifted, written with ``hazards``.
     """
@@ -552,6 +794,7 @@ def write(lifted, arch: str, regions, labels: dict, wires=None, launch=(), helpe
     first = next(n for n, line in enumerate(whole) if line.startswith("    with fx.region("))
     behind = whole.index("", first)
     preserves = ", ".join(raw._source(name) for name in PRESERVES)
+    exits = bool(_exits(regions, labels))
     lines = [
         whole[0],
         "",
@@ -563,16 +806,38 @@ def write(lifted, arch: str, regions, labels: dict, wires=None, launch=(), helpe
             110,
         ),
         "",
-        "1. What the hardware loads at launch is bound in the region that reads it first, else in the first one.",
-        "2. The kernel's last s_endpgm is not written: the compiler ends the kernel.",
-        f"3. Every region is written with preserves=({preserves}): the compiler saves neither around it.",
-        f"4. A register the code reads that nothing wrote is bound to an undefined value, {UNWRITTEN}().",
-        "",
-        "A value that a region reads and an earlier one wrote is read out there (r.read) and bound here (r.bind).",
-        "A branch goes to a label of its own region; a label at the end of a region is the first instruction",
-        "behind it. What else the kernel descriptor asks the hardware for is in COMPILE_HINTS. Run as a script",
-        f"with FLYDSL_GPU_ARCH={arch}, this writes the compiled code object.",
     ]
+    if not exits:
+        lines += [
+            "1. What the hardware loads at launch is bound in the region that reads it first, else in the first one.",
+            "2. The kernel's last s_endpgm is not written: the compiler ends the kernel.",
+            f"3. Every region is written with preserves=({preserves}): the compiler saves neither around it.",
+            f"4. A register the code reads that nothing wrote is bound to an undefined value, {UNWRITTEN}().",
+            "",
+            "A value that a region reads and an earlier one wrote is read out there (r.read) and bound here (r.bind).",
+            "A branch goes to a label of its own region; a label at the end of a region is the first instruction",
+            "behind it. What else the kernel descriptor asks the hardware for is in COMPILE_HINTS. Run as a script",
+            f"with FLYDSL_GPU_ARCH={arch}, this writes the compiled code object.",
+        ]
+    else:
+        lines += [
+            "1. What the hardware loads at launch is bound in every region that reads it or passes it on before",
+            "   anything wrote it, else in the first one.",
+            "2. The kernel's last s_endpgm is not written: the compiler ends the kernel.",
+            f"3. Every region is written with preserves=({preserves}): the compiler saves neither around it.",
+            f"4. A register the code reads that nothing wrote on any way to it is bound to an undefined value, "
+            f"{UNWRITTEN}().",
+            "",
+            *textwrap.wrap(
+                "Every region but the first stands behind its place (fx.place, named as the region) and reads there "
+                "the registers it takes over (read), which it binds (r.bind). A branch that is an exit of its region "
+                "is written r.exit(place); any other branch goes to a label of its own region, and a label at the end "
+                "of a region is the first instruction behind it. The place end, where an exit names it, is the "
+                "kernel's end. What else the kernel descriptor asks the hardware for is in COMPILE_HINTS. Run as a "
+                f"script with FLYDSL_GPU_ARCH={arch}, this writes the compiled code object.",
+                110,
+            ),
+        ]
     if loops:
         lines += [
             "",
@@ -617,6 +882,8 @@ def write(lifted, arch: str, regions, labels: dict, wires=None, launch=(), helpe
             lines += _loop_lines(region, loops[region.name], mine, hazards, helper)
         else:
             lines += _region_lines(region, labels, mine)
+    # The place of the kernel's end, where an exit names it: the last statement.
+    lines += wires.get(END, NO_WIRES).before
     return "\n".join(lines + whole[behind:])
 
 
@@ -696,10 +963,13 @@ def read_and_written(lifted, arch: str, regions, labels: dict, trial):
     Nothing else of that compile is taken: its values are not the kernel's. A region that LLVM refuses, one that
     reads another register before it writes it for one, cannot stand where the cuts put it: Refused.
     """
-    placeholders = {}
+    # A kernel cut with exits has its places, and no place reads.
+    taken = {name for name, _bytes in raw.parameters(lifted.func)}
+    placeholders = {name: Wires([line], [], []) for name, (_variable, line) in places(regions, labels, taken).items()}
     for region in regions:
         named = singles(operand for item in region.items for operand in item.operands if isinstance(operand, str))[0]
-        placeholders[region.name] = Wires([], [(register, "0") for register in dict.fromkeys(named)], [])
+        before = placeholders.get(region.name, NO_WIRES).before
+        placeholders[region.name] = Wires(before, [(register, "0") for register in dict.fromkeys(named)], [])
     ok, run, report = trial("lists", write(lifted, arch, regions, labels, placeholders))
     if not ok:
         # LLVM's refusal of each region it refused, in its words; else how the compile failed.
@@ -782,6 +1052,193 @@ def crosses(loop: Loop, wires: Wires) -> None:
             )
 
 
+# --------------------------------------------------------------------------------------------------
+# What goes over a cut with exits
+
+
+def _fresh(name: str, taken) -> str:
+    """``name``, or as many underscores behind it as make it none of ``taken``, as wire() names its variables."""
+    while name in taken:
+        name += "_"
+    return name
+
+
+def places(regions, labels: dict, taken) -> dict:
+    """{name: (variable, line)} of the places of a kernel cut with exits: one in front of every region but the
+    first, named as the region, and END where an exit names the kernel's end; {} for a kernel without an exit.
+    ``taken``: the names the generated file has already."""
+    exits = _exits(regions, labels)
+    named = [region.name for region in regions[1:]] * bool(exits)
+    named += [END] * any(to == END for _region, _item, (to,) in exits)
+    variables = {name: _fresh(PLACE.format(name), taken) for name in named}
+    return {name: (variable, _place(variable, name)) for name, variable in variables.items()}
+
+
+def _writes(item) -> set:
+    """The registers ``item`` writes, by the roles of its operands: its first definitions that are register names,
+    and what it writes besides; a range taken apart, and nothing but vector, scalar and accumulation registers."""
+    named = [operand for operand in item.operands[: item.row.defs] if isinstance(operand, str)]
+    return set(singles(named + item.row.writes)[0])
+
+
+def left(regions, labels: dict) -> dict:
+    """{region name: {a region it goes on to: the registers written on every path from the region's start to
+    every way there}}, from the instruction list.
+
+    The paths are those of the region's own blocks: one begins at the region's start, at the target of a branch
+    of the region that is in it, and behind every branch. A block is entered with what every way into it left,
+    and the first one with nothing.
+    """
+    found = {}
+    for number, region in enumerate(regions):
+        items, behind = region.items, _behind(regions, number)
+        at = {item.inst.addr: n for n, item in enumerate(items)}
+        starts = {0} | {at[item.target] for item in items if item.target in at}
+        starts |= {n + 1 for n, item in enumerate(items[:-1]) if item.target is not None}
+        starts = sorted(starts)
+        blocks = list(zip(starts, starts[1:] + [len(items)]))
+        writes = [set().union(*(_writes(item) for item in items[lo:hi])) for lo, hi in blocks]
+        # Each block's ways on: (True, a block of the region) or (False, the region it goes on to).
+        ways_on = []
+        for k, (_lo, hi) in enumerate(blocks):
+            last, mine = items[hi - 1], []
+            label = labels.get(last.inst.addr)
+            if isinstance(label, Exit):
+                mine.append((False, label.to))
+            elif last.target in at:
+                mine.append((True, starts.index(at[last.target])))
+            elif last.target is not None:
+                mine.append((False, behind))  # to the label at the region's end
+            if last.row.name != UNCONDITIONAL:
+                mine.append((True, k + 1) if k + 1 < len(blocks) else (False, behind))
+            ways_on.append(mine)
+        # Until nothing changes, from all the region writes: a block no way enters takes nothing away.
+        everything = set().union(*writes)
+        entered = [set()] + [set(everything) for _block in blocks[1:]]
+        changed = True
+        while changed:
+            changed = False
+            for k in range(1, len(blocks)):
+                into = [entered[j] | writes[j] for j, mine in enumerate(ways_on) if (True, k) in mine]
+                new = set.intersection(*into) if into else set(everything)
+                if new != entered[k]:
+                    entered[k], changed = new, True
+        found[region.name] = {}
+        for k, mine in enumerate(ways_on):
+            for inside, to in mine:
+                if not inside:
+                    there = found[region.name].get(to)
+                    done = entered[k] | writes[k]
+                    found[region.name][to] = done if there is None else there & done
+    return found
+
+
+def _settle(sets: dict, names, step) -> dict:
+    """``sets`` with each of ``names`` given ``step(name)`` until nothing changes."""
+    changed = True
+    while changed:
+        changed = False
+        for name in names:
+            new = step(name)
+            if new != sets[name]:
+                sets[name], changed = new, True
+    return sets
+
+
+def flow(regions, labels: dict, need: dict, written: dict, launch) -> tuple:
+    """(left(), live, may, sure) of a kernel cut with exits, each {region name: registers}, over the graph of
+    ways(): ``live``, what a region reads before it writes it or passes on to a region it goes on to, which does
+    not get it written on the way there; ``may``, what a region on some way from the kernel's start wrote;
+    ``sure``, what holds a written or launch value on every way into it, the launch values at the start.
+
+    ``need``, ``written``: {region name: the registers it reads before it writes them, the registers it writes},
+    as LLVM says; ``launch``: the registers the hardware loads. Refused where the instruction list has a region
+    write on every path to a way out a register that LLVM does not have it write.
+    """
+    gone = left(regions, labels)
+    for region in regions:
+        more = sorted(set().union(*gone[region.name].values()) - set(written[region.name]), key=_order)
+        if more:
+            raise Refused(
+                f"the instruction list and the compiler do not agree on what {region.name} writes: {', '.join(more)}"
+            )
+    graph = ways(regions, labels)
+    names = [region.name for region in regions]
+    into = {name: [source for source in names for to in graph[source] if to == name] for name in names}
+    live, may = {name: set() for name in graph}, {name: set() for name in names}
+    _settle(live, names[::-1], lambda name: set(need[name]).union(*(live[to] - gone[name][to] for to in graph[name])))
+    _settle(may, names, lambda name: set().union(*(may[q] | written[q] for q in into[name])))
+    # From every register down: a loop keeps only what every way round it holds.
+    sure = {name: set(launch).union(*need.values(), *written.values()) for name in names}
+    sure[names[0]] = set(launch)
+    _settle(sure, names[1:], lambda name: set.intersection(*(sure[q] | gone[q][name] for q in into[name])))
+    return gone, live, may, sure
+
+
+def carry(regions, labels: dict, need: dict, written: dict, launch: dict, taken):
+    """({region name: Wires}, the lines in front of the first region, the helper's name or None) of a kernel cut
+    with exits: what each region binds, and what it reads at its place.
+
+    ``need``, ``written``: as flow() takes them; ``launch``: launch_values(); ``taken``: the names the generated
+    file has already. A region binds each register it has live: what was read at its place where a region may
+    have written it, else the launch value, else, where it reads it, an undefined value. Every line that is neither
+    a place nor a place read stands in front of the first region. Refused, in one line: what flow() refuses, and
+    a region that takes over a register written on one way in only.
+    """
+    gone, live, may, sure = flow(regions, labels, need, written, launch)
+    graph = ways(regions, labels)
+    names = [region.name for region in regions]
+    into = {name: [source for source in names for to in graph[source] if to == name] for name in names}
+    at = places(regions, labels, taken)
+    wires, loaded, parts, undefined, helper = {}, set(), {}, {}, None
+    for region in regions:
+        name, before, binds = region.name, [], []
+        if name in at:
+            before.append(at[name][1])
+        for register in sorted(live[name], key=_order):
+            if register in may[name]:
+                if register not in sure[name]:
+                    ways_in = [(q, register in sure[q] | gone[q][name]) for q in into[name]]
+                    # A way in that leaves the register written, where there is one (some region wrote it on a way
+                    # here, and not on every way to its end), and the first way in that does not.
+                    leaves = next((q for q, kept in ways_in if kept), None)
+                    lacks = next(q for q, kept in ways_in if not kept)
+                    said = f"{lacks} does not leave it there on every path"
+                    if leaves:
+                        said = f"{leaves} leaves it there and {lacks} does not"
+                    start = region.items[0].inst.addr
+                    raise Refused(f"{name} ({start:#x}) takes {register} over at its start: {ONE_WAY}: {said}")
+                bind = (register, _fresh(f"{name}_{register}", taken))
+                before.append(_place_read(bind[1], at[name][0], register))
+            elif register in launch:
+                pair, variable, _expression = launch[register]
+                loaded.add(variable)
+                held = [r for r, value in launch.items() if value == launch[register]]
+                # The other half of a pair written on a way here: the half alone, cut out of the pair.
+                if any(r in may[name] for r in held):
+                    bind = (register, _fresh(f"{variable}_{register}", taken))
+                    parts[bind[1]] = PARTS[held.index(register)].format(_fresh(variable, taken))
+                else:
+                    bind = (pair, _fresh(variable, taken))
+            elif register in need[name]:
+                helper = _fresh(UNWRITTEN, taken)
+                bind = (register, _fresh(UNDEFINED.format(register), taken))
+                undefined[bind[1]] = f"    {bind[1]} = {helper}()"
+            else:
+                continue
+            if bind not in binds:
+                binds.append(bind)
+        wires[name] = Wires(before, binds, [])
+    for pair, variable, _expression in dict.fromkeys(launch.values()):
+        if variable not in loaded:
+            wires[names[0]].binds.append((pair, _fresh(variable, taken)))
+    if END in at:
+        wires[END] = Wires([at[END][1]], [], [])
+    lines = [f"    {_fresh(variable, taken)} = {expr}" for _pair, variable, expr in dict.fromkeys(launch.values())]
+    lines += [f"    {name} = {expression}" for name, expression in parts.items()]
+    return wires, lines + list(undefined.values()), helper
+
+
 def split(lifted, arch: str, ranges, workdir: str, lift=(), hazards=HAZARDS, oplist=None):
     """(the regions, the generated file, the lines of the report on it) of the kernel cut at ``ranges``; Refused
     if it cannot be cut there, or if a range named in ``lift`` cannot be lifted.
@@ -789,6 +1246,11 @@ def split(lifted, arch: str, ranges, workdir: str, lift=(), hazards=HAZARDS, opl
     ``oplist``: the instruction list as the lifter reads it, where a range is lifted.
     """
     regions, labels = plan(lifted, ranges)
+    exits = _exits(regions, labels)
+    if exits:
+        for number, (first, last) in enumerate(sorted(ranges), 1):
+            if RANGE.format(number) in lift:
+                raise Refused(f"{RANGE.format(number)} {first:#x}:{last:#x} cannot be lifted: {EXITS_NOT_LIFTED}")
     loops = {}
 
     def lifting(region, step, *args):
@@ -817,16 +1279,18 @@ def split(lifted, arch: str, ranges, workdir: str, lift=(), hazards=HAZARDS, opl
         reads[name], written[name] = list(takes), written[name] | set(at_end)
     launch = launch_values(raw.descriptor_fields(lifted.func.descriptor))
     taken = {name for name, _bytes in raw.parameters(lifted.func)}
-    wires, lines, helper = wire(regions, reads, written, launch, taken, set(loops))
+    if exits:
+        wires, lines, helper = carry(regions, labels, reads, written, launch, taken)
+    else:
+        wires, lines, helper = wire(regions, reads, written, launch, taken, set(loops))
     for region in regions:
         if region.name in loops:
             lifting(region, crosses, loops[region.name], wires[region.name])
     # The registers bound to the undefined value, as the report of the whole kernel words them.
-    undefined = [
-        f"{name}: {' '.join(register for register, value in w.binds if value.startswith(UNDEFINED.format('')))}"
-        for name, w in wires.items()
-        if w.before
-    ]
+    unwritten = {
+        name: [r for r, value in w.binds if value.startswith(UNDEFINED.format(""))] for name, w in wires.items()
+    }
+    undefined = [f"{name}: {' '.join(registers)}" for name, registers in unwritten.items() if registers]
     report = [f"undefined reads: {'; '.join(undefined)}"] if undefined else []
     return regions, write(lifted, arch, regions, labels, wires, lines, helper, loops, hazards), report
 
