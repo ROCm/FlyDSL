@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-05T15:24:49Z",
+ "updated": "2026-12-05T16:03:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,20 +10,20 @@
    "branch": "zhimding/llvm_library_options_1205",
    "event": "pull_request",
    "title": "[Bugfix] Set LLVM CodeGenOptions (disable-machine-licm, ...) in llvm_options instead of dropping them",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47533172417",
    "created_at": "2026-12-05T14:54:49Z",
-   "updated_at": "2026-12-05T15:21:46Z",
+   "updated_at": "2026-12-05T16:01:00Z",
    "actor": "zhiding512",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-05T15:13:00Z",
-     "completed_at": null,
+     "completed_at": "2026-12-05T16:01:00Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47533172417/job/145719912801"
     },
     {
@@ -38,11 +38,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-05T15:13:54Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47533172417/job/145719912851"
+     "completed_at": "2026-12-05T15:50:59Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47533172417/job/145719912851",
+     "machine": "gbt350-odcdh1-b10-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
