@@ -8,6 +8,7 @@
 #include "LlvmConfig/llvm.h"
 
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -84,5 +85,28 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
 }
 
 __attribute__((visibility("default"))) void flydslFreeLLVMOptionStr(char *str) { std::free(str); }
+
+// LLVM moves options out of cl::opt into TableGen'd library option structs
+// (e.g. TargetPassConfig's disable-machine-licm / disable-machine-sink now live
+// in llvm::CodeGenOptions). They are not in cl::getRegisteredOptions(); only
+// cl::ParseCommandLineOptions reaches them, and their values cannot be read back.
+__attribute__((visibility("default"))) int flydslSetLLVMLibraryOption(const char *name,
+                                                                      const char *value) {
+  if (findOption(name))
+    return 3; // a cl::opt: use the typed setters, which also return the old value
+  std::string arg = std::string("-") + name + "=" + value;
+  const char *argv[] = {"flydsl", arg.c_str()};
+  std::string errors;
+  raw_string_ostream errs(errors);
+  // A non-null error stream makes a parse error return false instead of exit().
+  if (cl::ParseCommandLineOptions(2, argv, "", &errs))
+    return 0;
+  errs.flush();
+  return StringRef(errors).contains("Unknown command line argument") ? 1 : 2;
+}
+
+__attribute__((visibility("default"))) void flydslResetLLVMOptions() {
+  cl::ResetAllOptionOccurrences();
+}
 
 } // extern "C"
