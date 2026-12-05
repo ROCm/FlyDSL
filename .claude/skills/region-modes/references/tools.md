@@ -36,6 +36,9 @@ The tools need Python 3.10 or newer, `torch` with a GPU for device runs, and `ll
 - `FLYDSL_RUNTIME_CACHE_DIR` is replaced by a new, empty directory on every call, whatever the caller's
   environment says: a shared or warm cache serves an older binary without compiling. The rest of the
   environment is kept (`FLYDSL_REGION_*`, `FLYDSL_GPU_ARCH`, `FLYDSL_DUMP_IR`, ...).
+- A variable set in front of a wrapper around run.sh (K=v other.sh ...) is lost silently if that wrapper does not
+  pass it on (docker exec does not by itself); set it inside the quotes: `run.sh 600 'FLYDSL_REGION_MODE=tile=auto
+  python3 $TOOLS/run_arm.py --case file:$PWD/case.py'`.
 - The idle check asks up to 8 times, 4 s apart: `rocm-smi` still shows 1 % for a few seconds after the
   previous process. Exit 3 when the GPU stays busy.
 - Exit status: the command's; 124 on timeout. A pipe inside the command (`... | tail -1`) hides the status of
@@ -52,7 +55,7 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case example04:hints --out $P
 | Option | |
 |---|---|
 | `--case` | `file:<case file>`, or `example04:<variant>`: the example as `hints` (as it is), `nohints` (no `hot_loop_scheduler()` call), `wrong` (a K block never accumulated), `reorder` (K blocks accumulated in the other order: a correct GEMM with other rounding, the control for bit-identity), `slow` (a wait before the first MFMA of every stage: a control for timing) |
-| `--out` | a directory that must not exist: `cache/` (the run's own JIT cache), `<kernel>.hsaco` (the code object the compile produced), `hotloop.lst` / `.json`, `regions/` (the region reports), `output.sha256`, `result.json`, `whoami.json` |
+| `--out` | optional: a new directory per run, `run_arm-XXXXXXXX` in the current directory, printed as `[run_arm] out <path>`; given, it must not exist yet. It holds `cache/` (the run's own JIT cache), `<kernel>.hsaco` (the code object the compile produced), `hotloop.lst` / `.json`, `regions/` (the region reports), `output.sha256`, `result.json`, `whoami.json` |
 | `--env K=V` | set before flydsl is imported (`--env FLYDSL_REGION_MODE=manual`) |
 | `--time`, `--samples`, `--launches`, `--warmup` | timing: the median time per launch of back-to-back launches. For one look only; compare with `ab.py` |
 | `--save-output` | keeps `output.pt`, for an element-wise report from `bitident.py` |
@@ -141,8 +144,11 @@ for each `s_barrier`, the wait directly in front of it.
 
 `python3 $REPO/tools/region_report.py <dir or report.json> [--listing] [--plan] [--lock <file>]`,
 `python3 $REPO/tools/region_compare.py -- <command>` (manual against auto, per region; the command runs twice
-with the same arguments, so no fixed `--out` in it) and
-`python3 $REPO/tools/asm2region.py ...` are tools of the repository: `api.md` and `lifting.md`.
+with the same arguments, so no fixed `--out` in it; `run_arm.py` without `--out` makes a new directory per run:
+`region_compare.py -- python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --compile-only`) and
+`python3 $REPO/tools/asm2region.py ...` are tools of the repository: `api.md` and `lifting.md`. `asm2region.py LISTING
+--steps --stages N` prints the step table and behind it the schedule text to paste (`lifting.md`, its legend;
+`schedule-table.md`, a sample).
 
 The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3
 waves per SIMD (registers allow 3, LDS allows 4)` (`occupancy` in the JSON); a lock section keeps it as the

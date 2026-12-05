@@ -13,7 +13,29 @@ kernel does not belong in this directory.
 ## 1. The table
 
 One entry per machine instruction of a pipeline stage, in the order it is to run. Take the first version from
-the listing of the best existing build (`hotloop.py`), so that the written order starts as a known one.
+the listing of the best existing build (`hotloop.py`), so that the written order starts as a known one:
+`python3 $REPO/tools/asm2region.py $PWD/hotloop.lst --steps --stages 2` (`--stages`: the pipeline stages of the
+loop body) prints, behind the step table, the steps in this form, one string per stage, named from the data flow
+only. On example 08's own hot loop each stage's string is example 08's `SCHEDULE_TEXT` (the table below) word for word:
+
+```
+schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, 2 stage(s); rows without a word (waits and nops not counted): branch 1, other 6
+R(m,kb) an LDS read whose result only the MMAs M(m,..) take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read
+W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address register, g that register in the order of first use
+LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each counted in the stage; BAR s_barrier
+M(m,n,k) an MMA: one m for the MMAs that share an A operand, one n for those that share a B operand (each numbered by the step that wrote the operand), k its place on its accumulator in the stage
+SCHEDULE_TEXT = (
+    # stage 0
+    "R(0,0) R(1,0) M(0,0,0) M(0,0,1) R(2,0) M(0,1,0) R(3,0) M(1,0,0) M(0,1,1) LA(0) M(1,0,1) M(1,1,0) "
+    # ... the rest of stage 0, then "# stage 1" and its string ...
+)
+```
+
+`R(m,kb)`, `W(i)`, `LA(i)` and `M(m,n,k)` mean what they mean in the table below, named from the data
+flow of the listing; the words this table does not use are `RB(n,kb)` (a read feeding B), `RO(i)` (any other
+read), `S(i)` (a store), `W(i,g)` / `LA(i,g)` (a stage that writes through more than one address register)
+and `M(i)` (the A and B operands do not tell the MMAs apart; a note line says so).
+Paste it, then check that each index means what your emitter takes.
 
 ```python
 #   R(m,kb)    ds_read:     LDS -> A fragment, row atom m, K half kb
@@ -87,7 +109,9 @@ The model checks data flow only. Waits are the compiler's; spacing is what you a
 
 ## 3. One-atom views, made once
 
-Every operand of a step is sliced before the loop, in plain Python (it runs while the kernel is traced):
+Every operand of a step is sliced before the loop, in plain Python (it runs while the kernel is traced). Below in a
+helper outside the kernel body (example 08's `atom_views`), where `range` is Python's; written in the kernel body
+itself, each of these loops is `for m in fx.range_constexpr(8):` (`SKILL.md`, section 2):
 
 ```python
 view = {}

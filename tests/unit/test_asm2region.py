@@ -1211,3 +1211,176 @@ def test_the_head_of_the_step_table_says_what_the_table_cannot(tmp_path):
         "the instruction list has no column of implicit operands: SCC, VCC and M0 are followed only where a line "
         "names them"
     ]
+
+
+# Two pipeline stages of a 2 x 2 x 2 MMA tile: A from LDS (two reads per stage, two K atoms each), B from loads
+# of the other stage (carried into stage 0), one load on its way to LDS, and an accumulator that changes its
+# register in the middle (its chain follows the producer, not the register).
+TWO_STAGES = """\
+ds_read_b128 v[40:43], v66
+ds_read_b128 v[44:47], v66 offset:1024
+v_mfma_f32_16x16x16_f16 v[0:3], v[40:41], v[20:21], v[0:3]
+v_mfma_f32_16x16x16_f16 v[4:7], v[40:41], v[24:25], v[4:7]
+buffer_load_dwordx4 v[28:31], v70, s[16:19], s9 offen
+v_mfma_f32_16x16x16_f16 v[8:11], v[44:45], v[20:21], v[8:11]
+v_mfma_f32_16x16x16_f16 v[0:3], v[42:43], v[22:23], v[0:3]
+buffer_load_dwordx4 v[36:39], v71, s[16:19], s9 offen
+v_mfma_f32_16x16x16_f16 v[12:15], v[44:45], v[24:25], v[12:15]
+buffer_load_dwordx4 v[32:35], v70, s[16:19], s10 offen
+v_mfma_f32_16x16x16_f16 v[56:59], v[42:43], v[26:27], v[4:7]
+v_mfma_f32_16x16x16_f16 v[8:11], v[46:47], v[22:23], v[8:11]
+~ s_waitcnt vmcnt(1)
+ds_write_b128 v72, v[36:39]
+s_barrier
+v_mfma_f32_16x16x16_f16 v[12:15], v[46:47], v[26:27], v[12:15]
+ds_read_b128 v[48:51], v67
+ds_read_b128 v[52:55], v67 offset:1024
+v_mfma_f32_16x16x16_f16 v[0:3], v[48:49], v[28:29], v[0:3]
+v_mfma_f32_16x16x16_f16 v[4:7], v[48:49], v[32:33], v[56:59]
+v_mfma_f32_16x16x16_f16 v[8:11], v[52:53], v[28:29], v[8:11]
+buffer_load_dwordx4 v[20:23], v70, s[16:19], s11 offen
+v_mfma_f32_16x16x16_f16 v[0:3], v[50:51], v[30:31], v[0:3]
+v_mfma_f32_16x16x16_f16 v[4:7], v[50:51], v[34:35], v[4:7]
+buffer_load_dwordx4 v[24:27], v70, s[16:19], s12 offen
+v_mfma_f32_16x16x16_f16 v[12:15], v[52:53], v[32:33], v[12:15]
+v_mfma_f32_16x16x16_f16 v[8:11], v[54:55], v[30:31], v[8:11]
+v_mfma_f32_16x16x16_f16 v[12:15], v[54:55], v[34:35], v[12:15]
+s_add_i32 s2, s2, 2
+s_cmp_lt_u32 s2, 60
+s_cbranch_scc1 @0
+"""
+
+STAGE_TEXTS = [
+    "R(0,0) R(1,0) M(0,0,0) M(0,1,0) LB(0) M(1,0,0) M(0,0,1) LA(0) M(1,1,0) LB(1) M(0,1,1) M(1,0,1) W(0) BAR "
+    "M(1,1,1)",
+    "R(0,0) R(1,0) M(0,0,0) M(0,1,0) M(1,0,0) LB(0) M(0,0,1) M(0,1,1) LB(1) M(1,1,0) M(1,0,1) M(1,1,1)",
+]
+
+
+def _schedule_of(text):
+    """The words of every stage of the printed SCHEDULE_TEXT."""
+    block = text[text.index("SCHEDULE_TEXT = (") :].splitlines()[1:]
+    stages = []
+    for row in block:
+        row = row.strip()
+        if row.startswith("# stage"):
+            stages.append("")
+        elif row.startswith('"'):
+            stages[-1] += row.rstrip(",").strip('"')
+    return [" ".join(s.split()) for s in stages]
+
+
+def test_the_steps_of_a_loop_body_as_a_schedule_text_of_two_stages(tmp_path):
+    data, text = _steps(tmp_path, "two", TWO_STAGES, "--stages", "2")
+    assert data["schedule"] == STAGE_TEXTS
+    assert _schedule_of(text) == STAGE_TEXTS
+    head = text[text.index("schedule: ") :].splitlines()[0]
+    assert head == (
+        "schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, 2 stage(s); "
+        "rows without a word (waits and nops not counted): branch 1, other 2"
+    )
+    words = {row["pos"]: row.get("step") for row in data["rows"] if row["pos"] is not None}
+    assert words[0] == "R(0,0)" and words[2] == "M(0,0,0)" and words[13] == "BAR" and words[27] is None
+    # One stage: the K atoms run on along each accumulator, the reads of both stages are ranked together.
+    one = _steps(tmp_path, "one", TWO_STAGES)[0]["schedule"]
+    assert len(one) == 1 and one[0].startswith("R(0,0) R(1,0) M(0,0,0)") and "M(1,1,3)" in one[0]
+    assert "R(0,1) R(1,1)" in one[0]
+
+
+# Two LDS writes through two address registers, each fed by its own load; one read feeds A, one B, one no MMA.
+TWO_WRITES = """\
+buffer_load_dwordx4 v[28:31], v70, s[16:19], s9 offen
+buffer_load_dwordx4 v[32:35], v71, s[16:19], s9 offen
+ds_read_b128 v[40:43], v66
+ds_read_b128 v[44:47], v67
+ds_read_b32 v60, v66 offset:64
+v_mfma_f32_16x16x16_f16 v[0:3], v[40:41], v[44:45], v[0:3]
+v_mfma_f32_16x16x16_f16 v[0:3], v[42:43], v[46:47], v[0:3]
+~ s_waitcnt vmcnt(0)
+ds_write_b128 v72, v[28:31]
+ds_write_b128 v73, v[32:35]
+s_barrier
+s_add_i32 s2, s2, 1
+s_cmp_lt_u32 s2, 60
+s_cbranch_scc1 @0
+"""
+
+
+def test_a_load_takes_the_whole_word_of_its_write_and_a_read_is_named_by_the_operand_it_feeds(tmp_path):
+    data, text = _steps(tmp_path, "twow", TWO_WRITES)
+    assert data["schedule"] == ["LA(0,0) LA(0,1) R(0,0) RB(0,0) RO(0) M(0,0,0) M(0,0,1) W(0,0) W(0,1) BAR"]
+    assert _schedule_of(text) == data["schedule"]
+
+
+def test_a_read_that_feeds_the_mmas_of_another_stage_is_named_ro_and_a_note_says_so(tmp_path):
+    # The second read of stage 1 moved up behind the barrier of stage 0: its m would be one of the other stage.
+    read = "ds_read_b128 v[52:55], v67 offset:1024\n"
+    early = TWO_STAGES.replace(read, "").replace("s_barrier\n", "s_barrier\n" + read)
+    data, text = _steps(tmp_path, "early", early, "--stages", "2")
+    assert data["schedule"] == [
+        STAGE_TEXTS[0].replace("BAR ", "BAR RO(0) "),
+        STAGE_TEXTS[1].replace("R(0,0) R(1,0) ", "R(0,0) "),
+    ]
+    assert "stage 0: 1 LDS reads feed MMAs of another stage: they are named RO(i) (check --stages)" in text
+
+
+# A load issued behind the last MMA of stage 0, in front of the barrier that starts stage 1.
+LOAD_BEFORE_BAR = """\
+ds_read_b128 v[40:43], v66
+v_mfma_f32_16x16x16_f16 v[0:3], v[40:41], v[20:21], v[0:3]
+v_mfma_f32_16x16x16_f16 v[0:3], v[42:43], v[22:23], v[0:3]
+buffer_load_dwordx4 v[28:31], v70, s[16:19], s9 offen
+s_barrier
+ds_read_b128 v[44:47], v67
+v_mfma_f32_16x16x16_f16 v[4:7], v[44:45], v[28:29], v[4:7]
+v_mfma_f32_16x16x16_f16 v[4:7], v[46:47], v[30:31], v[4:7]
+s_add_i32 s2, s2, 1
+s_cmp_lt_u32 s2, 60
+s_cbranch_scc1 @0
+"""
+
+
+def test_a_stage_ends_at_the_barrier_behind_its_last_mma(tmp_path):
+    data, text = _steps(tmp_path, "bar", LOAD_BEFORE_BAR, "--stages", "2")
+    assert data["schedule"] == ["R(0,0) M(0,0,0) M(0,0,1) LB(0)", "BAR R(0,0) M(0,0,0) M(0,0,1)"]
+
+    # With two barriers between the stages, the next stage opens at the first: the load between them is its.
+    two = LOAD_BEFORE_BAR.replace(
+        "s_barrier\n", "s_barrier\nbuffer_load_dwordx4 v[32:35], v71, s[16:19], s9 offen\ns_barrier\n"
+    )
+    data, text = _steps(tmp_path, "bar2", two, "--stages", "2")
+    assert data["schedule"] == ["R(0,0) M(0,0,0) M(0,0,1) LB(0)", "BAR LB(0) BAR R(0,0) M(0,0,0) M(0,0,1)"]
+
+
+def test_a_slice_keeps_the_waits_in_front_of_its_first_instruction(tmp_path):
+    data, text = _steps(tmp_path, "front", TWO_STAGES, "--slice", "12:13")
+    assert [(row["pos"], row["asm"]) for row in data["rows"]] == [
+        (None, "s_waitcnt vmcnt(1)"),
+        (12, "ds_write_b128 v72, v[36:39]"),
+        (13, "s_barrier"),
+    ]
+    assert "[12:13; kept in front of 12: s_waitcnt vmcnt(1)]" in text
+
+
+def test_stages_is_refused_without_steps_and_when_the_mmas_do_not_split(tmp_path, capsys):
+    names = _instruction_list(tmp_path, "gfx942")
+    listing = tmp_path / "two.lst"
+    listing.write_text(TWO_STAGES)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    for argv, said in (
+        (
+            ["--stages", "2", "--out", str(tmp_path / "o")],
+            "--stages cuts the schedule text of --steps. fix: add --steps",
+        ),
+        (["--steps", "--stages", "0"], "--stages counts pipeline stages. fix: give 1 or more"),
+    ):
+        with pytest.raises(SystemExit) as refused:
+            tool.main([str(listing), "--oplist", str(names), *argv])
+        assert refused.value.code == 2 and said in capsys.readouterr().err
+    with pytest.raises(SystemExit) as refused:
+        tool.main([str(listing), "--oplist", str(names), "--steps", "--stages", "3"])
+    assert str(refused.value) == (
+        "asm2region: --stages 3: the listing has 16 MMAs, which do not split into 3 stages of the same count. fix: "
+        "give the number of pipeline stages of the loop body (a divisor of 16), or leave --stages out"
+    )
+    assert not (tmp_path / "o").exists()

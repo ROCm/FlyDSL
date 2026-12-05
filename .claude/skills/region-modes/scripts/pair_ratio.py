@@ -12,6 +12,10 @@ import statistics
 import sys
 from pathlib import Path
 
+if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+    print("usage: pair_ratio.py <ab dir> <arm>/<base arm> [<arm>/<base arm> ...]")
+    print("Ratio of two arms of a finished ab.py run, judged by ab.py's rule.")
+    sys.exit(0)
 s = json.loads((Path(sys.argv[1]) / "summary.json").read_text())
 band = s["noise_floor"]["band"]
 print(f"A/A band [{band[0]:.4f}, {band[1]:.4f}] ({' '.join(s['noise_floor']['pair'])}), rounds {s['rounds']}")

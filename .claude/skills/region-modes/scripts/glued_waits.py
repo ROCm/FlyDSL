@@ -11,6 +11,10 @@ exactly the given sequence, in order (barriers without a glued wait are skipped)
 
 import sys
 
+if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+    print('usage: glued_waits.py LISTING.lst [--expect "vmcnt(28) vmcnt(24) ..."]')
+    print("The wait glued in front of every s_barrier of a listing; with --expect, exit 1 unless it is that sequence.")
+    sys.exit(0)
 lines = [" ".join(ln.split()) for ln in open(sys.argv[1]) if ln.strip() and not ln.startswith("#")]
 glued = []
 n = -1

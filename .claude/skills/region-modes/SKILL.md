@@ -140,11 +140,13 @@ per SIMD (gfx942: `floor(512 / vgprs)`): read the occupancy line of every varian
 ## 5. Compare
 
 ```bash
-REGION_GPU=none $RUN 300 'python3 $REPO/tools/region_compare.py -- python3 $PWD/mine.py'
+REGION_GPU=none $RUN 300 'python3 $REPO/tools/region_compare.py -- python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --compile-only'
+REGION_GPU=none $RUN 300 'python3 $REPO/tools/region_compare.py -- python3 $PWD/mine.py'   # a script of your own
 ```
 
 It compiles your command twice, as written and with each manual region switched to `auto` (the command must pass
-both and be repeatable: an assertion on the manual report or a fixed `--out` fails the second), and counts both builds per region by class (wide
+both and be repeatable: an assertion on the manual report or a fixed `--out` fails the second; `run_arm.py`
+without `--out` makes a new directory per run), and counts both builds per region by class (wide
 reads, constants, address arithmetic, waits, nops; last column manual minus auto). For a migration, then the hot
 loop against the reference by data flow: `hotloop.py`, `compare_listing.py --mnemonics-only`, `skeleton.py`,
 `bitident.py` (`references/setup.md`, "Verifying"); ten fresh processes whenever a wait or barrier changed.
@@ -223,8 +225,8 @@ the region that changes the code object must pass, a swap inside must fail. `ref
 
 - **Migrate** on a copy, one step at a time, each compiled, compared and timed: reference output, listing and
   one `ab.py` run first; helpers mode-aware, not forked (`fx.region.current_mode()`); fences
-  out, regions in, the order from the reference listing as a table (`tools/asm2region.py LISTING --steps`
-  prints its steps, a row named by its pos; LISTING may be `hotloop.py`'s of your own build); then section 4's list; inline asm to `fx.rocdl.mir`; lock, survival test last.
+  out, regions in, the order from the reference listing as a table (`tools/asm2region.py LISTING --steps --stages N`
+  prints its steps, a row named by its pos, and the schedule text to paste; LISTING may be `hotloop.py`'s of your own build); then section 4's list; inline asm to `fx.rocdl.mir`; lock, survival test last.
 - **Tune** from the saturated resource in a thread trace of the shipped kernel; take and name the gains that
   are not order (occupancy, `soffset=`, the instruction form, `hoist=True`); then one change of order per arm,
   timed with `ab.py` against an A/A band and a positive control. State results against a kernel from

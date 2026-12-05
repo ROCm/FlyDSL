@@ -308,8 +308,12 @@ runs twice with the same arguments, so it must be one that can be repeated: a co
 directory which has to be new (a fixed `--out`) fails in its second run, and the tool ends with `fix: the command
 ran a second time with the same arguments and the regions switched to auto: give a command that can be repeated
 (no output path that its first run made); if it repeats by itself, the kernel does not compile with these regions as
-auto and the lines above say why`; a first run that fails ends with `fix: run the command by itself
-until it compiles the kernel and exits with 0`. For each manual
+auto and the lines of its output say why`; a first run that fails ends with `fix: run the command by itself
+until it compiles the kernel and exits with 0`. When the output shows that the skill's `run_arm.py` found its
+`--out` directory there already, either line ends with `fix: leave --out out of the run_arm.py command: each run
+then makes a new directory, so the command can be repeated`: without `--out`, `run_arm.py` makes a new directory
+per run, so `region_compare.py -- python3 <skill>/scripts/run_arm.py --case file:<case> --compile-only` compares a
+case in one command. A failed run is printed as that line, the last 25 lines of its output, then the line again. For each manual
 region it prints one table: instructions, matrix multiplies, wide reads (12 or 16 bytes, or two accesses in one,
 `ds_read2*`), other reads, writes, paired math (`v_pk_*`), single multiplies and FMAs, constants set up, register
 copies, address arithmetic, other, the waits the compiler added and the ones written, nops (lines and cycles), the
@@ -1177,7 +1181,7 @@ as `fx.rocdl.s_waitcnt` / `s_nop` / `s_barrier`.
 python3 tools/asm2region.py <listing> --out <dir> --name <name> --arch <arch> [--oplist <list>]
         [--slice A:B] [--keep REGEX] [--loop] [--compiler check|assist] [--hazards warn|error|fix]
         [--lds-alias auto|apart|none] [--m0-nop] [--test-kernel]
-python3 tools/asm2region.py <listing> --steps [--slice A:B] [--loop] [--out <dir> --name <name>]
+python3 tools/asm2region.py <listing> --steps [--stages N] [--slice A:B] [--loop] [--out <dir> --name <name>]
 ```
 
 `<listing>` is `llvm-objdump -d` text, a code object, or a listing with one instruction per line and `~` in
@@ -1202,6 +1206,20 @@ The listing may be the hot loop of a build of your own (`hotloop.py CODE_OBJECT 
 the table is also written to `<name>_steps.txt` and `<name>_steps.json`; without `--out` and without `--steps`
 the tool stops with `error: no --out: only --steps prints its result. fix: write --out DIR`, and `--steps` with
 `--census` with `error: --steps and --census each print a table of their own. fix: give one of the two`.
+
+Behind the table `--steps` prints the steps as a schedule text, one Python string per pipeline stage
+(`--stages N`: the loop body holds N stages of the same number of MMAs; default 1), named from the data flow
+only. Its header is `schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, N stage(s); rows without a word (waits and nops not counted): <kind n, ...>`, then the legend:
+
+- `R(m,kb) an LDS read whose result only the MMAs M(m,..) take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read`
+- `W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address register, g that register in the order of first use`
+- `LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each counted in the stage; BAR s_barrier`
+- `M(m,n,k) an MMA: one m for the MMAs that share an A operand, one n for those that share a B operand (each numbered by the step that wrote the operand), k its place on its accumulator in the stage`
+
+then `SCHEDULE_TEXT = (`, `    # stage s` and the quoted lines of each stage, `)`. A load is `LA(i)` (`LA(i,g)`) when `W(i)`
+(`W(i,g)`) stores its result, else `LB(j)`; an MMA's `k` follows the C operand's producer, so a renamed accumulator stays one
+chain; when the A and B operands do not tell the MMAs apart the note `stage s: the A and B operands do not tell the MMAs apart: they are named M(i), in their order` says so. The
+JSON has `schedule` (the stage texts) and per row `step`. Refused: `--stages cuts the schedule text of --steps. fix: add --steps, or leave --stages out`; `--stages counts pipeline stages. fix: give 1 or more`; `asm2region: --stages N: the listing has M MMAs, which do not split into N stages of the same count. fix: give the number of pipeline stages of the loop body (a divisor of M), or leave --stages out`.
 
 ```
 asm2region steps: frag.lst  (arch gfx942)

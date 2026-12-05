@@ -132,7 +132,8 @@ output, and time each step before the next.
    (`super()`) when `fx.region.current_mode() == "auto"`.
 3. **Fences out, region in, order from the listing.** With the fences deleted the code
    comes out in *source* order, which is not what the fenced build emitted (and can be slower).
-   Decode the reference listing into a step table (`tools/asm2region.py LISTING --steps`,
+   Decode the reference listing into a step table (`tools/asm2region.py LISTING --steps --stages N`
+   prints the schedule text to paste,
    `references/lifting.md`), one emitter, a dependency check; compare with `compare_listing.py` (`references/setup.md`; add `s_setprio` to `--only` where the
    kernel sets priorities) until only waits and nops differ.
 4. **Work off the table of `references/levels.md`**: the kernel's own waits out, invariants and shared

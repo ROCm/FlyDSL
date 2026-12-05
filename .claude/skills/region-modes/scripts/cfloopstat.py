@@ -105,6 +105,10 @@ def table(rows, per, title):
 
 
 def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+        print("usage: cfloopstat.py <ui_output_agent_*_dispatch_N> [--list] [--all]")
+        print("Cycle accounting of a hot loop with control flow from a rocprofv3 thread-trace dispatch directory.")
+        sys.exit(0)
     path = sys.argv[1]
     rows = load(path)
     waves = len([f for f in os.listdir(path) if re.match(r"se\d+_sm\d+_sl\d+_wv\d+\.json", f)])

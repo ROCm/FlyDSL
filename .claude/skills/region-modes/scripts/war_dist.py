@@ -27,6 +27,10 @@ def regs(text):
     return out
 
 
+if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+    print("usage: war_dist.py <hotloop.lst> [segment index ...]")
+    print("Write-after-read distance (in MFMAs) of every load in a listing; segments 10 and 11 by default.")
+    sys.exit(0)
 lines = [ln.strip() for ln in open(sys.argv[1]) if ln.strip() and not ln.startswith(("#", "~"))]
 want = [int(x) for x in sys.argv[2:]] or [10, 11]
 last_read = {}  # vgpr -> index of the last MFMA that read it

@@ -8,6 +8,10 @@ import re
 import sys
 
 KEY = re.compile(r"^(buffer_load|buffer_store|ds_read|ds_write|s_barrier|s_endpgm)")
+if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+    print("usage: skeleton.py x.lst [y.lst ...]")
+    print("Memory instructions, barriers and waits of a listing in order, with the count of instructions between.")
+    sys.exit(0)
 for p in sys.argv[1:]:
     out, n = [], 0
     for line in open(p):

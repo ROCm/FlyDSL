@@ -15,6 +15,10 @@ import re
 import sys
 from collections import Counter
 
+if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+    print("usage: segments.py EXPECTED.lst GOT.lst [--kinds 'v_mfma|ds_read|buffer_load']")
+    print("Compares two listings barrier to barrier by the count of each kind; exit 1 when a segment differs.")
+    sys.exit(0)
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 kinds = sys.argv[sys.argv.index("--kinds") + 1] if "--kinds" in sys.argv else "v_mfma|ds_read|buffer_load"
 if "--kinds" in sys.argv:

@@ -112,6 +112,7 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 |---|---|
 | `--arch`, `--oplist FILE` | the target and its instruction list; without `--oplist` `llc` of `$MLIR_PATH` or `$REF_LLVM` writes it into `--out` as `machine-op-list-<arch>.tsv` (an LLVM without the extension: `asm2region: no --oplist was given and <llc> wrote no instruction list for <arch> (<why>). fix: give --oplist FILE, or set REF_LLVM to an LLVM install built with the fly-machine-op extension`). `--list` is refused: `error: --list is spelled --oplist. fix: write --oplist FILE` |
 | `--steps` | lift nothing: print the step table of the listing (below); `--out` not needed |
+| `--stages N` | with `--steps`: the loop body holds N pipeline stages of the same number of MMAs; the schedule text has one string per stage (default 1) |
 | `--slice A:B` | instructions A..B of the listing, waits and nops not counted |
 | `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function. Of a code object `--func` is the kernel from its function symbol to its end, labels inside included; a label is `no function` there (name the kernel, the fragment by `--addr`) |
 | `--keep REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
@@ -145,6 +146,19 @@ of your own build (`hotloop.py CODE_OBJECT --out mine.lst`, then `asm2region.py 
 the steps of that build in the order they run. With `--out DIR --name NAME` also `NAME_steps.txt` and `NAME_steps.json` (keys `source arch
 instructions kinds loop rows`; a row `pos kind asm reads writes lds`; a read `reg producer word carried`).
 The header lines and the errors: `docs/experimental/region_modes.md`, "Lifting assembly".
+
+Behind the table, the steps as a schedule text to paste into a table (`references/schedule-table.md`), one
+string per stage (`--stages N`, default 1), in a block `SCHEDULE_TEXT = (` ... `)` with `    # stage s` in
+front of each string. Its header is `schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, N stage(s); rows without a word (waits and nops not counted): <kind n, ...>`, then the legend:
+
+- `R(m,kb) an LDS read whose result only the MMAs M(m,..) take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read`
+- `W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address register, g that register in the order of first use`
+- `LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each counted in the stage; BAR s_barrier`
+- `M(m,n,k) an MMA: one m for the MMAs that share an A operand, one n for those that share a B operand (each numbered by the step that wrote the operand), k its place on its accumulator in the stage`
+
+A load is `LA(i)` (`LA(i,g)`) when `W(i)` (`W(i,g)`) stores its result; `M`'s chain follows the C operand's
+producer, so a renamed accumulator stays one chain. When the operands do not tell the MMAs apart: `stage s: the A and B operands do not tell the MMAs apart: they are named M(i), in their order`. In the JSON:
+`schedule` (the stage texts), per row `step`. Refused: `--stages cuts the schedule text of --steps. fix: add --steps, or leave --stages out`; `--stages counts pipeline stages. fix: give 1 or more`; `asm2region: --stages N: the listing has M MMAs, which do not split into N stages of the same count. fix: give the number of pipeline stages of the loop body (a divisor of M), or leave --stages out`.
 
 ## Two things a listing does not carry
 

@@ -21,6 +21,10 @@ import flydsl
 import flydsl.compiler as flyc
 from flydsl.compiler.kernel_function import CompilationContext
 
+if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+    print("usage: trace_drive.py <case file> [launches]")
+    print("Compiles a harness case file and launches its kernel a few times (6 by default) for rocprofv3 thread trace.")
+    sys.exit(0)
 print("trace_drive: flydsl", flydsl.__file__)
 print("trace_drive: FLY_BUILD_DIR", os.environ.get("FLY_BUILD_DIR"))
 print(

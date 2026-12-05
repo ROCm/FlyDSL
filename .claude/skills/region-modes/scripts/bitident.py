@@ -40,7 +40,12 @@ def explain(a: Path, b: Path) -> str:
 
 
 def main(argv=None) -> int:
-    dirs = [Path(p) for p in (argv if argv is not None else sys.argv[1:])]
+    args = argv if argv is not None else sys.argv[1:]
+    if {"-h", "--help"} & set(args):  # no argument parser: --help would be read as an arm directory
+        print("usage: bitident.py ARM_A ARM_B [ARM_C ...]")
+        print("Bit-identity of the kernel outputs of arms written by run_arm.py, every arm against the first.")
+        return 0
+    dirs = [Path(p) for p in args]
     if len(dirs) < 2:
         print(__doc__)
         return 2

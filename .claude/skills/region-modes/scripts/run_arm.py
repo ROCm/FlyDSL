@@ -3,7 +3,8 @@
 # Copyright (c) 2026 FlyDSL Project Contributors
 """One arm in one process: compile a case into a fresh JIT cache, keep what the compile produced.
 
-Writes into --out (which must not exist yet):
+Writes into --out (which must not exist yet; without --out, a new directory run_arm-XXXXXXXX in the current
+directory, made by every run, so the same command can be run again, as tools/region_compare.py does):
     whoami.json        which flydsl / LLVM / GPU this process used
     case/              the generated case file (example cases)
     cache/             the fresh JIT cache of this process
@@ -17,6 +18,7 @@ Writes into --out (which must not exist yet):
     run_arm.py --case example04:hints --out DIR [--time] [--save-output]
     run_arm.py --case file:/path/to/case.py --out DIR --env FLYDSL_REGION_MODE=manual
     run_arm.py --case example04:hints --out DIR --compile-only --env FLYDSL_GPU_ARCH=gfx950
+    region_compare.py -- python3 run_arm.py --case file:/path/to/case.py --compile-only
 
 --compile-only sets COMPILE_ONLY=1: nothing is launched, the code object and its
 listing are still taken from the compile, and --expect-arch checks its target.
@@ -32,6 +34,7 @@ import json
 import os
 import statistics
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -46,7 +49,7 @@ def tensor_sha256(t) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--case", required=True, help="example04:<variant> or file:<case file>")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", help="a directory that does not exist yet (default: a new one per run, printed)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--env", action="append", default=[], metavar="K=V", help="set before flydsl is imported")
     ap.add_argument("--time", action="store_true")
@@ -59,9 +62,30 @@ def main(argv=None) -> int:
     ap.add_argument("--expect-arch", help="fail unless the code object targets this arch (e.g. gfx950)")
     a = ap.parse_args(argv)
 
-    out = Path(a.out).resolve()
-    if out.exists():
-        raise SystemExit(f"run_arm: {out} exists; every arm gets a new directory (fresh JIT cache)")
+    if a.compile_only and (a.time or a.save_output):
+        raise SystemExit(
+            "run_arm: --compile-only launches nothing, so no --time and no --save-output. fix: drop --time and "
+            "--save-output, or drop --compile-only"
+        )
+    # The case is checked before any directory is made: a wrong one leaves nothing behind.
+    kind, _, what = a.case.partition(":")
+    if kind not in ("example04", "file"):
+        raise SystemExit(
+            f"run_arm: unknown case {a.case!r}. fix: write --case file:<path of a case file>, or --case "
+            "example04:<variant>"
+        )
+    if a.out is not None and Path(a.out).resolve().exists():
+        raise SystemExit(
+            f"run_arm: {Path(a.out).resolve()} exists; every arm gets a new directory (fresh JIT cache). fix: give "
+            "--out a path that does not exist yet, or leave --out out and each run makes a new directory"
+        )
+    if kind == "file" and not Path(what).is_file():
+        raise SystemExit(f"run_arm: no case file {what!r}. fix: give the path of a case file after file:")
+    if a.out is None:
+        out = Path(tempfile.mkdtemp(prefix="run_arm-", dir=os.getcwd()))
+        print(f"[run_arm] out {out}")
+    else:
+        out = Path(a.out).resolve()
     cache = out / "cache"
     cache.mkdir(parents=True)
     for kv in a.env:
@@ -71,10 +95,16 @@ def main(argv=None) -> int:
     os.environ["FLYDSL_RUNTIME_ENABLE_CACHE"] = "1"
     # Keep the region report of every kernel that has one: <out>/regions/<kernel>.<arch>.regions.json
     os.environ.setdefault("FLYDSL_REGION_REPORT", str(out / "regions"))
+    if os.environ["FLYDSL_REGION_REPORT"] != str(out / "regions"):
+        # A report folder set from outside wins; without this line a reader looks in <out>/regions and finds nothing.
+        print(
+            f"run_arm: FLYDSL_REGION_REPORT is set, so the region reports go to {os.environ['FLYDSL_REGION_REPORT']}, "
+            f"not to {out / 'regions'}. fix: unset FLYDSL_REGION_REPORT to have them in {out / 'regions'}; or "
+            "accept: read them where the variable points",
+            file=sys.stderr,
+        )
     if a.compile_only:
         os.environ["COMPILE_ONLY"] = "1"
-        if a.time or a.save_output:
-            raise SystemExit("run_arm: --compile-only launches nothing, so no --time and no --save-output")
 
     import torch
     import whoami
@@ -100,15 +130,12 @@ def main(argv=None) -> int:
 
     jf.MlirCompiler.compile = classmethod(counting_compile)
 
-    kind, _, what = a.case.partition(":")
     if kind == "example04":
         import gemm04
 
         case_file = gemm04.generate(what, out / "case")
-    elif kind == "file":
-        case_file = Path(what).resolve()
     else:
-        raise SystemExit(f"run_arm: unknown case {a.case!r}")
+        case_file = Path(what).resolve()
     spec = importlib.util.spec_from_file_location(case_file.stem, case_file)
     case = importlib.util.module_from_spec(spec)
     sys.modules[case_file.stem] = case

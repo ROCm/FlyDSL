@@ -26,8 +26,13 @@ second compile's switch instead. Both compiles get a JIT cache of their own, and
 taken out of their environment: this tool never rewrites a lock.
 
 The command runs twice with the same arguments, so it must be one that can be repeated: a command that makes an
-output directory which has to be new (a fixed ``--out``) fails in its second run. The reports and the JIT cache of
-each run are the tool's own.
+output directory which has to be new (a fixed ``--out``) fails in its second run. A case of the skill's
+``run_arm.py`` is compared in one command by leaving its ``--out`` out (each run then makes a new directory):
+
+    python3 tools/region_compare.py -- python3 .claude/skills/region-modes/scripts/run_arm.py \\
+        --case file:my_case.py --compile-only
+
+The reports and the JIT cache of each run are the tool's own.
 
 A region that a switch makes auto is not compared with its lock (the compile gives one ``RegionWarning`` for it),
 so a ``lock=True`` region can be compared.
@@ -318,19 +323,36 @@ def _env(report_dir, cache_dir, switch):
     return env
 
 
+# A run_arm.py arm whose --out its first run made (or that the shell expanded once, as ``$RANDOM`` is).
+_RUN_ARM_OUT = re.compile(r"^run_arm: .* exists; every arm gets a new directory", re.M)
+# run_arm.py's line on a report folder set from outside: here the folder is this tool's own (_env), so its cure
+# (unset the variable) is not the reader's to follow.
+_RUN_ARM_REPORT = re.compile(r"^run_arm: FLYDSL_REGION_REPORT is set, .*\n?", re.M)
+
+
+def _cure(label, text):
+    if _RUN_ARM_OUT.search(text):
+        return (
+            "fix: leave --out out of the run_arm.py command: each run then makes a new directory, so the command "
+            "can be repeated"
+        )
+    return {
+        "first": "fix: run the command by itself until it compiles the kernel and exits with 0",
+        "second": "fix: the command ran a second time with the same arguments and the regions switched to "
+        "auto: give a command that can be repeated (no output path that its first run made); if it repeats "
+        "by itself, the kernel does not compile with these regions as auto and the lines of its output say why",
+    }[label]
+
+
 def _run(command, env, label):
     """Run one compile; a failure ends the tool with the tail of its output. Returns the ``RegionWarning`` lines."""
     done = subprocess.run(command, env=env, capture_output=True, text=True)
-    text = done.stdout + done.stderr
+    text = _RUN_ARM_REPORT.sub("", done.stdout + done.stderr)
     if done.returncode != 0:
-        tail = "\n".join(text.splitlines()[-25:])
-        cure = {
-            "first": "fix: run the command by itself until it compiles the kernel and exits with 0",
-            "second": "fix: the command ran a second time with the same arguments and the regions switched to "
-            "auto: give a command that can be repeated (no output path that its first run made); if it repeats "
-            "by itself, the kernel does not compile with these regions as auto and the lines above say why",
-        }[label]
-        raise SystemExit(f"region_compare: the {label} compile failed (exit {done.returncode}):\n{tail}\n{cure}")
+        tail = "\n".join("  " + line for line in text.splitlines()[-25:])
+        said = f"region_compare: the {label} compile failed (exit {done.returncode}). {_cure(label, text)}"
+        # First for a reader of the head of the output, last for a reader of its tail.
+        raise SystemExit(f"{said}\nthe last lines of its output:\n{tail}\n{said}")
     found = []
     for line in text.splitlines():
         _, mark, rest = line.partition("RegionWarning:")

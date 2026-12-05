@@ -70,6 +70,10 @@ STATES = (
 
 
 def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+        print("usage: valustat.py <ui_output_agent_*_dispatch_N> [--trim 0.1]")
+        print("Per SIMD: how busy the vector ALU is, and what the SIMD's waves do while it is idle.")
+        sys.exit(0)
     path = sys.argv[1]
     trim = float(sys.argv[sys.argv.index("--trim") + 1]) if "--trim" in sys.argv else 0.1
     code = json.load(open(os.path.join(path, "code.json")))["code"]

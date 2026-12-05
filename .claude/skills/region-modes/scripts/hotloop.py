@@ -19,7 +19,7 @@ Usage:
     hotloop.py <code object> [--func NAME] [--loop N] [--out FILE] [--json FILE] [--whole]
     hotloop.py <code object> --slice A:B --out FRAG.lst     instructions A..B of the hot loop, both ends
                                                             included, counted from 0 without waits and nops,
-                                                            with the '~' lines between them
+                                                            with the '~' lines in front of A and between them
 """
 
 import argparse
@@ -223,7 +223,9 @@ def extract(path: str, func: Optional[str] = None, which: Optional[int] = None, 
         func = max(funcs, key=lambda f: len(funcs[f]))
     insns = funcs[func]
     if whole:
-        head, last = 0, len(insns) - 1
+        # The s_nop behind the last instruction (s_endpgm) only pads up to the next function and never runs: a count
+        # of the listing would hold them as nops of the kernel.
+        head, last = 0, max((n for n, i in enumerate(insns) if not is_padding(i.asm)), default=len(insns) - 1)
     else:
         head, last = pick_hot_loop(insns, which)
     lines = listing(insns, head, last)
@@ -246,20 +248,33 @@ def extract(path: str, func: Optional[str] = None, which: Optional[int] = None, 
 
 
 def slice_lines(lines: List[str], first: int, last: int) -> List[str]:
-    """Instructions first..last (indices without waits and nops) and the '~' lines between them."""
-    out, n = [], -1
+    """Instructions first..last (indices without waits and nops), the '~' lines between them, and those in front of
+    the first: they guard it, and a fragment without them has the compiler add them in front of its region."""
+    out, n, front = [], -1, []
     for line in lines:
-        if not line.startswith("~"):
+        pad = line.startswith("~")
+        if not pad:
             n += 1
-        if first <= n <= last and not (line.startswith("~") and n == last):
-            out.append(line)
+        if pad and n == first - 1:
+            front.append(line)
+        elif first <= n <= last and not (pad and n == last):
+            out += front + [line]
+            front = []
     return out
 
 
 def slice_note(first: int, last: int, lines: List[str]) -> str:
-    """The line for stderr that says what a --slice holds: a range past the end of the loop gives fewer than asked."""
-    held = sum(1 for line in lines if not line.startswith("~"))
-    return f"hotloop: slice {first}:{last}: {held} instructions ({first}..{last} inclusive)"
+    """The line for stderr that says what a --slice holds, with the text of both ends, so that a wrong A or B shows
+    before the fragment is lifted: a range past the end of the loop gives fewer than asked."""
+    insts = [line for line in lines if not line.startswith("~")]
+    count = f"{len(insts)} instruction" + ("" if len(insts) == 1 else "s")
+    note = f"hotloop: slice {first}:{last}: {count} ({first}..{last} inclusive)"
+    if insts:
+        note += f", {first} '{insts[0]}' .. {first + len(insts) - 1} '{insts[-1]}'"
+    front = [line[1:].strip() for line in lines[: lines.index(insts[0])]] if insts else []
+    if front:
+        note += f"; kept in front of {first}: " + ", ".join(front)
+    return note
 
 
 def render(info: dict) -> str:
@@ -283,14 +298,20 @@ def main(argv=None) -> int:
     ap.add_argument("code_object")
     ap.add_argument("--func")
     ap.add_argument("--loop", type=int, help="loop index, innermost first (default: the one with most MFMAs)")
-    ap.add_argument("--whole", action="store_true", help="list the whole function instead of the hot loop")
+    ap.add_argument(
+        "--whole",
+        action="store_true",
+        help="list the whole function instead of the hot loop, up to its last instruction (the s_nop padding "
+        "behind s_endpgm is left out)",
+    )
     ap.add_argument("--out", help="write the listing here (default: stdout)")
     ap.add_argument("--json", help="write counts and metadata here")
     ap.add_argument(
         "--slice",
         metavar="A:B",
         help="only instructions A..B of the listing (a fragment): both ends included, counted from 0 without waits "
-        "and nops; the waits and nops between them stay, and the slice is reported on stderr",
+        "and nops (the pos column of tools/asm2region.py LISTING --steps); the waits and nops in front of A and between "
+        "A and B stay, and the slice is reported on stderr with the text of both ends",
     )
     a = ap.parse_args(argv)
     info = extract(a.code_object, a.func, a.loop, a.whole)

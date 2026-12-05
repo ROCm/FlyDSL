@@ -37,5 +37,9 @@ def describe() -> dict:
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: it takes no arguments; --help would run it
+        print("usage: whoami.py")
+        print("Prints which flydsl and which LLVM this process loads.")
+        sys.exit(0)
     for k, v in describe().items():
         print(f"[whoami] {k} = {v}")

@@ -21,7 +21,9 @@ With --steps nothing is lifted either: the listing is printed as a step table, o
 with its position, its kind, for every register it reads the position of the instruction that wrote
 it (or live-in), the offset of an LDS read or write, and in a loop body the registers carried from the
 iteration before. It is the table to write a manual region from when the source order is not the
-listing's order.
+listing's order. Behind it the same steps are printed as a schedule text, one word per step (R, M, LA, LB, W,
+BAR as the skill's references/schedule-table.md writes a hot loop, RB, RO, S beside them), one string per stage
+(--stages N), to paste into a kernel that emits its region from such a text.
 
 The instruction names and their operand classes are not built in: they are read from the list that LLVM
 writes with -amdgpu-fly-machine-op-list (--oplist). Without --oplist the tool has llc write the list for
@@ -40,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 
@@ -114,13 +117,17 @@ def read_listing(text, func=None, path="the listing", spans=None):
 
 
 def slice_lines(lines, first, last):
-    """Instructions first..last (waits and nops not counted) and the waits and nops between them."""
-    out, n = [], -1
+    """Instructions first..last (waits and nops not counted), the waits and nops between them, and those in front
+    of the first: they guard it, and a region without them has the compiler add them in front of it."""
+    out, n, front = [], -1, []
     for line in lines:
         if not line.pad:
             n += 1
-        if first <= n <= last and not (line.pad and n == last):
-            out.append(line)
+        if line.pad and n == first - 1:
+            front.append(line)
+        elif first <= n <= last and not (line.pad and n == last):
+            out += front + [line]
+            front = []
     return out
 
 
@@ -2861,6 +2868,196 @@ def steps_text(rows, head):
     return "\n".join(head + [line.rstrip() for line in lines]) + "\n"
 
 
+# The words of a schedule text, in the form the skill's references/schedule-table.md writes a hot loop in.
+SCHEDULE_LEGEND = (
+    "R(m,kb) an LDS read whose result only the MMAs M(m,..) of its stage take as A operand, kb its rank among those "
+    "reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read",
+    "W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address "
+    "register, g that register in the order of first use",
+    "LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each "
+    "counted in the stage; BAR s_barrier",
+    "M(m,n,k) an MMA: one m for the MMAs that share an A operand or an accumulator, one n for those that share a B "
+    "operand or an accumulator (each numbered by the step that wrote the operand), k its place on its accumulator "
+    "in the stage",
+)
+
+
+def _operand_atoms(row, operand):
+    """The values one register operand of a row reads: (producer, word) per stretch, a live-in by its register."""
+    m = re.match(r"^([vsa])(?:(\d+)|\[(\d+):(\d+)\])$", operand)
+    if not m:
+        return ()
+    lo = int(m.group(2) or m.group(3))
+    hi = int(m.group(2) or m.group(4))
+    atoms = []
+    for cell in row["reads"]:
+        c = re.match(r"^([vsa])(?:(\d+)|\[(\d+):(\d+)\])$", cell["reg"])
+        if c and c.group(1) == m.group(1) and lo <= int(c.group(2) or c.group(3)) <= hi:
+            got = cell["producer"]
+            atoms.append(("live-in", cell["reg"]) if got == "live-in" else (got, cell["word"]))
+    return tuple(atoms)
+
+
+def _word_key(word):
+    name, _, rest = word.partition("(")
+    return (name, tuple(int(x) for x in rest.rstrip(")").split(",") if x))
+
+
+def schedule_words(rows, stages):
+    """``(stage texts, notes)``: the steps of every stage as words; ``row["step"]`` is set on every step row."""
+    steps = [row for row in rows if row["pos"] is not None]
+    mmas = [row for row in steps if row["kind"] == "mma"]
+    if stages > 1 and (not mmas or len(mmas) % stages):
+        raise SystemExit(
+            f"asm2region: --stages {stages}: the listing has {len(mmas)} MMAs, which do not split into {stages} "
+            "stages of the same count. fix: give the number of pipeline stages of the loop body (a divisor of "
+            f"{len(mmas)}), or leave --stages out"
+        )
+    per = len(mmas) // stages if stages > 1 else 0
+    cut = []
+    for s in range(1, stages):
+        # A stage ends at its last MMA, or at the barrier between that MMA and the next stage's first MMA: the steps
+        # in front of that barrier (a load for a later stage) are still issued by this stage.
+        last, first = mmas[per * s - 1]["pos"], mmas[per * s]["pos"]
+        bars = [row["pos"] for row in steps if row["kind"] == "barrier" and last < row["pos"] < first]
+        cut.append(bars[0] - 1 if bars else last)
+    stage_of = {row["pos"]: sum(row["pos"] > c for c in cut) for row in steps}
+    by_pos = {row["pos"]: row for row in steps}
+    groups = [[row for row in steps if stage_of[row["pos"]] == s] for s in range(stages)]
+
+    def lds_words(rows_, letter):
+        addr = {}
+        for row in rows_:
+            addr.setdefault(row["reads"][0]["reg"] if row["reads"] else "", []).append(row)
+        for g, members in enumerate(addr.values()):
+            ranked = sorted(members, key=lambda r: (r["lds"] or [0], r["pos"]))
+            for i, row in enumerate(ranked):
+                row["step"] = f"{letter}({i},{g})" if len(addr) > 1 else f"{letter}({i})"
+
+    for rows_ in groups:
+        lds_words([r for r in rows_ if r["kind"] == "lds-read"], "R")
+        lds_words([r for r in rows_ if r["kind"] == "lds-write"], "W")
+        stores = [r for r in rows_ if r["kind"] == "store"]
+        for i, row in enumerate(stores):
+            row["step"] = f"S({i})"
+        for row in rows_:
+            if row["kind"] == "barrier":
+                row["step"] = "BAR"
+    # a load is named by the LDS write that takes its result, wherever that write stands
+    for row in steps:
+        if row["kind"] == "lds-write":
+            for cell in row["reads"][1:]:
+                got = by_pos.get(cell.get("producer"))
+                if got is not None and got["kind"] == "load" and "step" not in got:
+                    got["step"] = "LA" + row["step"][1:]
+    for rows_ in groups:
+        others = [r for r in rows_ if r["kind"] == "load" and "step" not in r]
+        for j, row in enumerate(others):
+            row["step"] = f"LB({j})"
+
+    notes = []
+    feeds = {}  # producer pos -> {(stage of the MMA, 0 for A or 1 for B, its m or n, k of the MMA)}
+
+    def atom_key(atom):
+        got = by_pos.get(atom[0])
+        if got is not None and "step" in got:
+            return (0,) + _word_key(got["step"]) + (atom[1],)
+        return (1, str(atom[0]), str(atom[1]))
+
+    for s, rows_ in enumerate(groups):
+        mma = [r for r in rows_ if r["kind"] == "mma"]
+        chain, place, ops = {}, {}, {}
+        for row in mma:
+            operands = [o.strip() for o in re.split(r",(?![^\[]*\])", row["asm"].partition(" ")[2])]
+            a, b, c = (_operand_atoms(row, o) for o in (operands + ["", "", "", ""])[1:4])
+            before = [chain[p] for p, _ in c if p in chain]
+            chain[row["pos"]] = before[0] if before else row["pos"]
+            place[row["pos"]] = sum(1 for q in place if chain[q] == chain[row["pos"]])
+            ops[row["pos"]] = (a, b)
+
+        def classes(which):
+            parent = {}
+
+            def find(x):
+                while parent.setdefault(x, x) != x:
+                    x = parent[x]
+                return x
+
+            owner = {}
+            for pos, both in ops.items():
+                for atom in both[which]:
+                    if atom in owner:
+                        parent[find(chain[pos])] = find(owner[atom])
+                    else:
+                        owner[atom] = chain[pos]
+            members = {}
+            for pos, both in ops.items():
+                members.setdefault(find(chain[pos]), []).extend(both[which])
+            order = sorted(members, key=lambda r: min((atom_key(x) for x in members[r]), default=(2, str(r))))
+            return {pos: order.index(find(chain[pos])) for pos in ops}
+
+        m, n = classes(0), classes(1)
+        words = {pos: f"M({m[pos]},{n[pos]},{place[pos]})" for pos in ops}
+        if len(set(words.values())) != len(words):
+            notes.append(
+                f"stage {s}: the A and B operands do not tell the MMAs apart: they are named M(i), in their order"
+            )
+            words = {pos: f"M({i})" for i, pos in enumerate(sorted(ops))}
+        for row in mma:
+            row["step"] = words[row["pos"]]
+        for pos, (a, b) in ops.items():
+            for side, atoms, cls in ((0, a, m), (1, b, n)):
+                for producer, _ in atoms:
+                    feeds.setdefault(producer, set()).add((s, side, cls[pos], place[pos]))
+    # The words of the reads above only ordered the classes; the reference names a read by the operand it feeds.
+    # An m or n numbers the classes of one stage only, so a read that feeds another stage has no word of its own.
+    for s, rows_ in enumerate(groups):
+        named, others, across = {}, [], 0
+        for row in rows_:
+            if row["kind"] != "lds-read":
+                continue
+            got = feeds.get(row["pos"], set())
+            fed = {(side, c) for _, side, c, _ in got}
+            if any(st != s for st, _, _, _ in got):
+                across += 1
+                others.append(row)
+            elif len(fed) == 1:
+                named.setdefault(fed.pop(), []).append((min(k for _, _, _, k in got), row["pos"], row))
+            else:
+                others.append(row)
+        if across:
+            notes.append(
+                f"stage {s}: {across} LDS reads feed MMAs of another stage: they are named RO(i) (check --stages)"
+            )
+        for (side, c), members in named.items():
+            for kb, (_, _, row) in enumerate(sorted(members, key=lambda x: x[:2])):
+                row["step"] = f"{('R', 'RB')[side]}({c},{kb})"
+        for i, row in enumerate(others):
+            row["step"] = f"RO({i})"
+    texts = [" ".join(r["step"] for r in rows_ if "step" in r) for rows_ in groups]
+    return texts, notes
+
+
+def schedule_text(rows, stages):
+    """The lines of the schedule block: legend, one string per stage to paste, notes."""
+    texts, notes = schedule_words(rows, stages)
+    left = Counter(r["kind"] for r in rows if r["pos"] is not None and "step" not in r)
+    lines = [
+        f"schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, "
+        f"{stages} stage(s); rows without a word (waits and nops not counted): "
+        + (", ".join(f"{k} {v}" for k, v in sorted(left.items())) or "none"),
+        *SCHEDULE_LEGEND,
+        *notes,
+        "SCHEDULE_TEXT = (",
+    ]
+    for s, text in enumerate(texts):
+        lines.append(f"    # stage {s}")
+        wrapped = textwrap.wrap(text, 96) or [""]
+        lines += [f'    "{w} "' for w in wrapped[:-1]] + [f'    "{wrapped[-1]}",']
+    lines.append(")")
+    return texts, lines
+
+
 def step_notes(insts, rows, extended):
     """What the table cannot say of the listing, one line each."""
 
@@ -2891,10 +3088,12 @@ def step_notes(insts, rows, extended):
 
 
 def steps(a, insts, src, base=0, extended=True):
-    """--steps: nothing is lifted; the table goes to standard output and, with --out, into two files."""
+    """--steps: nothing is lifted; the table and the schedule text go to standard output and, with --out, into
+    two files."""
     real = [i for i in insts if not i.pad]
     loop, why = step_loop(insts, a.loop, base)
     rows = step_rows(insts, base, loop)
+    schedule, schedule_lines = schedule_text(rows, a.stages or 1)
     kinds = Counter(row["kind"] for row in rows if row["pos"] is not None)
     head = [
         f"asm2region steps: {src}  (arch {a.arch})",
@@ -2911,11 +3110,12 @@ def steps(a, insts, src, base=0, extended=True):
         *step_notes(insts, rows, extended),
         "",
     ]
-    text = steps_text(rows, head)
+    text = steps_text(rows, head) + "\n" + "\n".join(schedule_lines) + "\n"
     sys.stdout.write(text)
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         data = {"source": src, "arch": a.arch, "instructions": len(real), "kinds": dict(kinds), "loop": loop}
+        data["schedule"] = schedule
         data["rows"] = rows
         files = {f"{a.name}_steps.txt": text, f"{a.name}_steps.json": json.dumps(data, indent=1) + "\n"}
         for fname, content in files.items():
@@ -2969,15 +3169,28 @@ def main(argv=None):
         "(as --slice counts), its kind (load, store, lds-read, lds-write, mma, barrier, wait, nop, branch, other) "
         "and, for every register it reads, the position of the instruction that wrote it or live-in; the offset "
         "of an LDS read or write; in a loop body (the last line branches back, or --loop) the registers carried "
-        "from the iteration before; with --out also written to <name>_steps.txt and <name>_steps.json. The "
+        "from the iteration before; then the same steps as a schedule text, one word per step (--stages); with "
+        "--out also written to <name>_steps.txt and <name>_steps.json. The "
         "listing may be the hot loop of a build of your own (a hotloop.py listing): its rows are the steps of "
         "that build in the order they run",
+    )
+    ap.add_argument(
+        "--stages",
+        type=int,
+        metavar="N",
+        help="with --steps: the loop body holds N pipeline stages of the same number of MMAs; the schedule text "
+        "has one string per stage (default 1)",
     )
     ap.add_argument("--list", help=argparse.SUPPRESS)  # the name is --oplist in every tool: say so
     ap.add_argument("--func", help="objdump text: the function (default: the largest)")
     ap.add_argument("--addr", metavar="A:B", help="objdump input: the instructions at hex addresses A..B")
     ap.add_argument("--objdump", help="llvm-objdump for a code object (default: $REF_LLVM/bin/llvm-objdump)")
-    ap.add_argument("--slice", metavar="A:B", help="instructions A..B of the listing, waits and nops not counted")
+    ap.add_argument(
+        "--slice",
+        metavar="A:B",
+        help="instructions A..B of the listing, waits and nops not counted; the waits and nops in front of A and "
+        "between A and B stay",
+    )
     ap.add_argument(
         "--keep",
         metavar="REGEX",
@@ -3047,6 +3260,10 @@ def main(argv=None):
         ap.error("--list is spelled --oplist. fix: write --oplist FILE")
     if not a.out and not a.steps:
         ap.error("no --out: only --steps prints its result. fix: write --out DIR")
+    if a.stages is not None and not a.steps:
+        ap.error("--stages cuts the schedule text of --steps. fix: add --steps, or leave --stages out")
+    if a.stages is not None and a.stages < 1:
+        ap.error("--stages counts pipeline stages. fix: give 1 or more")
     if a.steps and a.census:
         ap.error("--steps and --census each print a table of their own. fix: give one of the two")
     if a.hazards and a.compiler != "check":
@@ -3084,7 +3301,8 @@ def main(argv=None):
     if a.slice:
         first, last = (int(x) for x in a.slice.split(":"))
         lines = slice_lines(lines, first, last)
-        src += f" [{a.slice}]"
+        kept = [line.asm for line in lines[: next((k for k, line in enumerate(lines) if not line.pad), 0)]]
+        src += f" [{a.slice}" + (f"; kept in front of {first}: " + ", ".join(kept) if kept else "") + "]"
         base = max(first, 0)
     if a.keep:
         before = len(lines)

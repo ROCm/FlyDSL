@@ -84,6 +84,10 @@ def table(rows, waves, title):
 
 
 def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+        print("usage: barrierstat.py <ui_output_agent_*_dispatch_N> [--tiles] [--list A:B] [--fold P]")
+        print("Cycle accounting of a kernel without a hot loop, cut at its barriers (rocprofv3 thread trace).")
+        sys.exit(0)
     path = sys.argv[1]
     rows = load(path)
     waves_files = len([f for f in os.listdir(path) if re.match(r"se\d+_sm\d+_sl\d+_wv\d+\.json", f)])

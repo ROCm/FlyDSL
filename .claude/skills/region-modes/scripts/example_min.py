@@ -162,4 +162,8 @@ def main(names):
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a kernel name
+        print("usage: example_min.py [branch|planned|check|lds|locked ...]")
+        print("Compiles minimal region-modes examples, prints each region report (EXAMPLE_BREAK=1: one mistake each).")
+        sys.exit(0)
     sys.exit(1 if main(sys.argv[1:]) else 0)

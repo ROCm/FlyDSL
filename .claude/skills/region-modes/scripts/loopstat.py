@@ -76,6 +76,10 @@ def hot_loop(rows):
 
 
 def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+        print("usage: loopstat.py <ui_output_agent_*_dispatch_N> [--list] [--raw N]")
+        print("Per-iteration cycle accounting of the hot loop from a rocprofv3 thread-trace dispatch directory.")
+        sys.exit(0)
     path = sys.argv[1]
     rows = load(path)
     if "--raw" in sys.argv:

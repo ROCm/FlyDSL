@@ -53,6 +53,10 @@ def loop_span(asm):
 
 
 def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):  # no argument parser: --help would be read as a path
+        print("usage: mfma_idle.py <ui_output_agent_*_dispatch_N> [--dump SE SM N] [--period P]")
+        print("MFMA-unit occupancy per SIMD from a rocprofv3 thread-trace dispatch directory.")
+        sys.exit(0)
     path = sys.argv[1]
     asm, simd = load(path)
     period_arg = int(sys.argv[sys.argv.index("--period") + 1]) if "--period" in sys.argv else None

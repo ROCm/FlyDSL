@@ -23,7 +23,11 @@
 # The JIT cache directory is never the caller's: FLYDSL_RUNTIME_CACHE_DIR is replaced by a new, empty
 # directory on every call (run_arm.py makes its own per run on top of that). A warm cache compiles
 # nothing and hands back an older binary. Everything else of the caller's environment is kept
-# (FLYDSL_REGION_*, FLYDSL_GPU_ARCH, FLYDSL_DUMP_IR, ...).
+# (FLYDSL_REGION_*, FLYDSL_GPU_ARCH, FLYDSL_DUMP_IR, ...). That holds only for what reaches this script: a
+# variable set in front of a wrapper around it (`K=v other.sh ...`) is lost silently if that wrapper does not
+# pass it on, as `docker exec` does not by itself. Set it inside the quotes and it reaches the command always:
+#
+#     run.sh 600 'FLYDSL_REGION_MODE=tile=auto python3 $TOOLS/run_arm.py --case file:$PWD/case.py'
 #
 # Exit status: the command's; 124 on timeout; 2 bad set-up; 3 the selected GPU is busy.
 set -uo pipefail
@@ -59,7 +63,9 @@ elif [ -n "$GPU" ]; then
     done
     echo "[run] GPU $GPU use=${use:-?}% vram=${mem:-?}%; build $BUILD" >&2
     if [ $idle -ne 0 ] && [ "${REGION_BUSY_OK:-0}" != "1" ]; then
-      echo "[run] GPU $GPU is busy (or not there): nothing was run (REGION_BUSY_OK=1 to run anyway)" >&2
+      echo "[run] GPU $GPU is busy (or not there): nothing was run. fix: run again later (another user's run ends), or" \
+        "give an idle GPU with REGION_GPU=<n>; or accept: REGION_BUSY_OK=1 runs on the busy GPU, and its timings" \
+        "do not compare with those of an idle one" >&2
       exit 3
     fi
   else

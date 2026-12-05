@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -177,21 +178,89 @@ def test_help_and_usage_errors():
     assert bad.returncode == 2 and "manual, auto" in bad.stderr
 
 
-def test_a_compile_that_fails_ends_with_what_the_command_has_to_be():
+def test_a_compile_that_fails_says_so_with_its_cure_first_and_last():
     """The command runs twice: one that cannot be repeated fails in its second run, and the tool says so."""
     cures = {
         "first": "fix: run the command by itself until it compiles the kernel and exits with 0",
         "second": "fix: the command ran a second time with the same arguments and the regions switched to auto: "
         "give a command that can be repeated (no output path that its first run made); if it repeats by itself, "
-        "the kernel does not compile with these regions as auto and the lines above say why",
+        "the kernel does not compile with these regions as auto and the lines of its output say why",
     }
     for label, cure in cures.items():
         with pytest.raises(SystemExit) as failed:
             tool._run([sys.executable, "-c", "raise SystemExit('the directory exists')"], dict(os.environ), label)
         said = str(failed.value).splitlines()
-        assert said[0] == f"region_compare: the {label} compile failed (exit 1):", said
-        assert said[1:] == ["the directory exists", cure]
+        line = f"region_compare: the {label} compile failed (exit 1). {cure}"
+        assert said == [line, "the last lines of its output:", "  the directory exists", line], said
     assert "a fixed ``--out``) fails in its second run" in tool.__doc__
+    assert "leaving its ``--out`` out" in tool.__doc__
+    assert "run_arm.py \\\n        --case file:my_case.py" in tool.__doc__  # one command over two lines
+
+
+def test_a_run_arm_out_that_exists_is_cured_by_leaving_out_out():
+    """``--out $PWD/x_$RANDOM`` is expanded once by the shell, so the second run finds the first run's directory."""
+    exists = "run_arm: /w/cmp_123 exists; every arm gets a new directory (fresh JIT cache). fix: ..."
+    with pytest.raises(SystemExit) as failed:
+        tool._run([sys.executable, "-c", f"raise SystemExit({exists!r})"], dict(os.environ), "second")
+    said = str(failed.value).splitlines()
+    line = (
+        "region_compare: the second compile failed (exit 1). fix: leave --out out of the run_arm.py command: each "
+        "run then makes a new directory, so the command can be repeated"
+    )
+    assert said[0] == line and said[-1] == line, said
+
+
+RUN_ARM = REPO_ROOT / ".claude" / "skills" / "region-modes" / "scripts" / "run_arm.py"
+
+
+def test_run_arms_line_on_the_report_folder_is_not_shown_under_the_compare(tmp_path):
+    """The compare sets the report folder itself; run_arm's line about it (and its cure, unset it) is left out."""
+    # A torch that stops run_arm right behind that line, with a line of its own.
+    (tmp_path / "stop").mkdir()
+    (tmp_path / "stop" / "torch.py").write_text("import sys\nsys.exit('stub torch: stopped')\n")
+    (tmp_path / "case.py").write_text("")
+    env = tool._env(tmp_path / "manual", tmp_path / "cache1", None)
+    env["PYTHONPATH"] = str(tmp_path / "stop")
+    arm = [sys.executable, "-B", str(RUN_ARM), "--case", f"file:{tmp_path / 'case.py'}", "--compile-only"]
+    run_arm = subprocess.run([*arm, "--out", str(tmp_path / "a1")], env=env, capture_output=True, text=True)
+    assert run_arm.stderr.startswith("run_arm: FLYDSL_REGION_REPORT is set, so the region reports go to ")
+    with pytest.raises(SystemExit) as failed:
+        tool._run([*arm, "--out", str(tmp_path / "a2")], env, "first")
+    said = str(failed.value)
+    assert "  stub torch: stopped" in said.splitlines() and "FLYDSL_REGION_REPORT" not in said, said
+
+
+def test_a_run_arm_case_is_compared_in_one_command(tmp_path):
+    """The documented command: a run_arm.py case without --out, compiled twice, gets a table."""
+    root = os.environ.get("REF_LLVM") or os.environ.get("MLIR_PATH") or ""
+    if not (os.path.isfile(os.path.join(root, "bin", "llvm-objdump")) or shutil.which("llvm-objdump")):
+        pytest.skip("run_arm.py lists the hot loop with llvm-objdump ($REF_LLVM or PATH)")
+    case = tmp_path / "case01.py"
+    case.write_text(textwrap.dedent(f"""\
+            import importlib.util, torch
+            spec = importlib.util.spec_from_file_location("ex", {str(EXAMPLE)!r})
+            ex = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ex)
+            JIT = ex.build(ex.TABLE, "manual")
+            def make_inputs(seed=0):
+                shapes = ((ex.BLOCK_M, ex.BLOCK_K), (ex.BLOCK_N, ex.BLOCK_K), (ex.BLOCK_M, ex.BLOCK_N))
+                return {{"args": tuple(torch.zeros(s) for s in shapes)}}
+            def output(inputs):
+                return inputs["args"][-1]
+            """))
+    run = tmp_path / "run"
+    run.mkdir()
+    done = subprocess.run(
+        [sys.executable, str(TOOL), "--", sys.executable, str(RUN_ARM), "--case", f"file:{case}", "--compile-only"],
+        env=_clean_env("gfx942"),
+        cwd=run,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-1500:]
+    assert "second compile: FLYDSL_REGION_MODE=tile=auto" in done.stdout
+    assert "region tile  (kernel tile_kernel_0, gfx942)" in done.stdout
+    assert len(list(run.glob("run_arm-*"))) == 2
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
