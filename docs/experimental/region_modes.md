@@ -11,7 +11,8 @@ A kernel, or a span of it, can say how much of the emitted code the author decid
 after code generation that it kept what was declared, and a compile that did not is an error that names the
 instruction. The feature is a proof of concept on gfx942 (device) and gfx950 (compile only); it needs the
 LLVM extensions `fly-region-*.patch`, `fly-regplan.patch`, `fly-machine-op.patch`, `fly-mir-fixes.patch`,
-`fly-mir-raw.patch` and `fly-mir-raw-region.patch`, and it may change or be removed without a deprecation period.
+`fly-mir-raw.patch`, `fly-mir-raw-region.patch` and `fly-mir-raw-region-exits.patch`, and it may change or be
+removed without a deprecation period.
 
 | Piece | Where |
 | --- | --- |
@@ -23,8 +24,9 @@ LLVM extensions `fly-region-*.patch`, `fly-regplan.patch`, `fly-machine-op.patch
 | register placement, groups, caps | [`register_allocation.md`](register_allocation.md) |
 | `fx.rocdl.mir`: one named machine instruction | `python/flydsl/expr/rocdl/mir.py` |
 | `r.label`, `r.bind`, `r.read` of a `compiler="none"` region (`with fx.region(...) as r`) | `python/flydsl/expr/region.py` |
+| `fx.place`, `place.read`, `r.exit`: a `compiler="none"` region with exits (experimental; the form `tools/asm2raw.py --split` writes) | the same module |
 | compile hints `launch_ids`, `descriptor_vgprs`, `descriptor_agprs`, `descriptor_sgprs` of a `compiler="none"` kernel | `python/flydsl/compiler/backends/rocm.py` |
-| `tools/asm2raw.py` | lifts every kernel of a code object one to one into a `compiler="none"` kernel; `--split` cuts one at its loops into `compiler="none"` regions, `--lift` writes a loop among them as a `compiler="check"` region |
+| `tools/asm2raw.py` | lifts every kernel of a code object one to one into a `compiler="none"` kernel; `--split` cuts one at its loops into `compiler="none"` regions, with exits where a branch crosses a cut, `--lift` writes a loop among them as a `compiler="check"` region |
 
 ## Modes
 
@@ -315,7 +317,8 @@ nothing else is the whole kernel: this section. A region that stands inside a ke
 values in and gives values out through registers: "A region inside other code", below. It needs the LLVM
 extension `fly-mir-raw.patch` (which builds on `fly-machine-op.patch`, `fly-mir-fixes.patch` and
 `fly-region-check.patch`), for a region inside other code also `fly-mir-raw-region.patch` (the ops
-`rocdl.fly.mir.raw.region`), and a gfx942 or gfx950 target.
+`rocdl.fly.mir.raw.region`), for a region with exits ("A region with exits: places", below) also
+`fly-mir-raw-region-exits.patch` (the op `rocdl.fly.mir.raw.region.br`), and a gfx942 or gfx950 target.
 
 ```python
 import torch
@@ -721,6 +724,7 @@ and `asm`. The kinds:
 | `wait` | a wait in front of the region, or directly in front of a save, a restore or the copy of a bound value | `si-insert-waitcnts` |
 | `nop` | the same for nops | `gcn-hazard-recognizer` |
 | `fixup` | an instruction the hazard recognizer puts in front of the region's first instruction | `gcn-hazard-recognizer` |
+| `branch` | a branch behind a region with exits that the compiler moved ("A region with exits: places", below) | `amdgpu-fly-mir-raw` |
 
 What the compiler cannot place outside the region stays a finding of the region (above): the author's to
 write. `saved` names what was saved in front and restored behind (`"exec"`, `"mode"`); it is empty for a region
@@ -779,6 +783,203 @@ none region. What the compiler places behind a none region for that region itsel
 a field of the mode register, the copies out of the registers of `r.read`) stays under `edge` of the none
 region, `where` `behind`. What a region leaves unwaited at its end is not a finding of that region;
 what an instruction needs because of its own region's code stays a finding of that region.
+
+#### A region with exits: places (experimental)
+
+A branch of a region goes to a label of that region. A region with exits has branches that leave it, each
+for a *place* of the kernel: a named point between regions. Three words write the form:
+
+- `p = fx.place(name)` is the place: a statement at the top level of the kernel, outside every region, not
+  under an `if` and not in a loop. `name` is spelled as a label and used once in a kernel. The code in
+  front of the place falls into it, and a `compiler="none"` region that stands directly in front of it ends
+  in it.
+- `r.exit(name)` is an operand of `fx.rocdl.mir` in a region, where a label may stand: the branch leaves the
+  region for the place `name`, which is written in front of the region or behind it.
+- `x = p.read(register, type)` is the value the register holds when the code arrives at the place, with the
+  register and the type of `r.read`. The reads are the first statements at the place, and a register is
+  read once at a place.
+
+The form is experimental in a narrower sense than the rest of this page: it is what `tools/asm2raw.py
+--split` writes for a kernel in which a branch crosses a cut ("A lifted kernel cut at its loops", below),
+and its words may change. Written by hand it is the same form. A loop whose test and whose body are a
+region each:
+
+```python
+import torch
+
+import flydsl.compiler as flyc
+import flydsl.expr as fx
+
+
+@flyc.kernel
+def sum_kernel(C: fx.Tensor, n: fx.Int32):
+    i = fx.thread_idx.x
+    with fx.region("front", mode="manual", compiler="none") as r:
+        r.bind("s60", n)
+        fx.rocdl.mir("S_MOV_B32", "s61", "s60")  # total = n
+    head = fx.place("head")  # the loop's test: reached from "front" and from "body"
+    count, total = head.read("s60", fx.Int32), head.read("s61", fx.Int32)
+    with fx.region("test", mode="manual", compiler="none") as r:
+        r.bind("s60", count)
+        r.bind("s61", total)
+        fx.rocdl.mir("S_CMP_EQ_U32", "s60", 0)
+        fx.rocdl.mir("S_CBRANCH_SCC1", r.exit("done"))  # leaves the region for the place "done"
+    body = fx.place("body")
+    count, total = body.read("s60", fx.Int32), body.read("s61", fx.Int32)
+    with fx.region("body", mode="manual", compiler="none") as r:
+        r.bind("s60", count)
+        r.bind("s61", total)
+        fx.rocdl.mir("S_SUB_U32", "s60", "s60", 1)
+        fx.rocdl.mir("S_ADD_U32", "s61", "s61", "s60")
+        fx.rocdl.mir("S_BRANCH", r.exit("head"))  # back to the test
+    done = fx.place("done")
+    total = done.read("s61", fx.Int32)
+    C[i] = total  # compiled code: n + (n - 1) + ... + 1
+
+
+@flyc.jit
+def launch(C: fx.Tensor, n: fx.Int32, stream: fx.Stream = fx.Stream(None)):
+    sum_kernel(C, n).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+
+compiled = flyc.compile(launch, torch.zeros(64, dtype=torch.int32), 5, compile_only=True)
+```
+
+On gfx942 and gfx950 the three regions are emitted as written, with nothing between them, behind the
+compiler's load of `n` and its wait and in front of the compiler's code for the store:
+
+```
+s_load_dword s60, s[0:1], 0xc
+s_waitcnt lgkmcnt(0)
+s_mov_b32 s61, s60
+.LBB0_3:
+s_cmp_eq_u32 s60, 0
+s_cbranch_scc1 .LBB0_8
+s_sub_u32 s60, s60, 1
+s_add_u32 s61, s61, s60
+s_branch .LBB0_3
+.LBB0_8:
+```
+
+What holds for a region with an exit, beside what holds for a region inside other code:
+
+- It is a statement at the top level of the kernel, as its places are, and it has no `r.read`: its values
+  leave it at its places. An exit is written in the region whose `r` made it.
+- It ends in the code behind it: the place written directly behind it, where there is one. A region whose last entry is `S_BRANCH` never reaches
+  its end; a statement behind it stands at a place.
+- A read at a place needs every region that arrives there, by an exit or by its end, to leave the register:
+  the region writes it on every path to that exit or end, or has a value bound to it. The code that arrives
+  at a place with reads is a `compiler="none"` region; compiled code may fall into a place without reads.
+- A value read at a place goes into a region with `r.bind`, or into compiled code (`total` above). Where a
+  region binds a value to the register it was read from, as "test" and "body" do, the compiler puts nothing
+  between the regions: no copy, no branch, no block.
+- A region with exits that writes EXEC or the mode register names them in `preserves=`: the compiler does
+  not save them around such a region.
+
+The report lists under `registers a value is read from` the registers that are read at the places the
+region reaches, without a source line. The example, printed without `--listing`; the one `edge` record is
+the wait for the load of `n`, in front of the first region that reads `s60`:
+
+```
+kernel sum_kernel_0  arch gfx942  llvm 24.0.0git+fly  mode auto  VGPR budget 256
+registers 2 VGPRs, 0 AGPRs, 62 SGPRs, LDS 0 bytes: 8 waves per SIMD (registers allow 8, LDS allows 8)
+
+region "front": none, 1 instructions, 4 bytes, emitted as written
+  registers a value is bound to: s60
+  registers a value is read from: s60 s61
+  registers written: s61
+  highest register: VGPR -, AGPR -, SGPR 61
+  not applied: si-pre-emit-peephole
+  findings, what the compiler would have added and did not: 0
+  added by the compiler in front of the region: s_waitcnt lgkmcnt(0) [wait, si-insert-waitcnts]
+
+region "test": none, 2 instructions, 8 bytes, emitted as written
+  registers a value is bound to: s60 s61
+  registers a value is read from: s60 s61
+  registers written: scc
+  highest register: VGPR -, AGPR -, SGPR 60
+  not applied: si-pre-emit-peephole
+  findings, what the compiler would have added and did not: 0
+
+region "body": none, 3 instructions, 12 bytes, emitted as written
+  registers a value is bound to: s60 s61
+  registers a value is read from: s60 s61
+  registers written: s[60:61] scc
+  highest register: VGPR -, AGPR -, SGPR 61
+  not applied: si-pre-emit-peephole
+  findings, what the compiler would have added and did not: 0
+```
+
+Errors. Python refuses at the call a place inside a region, under an `if` or in a loop, a place name used
+twice, a read at a place behind another statement, a register read twice at a place, an `r.read` in a region
+with an exit, and an exit used in another region than the one whose `r` made it:
+
+```
+ValueError: fx.place("head") is a statement at the top level of the kernel: it stands under an if or in a loop
+ValueError: read("s61", ...) of place "done" stands behind another statement: the reads are the first statements at the place. Write it directly behind fx.place("done")
+ValueError: r.read("s61", ...): region "test" has an exit, and the values of such a region leave it at its places: read the register at the place: p.read("s61", ...)
+```
+
+When the kernel is complete, with the line of the statement: an exit that names no place, a statement that
+is never reached (both a `DSLCompileError`), a read at a place that compiled code falls into, and a read at a
+place that no region reaches (both a `flydsl.RegionError`):
+
+```
+region "test" branches to the place "over", and the kernel has no such place (its places: body, done, head). Write fx.place("over") where the branch goes
+this statement is never reached: region "body" ends in S_BRANCH and never reaches its end, and no place begins behind it. Write the statement at a place (fx.place), or in front of the region
+read("s61", ...) of place "done": no region reaches the place: the code that arrives at a place with reads is the end or an exit of a compiler="none" region. Branch to it: r.exit("done")
+```
+
+LLVM refuses a read that a region does not serve, as a `flydsl.RegionError` with the line of the read. The
+example with `done.read("s63", fx.Int32)` on line 29:
+
+```
+RegionError: in function sum_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: raw region 2: the raw region reaches the read of s63 in the block %9 over its exit 0 and does not leave s63 there: it neither writes it on every path nor has a value bound to it
+  note: raw region 2 is the region "test"
+
+DSL Traceback (most recent operation last):
+  File "<file>", line 29
+    total = done.read("s63", fx.Int32)
+    ^
+```
+
+Where the text fits the reads of two places, the line is the `with` of the region that leads to them and a
+note names both (`the text does not say which read of s61 it is about: the one at place "body"
+(<file>:<line>) or the one at place "done" (<file>:<line>)`). Other texts: `a raw region with
+exits that writes EXEC or the mode register preserves them ("exec", "mode"): the compiler does not save them
+around a raw region with exits yet`; `the raw region with exits is not in the code that is selected: it
+stands where the compiler builds the branches of the function anew (under a branch that is taken per lane),
+or where no path leads`; `a pin of the register plan on s61 stands between the start of the block %tail and
+the read of s61` (the same for a call, inline assembly and another region in front of a read).
+
+Two shapes of a loop of regions are refused. LLVM's text is `the read of s60 stands in the block %over that
+is also reached from code that is no raw region, the block %loop.exit.guard` (or `%irr.guard`), and behind
+the note that names the region a second note names the class:
+
+| Class | The loop of regions | The note |
+| --- | --- | --- |
+| `two exit blocks` | leaves for two places | `two exit blocks: a loop of regions leaves for two places; the compiler leaves such a loop through a block of its own (%loop.exit.guard), and a read cannot stand behind it` |
+| `two entries` | is entered at two of its regions | `two entries: a loop of regions is entered at two of them; the compiler enters such a loop through a block of its own (%irr.guard), and a read cannot stand behind it` |
+
+The block in the parentheses is the one LLVM's text ends in (a second such block of a kernel has a number
+behind its name). Write the loop so that it leaves for one place and is entered at one region, or keep it in
+one region. `tools/asm2raw.py --split` refuses the same two shapes under the same class names.
+
+The limits of this form:
+
+- The loops of regions above, with two entries or two exit blocks.
+- No `compiler="check"` region has exits, and no value passes on an exit other than in a register.
+- Not under a branch that is taken per lane, and no save of EXEC or of the mode register around the region
+  (above).
+- The wait for a compiled value that a region binds stands in front of the first region that *reads* the
+  register. In the example that is "front". With `fx.rocdl.mir("S_MOV_B32", "s61", 0)` as the instruction of
+  "front", the first region that reads `s60` is "test": the wait `s_waitcnt lgkmcnt(0)` is then emitted in
+  front of "test", inside the loop, once per trip, and listed under `edge` of "test". Read the register in
+  the region in front of the loop, or write the wait there.
+- A region that only an exit reaches and that stands behind a region ending in a branch to another place
+  (the `else` of an `if` / `else`, each a region) can be moved by the compiler behind the code both reach,
+  with one `s_branch` added behind it: the region's instructions are as written, their place in the kernel
+  is not, and the branch is listed under `edge` with the `kind` `branch`, `where` `behind`.
 
 ## Lifting assembly into a region
 
@@ -965,18 +1166,21 @@ The first step of moving a lifted kernel off the none level piece by piece: a ra
 typically the hot loop, becomes a region of its own, whose binds and reads are its interface, and the code
 around it stays none. The instructions stay as they are and in their order. `--ranges` lists the loop ranges
 of the kernel `--func`, from the target of a backward branch to the branch, one line each with the number of
-instructions and `can be cut` or the reason it cannot; a range that can be cut also says `a counted loop the
+instructions and `can be cut`, `can be cut with exits: <n> regions, <k> exits` (a branch crosses a cut:
+"exits", below) or the reason it cannot; a range that can be cut without exits also says `a counted loop the
 lifter can write` or `not lifted: <reason>` (`--lift`, below):
 
 ```
 $ python3 tools/asm2raw.py my_kernel.co --out out/ --func my_kernel --ranges
 my_kernel: 28 instructions, 128 bytes at 0x1500
 0x1520:0x1534  6 instructions  can be cut  not lifted: 0x152c: 's_cbranch_scc1 L_1538' leaves the loop: a region of the check level holds no branch, and a lifted loop none but its back branch
-0x1538:0x1544  4 instructions  0x152c: 's_cbranch_scc1 L_1538' enters the range 0x1538:0x1544 from outside it: a range is entered only by falling into it
+0x1538:0x1544  4 instructions  can be cut  a counted loop the lifter can write
 ```
 
-`can be cut` is the verdict of the tool's own cut rules (below); LLVM can still refuse the split, a flag read
-across the cut for one.
+`can be cut` is the verdict of the tool's own cut rules (below) but two: a value written on one way in only
+("exits", below) and `the instruction list and the compiler do not agree on what <region> writes` show in the
+compile of `--split`, which can still refuse the range for them. LLVM can still
+refuse the split too, a flag read across the cut for one.
 
 `--split A:B[,C:D...]` with `--emit py` writes `<kernel>.split.py`: the kernel cut in front of and behind each
 range into the regions `part0`, `range1`, `part1`, `range2`, ... (a part without an instruction is left out),
@@ -1034,10 +1238,8 @@ the last earlier region that writes its register. Where a region reads one half 
 from the launch and an earlier region wrote the other half, that half alone is bound, computed from the
 pointer in front of the first region.
 
-Refused in one line, `NOT SPLIT: <why>` with exit status 1, and nothing written: a branch that enters a
-range from outside it, to its first instruction too (`a range is entered only by falling into it`), leaves a
-range to another place than the first instruction behind it, or goes between the parts in front of and
-behind a range; an instruction that ends the program in front of the kernel's last one; an instruction of
+Refused in one line, `NOT SPLIT: <why>` with exit status 1, and nothing written: a cut with exits that the
+compiler cannot take ("exits", below); an instruction that ends the program in front of the kernel's last one; an instruction of
 the indexed-register mode; a launch state with anything the descriptor has the hardware load besides the
 argument pointer in `s[0:1]`, the work-group ids x / x, y / x, y, z and the work-item id x, or with a
 rounding mode or a private segment, which no compile hint sets (`NOT SPLIT: the launch state cannot be
@@ -1053,9 +1255,100 @@ my_kernel.split.py and its code object are not kept`.
 
 The compile hints `launch_ids` and `descriptor_*` are not written in a split kernel (a region inside other
 code refuses them): the register counts of its descriptor are the compiler's, and the report shows them
-under `register counts (reference)`, not as a difference of `launch state:`. A branch that crosses a cut
-around a loop is common in hand-written kernels; this first form refuses it, so today only a kernel without
-such a branch can be split.
+under `register counts (reference)`, not as a difference of `launch state:`.
+
+**A cut that a branch crosses: exits (experimental).** A branch that goes to an instruction of its own region,
+or to the first instruction behind it, stays a branch to a label. Any other branch is an exit of its region
+(in a kernel with exits, also a branch to the first instruction behind a region that ends in an unconditional
+branch): the tool cuts the regions again in front of its target until nothing changes (a piece cut again is `range1`,
+`range1_2`, ... or `part1`, `part1_2`, ...) and writes the kernel in the form of "A region with exits:
+places" above. `--ranges` says `can be cut with exits` of such a range, with the number of regions and of
+exits, and nothing about a lift. On a kernel whose loop branches over the first instruction behind it:
+
+```
+$ python3 tools/asm2raw.py my_skip_kernel.co --out out/ --func my_skip_kernel --ranges
+my_skip_kernel: 11 instructions, 48 bytes at 0x1500
+0x1510:0x1520  5 instructions  can be cut with exits: 4 regions, 1 exits
+$ python3 tools/asm2raw.py my_skip_kernel.co --out out/ --func my_skip_kernel --emit py --split 0x1510:0x1520 --check
+my_skip_kernel: 11 instructions, 48 bytes at 0x1500
+regions: part0 (3 instructions), range1 0x1510:0x1520 (5 instructions), part1 (1 instructions), part1_2 (1 instructions)
+instruction identity: same
+launch state: same
+register counts (reference): granulated_wavefront_sgpr_count 10 -> 11
+check: bytes same; descriptor differs (1); note same; note counts differ (3)
+other fields (reference):
+  descriptor: granulated_wavefront_sgpr_count: 10 -> 11
+  note counts: .vgpr_count: 104 -> 102
+  note counts: .sgpr_count: 80 -> 90
+  note counts: .agpr_count: <absent> -> 0
+  note: left out: 10 differences that every rebuilt kernel has
+findings: 0
+edge: 0
+```
+
+In the written file every region but the first stands behind a place named as the region, reads there the
+registers it takes over and binds them; a branch that leaves its region is written `r.exit(place)`; an exit
+to the kernel's end names the place `end`, the kernel's last statement; and no region has an `r.read`. The
+loop and the region its exit goes to:
+
+```python
+    at_range1 = fx.place("range1")
+    range1_s82 = at_range1.read("s82", fx.Int32)
+    range1_s83 = at_range1.read("s83", fx.Int32)
+    with fx.region("range1", mode="manual", compiler="none", preserves=("exec", "mode")) as r:
+        mir = fx.rocdl.mir
+        r.bind("s82", range1_s82)
+        r.bind("s83", range1_s83)
+        r.label("L_1510")
+        mir("S_ADD_U32", "s83", "s83", 1)  # s_add_u32 s83, s83, 1
+        mir("S_CMP_EQ_U32", "s83", 7)  # s_cmp_eq_u32 s83, 7
+        mir("S_CBRANCH_SCC1", r.exit("part1_2"))  # s_cbranch_scc1 L_1528
+        mir("S_CMP_LT_U32", "s83", "s82")  # s_cmp_lt_u32 s83, s82
+        mir("S_CBRANCH_SCC1", "L_1510")  # s_cbranch_scc1 L_1510
+    ...
+    at_part1_2 = fx.place("part1_2")
+    part1_2_s82 = at_part1_2.read("s82", fx.Int32)
+    with fx.region("part1_2", mode="manual", compiler="none", preserves=("exec", "mode")) as r:
+        mir = fx.rocdl.mir
+        r.bind("s82", part1_2_s82)
+        mir("V_MOV_B32_e32", "v101", "s82")  # v_mov_b32_e32 v101, s82
+```
+
+A region takes a register over where a region on a way to it wrote it. Rule 1 reads for such a kernel: what
+the hardware loads at launch is bound in every region that reads it or passes it on before anything wrote
+it, else in the first one. Rule 4 binds the undefined value to a register that nothing wrote on any way to
+the region. A kernel whose cut has no exit is written without places, with `r.read`, as above.
+
+Refused in one line behind `NOT SPLIT:`, with nothing written:
+
+| Refusal | The cut | Example |
+| --- | --- | --- |
+| `two entries` | a loop of regions is entered at two of them | `0x1508: 's_cbranch_scc1 L_1514' cannot be an exit: two entries: the loop range1, range2 is entered at range1 and at range2` |
+| `two exit blocks` | a loop of regions leaves for two places | `0x1514: 's_cbranch_scc1 L_1520' cannot be an exit: two exit blocks: the loop range1, range2 leaves for part2 and for part2_2` |
+| `a value written on one way in only` | a region would take a register over that one way into it leaves there and another does not | `range1 (0x1504) takes s85 over at its start: a value written on one way in only: range2 leaves it there and part0 does not` |
+
+and an exit to the kernel's first instruction, a region that no way reaches, a region with no way out
+(`0x1018: 's_branch L_1018' ends part1, which has no way out: where the kernel has exits, every region needs a way on`), and `--lift` beside a cut with exits (`range1 0x1510:0x1520 cannot be lifted: the kernel is
+cut with exits (a lifted range and exits do not go together yet)`). The first two are the loops of regions
+that the compiler refuses ("A region with exits: places"); the third is found in the compile of `--split`,
+so a range that `--ranges` lists as `can be cut with exits` can still end in it.
+
+What `--check` finds beside a clean split:
+
+- The compiler moves a piece that only an exit reaches and that stands behind a piece ending in a branch to
+  another place (the `else` of an `if` / `else`): the check fails with `instruction identity: DIFFERENT (18
+  bytes of 40; 10 instructions for 9)`, `edge: 1 instructions of the compiler in front of or behind a
+  region` and `edge: part1: behind branch [amdgpu-fly-mir-raw]: s_branch`.
+- The compiler adds a wait at the edge of a region with exits, in some kernels a branch or a nop: `edge` is
+  not 0 and the check fails.
+
+What the cut with exits gives, stated plainly: a small loop comes back instruction for instruction (a
+loop tested at its top, cut as its test and its body, on gfx942 and gfx950). Cut at its hot loop, a larger
+kernel is in most cases still refused or fails the check. Three stops are known beside the two loops of
+regions above: a region reads `m0` before it writes it, where the cut leaves the write in the piece in front
+(LLVM's refusal: `reads m0 before the raw region writes it (...): a flag cannot be passed into a raw
+region`); a value written on one way in only; and an instruction that the compiler adds at the edge of a
+region with exits.
 
 **A loop lifted to the check level: `--lift`.** `--lift range1[,range2...]` beside `--split` writes the named
 ranges one level up: each becomes a loop of compiled code (`range1_goes_on = fx.Boolean(True)`, `while
@@ -1303,13 +1596,14 @@ switch name that is no region) comes before any check: made an error, it stops t
 | `sched-hint` | a scheduling hint reached the code generator in manual-mode code (one written through the DSL is stopped earlier, see below) |
 | `loop-fence` | a loop that holds manual-mode code lost the metadata that keeps code motion off it |
 | `exact` | an instruction of a `compiler="check"` region is arithmetic, was added by the compiler, or is the copy of a placement |
-| `added:` | a pass added a wait or nop in a `compiler="check"` region it should have left alone: a defect of the compiler, not of the source. One case comes from the source: on gfx942 and gfx950 a 64-bit shift by a register (`V_LSHLREV_B64_e64`, `V_LSHRREV_B64_e64`, `V_ASHRREV_I64_e64`) whose amount is in the last register of a block of eight (`v7`, `v15`, ...) with the next register unused gets a fix-up from the compiler (a wait and two `v_swap_b32`), and under `"warn"` / `"error"` that wait is this violation: put the amount in another register. A second: the wait of an `fx.memory_fence` in the region is the compiler's, and under `"warn"` / `"error"` on gfx942 and gfx950 it is this violation (`added: 's_waitcnt lgkmcnt(0)' was added by the compiler in a region that is emitted as written` for an acquire fence of the work-group; a `Release`, `AcqRel` or `SeqCst` fence of the work-group has a second violation behind it, `added: 's_waitcnt_lds_direct' was added by the compiler in a region that is emitted as written`, which names the compiler's request for the wait for loads into LDS, not an instruction that can be written); under `hazards="fix"` or in `compiler="assist"` code the region compiles and the report lists that wait as the compiler's |
+| `added:` | a pass added a wait or nop in a `compiler="check"` region it should have left alone: a defect of the compiler, not of the source. One case comes from the source: on gfx942 and gfx950 a 64-bit shift by a register (`V_LSHLREV_B64_e64`, `V_LSHRREV_B64_e64`, `V_ASHRREV_I64_e64`) whose amount is in the last register of a block of eight (`v7`, `v15`, ...) with the next register unused gets a fix-up from the compiler (a wait and two `v_swap_b32`), and under `"warn"` / `"error"` that wait is this violation: put the amount in another register. A second: the wait of an `fx.memory_fence` in the region is the compiler's, and under `"warn"` / `"error"` on gfx942 and gfx950 it is this violation (`added: 's_waitcnt lgkmcnt(0)' was added by the compiler in a region that is emitted as written` for an acquire fence of the work-group; a `Release`, `AcqRel` or `SeqCst` fence of the work-group has a second violation behind it, `added: 's_waitcnt_lds_direct' was added by the compiler in a region that is emitted as written`: `s_waitcnt_lds_direct` is a wait inside the compiler without an encoding (the point where the wave waits for the loads into LDS; the compiler turns it into a `s_waitcnt vmcnt` or drops it), not an instruction that can be written); under `hazards="fix"` or in `compiler="assist"` code the region compiles and the report lists that wait as the compiler's |
 | `written-wait:` | a wait the author wrote was changed or is gone; the message gives the written and the emitted text: a defect of the compiler, not of the source |
 | `unassigned` | a register defined in a `compiler="check"` region has no placement |
 | `plan: ...` | a placement, group or cap of the register plan was not met |
 | `a compiler="check" region needs a wait or nop that is not written` | under `hazards="error"`: the compiler needed a wait or nop in the region that the author did not write (on gfx942 and gfx950 none is added) |
 | `region lock check failed` | a locked region differs from its lock; the instructions are named and a diff follows |
 | `fly.mir.raw: raw region <id>: ...` | LLVM refused an instruction of a `compiler="none"` region, what a whole kernel of that level reads at launch or declares, or a value bound to or read from a region inside other code (section `compiler="none"`) |
+| `fly.mir.raw: raw region <id>: the read of <register> stands in the block ... that is also reached from code that is no raw region, the block %loop.exit.guard` (or `%irr.guard`), with the note `two exit blocks: ...` (or `two entries: ...`) | a loop of `compiler="none"` regions with exits leaves for two places (`two exit blocks`) or is entered at two of its regions (`two entries`): the compiler leaves or enters such a loop through a block of its own, and a read at a place cannot stand behind it. Write the loop with one place it leaves for and one region it is entered at, or as one region ("A region with exits: places") |
 
 Trace-time errors (before anything is compiled) follow Python's rule: an unknown or removed keyword, or an argument of
 the wrong type, is a `TypeError`; a wrong value is a `ValueError`. They are: a region name that does not match `[A-Za-z_][A-Za-z0-9_-]*`;
@@ -1327,11 +1621,14 @@ A `compiler="none"` region has errors of its own. While it is traced: `hazards=`
 switch that names it, a region inside it, the region inside another region, a label defined twice (each a
 `ValueError`); a keyword of `fx.rocdl.mir` there, an operand that is neither a `str` nor an `int` (a
 `TypeError`); an `int` that does not fit 64 bits (a `ValueError`); the errors of `r.bind` and `r.read` (a
-`TypeError` or `ValueError` at the call; section "A region inside other code"). When the region ends or a
+`TypeError` or `ValueError` at the call; section "A region inside other code"); the errors of `fx.place`,
+`place.read` and `r.exit` (a `TypeError` or `ValueError` at the call; "A region with exits: places"). When the region ends or a
 value is bound or read, with the line of the statement: a statement in it other than `fx.rocdl.mir`,
 `r.label`, `r.bind` and `r.read` (also at the next instruction or label; one whose op has no line of its own
 with the line written behind it), a string operand that is neither a register nor a label of the region (a
-`DSLCompileError`). When the kernel is compiled, with the line: a region inside other code in a kernel that a
+`DSLCompileError`). When the kernel is complete, with the line: an exit that names no place and a statement
+that is never reached (a `DSLCompileError`), a read at a place that compiled code falls into or that no region
+reaches (a `flydsl.RegionError`). When the kernel is compiled, with the line: a region inside other code in a kernel that a
 switch makes `"manual"`, and every refusal of LLVM (a `flydsl.RegionError`). A `ValueError`: a target other
 than gfx942 and gfx950; the compile hint `keep_hidden_args` on a kernel that is one region, which it would add
 code in front of; a hint of the whole-kernel form (`launch_ids`, `descriptor_vgprs`, `descriptor_agprs`,
@@ -1371,6 +1668,13 @@ stands inside other code.
   program or branches through a register, no flag passed in and no indexed-register mode in the region, no
   write of, or bind to, the stack or frame pointer the kernel keeps for itself, no value of SCC of kept code
   across a region that writes SCC (section "A region inside other code").
+- `compiler="none"` with exits (`fx.place`, `place.read`, `r.exit`): experimental, the form `tools/asm2raw.py
+  --split` writes, compiled on gfx942 and gfx950 and not run on a device by the repository's tests. No loop
+  of regions with two entries or two exit blocks, no `compiler="check"` region with exits, no `--lift` beside
+  exits, no save of EXEC or the mode register around the region, not under a branch taken per lane. The
+  compiler can still add a wait, a branch or a nop at the edge of such a region, and `m0` does not pass into
+  a region: cut at its hot loop, a larger lifted kernel is in most cases still refused or fails `--check`
+  ("A lifted kernel cut at its loops").
 - `compiler="none"`: the code is not checked against the hazards and waits the hardware needs: what the
   compiler would have added is in the report, and nothing makes it an error. Nothing checks the code against
   the launch either (the work-group size, the arguments it loads).

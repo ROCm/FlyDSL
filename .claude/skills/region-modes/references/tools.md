@@ -224,13 +224,17 @@ Details: `lifting.md`, last section.
 
 With `--func`, more flags cut the lifted kernel into several none regions, the hot loop one of them:
 
-- `--ranges` lists the loop ranges (`first:last`, instruction count, `can be cut` or the reason; a range
-  that can be cut also `a counted loop the lifter can write` or `not lifted: <reason>`).
+- `--ranges` lists the loop ranges (`first:last`, instruction count, `can be cut`, `can be cut with exits:
+  <n> regions, <k> exits` or the reason; a range that can be cut without exits also `a counted loop the
+  lifter can write` or `not lifted: <reason>`).
 - `--split A:B[,C:D...] --emit py` writes `<kernel>.split.py` (regions `part0`, `range1`, `part1`, ...,
   values passed with `r.bind` / `r.read`); without `--check` it is neither compiled as it stands nor
   compared. With `--check` it compiles and compares it and fails on a differing instruction, a differing
   launch state (register counts aside) or an `edge` record; a failed check removes the `.split.py` and its
-  code object (provisional). A refusal is one line, `NOT SPLIT: ...`.
+  code object (provisional). A refusal is one line, `NOT SPLIT: ...`. Where a branch crosses a cut, the
+  regions get exits and the file is written with `fx.place`, `place.read` and `r.exit` (experimental); a
+  loop of regions with `two entries` or `two exit blocks` and `a value written on one way in only` are
+  refused, and `--lift` does not go with exits.
 - `--lift range1[,...]` with `--split` writes those ranges as loops of compiled code around one
   `compiler="check"` region each (the range without its back branch, as `tools/asm2region.py` writes it, on
   the original's registers). Only a counted loop is lifted: a compare of SCC and a conditional branch on SCC

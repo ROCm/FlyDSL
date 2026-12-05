@@ -258,10 +258,11 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
 ```
 
 - `--ranges` prints one line per loop (target of a backward branch to the branch): `0x1520:0x1534  6
-  instructions  can be cut  not lifted: 0x152c: 's_cbranch_scc1 L_1538' leaves the loop: ...`, or the
-  reason, e.g. `0x152c: 's_cbranch_scc1 L_1538' enters the range
-  0x1538:0x1544 from outside it: a range is entered only by falling into it`. `can be cut` is the verdict of
-  the tool's own cut rules; LLVM can still refuse the split (a flag read across the cut). A range that can be
+  instructions  can be cut  not lifted: 0x152c: 's_cbranch_scc1 L_1538' leaves the loop: ...`, where a
+  branch crosses the cut `0x1510:0x1520  5 instructions  can be cut with exits: 4 regions, 1 exits`
+  (below; nothing about a lift), or the reason. `can be cut` is the verdict of
+  the tool's own cut rules but two (a value written on one way in only and `the instruction list and the
+  compiler do not agree on what <region> writes` are found in the compile of `--split`); LLVM can still refuse the split (a flag read across the cut). A range that can be
   cut also says `a counted loop the lifter can write` or `not lifted: <reason>` (`--lift`, below). For a
   range that can be cut, `--ranges` checks two things: that it is a counted loop and that the lifter can
   write every instruction of its body. Whether the lifted kernel compiles to the original's instructions is
@@ -286,9 +287,32 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   follows no value through the code; for a lifted range the lifter's value flow says what its body takes. A
   half of the argument pointer that a region reads from the launch, after an earlier region wrote the other
   half, is bound alone, computed from the pointer in front of the first region.
-- `NOT SPLIT: ...` (exit 1), nothing written: a branch that enters a range from outside, to its first
-  instruction too, leaves it to another place than the first instruction behind it, or goes between the
-  parts; an end of the program in front of the kernel's last instruction; the indexed-register mode; a
+- **A cut that a branch crosses: exits (experimental).** A branch to an instruction of its own region or
+  to the first instruction behind its region stays a branch. Any other branch is an exit (in a kernel with
+  exits, also a branch to the first instruction behind a region that ends in an unconditional branch): the regions are
+  cut again in front of every target (`range1_2`, `part1_2`, ...) and the file is written with places:
+  every region but the first stands behind `at_<region> = fx.place("<region>")`, reads there the registers
+  it takes over (`at_range1.read("s82", fx.Int32)`) and binds them; a branch that leaves its region is
+  `mir("S_CBRANCH_SCC1", r.exit("part1_2"))`; an exit to the kernel's end names the place `end`; no region
+  has an `r.read`. What the hardware loads at launch is bound in every region that reads it or passes it on
+  before anything wrote it. `--lift` does not go with exits. The form and its rules: SKILL.md, "A region
+  with exits: places"; a kernel whose cut has no exit is written without places, with `r.read` (above).
+- **What the cut with exits gives.** A small loop comes back instruction for instruction (a loop
+  tested at its top, cut as its test and its body, gfx942 and gfx950). Cut at its hot loop, a larger kernel
+  is in most cases still refused or fails the check. The known stops: a loop of regions with `two entries`
+  or `two exit blocks`; a region that reads `m0` before it writes it, where the cut leaves the write in the
+  piece in front (`reads m0 before the raw region writes it (...): a flag cannot be passed into a raw
+  region`); `a value written on one way in only`; an instruction the compiler adds at the edge of a region
+  with exits (a wait, in some kernels a branch or a nop: `edge` is not 0); a piece that only an exit
+  reaches behind a piece ending in a branch elsewhere (an `else`), which the compiler moves (`instruction
+  identity: DIFFERENT`, `edge: part1: behind branch [amdgpu-fly-mir-raw]: s_branch`). Try another cut, or
+  keep the kernel whole at the none level.
+- `NOT SPLIT: ...` (exit 1), nothing written: a cut with exits that the compiler cannot take (`0x1508:
+  's_cbranch_scc1 L_1514' cannot be an exit: two entries: the loop range1, range2 is entered at range1 and
+  at range2`; `... cannot be an exit: two exit blocks: the loop range1, range2 leaves for part2 and for
+  part2_2`; a value written on one way in only, found in the compile of `--split`; an exit to the kernel's
+  first instruction; a region that no way reaches; a region with no way out; `--lift` beside exits); an end
+  of the program in front of the kernel's last instruction; the indexed-register mode; a
   launch state with anything loaded besides the argument pointer in `s[0:1]`, the work-group ids x / x, y /
   x, y, z and the work-item id x, or with a rounding mode or a private segment (`the launch state cannot be
   reproduced: ...`, each named with its descriptor field, also the reason on every `--ranges` line); what
@@ -300,7 +324,7 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   my_kernel.split.py and its code object are not kept`.
 - Expect: `launch_ids` and `descriptor_*` are not written in a split kernel, so the descriptor's register
   counts are the compiler's; read `register counts (reference)` as a reference, not a difference. Most
-  kernels with a loop have a branch that crosses a cut around it; this first form refuses them.
+  kernels with a loop have a branch that crosses a cut around it: they are cut with exits (above).
 - `--lift range1[,range2...]` (with `--split`) writes those ranges as a loop of compiled code
   (`range1_goes_on = fx.Boolean(True)`, `while range1_goes_on:`) whose body is ONE `compiler="check"` region:
   the range without its back branch, as `tools/asm2region.py` writes it, on values placed in the original's

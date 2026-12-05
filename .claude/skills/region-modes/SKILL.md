@@ -8,7 +8,8 @@ description: >
   lock, `tools/asm2region.py`, which lifts assembly into a `compiler="check"` region, and
   `tools/asm2raw.py`, which lifts a whole kernel of a code object one to one into a kernel
   written on registers (`compiler="none"`), and a `compiler="none"` region inside a kernel
-  with values passed in and out (`r.bind`, `r.read`).
+  with values passed in and out (`r.bind`, `r.read`), also with exits to places of the kernel
+  (`fx.place`, `r.exit`; experimental, the form `tools/asm2raw.py --split` writes).
   Use when asked to write a hot loop as a manual region, to migrate a kernel
   off scheduler hints, fences or inline asm, to keep an assembly sequence in a kernel, to place
   values in fixed registers and have it checked, to lock a hot loop against compiler changes,
@@ -78,8 +79,9 @@ Region modes need the LLVM extension patches listed under `extensions` in
 `thirdparty/llvm-build-info.json` (`fly-region-modes`, `fly-region-check`, `fly-regplan`,
 `fly-region-plan`, `fly-machine-op`, `fly-region-spans`, `fly-region-vopd`,
 `fly-region-access`, `fly-mir-fixes`, `fly-region-anchor`, `fly-mir-raw`, `fly-region-report`,
-`fly-mir-raw-region`; `compiler="none"`, §13a, is in `fly-mir-raw`, and such a region inside
-other code in `fly-mir-raw-region`).
+`fly-mir-raw-region`, `fly-region-written`, `fly-mir-raw-region-exits`; `compiler="none"`, §13a,
+is in `fly-mir-raw`, such a region inside other code in `fly-mir-raw-region`, and one with exits
+in `fly-mir-raw-region-exits`).
 `bash scripts/build_llvm.sh` applies them unless `FLYDSL_LLVM_NO_EXT=1` is set; then
 `bash scripts/build.sh` (see `/build-flydsl`). A build on an LLVM without them fails at the
 first region with an `AttributeError`: module `flydsl.expr.rocdl` has no attribute
@@ -645,8 +647,12 @@ with fx.region("shift", mode="manual", compiler="none") as r:
   `DIFFERENT`. Without `--check` it verifies nothing (`references/lifting.md`). With `--func`,
   `--ranges` lists the loops and `--split A:B --emit py` cuts the kernel into none regions, the
   loop one of its own with `r.bind` / `r.read` as its interface; only `--check` compiles the
-  written file and compares it. `--lift range1` writes a counted loop (compare of SCC, branch
-  on SCC back to its top, no other branch) as a loop around one `compiler="check"` region;
+  written file and compares it. Where a branch crosses a cut the regions get exits (`--ranges`:
+  `can be cut with exits`; the written file uses `fx.place` / `r.exit`, experimental, below):
+  a small loop comes back identical, a larger kernel cut at its hot loop is in most cases
+  still refused or fails the check (`references/lifting.md`). `--lift range1` writes a counted
+  loop (compare of SCC, branch on SCC back to its top, no other branch) as a loop around one
+  `compiler="check"` region;
   `--hazards warn` (default) adds nothing and reports what it needs, `--hazards fix` adds it
   and the check passes where those added instructions are the only difference.
 - gfx942 and gfx950 only. Signature and hints: `references/api.md`; the full rules and the
@@ -706,6 +712,62 @@ C[i] = y
   `references/messages.md` §10a, the device tests in
   `tests/unit/test_region_none_mixed_device.py`; a region that writes a mode field
   (`S_SETREG_IMM32_B32`) is compiled there, not run on the device.
+
+**A region with exits: places (experimental).** A branch of a none region goes to a label of
+that region. With three more words a branch can leave its region for a named point of the
+kernel between regions. The form is what `tools/asm2raw.py --split` writes for a kernel in
+which a branch crosses a cut; read it there first, write it by hand second. Its words may
+change.
+
+```python
+with fx.region("front", mode="manual", compiler="none") as r:
+    r.bind("s60", n)
+    fx.rocdl.mir("S_MOV_B32", "s61", "s60")
+head = fx.place("head")                               # a place: top level, outside every region
+count, total = head.read("s60", fx.Int32), head.read("s61", fx.Int32)   # reads first at the place
+with fx.region("test", mode="manual", compiler="none") as r:
+    r.bind("s60", count)
+    r.bind("s61", total)
+    fx.rocdl.mir("S_CMP_EQ_U32", "s60", 0)
+    fx.rocdl.mir("S_CBRANCH_SCC1", r.exit("done"))    # the branch leaves the region for "done"
+body = fx.place("body")
+count, total = body.read("s60", fx.Int32), body.read("s61", fx.Int32)
+with fx.region("body", mode="manual", compiler="none") as r:
+    r.bind("s60", count)
+    r.bind("s61", total)
+    fx.rocdl.mir("S_SUB_U32", "s60", "s60", 1)
+    fx.rocdl.mir("S_ADD_U32", "s61", "s61", "s60")
+    fx.rocdl.mir("S_BRANCH", r.exit("head"))          # back to the test
+done = fx.place("done")
+total = done.read("s61", fx.Int32)
+C[i] = total                                          # compiled code
+```
+
+- **Rules**: `fx.place(name)` is a top-level statement (not in a region, under an `if` or in
+  a loop), its name used once; `p.read(register, type)` stands directly behind its place, a
+  register once per place; `r.exit(name)` is an operand where a label may stand, in the
+  region whose `r` made it. A region with an exit is a top-level statement and has no
+  `r.read`: its values leave it at its places. A region whose last entry is `S_BRANCH`
+  never reaches its end.
+- **A read at a place** needs every region that arrives there, by an exit or by its end, to
+  leave the register: written on every path to that exit or end, or bound. Only none
+  regions arrive at a place with reads; compiled code may fall into a place without reads.
+- **Nothing between the regions** when each region binds a value to the register it was read
+  from: the example compiles on gfx942 and gfx950 to the written instructions with one
+  `edge` record, the wait for the load of `n` in front of "front".
+- **Where that wait stands**: in front of the first region that *reads* the bound register.
+  If "front" only bound `s60` and did not read it, the wait would stand in front of "test",
+  inside the loop, once per trip (listed under `edge` of "test"). Read the register in the
+  region in front of the loop, or write the wait there.
+- **Refused**: a loop of regions that is entered at two of its regions (`two entries`) or
+  leaves for two places (`two exit blocks`), named in a note of the error; a region with
+  exits that writes EXEC or the mode register without naming them in `preserves=`; such a
+  region under a branch taken per lane; a `compiler="check"` region with exits. Messages:
+  `references/messages.md` §10b; the full rules: `docs/experimental/region_modes.md`, "A
+  region with exits: places".
+- **Moved, not refused**: a region that only an exit reaches, behind a region ending in a
+  branch to another place (an `else`), can be moved by the compiler with one `s_branch`
+  added behind it (`edge`, kind `branch`): it compiles, and a `--check` of the tool fails.
 
 ## 14. `fx.rocdl.mir`: one named machine instruction
 

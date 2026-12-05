@@ -314,8 +314,8 @@ The report of such a kernel has the none regions under `"raw_regions"` (a list, 
 `saved` (`["exec"]`, `["mode"]`, both or none) and `edge`, one `{"pass", "kind", "where", "asm"}` per
 instruction the compiler added at an end, in the order of the code: `kind` `save` / `restore` (EXEC or a mode
 field, pass `amdgpu-fly-mir-raw`), `copy` (into a bound register in front, out of a read register behind,
-`amdgpu-fly-mir-raw`), `wait` (`si-insert-waitcnts`), `nop`, `fixup` (`gcn-hazard-recognizer`); `where`
-`front` / `behind`. `written` names `exec`, `exec_lo` or `mode` when the region writes them. `read_first`
+`amdgpu-fly-mir-raw`), `wait` (`si-insert-waitcnts`), `nop`, `fixup` (`gcn-hazard-recognizer`), `branch` (behind
+a region with exits that the compiler moved, `amdgpu-fly-mir-raw`); `where` `front` / `behind`. `written` names `exec`, `exec_lo` or `mode` when the region writes them. `read_first`
 lists the registers the region reads before it writes them on some path from its start, named as `written`
 names them, and `exec` when it reads EXEC first.
 `tools/region_report.py` prints `registers a value is bound to: v100 s80`, `registers a value is read from:
@@ -323,6 +323,22 @@ v102`, `saved in front of the region and restored behind it: exec`, one line per
 compiler in front of the region: s_mov_b64 s[0:1], exec [save, amdgpu-fly-mir-raw]`, `added by the compiler in
 front of the region: s_waitcnt vmcnt(0) [wait, si-insert-waitcnts]`), and with `--listing` one line per value
 (`v100 <- value 0 (<file>:12)`).
+
+### A region with exits: places (experimental)
+
+The form `tools/asm2raw.py --split` writes for a kernel in which a branch crosses a cut; its words may change.
+
+| | |
+|---|---|
+| `p = fx.place(name)` | a named point of the kernel between regions: a statement at the top level, outside every region, not under an `if`, not in a loop. `name` is spelled as a label, once in a kernel. The code in front falls into it; a none region directly in front ends in it |
+| `p.read(register, type)` | the value the register holds when the code arrives at the place; register and type as `r.read`. The reads are the first statements at the place; a register once per place. Every region that arrives, by an exit or its end, leaves the register (written on every path, or bound); compiled code may fall only into a place without reads |
+| `r.exit(name)` | an operand of `fx.rocdl.mir` where a label may stand, in the region whose `r` made it: the branch leaves the region for the place `name`, written in front of the region or behind it |
+| a region with an exit | a top-level statement; no `r.read`; ends in the code behind it, the place written directly behind it where there is one (never, when its last entry is `S_BRANCH`); names EXEC and the mode register in `preserves=` when it writes them (no save); gfx942, gfx950; no `compiler="check"` region has exits |
+| between the regions | nothing, where each region binds a value to the register it was read from; the wait of a bound compiled value stands in front of the first region that reads the register |
+| refused | a loop of regions with two entries or two exit blocks; a region with exits under a per-lane branch; a read no region serves (`references/messages.md` §10b) |
+
+The text report lists under `registers a value is read from` the registers read at the places the region
+reaches, without a source line.
 
 ## Patterns from production kernels
 

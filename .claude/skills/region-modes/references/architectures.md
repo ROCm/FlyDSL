@@ -18,7 +18,8 @@ placement written in manual-mode code where it is written (on with `-amdgpu-fly-
 that uses `fx.rocdl.mir` needs `fly-machine-op` and `fly-mir-fixes`:
 FlyDSL passes `-amdgpu-fly-machine-op`, `-amdgpu-fly-machine-op-warn` and `-amdgpu-fly-mir-fixes` for it.
 A `compiler="none"` kernel needs `fly-mir-raw`; a `compiler="none"` region inside other code also needs
-`fly-mir-raw-region` (the ops `rocdl.fly.mir.raw.region`).
+`fly-mir-raw-region` (the ops `rocdl.fly.mir.raw.region`), and one with exits `fly-mir-raw-region-exits` (the
+op `rocdl.fly.mir.raw.region.br`; gfx942 and gfx950, compiled, not run on a device by the repository's tests).
 
 For compile hints, function attributes and flags per target see `/llvm` (its `references/arch-gfx950.md` and
 `references/arch-gfx1250.md`).
