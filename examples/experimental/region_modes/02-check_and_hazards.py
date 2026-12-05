@@ -98,9 +98,9 @@ def _show_listing(report, region):
 
 def compile_demo() -> None:
     need = "the compiler needs 's_waitcnt vmcnt(0)' for pos 1"
-    call = "write fx.rocdl.s_waitcnt(vmcnt=0) to own it"
+    call = "write fx.rocdl.wait(vmcnt=0) to own it"
 
-    print('== 1. hazards="warn", the default: the compile passes with a flydsl.RegionWarning')
+    print('== 1. hazards="warn", the default on gfx942 and gfx950: the compile passes with a flydsl.RegionWarning')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         warn_build = _compile("warn", own_wait=False)

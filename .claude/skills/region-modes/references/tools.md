@@ -84,8 +84,9 @@ same inputs or an arm's output changed inside its own process.
 ## `hotloop.py <code object> --out x.lst [--json x.json] [--whole] [--slice A:B] [--func NAME] [--loop N]`
 
 The listing of the hot loop (the loop with the most MFMAs or WMMAs), read from the code object, never from a
-`*_final_isa.s` dump. `--whole`: the whole kernel function. `--slice A:B`: instructions A..B of the hot loop with
-the waits and nops between them, as input for the lifter.
+`*_final_isa.s` dump. `--whole`: the whole kernel function. `--slice A:B`: instructions A..B of the hot loop, both
+ends included, counted from 0 without waits and nops; the waits and nops between them stay (input for the
+lifter), and stderr says `hotloop: slice A:B: N instructions (A..B inclusive)`.
 
 Listing format: one instruction per line; `~` in front of a wait or a nop (kept in place, compared separately,
 never part of the order); a branch operand is `@<index of its target>`; `#` lines are comments, among them
@@ -139,10 +140,11 @@ for each `s_barrier`, the wait directly in front of it.
 ## Region reports and the lifter
 
 `python3 $REPO/tools/region_report.py <dir or report.json> [--listing] [--plan] [--lock <file>]`,
-`python3 $REPO/tools/region_compare.py -- <command>` (manual against auto, per region) and
+`python3 $REPO/tools/region_compare.py -- <command>` (manual against auto, per region; the command runs twice
+with the same arguments, so no fixed `--out` in it) and
 `python3 $REPO/tools/asm2region.py ...` are tools of the repository: `api.md` and `lifting.md`.
 
-The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes: 3
+The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3
 waves per SIMD (registers allow 3, LDS allows 4)` (`occupancy` in the JSON); a lock section keeps it as the
 comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` (only the waves are compared), and a compile
 whose registers allow another number of waves per SIMD than the locked one fails the lock check.
@@ -204,7 +206,7 @@ kernel (are the loads issued together, or is each one waited for?).
 - **Positive-control arms**: the kernel's own switch (its scheduler option off, its fences removed), not
   `example04:nohints`. Compare the code objects first: the hints can be inactive in the configuration. For a
   migrated kernel, the arm with its regions `auto`: `FLYDSL_REGION_MODE='*=auto'`, which switches regions written
-  `mode="manual"` too; locked regions give one `lock not compared` warning each and compile. On the migrated
+  `mode="manual"` too; locked regions give one `lock not compared` line each on stderr and compile. On the migrated
   flash attention (N128, gfx942, four locked regions) that arm gave the code object of the copy with the regions
   written `mode="auto"`.
 - **Freeze the sources** of an `ab.py` run: every process imports them again. An arm's `K=V` cannot hold a
@@ -225,7 +227,7 @@ kernel (are the loads issued together, or is each one waited for?).
 ## `tools/asm2raw.py`: a whole kernel onto registers
 
 A tool of the repository (beside `tools/asm2region.py`): every kernel of a code object, one to one, as a
-`compiler="none"` kernel. It writes its own instruction list (`--list` to give one) and needs `llc` of an LLVM
+`compiler="none"` kernel. It writes its own instruction list (`--oplist` to give one) and needs `llc` of an LLVM
 with the extension (`--llvm`) and, for `--check` of the IR, `ld.lld` (`--lld`; the default is `bin/ld.lld` of
 `--llvm`, else the one on `PATH`; with none of them the tool stops with a usage error before it compiles
 anything).
@@ -262,8 +264,8 @@ With `--func`, more flags cut the lifted kernel into several none regions, the h
   `compiler="check"` region each (the range without its back branch, as `tools/asm2region.py` writes it, on
   the original's registers). Only a counted loop is lifted: a compare of SCC and a conditional branch on SCC
   back to its top, no other branch, its flag read by nothing behind it, every instruction one the lifter
-  writes; else `NOT SPLIT: range1 A:B cannot be lifted: ...`. `--hazards warn|fix` (default `warn`): under
-  `warn` nothing is added and the `lifted:` line reports what the region needs; under `fix` the compiler adds
+  writes; else `NOT SPLIT: range1 A:B cannot be lifted: ...`. `--hazards warn|error|fix` (default `warn`): under
+  `error` the compile is refused for a wait or nop the region needs and does not hold; under `warn` nothing is added and the `lifted:` line reports what the region needs; under `fix` the compiler adds
   it, `  added: ...` names each, and a check whose only difference is those instructions passes.
 
 Details: `lifting.md`, "Cutting a lifted kernel at its loops".

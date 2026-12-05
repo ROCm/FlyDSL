@@ -1,5 +1,33 @@
 # Architectures: gfx942, gfx950, gfx1250
 
+## Architectures
+
+| | gfx942 | gfx950 | gfx1250 |
+|---|---|---|---|
+| Verified | on the device: in the repository gate one `fx.region` test per level (`assist`, `check`), a manual add and a `mir` compare; the lifted and tuned kernels in acceptance runs recorded outside the repository | compile only | compile only; not validated on hardware |
+| `manual` region | yes | yes | yes, except a branch on a per-lane value (`if tid < n:`); one on a wave-uniform value (`if wave == w:`) compiles |
+| `compiler="check"` region | yes | yes | compiles; each `s_delay_alu`, `s_clause`, `s_set_vgpr_msb` the compiler adds is a line of the `hazards=` warning or error, with no call to write |
+| Lock | yes | yes | compiles and checks; the compiler's `s_delay_alu`, `s_set_vgpr_msb` are `~` lines, its other insertions compared lines |
+| `compiler="none"` kernel | yes (two small kernels in `tests/unit/test_region_none_device.py`) | compiles; output not checked | refused when the kernel is compiled |
+| `compiler="none"` region inside other code | device tests in `tests/unit/test_region_none_mixed_device.py` (four kernels, one of which writes EXEC, compared with ordinary kernels) | compiles; output not checked | refused when the kernel is compiled |
+
+- gfx950: `FLYDSL_GPU_ARCH=gfx950` and `run_arm.py --compile-only --expect-arch gfx950` (a
+  case that builds its inputs on a device still needs one to compile). It needs one wait
+  state more than gfx942 in places. Without a gfx950 device the output is not checked: say
+  so in the result.
+- Details and limits per target: `references/architectures.md`.
+
+
+## Verified environment
+
+| Thing | Value |
+|---|---|
+| LLVM | the pin of `thirdparty/llvm-build-info.json` (`e2ce52c885`) with the thirteen `fly-*` extension patches |
+| Device runs | gfx942: order, registers, lock, bit-identity, timing, thread trace |
+| Compile only | gfx950; gfx1250 (limits in this file) |
+| Not run on a build with the feature | the kernel tests (`tests/kernels`) |
+| Commands of this file | `example_min.py` in both modes, a lock write and a lock check |
+
 Load this before working for a target other than gfx942, or before claiming that something works on one.
 
 ## Summary
@@ -13,7 +41,7 @@ Load this before working for a target other than gfx942, or before claiming that
 | `compiler="none"` region inside other code | device tests in `tests/unit/test_region_none_mixed_device.py` | compiles; **no output was checked** | no: refused in Python when the kernel is compiled |
 
 The LLVM extension patches are in `thirdparty/llvm-extensions/`, every `fly-*` entry under `extensions` in
-`thirdparty/llvm-build-info.json` (the names: `SKILL.md` §1). Among them `fly-region-anchor` keeps a register
+`thirdparty/llvm-build-info.json` (the names: `references/setup.md`). Among them `fly-region-anchor` keeps a register
 placement written in manual-mode code where it is written (on with `-amdgpu-fly-region-modes`), and a kernel
 that uses `fx.rocdl.mir` needs `fly-machine-op` and `fly-mir-fixes`:
 FlyDSL passes `-amdgpu-fly-machine-op`, `-amdgpu-fly-machine-op-warn` and `-amdgpu-fly-mir-fixes` for it.
@@ -87,7 +115,7 @@ Compile-only results; nothing here was validated on hardware.
 | **A branch on a per-lane value in a `manual` region is refused** (`if tid < n:`; `example_min.py branch` is one) | `order: moved out of the region: pos -1 (k 3): s_wait_xcnt 0x0 [by now in bb.0]` and `... v_cmpx_gt_i32_e32 s2, v0 [by now in bb.0]`. The emitted code is in the written order: a limit of the checker | branch on a wave-uniform value, or keep the branch outside the region. A per-lane select was not tried |
 | **Every padding instruction of the compiler is a `hazards=` line in a `compiler="check"` region** | the compiler's `s_delay_alu`, `s_clause`, `s_set_vgpr_msb` (any register at v256 or above), `s_wait_alu` and the `v_nop` of WMMA co-execution are its padding: each is a line of the warning (or the error under `hazards="error"`), with no call to write | `hazards="fix"`, or `manual` |
 | The lock holds compiler insertions | in a GEMM's lock part of the lines are `v_nop`, `s_delay_alu` (`~` lines) and materialised constants (compared lines). They can change with code outside the region: a change of a `~` line is a `RegionWarning`, of a compared line the lock error | look at the diff first; update the lock if the outside edit is meant |
-| Author-written waits are incomplete | `fx.rocdl.s_waitcnt` raises on gfx1250; no call for KMcnt, `s_wait_alu`, `s_delay_alu`; `V_NOP`, `S_DELAY_ALU`, `S_WAITCNT_DEPCTR` through `mir` are deleted | the split-counter calls the kernels already use |
+| Author-written waits are incomplete | `fx.rocdl.s_waitcnt` raises on gfx1250 (`fx.rocdl.wait(loadcnt=..., dscnt=..., kmcnt=...)` writes the split counters, as on gfx120x; it has no `expcnt` there); no call for `s_wait_alu`, `s_delay_alu`; `V_NOP`, `S_DELAY_ALU`, `S_WAITCNT_DEPCTR` through `mir` are deleted | the split-counter calls the kernels already use |
 | Kernel-level `manual` | fails on a GEMM and on a small kernel with a divergent branch | regions |
 | The written order costs registers | VGPRs rise from the hinted build to the region in source order | write the order so that operand registers are reused, and watch `vgpr_count` |
 

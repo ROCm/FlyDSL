@@ -152,7 +152,7 @@ with fx.region("tail", mode="manual"):                # the last two stages, thr
 - The tail gets a region of its own so that the last stages are not left to the scheduler.
 - Only the four fragments are placed. The address registers of the loads and LDS accesses are the
   allocator's; the default lock compares them as values, so it survives edits outside the region. The report
-  of this form shows some arithmetic instructions `moved` (LDS addresses hoisted in front of the loop): allowed.
+  of this form shows some arithmetic instructions `relocated` (LDS addresses hoisted in front of the loop): allowed.
 - What this costs in the report: more VGPRs (the placed fragments are not reused). Check that
   the occupancy of your kernel can afford it; here the LDS limits a SIMD to two waves either way.
 

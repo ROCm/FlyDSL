@@ -25,16 +25,17 @@ name by keyword; leave an argument out for its default)
 | Argument | Values | |
 |---|---|---|
 | `name` | an identifier (`[A-Za-z_][A-Za-z0-9_-]*`) | the name in the report, the lock key and mode overrides |
-| `mode` | `"auto"`, `"manual"`; left out: the kernel's default | SKILL.md §4 |
-| `compiler` | `"assist"` (also when left out), `"check"`; written only with `mode="manual"`, also `"assist"`; `None` is refused | `"check"`: nothing is added, removed or changed, only checked. `"none"`: the whole kernel, or a region inside other code, written on registers and emitted as written (below, "A kernel written on registers") |
-| `hazards` | `"warn"` (also when left out), `"error"`, `"fix"`; written only with `mode="manual", compiler="check"`, also `"warn"`; `None` is refused | what a wait or nop the compiler needs and the region does not write becomes: a `flydsl.RegionWarning` and the compile passes (on gfx942 and gfx950 the compiler does not add it and the binary is the region as written; on any other target it adds it and the warning names what it added); a `flydsl.RegionError` (the same lines; nothing added on gfx942 and gfx950); added and listed as the compiler's, no warning. Waits and nops only: any other inserted instruction (an `s_setreg`, say) is an `exact:` error under every value. A region that spans several blocks gets what a later part needs between the parts (a warning) |
+| `mode` | `"auto"`, `"manual"`; left out: the kernel's default | `references/levels.md` |
+| `compiler` | `"assist"` (also when left out), `"check"`, `"none"`; written only with `mode="manual"`; `None` is refused | `"check"`: nothing is added, removed or changed, only checked. `"none"`: the whole kernel, or a region inside other code, written on registers and emitted as written (below, "A kernel written on registers") |
+| `hazards` | `"warn"` (left out on gfx942 and gfx950), `"error"`, `"fix"` (left out on any other target); written only with `mode="manual", compiler="check"`; `None` is refused | what a wait or nop the compiler needs and the region does not write becomes. `"warn"`: a `flydsl.RegionWarning` and the compile passes (on gfx942 and gfx950 the compiler does not add it and the binary is the region as written; on any other target it adds it and the warning names what it added). `"error"`: a `flydsl.RegionError` with the same lines (nothing added on gfx942 and gfx950). `"fix"`: added and listed as the compiler's, no warning. Waits and nops only: any other inserted instruction (an `s_setreg`, say) is an `exact:` error under every value. A region that spans several blocks gets what a later part needs between the parts (a warning) |
 | `preserves` | a tuple or list of `"exec"`, `"mode"`; left out or empty: nothing is promised; written only with `compiler="none"` | what a region inside other code leaves as it found it itself: the compiler does not save and restore it around the region. A name makes the region one inside other code. Nothing checks the promise |
-| `lock` | `False`, `True` (planned registers literal, the others as values), `"literal"` (every register and copy as emitted); an error on a region written `mode="auto"` | "The lock file" below |
-| `hoist` | `False` (also when left out), `True`; `True` only with `mode="manual"` at level `"assist"` (a `ValueError` otherwise, a `TypeError` for a value that is not a `bool`); not inherited by a nested region | the region's invariant arithmetic and constants may leave the loop; the instruction-level ops, placements and the instruction that defines a placed register stay. Listed under `hoisted` in the report. Needs `fly-region-manual-hoist` (SKILL.md §1, §5) |
+| `lock` | `False`, `True` (planned registers literal, the others as values), `"literal"` (every register and copy as emitted); an error on a region written `mode="auto"`, and a `flydsl.RegionError` on one without `mode=` that the kernel's own mode makes `"auto"` | "The lock file" below |
+| `hoist` | `False` (also when left out), `True`; `True` only with `mode="manual"` at level `"assist"` (a `ValueError` otherwise, a `TypeError` for a value that is not a `bool`); not inherited by a nested region | the region's invariant arithmetic and constants may leave the loop; the instruction-level ops, placements and the instruction that defines a placed register stay. Listed under `hoisted` in the report. Needs `fly-region-manual-hoist` (`references/setup.md`, `references/levels.md`) |
 
 Left out, `compiler` is `"assist"` wherever the region is: no level comes from the region around it or from
-the kernel. `from flydsl.expr.region import current_mode, current_compiler`: the mode of the code being traced,
-and the level of the innermost region (`"assist"` outside every region). Kernels from earlier builds (each old
+the kernel. `fx.region.current_mode()`, `fx.region.current_compiler()` (also `from flydsl.expr.region import
+current_mode, current_compiler`): the mode of the code being traced, and the level of the innermost region
+(`"assist"` outside every region). Kernels from earlier builds (each old
 spelling is an error that gives the line to write): `mode="exact"` is `mode="manual", compiler="check"`; there
 `padding="report"` is `hazards="fix"` and `padding="error"` is `hazards="error"`; `region_modes={"mma": "manual"}`
 is `region_mode="mma=manual"`; `fx.rocdl.mi` is `fx.rocdl.mir`. <!-- api-check: ignore -->
@@ -59,13 +60,14 @@ error. A locked region an override makes `"auto"` is not compared with its lock 
 `FLYDSL_REGION_LOCK=update` under that override is a `RegionError`. An `"auto"` region is
 not transparent: its two ends are scheduling boundaries.
 
-`flydsl.expr.region.drop_hints_in_manual()` (experimental), a context manager: inside it a scheduling hint traced
+`with fx.region.drop_hints_in_manual():` (experimental; also `from flydsl.expr.region import
+drop_hints_in_manual`), a context manager: inside it a scheduling hint traced
 in manual-mode code is dropped instead of refused, one traced in `"auto"` code is emitted, and `sched_barrier(0)` is
 emitted either way. For a helper shared with auto code; keep the block around the helper's call.
 
 **Instruction-level ops** (what a `manual` region orders and a `compiler="check"` region may hold): `fx.copy` of
 one atom; a load or store of a pointer or tensor (`A[i]`, `C[i] = x`, `view.load()` of one atom); `fx.gemm` on one
-atom and the raw MMA ops; `fx.rocdl.s_waitcnt(vmcnt=n, lgkmcnt=n)`, `fx.rocdl.s_nop(n)`, `fx.rocdl.s_barrier()`,
+atom and the raw MMA ops; `fx.rocdl.wait(load=n, lds=n)` and `fx.rocdl.s_waitcnt(vmcnt=n, lgkmcnt=n)`, `fx.rocdl.s_nop(n)`, `fx.rocdl.s_barrier()`,
 `fx.gpu.barrier()`, `fx.rocdl.s_setprio`; `fx.rocdl.mir(...)`. `fx.rocdl.s_barrier()` is deleted by LLVM when the
 work-group has one wave, except in manual-mode code, where it is emitted; `fx.rocdl.mir("S_BARRIER")` is emitted.
 Scheduling hints are refused in manual-mode code,
@@ -91,6 +93,7 @@ order the compiler laid the blocks out.
 | | |
 |---|---|
 | `compiled.region_reports()` | `{kernel symbol: report}` of a compiled function (`flyc.compile(launcher, *args)` returns it) |
+| `compiled.region_report_text(listing=False, plan=False)` | those reports as text, as `tools/region_report.py` prints them, one kernel after the other |
 | `flydsl.compiler.region_report.format_report(report, listing=True)` | the report as text |
 | `FLYDSL_REGION_REPORT=<dir>` | keeps every report as `<kernel>.<arch>.regions.json`, also of a failing compile and on a cache hit (in one process: on the calls whose stored report is checked, SKILL.md section 10); `run_arm.py` sets `<out>/regions` |
 | `python3 tools/region_report.py <dir or json> [--listing] [--plan] [--lock <file>]` | tables; `--plan` every placement, `--listing` the instructions, `--lock` compares with a lock file |
@@ -101,7 +104,7 @@ without regions is reported block by block (`block bb.0`). JSON fields that scri
 `kernel_mode`, `arch`, `vgpr_budget` / `sgpr_budget` / `agpr_budget`, `occupancy` (`vgprs`, `agprs`, `sgprs`,
 `lds_bytes`, `waves_per_simd`, `waves_by_registers`, `waves_by_lds`: the whole kernel; the second line of the
 text report), `accesses` (the loads and stores the code generator was given per region), `plan` (per placement
-`kind`, `want`, `got`, `result`, `why`, `copy_of`), `relocated`, `violations`, `regions`; per region entry `name`, `mode`, `block`,
+`kind`, `want`, `got`, `result`, `why`, `copy_of`), `relocated`, `violations`, `regions`, `action_needed` (`true` when a region or the kernel's plan asks for an action); per region entry `name`, `mode`, `block`, `hazards` (a check region only: the value written, else the target's default), `action` (`"none"`; `"accept"`: a wait or nop the compiler added in a check region, write it or write `hazards="fix"`; `"fix"`: a violation, a wait or nop the code was built without, a placement nothing verified in a kernel with a check region),
 `status`, `instructions`, `waits`, `nops`, `vgpr_footprint`, `order`, `violations`, `listing` (`pos`, `k`, `asm`,
 `defs`, `ir`), `padding` (`asm`, `origin`: `author` or `compiler`, `after_pos`, `for_pos`), `relocated`,
 `order.hoisted` (only in a compile with a `hoist=True` region: `pos` -1, `k`, `asm`, `ir`, `src`, `by` `"now in
@@ -361,7 +364,7 @@ reaches, without a source line.
   `c = fx.rocdl.mir("S_MOV_B32", bits, type=fx.Int32, out=reg.rocdl.SGPR32[n]).bitcast(fx.Float32)`.
   Without `out=` the allocator rematerialises it at each use. A scalar that feeds a
   packed instruction is held as a 64-bit register: an even register, the next one free.
-- **Mode-aware helpers instead of forked ones.** `from flydsl.expr.region import current_mode` gives the mode
+- **Mode-aware helpers instead of forked ones.** `fx.region.current_mode()` gives the mode
   of the code being traced (`"auto"` or `"manual"`; `"manual"` in a `compiler="check"` region): a fence helper
   emits `sched_barrier(0)` only when it returns `"auto"`, and the helper's original path stays byte for byte what
   it was outside the region.
@@ -377,7 +380,7 @@ reaches, without a source line.
   `fx.ptr_store` no way was found: write them as `DS_READ2_B64_gfx9` / `DS_WRITE_B128_gfx9` with `alias=`.
 - **The promise is the one the inline asm made by being invisible**: the kernel's own wait and barrier in front
   of the first read of the loaded buffer stay, as `fx.rocdl.s_waitcnt(...)` and `fx.rocdl.mir("S_BARRIER")`. Write
-  a wait with `fx.rocdl.s_waitcnt` (a nop with `fx.rocdl.s_nop`); a wait written as
+  a wait with `fx.rocdl.wait` (a nop with `fx.rocdl.s_nop`); a wait written as
   `fx.rocdl.mir("S_WAITCNT", ...)` counts as the author's too, but under `hazards="fix"` two such waits next
   to each other are a compile error.
 - **Wide LDS accesses by name**: neighbouring LDS reads and writes are not fused in a region; write

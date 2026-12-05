@@ -1,5 +1,69 @@
 # Tuning playbook: the method, the instruments, the levers
 
+## Tuning
+
+Method, instruments and levers: `references/tuning.md`. The levers below are those of gfx942.
+
+1. **Find the saturated resource first, from a thread trace of the shipped kernel**
+   (`/capture-kernel-trace`). It gives the stop condition, and only then the levers. The
+   waves per SIMD and the matrix unit's idle share of a decoded dispatch directory:
+
+   ```bash
+   REGION_GPU=none ${CLAUDE_SKILL_DIR}/scripts/run.sh 120 'python3 $TOOLS/mfma_idle.py $PWD/trace_out/ui_output_agent_<pid>_dispatch_<n>'
+   ```
+
+   | Saturated | Sign | What gains | No room when |
+   |---|---|---|---|
+   | the matrix unit, two waves per SIMD | the unit idles while every wave of the SIMD is blocked in the loop | the order of loads, LDS reads and writes, barriers around the MFMAs | what is idle has a wave outside the loop, or all waves at loads that stall at their own issue |
+   | the matrix unit, three waves per SIMD | the unit is almost fully busy as shipped | not order: fewer VALU instructions in the loop, the VGPR count under the next threshold | from the start |
+   | the vector ALU (no matrix instructions, many waves) | a VALU instruction executes nearly all the time | the instruction form through `fx.rocdl.mir` (one-register instructions share a slot, packed ones do not) | the order of loads, stores and barriers: from the start |
+   | wave waiting | waits, barriers and stalled loads are a large share of an iteration | loads earlier and spread, loads where the wave waits anyway, fewer instructions | an iteration takes (waves per SIMD) x its issue time |
+   | memory | many waves, the unit mostly idle, loads stall at their issue | nothing in the order | from the start |
+
+   Two waves on a SIMD compete for its matrix unit: short instructions between two MFMAs
+   hide (a wait that does not block, an LDS read, a scalar instruction), long ones do not
+   (loads, LDS writes, barriers, VALU instructions).
+2. **Take the gains that are not order, and name them as such**: occupancy (the VGPR count
+   of every variant); address arithmetic out of the loop through `soffset=` (no region
+   needed); the instruction form through `fx.rocdl.mir`; `hoist=True` on the region (`references/levels.md`),
+   as an arm of its own, with the waves per SIMD of both arms.
+3. **Then the order, one change per arm**, each timed:
+
+   ```bash
+   REGION_GPU=0 ${CLAUDE_SKILL_DIR}/scripts/run.sh 1800 'python3 $TOOLS/ab.py --out $PWD/ab1 --rounds 5 --aa orig --arm orig=file:$PWD/orig_case.py --arm mine=file:$PWD/mine_case.py --arm nohints=file:$PWD/nohints_case.py'
+   ```
+
+   - **Two timing states**: consecutive GPU processes can alternate between two states of
+     the same binary, a small step apart; `ab.py` runs two processes per arm per round and
+     repeats one arm (`--aa`) as the noise floor. Never compare single runs. **A gain
+     counts only beyond the A/A band**; three rounds are a *screen*, a reported number is
+     from five. Do not pipe `ab.py` through `tail` if you rely on its exit status. Repeat a
+     disturbed run (one outlying round, a wide A/A band).
+   - **Levers that recurred** on matrix-bound kernels with two waves: global loads spread
+     apart (a train of close loads costs, one close pair does not); LDS reads kept out from
+     between and behind the LDS writes; LDS writes earlier before the barrier; the next
+     stage's first reads issued ahead. With three waves none of them applied and one hurt.
+   - **What never gained**: fewer wait lines (a wait that does not block is free); bunching
+     memory instructions; removing compiler padding.
+   - **Time every shape the kernel is used with**: an order that is fastest at one size
+     can be slower at another (the waves of a SIMD take unequal turns).
+4. **A thread trace** shows which instruction stalls and for how long, and it is the only
+   way to the stop condition; it does not replace timing (a suggestion of
+   the trace can be slower, and the traced CU can predict a gain where the launch loses). Scripts for loops,
+   loops with branches, unrolled pipelines and kernels without matrix instructions:
+   `references/tuning.md` section 6. Without a trace: one `fx.rocdl.s_nop(15)` per stage in
+   front of one instruction, one arm per place plus a control; it says *that* the wave is
+   blocked, not on what.
+5. **Write down why**: the gains are spacing properties, the table states positions, the
+   lock records positions and not reasons. Put the reason and its measurement beside the
+   table and assert it in the model. A rule is an envelope of what was measured, not a
+   cause.
+6. **Report, for every result**: the kernel from `kernels/` and its configuration (which
+   test or benchmark row), build and arch, the case file and the code object with their
+   sha256, the `ab.py` ratio line with its A/A band and the positive control, `vgpr_count`
+   and waves per SIMD, the split of the gain into "no region needed", "instruction form"
+   and "order", whether the output is bit-identical, and what was not verified.
+
 Load this before the first `ab.py` run or thread trace of a tuning task. Everything was measured on gfx942 at
 the LLVM pin of this feature: treat the levers as hypotheses on another target, the method as given.
 
@@ -55,7 +119,7 @@ Rules that held across the kernels:
    such changes on the shipped kernel first and take *its* listing as the starting order; report them apart
    from the order. Not every such change gains: scalar tile offsets on the MoE kernel were slower.
    Inside a `manual` region invariant arithmetic stays in the loop unless the region is written `hoist=True`
-   (SKILL.md §5): time it as an arm of its own, with the waves per SIMD of both arms (what leaves holds its
+   (`references/levels.md`): time it as an arm of its own, with the waves per SIMD of both arms (what leaves holds its
    registers across the loop), and report it apart from the order too.
 3. **Gains from the instruction form.** Arithmetic written as `fx.rocdl.mir` fixes which instruction is emitted
    (and is ordered like a memory instruction). Softmax gained from this, not from order. Report it as
@@ -113,7 +177,7 @@ its own processes with fresh caches, arm order rotated per round, the first `--a
 | The next stage's first reads issued ahead (behind the barrier, or some MFMAs ahead of their use) | example; GEMM bf16; GEMM fp8 for two reads | GEMM fp8: one read must *not* be ahead (unequal turns); more reads ahead slower at one size |
 | Memory instructions in the places where the wave waits anyway | paged attention: two loads per waiting place (three or four are slower) | |
 | Constants and addresses in placed registers, set before the loop | paged attention | MoE: fragments in fixed registers; paged attention: placed LDS offsets no gain, placed invariants cost |
-| Loop-invariant arithmetic out of the loop with `hoist=True` (SKILL.md §5) | a paged-attention decode loop on gfx942, one measurement on a loaded host: 2.9 % faster than the same manual-mode code without it, every round beyond the A/A band, output bit-identical; measured with the developer switch `-amdgpu-fly-manual-hoist=2` (all manual-mode code asking), which gives the same code object as `hoist=True` on the region | not measured on another kernel |
+| Loop-invariant arithmetic out of the loop with `hoist=True` (`references/levels.md`) | a paged-attention decode loop on gfx942, one measurement on a loaded host: 2.9 % faster than the same manual-mode code without it, every round beyond the A/A band, output bit-identical; measured with the developer switch `-amdgpu-fly-manual-hoist=2` (all manual-mode code asking), which gives the same code object as `hoist=True` on the region | not measured on another kernel |
 | The barrier's position among the MFMAs | MoE: the best position depends on the waves per SIMD | production GEMM: within noise |
 | Fewer wait lines (an order that lets the compiler need fewer; written group waits) | nowhere: a wait that does not block is free (example, paged attention: fewer wait lines, no gain) | |
 | Removing compiler padding | not available and not provable | |

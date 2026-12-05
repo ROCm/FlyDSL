@@ -59,7 +59,7 @@ def build(use_mir: bool):
         acc_C = frag_C[(None, 0), 0, 0]  # the accumulator of the one atom: four values per lane
 
         with fx.region("mma", mode="manual"):  # the written order is the emitted order
-            for k in fx.range_constexpr(K_STEPS):
+            for k in fx.range_constexpr(K_STEPS):  # a loop that builds views is written so too
                 fx.copy(copy_atom, src_A[None, 0, k], dst_A[None, 0, k])
                 fx.copy(copy_atom, src_B[None, 0, k], dst_B[None, 0, k])
                 if fx.const_expr(use_mir):

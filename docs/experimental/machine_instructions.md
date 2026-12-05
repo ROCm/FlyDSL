@@ -170,7 +170,7 @@ load.attributes["noalias_scopes"] = ir.ArrayAttr.get([buf[0]])   # no wait for t
 
 The scopes are a promise that the compiler does not check. For every read they declare apart from a
 load, the wait is the author's: the kernel needs its own `s_waitcnt` (and barrier) before it reads what
-the load wrote, as it does when the load is inline assembly. Write that wait with `fx.rocdl.s_waitcnt(...)`
+the load wrote, as it does when the load is inline assembly. Write that wait with `fx.rocdl.wait(...)`
 (a nop with `fx.rocdl.s_nop(...)`). In a region a wait written as `fx.rocdl.mir("S_WAITCNT", ...)` counts
 as the author's too, but under `hazards="fix"` two such waits next to each other are a compile error. A
 named LDS read or write (`DS_READ_*`, `DS_WRITE_*`) takes `alias=` in the same way; any other instruction

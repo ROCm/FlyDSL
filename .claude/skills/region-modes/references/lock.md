@@ -1,0 +1,71 @@
+# The lock
+
+The detail behind the card (`SKILL.md`), which keeps the procedure.
+
+## The lock
+
+`fx.region(..., lock=True)` stores the region's emitted instructions in
+`<file>.regions.lock`, beside the source file that contains the `with fx.region(...)`
+statement, and compares them on a compile and on a disk-cache hit. The first build of a locked
+region (a new file, a copied example, a new shape) has no entry and fails: build it first with
+`FLYDSL_REGION_LOCK=update`, as below, then without. A locked region that a
+switch makes `auto` is an experiment: not compared, one `RegionWarning` (`region "qk": lock not
+compared: ...`), and `FLYDSL_REGION_LOCK=update` under the switch is a `RegionError` that
+leaves the file as it is. A later call in the same process
+is checked again, with its warnings and its `FLYDSL_REGION_REPORT` file, only when the
+lock file, `FLYDSL_REGION_LOCK`, `FLYDSL_REGION_REPORT`, the warning filters or what the
+kernel declares changed since its last check that passed; a failed check is repeated on
+every call, and `update` records on every call. `lock=` on a region
+written `mode="auto"` is an error, and so is `lock=` on a region without `mode=` that the kernel's own mode makes
+`"auto"` (a `flydsl.RegionError` naming the line of the `with`); one that a switch makes `"auto"` is compiled
+without its lock, with a `lock not compared` line (on stderr for `FLYDSL_REGION_MODE`, a warning for the hint).
+
+```bash
+RUN=${CLAUDE_SKILL_DIR}/scripts/run.sh
+FLYDSL_REGION_LOCK=update REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --out $PWD/try1'   # write
+REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --out $PWD/try2'                             # check
+```
+
+- **Write it only with `FLYDSL_REGION_LOCK=update`, never by hand**: the file is the
+  compiler's statement of what it emitted. A copied kernel needs its lock copied or
+  rewritten.
+- It compares (*lock format 3*): order, opcodes, immediates, the waits and nops you wrote,
+  and planned registers literally; unplanned registers as values, per part; what the
+  compiler added (`~` lines): a change is one `RegionWarning` and the compile goes on,
+  whatever `hazards=` of the region says (part of the error when the check fails for
+  another reason; for a strict check, the warning filter of `references/report.md`). `lock="literal"` compares every
+  register. A lock holds what the build that wrote it emitted: where `hazards="fix"`
+  merges or tightens waits you wrote, the same source under `"warn"` / `"error"` does not
+  match it (and the other way round), so write the lock under the `hazards=` value the
+  region is compiled with. In a region that is mostly arithmetic it locks every arithmetic instruction
+  the compiler chose.
+- **One section per kernel, region, arch, argument types and every closure constant of the
+  kernel factory**: another problem shape, an edited schedule table the kernel captures, or
+  a new factory parameter is "no entry", not a diff. A kernel needs one section per shape
+  it is compiled for; a new shape fails to compile until the lock is updated.
+- **Survival test, before relying on it**: on a copy of kernel and lock, an edit outside
+  the region that changes the code object (check its sha256: an edit the optimiser deletes
+  proves nothing) must still pass, and a swap of two instructions inside it must fail with
+  `region lock check failed` (`operands changed` at the positions that use the swapped
+  results, or `removed` + `added`; `swapped: positions` only with planned registers). A
+  lock holds the region, not the code around it. **But its `~` lines can change with that
+  code**: an edit in front of the loop that leaves a load pending at the region's entry adds
+  a wait inside the region, and the compile warns (`region lock: what the compiler added
+  changed`, `+ s_waitcnt lgkmcnt(0) after position 8`). **Cure: a wait written in front of
+  the loop** (`fx.rocdl.s_waitcnt(lgkmcnt=0)` for that line), lock rewritten with it. On a
+  flash attention migrated to manual regions (gfx942, compile level), `fx.rocdl.s_nop(0)`
+  in front of the loop then gave no warning; the added wait stayed in the region in both
+  builds. Written in the loop in front of the region, the `~` lines were those of the
+  build without the edit, at one wait per iteration. If the edit is intended,
+  `FLYDSL_REGION_LOCK=update`. Test one edit in front of the loop and one between two
+  regions inside it. Writing or dropping `hoist=True` fails the
+  lock once too when something left the loop, by `removed` and `operands changed` (`references/levels.md`).
+  So does a change of LLVM or of FlyDSL that changes the region's instructions: read the
+  diff, then `FLYDSL_REGION_LOCK=update`.
+- **Occupancy is recorded, the waves the registers allow are compared**: each section
+  keeps the comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` of the whole
+  kernel, and a compile whose registers allow another number of waves per SIMD fails the
+  lock check. The limit the LDS of a launch sets is not in the lock; a lock whose `waves=`
+  is a number the LDS limited fails once and is rewritten with `update`.
+- `FLYDSL_REGION_LOCK=update` records the locks instead of checking them, and the compile
+  says so in one line on stderr.

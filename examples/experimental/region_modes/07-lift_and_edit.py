@@ -136,7 +136,7 @@ def compile_demo() -> None:
     edited_py.write_text(edited)
     _python(edited_py, edited_co, arch=arch)
     oplist = lift / f"machine-op-list-{arch}.tsv"  # the instruction list of this LLVM, written by the lift
-    compare = (original, "--out", work / "compare", "--func", name, "--compare", edited_co, "--list", oplist)
+    compare = (original, "--out", work / "compare", "--func", name, "--compare", edited_co, "--oplist", oplist)
     lines = _python(TOOLS / "asm2raw.py", *compare, *llvm, arch=arch, status=1).splitlines()  # 1: not the same
     print("== the 7 of one line edited to 9: asm2raw.py --compare of the edited kernel with the original")
     print("\n".join(line for line in lines if line.startswith(("instruction identity", "  removed", "  added"))))

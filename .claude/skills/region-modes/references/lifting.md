@@ -1,5 +1,30 @@
 # Lifting assembly into a `compiler="check"` region, or a whole kernel onto registers
 
+## Keeping an assembly sequence
+
+`tools/asm2region.py` writes the source of a `compiler="check"` region from a listing:
+one `fx.rocdl.mir` call per instruction with every register, and the waits, nops and
+barriers as written. The level is fixed when the file is written: `--compiler check`
+(default) or `assist` (a manual region with every `fx.rocdl.mir` kept as written, the
+fallback), and `--hazards warn|error|fix` for a check region (without `--hazards` none is written: the target's default, `warn` on gfx942 / gfx950, `fix` elsewhere; on gfx942 / gfx950 a default lift emits the waits and nops of the listing only, apart from what is added in front of the region for its first instruction, and each warning line `not added` names a wait or nop the binary lacks: no device run until none is left; `--hazards fix` has the compiler add them). The five commands (instruction list, fragment, lift, compile, compare) are in
+`references/lifting.md`; the lift itself:
+
+```bash
+REGION_GPU=none ${CLAUDE_SKILL_DIR}/scripts/run.sh 300 'python3 $REPO/tools/asm2region.py $PWD/frag.lst --arch gfx942 --oplist $PWD/oplist/mi-list-gfx942.tsv --out $PWD/lift --name frag --test-kernel'
+```
+
+- **You still write** the binding of every live-in (which kernel value is in which
+  register at entry), the loop control around
+  a lifted body, and the meaning of the registers.
+- **A listing taken from inline asm can lack a hazard nop** (gfx950: one wait state between
+  the write of M0 and a load into LDS): a `compiler="check"` region warns about it, or with
+  `--hazards error` refuses it; `--m0-nop` writes the nops. **Alias scopes (`--lds-alias`)
+  are an unchecked promise.** A listing is for one target.
+- **A whole kernel** (`tools/asm2kernel.py`) is experimental and not maintained;
+  a whole kernel is reversed at the raw level by `tools/asm2raw.py` (`references/none-level.md`). Use
+  `tools/asm2region.py` for hot loops; the whole-kernel lifter and its limits:
+  `references/lifting.md`.
+
 Load this when an assembly sequence has to be kept as it is: a hot loop of an existing code object, a fragment
 written by hand, an inline-asm block to be replaced. The tool is `tools/asm2region.py`; the user document is
 `docs/experimental/region_modes.md` ("Lifting assembly into a region"), and `tests/unit/test_asm2region.py` is a
@@ -28,11 +53,11 @@ On the first 16 instructions of the preshuffle GEMM's hot loop (gfx942): 16 inst
 For gfx950 set `FLYDSL_GPU_ARCH=gfx950` in front of steps 1, 3 and 4 and pass `--arch gfx950`.
 
 The level is chosen at the lift and written literally into the generated `fx.region(...)`: `--compiler check`
-(the default) gives `mode="manual", compiler="check"`; `--hazards warn|error|fix` gives its `hazards=` (`warn`,
-the default, is not written; `--hazards` with `--compiler assist` is refused). `--compiler assist` gives a
+(the default) gives `mode="manual", compiler="check"`; `--hazards warn|error|fix` gives its `hazards=` (without
+`--hazards` none is written and the region takes the target's default; `--hazards` with `--compiler assist` is refused). `--compiler assist` gives a
 `mode="manual"` region with every `fx.rocdl.mir` kept as written (`kept_as_written()`): the fallback for a
-fragment a check region refuses. The default `warn` warns for each wait or nop the compiler needs and the listing
-does not hold. On gfx942 and gfx950 the compiler does not add it: a default lift emits the waits and nops of the
+fragment a check region refuses. The default on gfx942 and gfx950, `warn`, warns for each wait or nop the compiler needs and the
+listing does not hold (on other targets the default is `fix`). On gfx942 and gfx950 the compiler does not add it: a default lift emits the waits and nops of the
 listing only (what the first instruction needs because of the code before the region is still added in front of the
 region), each line of the warning that says `not added` names a wait or nop the binary lacks, and the region runs
 on a device only when no such line is left; `--hazards fix` has the compiler add them. The compile passes: a check that a lift is faithful uses `--hazards error` or the warning filter
@@ -58,7 +83,21 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 
 - **The binding of every live-in**: which value of the kernel is in which register at the entry of the region,
   usually one placement per value (`reg.rocdl.VGPR32[a:b](value)`, `out=` of a load in front). In a lifted
-  loop most code lines are bindings.
+  loop most code lines are bindings. Three rules:
+  - **A live-in that is part of a wider value.** The report lists a live-in by the registers the listing
+    reads (`s[8:9] in_s8_9 2 x 32 bit`); when the region uses them inside a wider operand (the buffer
+    resource `s[8:11]`), the compiler holds the value as wide as that use, and a placement of the part fails
+    (a `bad-start` pin). Place the whole value in front of the region where the original has it and pass its
+    words: `rsrc_B = reg.rocdl.SGPR32[8:12](words)`, then
+    `fx.Vector.from_elements([rsrc_B[0], rsrc_B[1]], fx.Int32)`.
+    An SGPR value of 64 bits starts on an even register, one of 128 bits on a multiple of 4.
+  - **The words of a buffer resource** are the ones `fx.rocdl.make_buffer_ptr` writes: the address low
+    word, the high word `& 0xFFFF`, `0xFFFFFFFF` (no bound) and the flags, `0x27000` on gfx942 and gfx950. A
+    kernel built another way has its own: read them in the original's prologue (`hotloop.py CODE_OBJECT
+    --whole`).
+  - **The types.** The generated calls take and give `fx.Int32` values (`fx.Vector[fx.Int32, n]` for n
+    registers): pass a float fragment as `frag.load().bitcast(fx.Int32)` and read a result back with
+    `.bitcast(fx.Float32)`.
 - **The loop control** around a lifted loop body: `--loop` leaves the branch, its compare and what only they
   read to FlyDSL's loop.
 - **The meaning of each register**: the listing does not carry it. The report's "first read by" and the wait
@@ -71,7 +110,8 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 
 | Option | Use |
 |---|---|
-| `--arch`, `--oplist FILE` | the target and its instruction list. Give `--oplist` always: there is no list beside the tool |
+| `--arch`, `--oplist FILE` | the target and its instruction list; without `--oplist` `llc` of `$MLIR_PATH` or `$REF_LLVM` writes it into `--out` as `machine-op-list-<arch>.tsv` (an LLVM without the extension: `asm2region: no --oplist was given and <llc> wrote no instruction list for <arch> (<why>). fix: give --oplist FILE, or set REF_LLVM to an LLVM install built with the fly-machine-op extension`). `--list` is refused: `error: --list is spelled --oplist. fix: write --oplist FILE` |
+| `--steps` | lift nothing: print the step table of the listing (below); `--out` not needed |
 | `--slice A:B` | instructions A..B of the listing, waits and nops not counted |
 | `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function. Of a code object `--func` is the kernel from its function symbol to its end, labels inside included; a label is `no function` there (name the kernel, the fragment by `--addr`) |
 | `--keep REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
@@ -81,6 +121,30 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 | `--lds-alias auto\|apart\|none` | alias scopes on the LDS instructions (below); `auto` picks `apart` when the fragment loads into LDS |
 | `--m0-nop` | write `s_nop 0` in front of a load into LDS that stands directly behind the write of its M0 (below) |
 | `--test-kernel`, `--census`, `--all-gaps` | the test kernel; count only what can be written and why not; list every unwritten line |
+
+## The step table: `--steps`
+
+Read it before writing a hot loop as a table: `python3 $REPO/tools/asm2region.py $PWD/frag.lst --steps`
+(`--slice`, `--loop` as above) lifts nothing and prints one row per instruction, columns
+`pos kind producer lds carried instruction`:
+
+```
+  1  lds-read  v66=live-in  2048  -  ds_read_b128 v[100:103], v66 offset:2048
+  3  mma  v[96:97]=0 v[88:89]=128 v[60:63]=147  -  v[88:89] v[60:63]  v_mfma_f32_16x16x16_f16 v[60:63], v[96:97], v[88:89], v[60:63]
+```
+
+`pos` counts as `--slice` does (`~` for a wait or `s_nop`; a `v_nop` has a pos, kind `nop`); `kind` is one of `load`, `store`, `lds-read`, `lds-write`,
+`mma`, `barrier`, `wait`, `nop`, `branch`, `other`; `producer` gives for each register read `REG=POS` (the
+result of the instruction at POS), `REG=POS+W` (from its word W on) or `REG=live-in`; `lds` the offset of an
+LDS access as the line gives it (`offset0,offset1` of a two-element access, not bytes); `carried`, in a loop body
+(the last line branches back to the first, or `--loop`), the registers read from the iteration before. A
+listing whose last line branches back to a later line is no loop body: the third header line names the
+`--slice` that is. The sixth header line says how to name a step: by its pos, an mma also by the steps its
+producer cells name, a load or an LDS read by its address register and offset. The listing may be the hot loop
+of your own build (`hotloop.py CODE_OBJECT --out mine.lst`, then `asm2region.py mine.lst --steps`): its rows are
+the steps of that build in the order they run. With `--out DIR --name NAME` also `NAME_steps.txt` and `NAME_steps.json` (keys `source arch
+instructions kinds loop rows`; a row `pos kind asm reads writes lds`; a read `reg producer word carried`).
+The header lines and the errors: `docs/experimental/region_modes.md`, "Lifting assembly".
 
 ## Two things a listing does not carry
 
@@ -95,7 +159,7 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 - **The wait state behind a write of M0 (gfx950).** The compiler's hazard rule wants one wait state between the
   write of M0 and the load into LDS that reads it: `s_nop 0`. Inline assembly is never seen by that
   rule, so a listing taken from inline asm can have the load directly behind the write. The `compiler="check"`
-  region then emits it as written and warns about the nop that is missing (the default: the binary is without
+  region then emits it as written and warns about the nop that is missing (the default on gfx942: the binary is without
   it), refuses it with `--hazards error`, and with `--hazards fix` gets the nop added by the compiler, so the
   listing is **not reproduced as written**. `--m0-nop` writes the nops into the region; they
   are in the report and in `<name>.expected.lst`, so the region emits the listing plus the nops. Whether the
@@ -186,10 +250,10 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
 
 ```
 usage: asm2raw.py [-h] --out OUT [--arch ARCH] [--func FUNC] [--llvm LLVM]
-                  [--lld LLD] [--list LIST] [--emit EMIT] [--check]
+                  [--lld LLD] [--oplist OPLIST] [--emit EMIT] [--check]
                   [--built BUILT] [--compare BUILT] [--ranges]
                   [--split A:B[,C:D...]] [--lift range1[,range2...]]
-                  [--hazards {warn,fix}]
+                  [--hazards {warn,error,fix}]
                   code_object
 ```
 
@@ -199,9 +263,9 @@ usage: asm2raw.py [-h] --out OUT [--arch ARCH] [--func FUNC] [--llvm LLVM]
 | `--emit ll,py` | what to write (default both): `<kernel>.ll` (one `llvm.amdgcn.fly.mir.raw` call, for `llc -amdgpu-fly-machine-op`) and `<kernel>.py` (the FlyDSL kernel, with `COMPILE_HINTS` and the work-group size as `known_block_size`; run as a script it writes its code object) |
 | `--check` | compile into `<kernel>.hsaco` (`--built`, default `--out`) and compare: the IR with `llc` and `ld.lld` when `ll` is in `--emit`, else the FlyDSL kernel by running `<kernel>.py`. Writes `<kernel>.region.json` (the region report) |
 | `--compare BUILT` | compare `--func` with the kernel in a code object built another way |
-| `--list LIST` | the list of `-amdgpu-fly-machine-op-list`; without it written to `--out` |
+| `--oplist OPLIST` | the list of `-amdgpu-fly-machine-op-list`; without it written to `--out` |
 | `--ranges`, `--split A:B[,...]` | with `--func`: list the loop ranges; cut the kernel at the ranges picked (below) |
-| `--lift range1[,...]`, `--hazards warn\|fix` | with `--split`: write these ranges as loops around a `compiler="check"` region; its `hazards=` (default `warn`) (below) |
+| `--lift range1[,...]`, `--hazards warn\|error\|fix` | with `--split`: write these ranges as loops around a `compiler="check"` region; its `hazards=` (default `warn`): a wait or nop the region needs and does not hold is a warning, a compile error, or added by the compiler (below) |
 
 `<kernel>.report.txt` with `--emit py --check`, on a kernel made from the example of
 `docs/experimental/region_modes.md` (the IR route also lists the argument names and
@@ -305,7 +369,7 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   it takes over (`at_range1.read("s82", fx.Int32)`) and binds them; a branch that leaves its region is
   `mir("S_CBRANCH_SCC1", r.exit("part1_2"))`; an exit to the kernel's end names the place `end`; no region
   has an `r.read`. What the hardware loads at launch is bound in every region that reads it or passes it on
-  before anything wrote it. `--lift` does not go with exits. The form and its rules: SKILL.md, "A region
+  before anything wrote it. `--lift` does not go with exits. The form and its rules: `references/none-level.md`, "A region
   with exits: places"; a kernel whose cut has no exit is written without places, with `r.read` (above).
 - **One way in only**: a register one way into a region leaves written and another not is taken over all
   the same (read at the place; bound undefined on a way that holds none, also where a region only passes it
@@ -355,7 +419,8 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   instruction one `asm2region.py` can write. Else `NOT SPLIT: range2 0x1554:0x1564 cannot be lifted:
   0x1564: 's_branch L_1554' goes back unconditionally, ...` (exit 1), nothing written. Not lifted: a loop
   tested at its top, a loop on a per-lane mask.
-- `--hazards warn|fix` (default `warn`) is the lifted regions' `hazards=`. The report adds per lifted range
+- `--hazards warn|error|fix` (default `warn`) is the lifted regions' `hazards=`; under `error` the compile is
+  refused for a wait or nop a lifted region needs and does not hold. The report adds per lifted range
   `lifted: range1: check, status ok, violations 0; added by the compiler: 0 waits, 0 nops, 0 copies;
   reported and not added: 0 waits, 1 nops` (`warn`: nothing added, the region's needs reported; `--check`
   wants the original instruction for instruction). Under `fix` the compiler adds them, `  added: range1:
