@@ -177,6 +177,23 @@ def test_help_and_usage_errors():
     assert bad.returncode == 2 and "manual, auto" in bad.stderr
 
 
+def test_a_compile_that_fails_ends_with_what_the_command_has_to_be():
+    """The command runs twice: one that cannot be repeated fails in its second run, and the tool says so."""
+    cures = {
+        "first": "fix: run the command by itself until it compiles the kernel and exits with 0",
+        "second": "fix: the command ran a second time with the same arguments and the regions switched to auto: "
+        "give a command that can be repeated (no output path that its first run made); if it repeats by itself, "
+        "the kernel does not compile with these regions as auto and the lines above say why",
+    }
+    for label, cure in cures.items():
+        with pytest.raises(SystemExit) as failed:
+            tool._run([sys.executable, "-c", "raise SystemExit('the directory exists')"], dict(os.environ), label)
+        said = str(failed.value).splitlines()
+        assert said[0] == f"region_compare: the {label} compile failed (exit 1):", said
+        assert said[1:] == ["the directory exists", cure]
+    assert "a fixed ``--out``) fails in its second run" in tool.__doc__
+
+
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_the_tool_compiles_twice_and_the_second_build_is_auto(monkeypatch, tmp_path, arch):
     """With a command: the first compile keeps the region as written, the second has it switched to auto."""

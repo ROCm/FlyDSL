@@ -88,6 +88,12 @@ def test_the_line_of_a_slice_counts_the_instructions_it_holds(first, last, held)
     assert note == f"hotloop: slice {first}:{last}: {held} instructions ({first}..{last} inclusive)"
 
 
+@pytest.mark.l0_backend_agnostic
+def test_a_function_without_a_loop_names_the_listing_of_the_whole_function():
+    with pytest.raises(SystemExit, match=r"no backward branch, so no loop\. fix: write --whole"):
+        _load("hotloop").pick_hot_loop([])
+
+
 def _driven(hot, monkeypatch, tmp_path, *args):
     """(exit status, stdout, stderr, the file --out wrote) of hotloop.main() on LINES instead of a code object."""
     info = {

@@ -17,6 +17,11 @@ instruction per line, '~' in front of waits and nops). Output, into --out:
 
 A line that cannot be written and has written lines on both sides cuts the fragment into several regions
 (<name>_p0, <name>_p1, ...). With --census nothing is lifted: the instructions are only counted.
+With --steps nothing is lifted either: the listing is printed as a step table, one row per instruction
+with its position, its kind, for every register it reads the position of the instruction that wrote
+it (or live-in), the offset of an LDS read or write, and in a loop body the registers carried from the
+iteration before. It is the table to write a manual region from when the source order is not the
+listing's order.
 
 The instruction names and their operand classes are not built in: they are read from the list that LLVM
 writes with -amdgpu-fly-machine-op-list (--oplist). Without --oplist the tool has llc write the list for
@@ -34,6 +39,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 
@@ -392,6 +398,7 @@ class Inst:
     counter: str = ""  # the wait counter the instruction increments: "vm" or "lgkm"
     loop_control: bool = False
     touched: list = field(default_factory=list)  # gap: (Reg, is_def) as far as the text says
+    guessed: bool = False  # gap: touched is read off the text alone, the instruction list does not have the line
     reads: list = field(default_factory=list)  # registers of CARRIED it reads implicitly: scc=, vcc=, m0=
     writes: list = field(default_factory=list)  # "scc" / "vcc" it writes implicitly: one more result if read
     lds: str = ""  # "load": a load into LDS; "access": an LDS read or write (for alias scopes)
@@ -1353,6 +1360,7 @@ def lift_one(line, oplist):
                 2 if _SWAP.match(mnemonic) else 1 if mnemonic.startswith("v_cmp") or not _NO_DEF.match(mnemonic) else 0
             )
             inst.touched = [(r, True) for r in regs[:n_def]] + [(r, False) for r in regs]
+            inst.guessed = True
             if re.match(r"^s_(bit)?cmp", mnemonic):
                 inst.touched.append((Reg("scc", 0, 1), True))
         if re.match(r"^(buffer_|global_|flat_|scratch_)", mnemonic):
@@ -2693,6 +2701,230 @@ def census(a, insts, src, extended=False):
     return 0
 
 
+# --------------------------------------------------------------------------------------------------
+# The step table: every instruction with its kind and with the instruction that made each value it reads
+# --------------------------------------------------------------------------------------------------
+
+_LOADS = re.compile(r"^((buffer|global|flat|scratch)_load_|s_(buffer_)?load_(dword|b\d))")
+_STORES = re.compile(r"^((buffer|global|flat|scratch)_store_|s_store_(dword|b\d))")
+_LDS = re.compile(r"^ds_(read|load|write|store)")
+
+
+def step_kind(inst):
+    mnemonic = inst.asm.split()[0]
+    if inst.kind in ("wait", "nop", "barrier"):
+        return inst.kind
+    if inst.gap == "control-flow":
+        return "branch"
+    if re.match(r"^v_s?(mfma|wmma)c?_", mnemonic):
+        return "mma"
+    lds = _LDS.match(mnemonic)
+    if lds:
+        return "lds-read" if lds.group(1) in ("read", "load") else "lds-write"
+    if _LOADS.match(mnemonic):
+        return "load"
+    if _STORES.match(mnemonic):
+        return "store"
+    return "other"
+
+
+def _step_touches(inst):
+    """(registers read, registers written), each in the order of the assembly text."""
+    if inst.kind == "mi":
+        reads = [a for a in inst.args if isinstance(a, Reg)] + [Reg(r, 0, 1) for r in inst.reads]
+        writes = [d for d, _ in inst.defs] + [Reg(w, 0, 1) for w in inst.writes]
+    elif inst.kind == "gap":
+        reads = [r for r, is_def in inst.touched if not is_def]
+        writes = [r for r, is_def in inst.touched if is_def]
+        flag = re.match(r"^s_cbranch_(scc|vcc)", inst.asm)
+        if flag:
+            reads.append(Reg(flag.group(1), 0, 1))
+    else:
+        return [], []
+
+    def order(regs, which):
+        seen, at = set(), {}
+        for r in regs:
+            if str(r) not in seen:
+                seen.add(str(r))
+                # the register as a whole operand: v1 is not found inside v12 or v[1:2]
+                found = re.finditer(r"(?<![\w\[:])" + re.escape(str(r)) + r"(?![\w:\]])", inst.asm)
+                at[r] = ([m.start() for m in found] or [len(inst.asm)])[which]
+        return sorted(at, key=lambda r: at[r])
+
+    # a result stands in front of the operands: a register that is both is a result where it stands first
+    # and an operand where it stands last; one the text does not name (a flag, M0) comes behind the others
+    return order(reads, -1), order(writes, 0)
+
+
+def step_lds(inst):
+    """The offsets of an LDS read or write as the text gives them; None for any other instruction."""
+    if not _LDS.match(inst.asm):
+        return None
+    md = _mods(split_asm(inst.asm)[2])
+    names = ("offset0", "offset1") if "offset0" in md or "offset1" in md else ("offset",)
+    try:
+        return [int(str(md.get(n, "0")), 0) for n in names]
+    except ValueError:  # an offset the assembly prints as a macro
+        return None
+
+
+def step_loop(insts, loop, base=0):
+    """Is the listing a loop body, and the words that say why: its last instruction branches back to its
+    first one (a hotloop.py listing names the target @N), or --loop says so."""
+    real = [i for i in insts if not i.pad]
+    if not real or step_kind(real[-1]) != "branch":
+        return False, "not a loop body (the last line is no branch): nothing is carried"
+    target = re.search(r"@(\d+)$", real[-1].asm)
+    if target and int(target.group(1)) == base:
+        return True, f"a loop body (the last line branches back to @{base})"
+    if target and base < int(target.group(1)) < base + len(real):
+        # the lines in front of the target run once: what they write is no value of the iteration before
+        return False, (
+            f"not a loop body (the last line branches back to @{target.group(1)}, behind the first line): "
+            f"nothing is carried; --slice {target.group(1)}:{base + len(real) - 1} is the body"
+        )
+    if loop:
+        return True, "a loop body (--loop)"
+    return False, "not a loop body (the last line does not branch back to a line of the listing): nothing is carried"
+
+
+def step_rows(insts, base=0, loop=False):
+    """One row per line of the listing. A value an instruction reads is named by the position of the
+    instruction that wrote it, or is a live-in. In a loop body a register that is read in front of its
+    writer holds what the writer left in the iteration before: the row names that writer and marks the
+    read as carried."""
+    touches = [_step_touches(inst) for inst in insts]
+    pos, n = [], base
+    for inst in insts:
+        pos.append(None if inst.pad else n)
+        n += not inst.pad
+    last = {}  # (file, number) -> (position of the writer, its result register) at the end of the listing
+    for k, (_, writes) in enumerate(touches):
+        for reg in writes:
+            for u in reg.units():
+                last[u] = (pos[k], reg)
+    bound, rows = {}, []  # the same while the listing is walked
+    for k, inst in enumerate(insts):
+        reads, writes = touches[k]
+        cells = []
+        for reg in reads:
+            run = None
+            for u in reg.units():
+                if u in inst.unread:
+                    continue
+                got, carried = bound.get(u), False
+                if got is None and loop and u in last:
+                    got, carried = last[u], True
+                source = (got[0], u[1] - got[1].lo, carried) if got else None
+                # one cell per stretch of the operand that one instruction wrote (or that is live-in)
+                same = run is not None and (source or (None,))[::2] == (run["source"] or (None,))[::2]
+                if same and run["lo"] + run["n"] == u[1]:
+                    run["n"] += 1
+                else:
+                    run = {"lo": u[1], "n": 1, "source": source}
+                    cells.append((reg.file, run))
+        row_reads = []
+        for file, run in cells:
+            entry = {"reg": str(Reg(file, run["lo"], run["n"]))}
+            if run["source"] is None:
+                entry["producer"] = "live-in"
+            else:
+                entry["producer"], entry["word"], entry["carried"] = run["source"]
+            row_reads.append(entry)
+        row = {"pos": pos[k], "kind": step_kind(inst), "asm": inst.asm, "reads": row_reads}
+        row["writes"], row["lds"] = [str(r) for r in writes], step_lds(inst)
+        rows.append(row)
+        for reg in writes:
+            for u in reg.units():
+                bound[u] = (pos[k], reg)
+    return rows
+
+
+def steps_text(rows, head):
+    def producer(r):
+        if r["producer"] == "live-in":
+            return f"{r['reg']}=live-in"
+        return f"{r['reg']}={r['producer']}" + (f"+{r['word']}" if r["word"] else "")
+
+    table = [("pos", "kind", "producer", "lds", "carried", "instruction")]
+    for row in rows:
+        made = " ".join(producer(r) for r in row["reads"]) or "-"
+        lds = "-" if row["lds"] is None else ",".join(str(o) for o in row["lds"])
+        carried = " ".join(r["reg"] for r in row["reads"] if r.get("carried")) or "-"
+        table.append(("~" if row["pos"] is None else str(row["pos"]), row["kind"], made, lds, carried, row["asm"]))
+    widths = [max(len(line[c]) for line in table) for c in range(5)]
+    lines = [
+        "  ".join([f"{line[0]:>{widths[0]}}"] + [f"{line[c]:<{widths[c]}}" for c in range(1, 5)] + [line[5]])
+        for line in table
+    ]
+    return "\n".join(head + [line.rstrip() for line in lines]) + "\n"
+
+
+def step_notes(insts, rows, extended):
+    """What the table cannot say of the listing, one line each."""
+
+    def places(which):
+        at = [str(row["pos"]) for inst, row in zip(insts, rows) if row["pos"] is not None and which(inst, row)]
+        return len(at), ", ".join(at[:16]) + (", ..." if len(at) > 16 else "")
+
+    notes = []
+    n, at = places(lambda inst, row: inst.guessed and row["kind"] != "branch")
+    if n:
+        notes.append(
+            f"not in the instruction list: {n} lines (positions {at}): every register such a line names is taken "
+            "as read and the first one as written too, so its result also stands as a read"
+        )
+    last = max((k for k, row in enumerate(rows) if row["pos"] is not None), default=-1)
+    n, at = places(lambda inst, row: row["kind"] == "branch" and row is not rows[last])
+    if n:
+        notes.append(
+            f"branches in front of the last line: {n} (positions {at}): a producer is the last writer in the "
+            "order of the lines, whichever path runs"
+        )
+    if not extended:
+        notes.append(
+            "the instruction list has no column of implicit operands: SCC, VCC and M0 are followed only where "
+            "a line names them"
+        )
+    return notes
+
+
+def steps(a, insts, src, base=0, extended=True):
+    """--steps: nothing is lifted; the table goes to standard output and, with --out, into two files."""
+    real = [i for i in insts if not i.pad]
+    loop, why = step_loop(insts, a.loop, base)
+    rows = step_rows(insts, base, loop)
+    kinds = Counter(row["kind"] for row in rows if row["pos"] is not None)
+    head = [
+        f"asm2region steps: {src}  (arch {a.arch})",
+        f"instructions {len(real)}, waits and nops {len(insts) - len(real)}: "
+        + ", ".join(f"{k} {n}" for k, n in kinds.most_common()),
+        why,
+        "producer: REG=POS the result of the instruction at POS, REG=POS+W from its word W on, "
+        "REG=live-in no instruction in front writes it",
+        "lds: the offset of an LDS read or write as the line gives it (offset0,offset1 of a line with two "
+        "count elements, not bytes); carried: the registers read from the iteration before (their producer "
+        "stands behind the reader)",
+        "a row is one step: name it by its pos, an mma also by the steps its producer cells name, a load or an "
+        "LDS read by its address register and offset",
+        *step_notes(insts, rows, extended),
+        "",
+    ]
+    text = steps_text(rows, head)
+    sys.stdout.write(text)
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+        data = {"source": src, "arch": a.arch, "instructions": len(real), "kinds": dict(kinds), "loop": loop}
+        data["rows"] = rows
+        files = {f"{a.name}_steps.txt": text, f"{a.name}_steps.json": json.dumps(data, indent=1) + "\n"}
+        for fname, content in files.items():
+            with open(os.path.join(a.out, fname), "w") as fh:
+                fh.write(content)
+        print("written: " + ", ".join(os.path.join(a.out, f) for f in files))
+    return 0
+
+
 flow_oplist_path = ""
 _OPLISTS = {}
 
@@ -2722,13 +2954,24 @@ def main(argv=None):
     ap.add_argument(
         "listing", help="llvm-objdump -d text, a hotloop.py listing, a code object (.hsaco), or - for stdin"
     )
-    ap.add_argument("--out", required=True, help="directory for the generated files")
+    ap.add_argument("--out", help="directory for the generated files (not needed with --steps)")
     ap.add_argument("--name", default="frag", help="name of the region and prefix of the files")
     ap.add_argument("--arch", help="the target (default: read from the code object's ELF flags; for a listing gfx942)")
     ap.add_argument(
         "--oplist",
         help="the list LLVM writes with -amdgpu-fly-machine-op-list for the arch "
         "(default: written to --out as machine-op-list-<arch>.tsv by llc of $MLIR_PATH or $REF_LLVM)",
+    )
+    ap.add_argument(
+        "--steps",
+        action="store_true",
+        help="lift nothing: print the step table of the listing, one row per instruction with its position "
+        "(as --slice counts), its kind (load, store, lds-read, lds-write, mma, barrier, wait, nop, branch, other) "
+        "and, for every register it reads, the position of the instruction that wrote it or live-in; the offset "
+        "of an LDS read or write; in a loop body (the last line branches back, or --loop) the registers carried "
+        "from the iteration before; with --out also written to <name>_steps.txt and <name>_steps.json. The "
+        "listing may be the hot loop of a build of your own (a hotloop.py listing): its rows are the steps of "
+        "that build in the order they run",
     )
     ap.add_argument("--list", help=argparse.SUPPRESS)  # the name is --oplist in every tool: say so
     ap.add_argument("--func", help="objdump text: the function (default: the largest)")
@@ -2802,6 +3045,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.list is not None:
         ap.error("--list is spelled --oplist. fix: write --oplist FILE")
+    if not a.out and not a.steps:
+        ap.error("no --out: only --steps prints its result. fix: write --out DIR")
+    if a.steps and a.census:
+        ap.error("--steps and --census each print a table of their own. fix: give one of the two")
     if a.hazards and a.compiler != "check":
         ap.error('--hazards is the hazards= of a compiler="check" region: --compiler assist has none')
     try:
@@ -2809,13 +3056,19 @@ def main(argv=None):
     except ValueError as err:
         ap.error(str(err))
 
-    flow_oplist_path = a.oplist or os.path.join(a.out, f"machine-op-list-{a.arch}.tsv")
-    if not a.oplist and not os.path.exists(flow_oplist_path):
-        os.makedirs(a.out, exist_ok=True)
-        write_oplist(a.arch, flow_oplist_path)
-    if flow_oplist_path not in _OPLISTS:  # read once per process (asm2kernel.py lifts block after block)
-        _OPLISTS[flow_oplist_path] = OpList(flow_oplist_path)
-    oplist = _OPLISTS[flow_oplist_path]
+    if a.oplist or a.out:
+        flow_oplist_path = a.oplist or os.path.join(a.out, f"machine-op-list-{a.arch}.tsv")
+        if not a.oplist and not os.path.exists(flow_oplist_path):
+            os.makedirs(a.out, exist_ok=True)
+            write_oplist(a.arch, flow_oplist_path)
+        if flow_oplist_path not in _OPLISTS:  # read once per process (asm2kernel.py lifts block after block)
+            _OPLISTS[flow_oplist_path] = OpList(flow_oplist_path)
+        oplist = _OPLISTS[flow_oplist_path]
+    else:  # --steps without --out leaves no file behind
+        with tempfile.TemporaryDirectory() as scratch:
+            flow_oplist_path = os.path.join(scratch, f"machine-op-list-{a.arch}.tsv")
+            write_oplist(a.arch, flow_oplist_path)
+            oplist = OpList(flow_oplist_path)
     spans = None
     if a.listing != "-" and codeobject.is_code_object(a.listing):
         with open(a.listing, "rb") as fh:
@@ -2827,10 +3080,12 @@ def main(argv=None):
         lo, hi = (int(x, 16) for x in a.addr.split(":"))
         lines = [line for line in lines if lo <= line.addr <= hi]
         src += f" [{a.addr}]"
+    base = 0  # the position of the first instruction, as the whole listing counts
     if a.slice:
         first, last = (int(x) for x in a.slice.split(":"))
         lines = slice_lines(lines, first, last)
         src += f" [{a.slice}]"
+        base = max(first, 0)
     if a.keep:
         before = len(lines)
         lines = [line for line in lines if line.pad or re.search(a.keep, line.asm)]
@@ -2845,6 +3100,10 @@ def main(argv=None):
         groups.append((m.group(1), int(m.group(2)), int(m.group(2)) + int(m.group(3))))
 
     insts = [lift_one(line, oplist) for line in lines]
+    if a.steps:
+        for inst, line in zip(insts, lines):
+            inst.pad = line.pad  # a position is what --slice counts: a v_nop keeps the place the listing gives it
+        return steps(a, insts, src, base, oplist.extended)
     if a.census:
         return census(a, insts, src, oplist.extended)
     if a.m0_nop:

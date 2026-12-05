@@ -140,7 +140,11 @@ def pick_hot_loop(insns: List[Insn], which: Optional[int] = None) -> Tuple[int, 
     """The loop with the most matrix-multiply instructions (ties: the innermost)."""
     found = loops(insns)
     if not found:
-        raise SystemExit("hotloop: the function has no backward branch, so no loop")
+        # A kernel whose loops are all unrolled is one straight block: the listing is then the function.
+        raise SystemExit(
+            "hotloop: the function has no backward branch, so no loop. "
+            "fix: write --whole to list the whole function (an unrolled loop is in it)"
+        )
     if which is not None:
         return found[which]
     score = lambda hb: sum(1 for i in insns[hb[0] : hb[1] + 1] if i.mnemonic.startswith(("v_mfma", "v_wmma")))

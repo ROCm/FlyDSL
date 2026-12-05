@@ -995,3 +995,219 @@ def test_without_an_instruction_list_llc_writes_one_into_the_output_directory(mo
     text = str(refused.value)
     assert "wrote no instruction list for gfx942" in text and "fix: give --oplist FILE" in text
     assert not list((tmp_path / "out2").glob("own*"))
+
+
+def _steps(tmp_path, name, text, *options):
+    """The step table of ``text``: (the rows of <name>_steps.json, the text file)."""
+    names = _instruction_list(tmp_path, "gfx942")
+    listing = tmp_path / f"{name}.lst"
+    listing.write_text(text)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    out = tmp_path / f"{name}-steps"
+    assert (
+        tool.main([str(listing), "--steps", "--out", str(out), "--name", name, "--oplist", str(names), *options]) == 0
+    )
+    assert sorted(p.name for p in out.iterdir()) == [f"{name}_steps.json", f"{name}_steps.txt"]  # nothing is lifted
+    return json.loads((out / f"{name}_steps.json").read_text()), (out / f"{name}_steps.txt").read_text()
+
+
+def _producers(row):
+    return {r["reg"]: (r["producer"], r.get("word", 0)) for r in row["reads"]}
+
+
+def test_the_step_table_names_the_kind_and_the_producer_of_every_read(tmp_path):
+    data, text = _steps(tmp_path, "frag", FRAGMENT)
+    rows = data["rows"]
+    real = [row for row in rows if row["pos"] is not None]
+    assert [row["pos"] for row in real] == list(range(16)) and data["instructions"] == 16
+    assert [row["kind"] for row in rows if row["pos"] is None] == ["wait"] * 4  # a wait has a row and no position
+    assert data["kinds"] == {"lds-read": 5, "mma": 9, "load": 2}
+    assert [row["kind"] for row in real[:5]] == ["lds-read", "lds-read", "mma", "mma", "lds-read"]
+
+    # the two halves of one LDS read feed two MFMAs: the position of the read, and the word the half starts at
+    assert _producers(real[2]) == {"v[80:81]": (0, 0), "v[116:117]": ("live-in", 0), "v[60:63]": ("live-in", 0)}
+    assert _producers(real[3]) == {"v[82:83]": (0, 2), "v[118:119]": ("live-in", 0), "v[60:63]": (2, 0)}
+    assert _producers(real[10]) == {"v[86:87]": (1, 2), "v[118:119]": ("live-in", 0), "v[44:47]": (7, 0)}
+    # an MFMA that writes another register than the accumulator it reads: v[80:83] is no longer the LDS read
+    assert real[13]["writes"] == ["v[80:83]"] and _producers(real[13])["v[88:91]"] == ("live-in", 0)
+    assert _producers(real[9]) == {"v75": ("live-in", 0), "s[16:19]": ("live-in", 0), "s9": ("live-in", 0)}
+
+    lines = text.splitlines()
+    assert lines[0] == "asm2region steps: frag.lst  (arch gfx942)"
+    assert lines[1] == "instructions 16, waits and nops 4: mma 9, lds-read 5, load 2"
+    table = [" ".join(line.split()) for line in lines]
+    assert "pos kind producer lds carried instruction" in table
+    assert "0 lds-read v66=live-in 16384 - ds_read_b128 v[80:83], v66 offset:16384" in table
+    assert "~ wait - - - s_waitcnt vmcnt(3) lgkmcnt(1)" in table
+    mfma = "v_mfma_f32_16x16x16_f16 v[60:63], v[82:83], v[118:119], v[60:63]"
+    assert f"3 mma v[82:83]=0+2 v[118:119]=live-in v[60:63]=2 - - {mfma}" in table
+    # no branch at its end: not a loop body, so nothing is carried and the table says so
+    assert lines[2] == "not a loop body (the last line is no branch): nothing is carried" and data["loop"] is False
+    assert not any(r.get("carried") for row in rows for r in row["reads"])
+    assert [row["lds"] for row in real[:3]] == [[16384], [18432], None]
+
+
+def test_two_instructions_in_the_other_order_change_the_step_table(tmp_path):
+    """The table is the listing's data flow, not its text: a swapped pair shows in the producers."""
+    lines = FRAGMENT.splitlines()
+    first = next(k for k, line in enumerate(lines) if line.startswith("v_mfma"))
+    assert lines[first + 1].startswith("v_mfma")
+    swapped = lines[:first] + [lines[first + 1], lines[first]] + lines[first + 2 :]
+    rows = [r for r in _steps(tmp_path, "frag", FRAGMENT)[0]["rows"] if r["pos"] is not None]
+    other = [r for r in _steps(tmp_path, "swap", "\n".join(swapped) + "\n")[0]["rows"] if r["pos"] is not None]
+    differ = [k for k, (a, b) in enumerate(zip(rows, other)) if (a["asm"], a["reads"]) != (b["asm"], b["reads"])]
+    assert differ == [2, 3]
+    assert _producers(other[2])["v[60:63]"] == ("live-in", 0) and _producers(other[3])["v[60:63]"] == (2, 0)
+
+
+def test_a_step_reads_words_of_several_producers_flags_and_a_slice_keeps_the_positions(tmp_path):
+    text = """\
+v_mov_b32 v1, v0
+v_mov_b32 v2, v0
+ds_write_b64 v9, v[1:2]
+s_cmp_lt_u32 s2, 60
+~ s_nop 0
+s_barrier
+s_cbranch_scc1 20
+"""
+    rows = [r for r in _steps(tmp_path, "parts", text)[0]["rows"]]
+    assert [r["kind"] for r in rows] == ["other", "other", "lds-write", "other", "nop", "barrier", "branch"]
+    assert _producers(rows[2]) == {"v9": ("live-in", 0), "v1": (0, 0), "v2": (1, 0)}
+    assert _producers(rows[6]) == {"scc": (3, 0)}  # the branch reads the flag the compare wrote
+    cut = [r for r in _steps(tmp_path, "cut", text, "--slice", "2:3")[0]["rows"]]
+    assert [r["pos"] for r in cut] == [2, 3]  # the positions of the whole listing
+    assert _producers(cut[0]) == {"v9": ("live-in", 0), "v[1:2]": ("live-in", 0)}  # their writers are not in the slice
+
+
+def test_the_step_table_alone_is_printed_and_leaves_no_file(tmp_path, monkeypatch, capsys):
+    names = _instruction_list(tmp_path, "gfx942")
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    monkeypatch.chdir(tmp_path)
+    assert tool.main([str(listing), "--steps", "--oplist", str(names)]) == 0
+    printed = capsys.readouterr().out
+    assert printed.startswith("asm2region steps: frag.lst") and "written:" not in printed
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+    for argv, said in (
+        ([str(listing), "--oplist", str(names)], "no --out: only --steps prints its result. fix: write --out DIR"),
+        ([str(listing), "--steps", "--census", "--oplist", str(names)], "fix: give one of the two"),
+    ):
+        with pytest.raises(SystemExit) as refused:
+            tool.main(argv)
+        assert refused.value.code == 2 and said in capsys.readouterr().err
+
+
+# The fragment as the body of a loop: an LDS write of a loaded value, a barrier, the loop counter and the
+# back branch in the form of a hotloop.py listing (@<instruction>).
+LOOP_BODY = FRAGMENT + """\
+ds_write_b128 v67, v[120:123] offset:4096
+ds_write_b64 v67, v[128:129]
+s_barrier
+buffer_load_dwordx4 v[116:119], v73, s[16:19], s9 offen
+s_add_i32 s2, s2, 2
+s_cmp_lt_u32 s2, 60
+s_cbranch_scc1 @0
+"""
+
+
+def test_the_step_table_of_a_loop_body_names_what_the_iteration_before_left(tmp_path):
+    data, text = _steps(tmp_path, "body", LOOP_BODY)
+    real = [row for row in data["rows"] if row["pos"] is not None]
+    assert data["loop"] is True and text.splitlines()[2] == "a loop body (the last line branches back to @0)"
+    carried = {row["pos"]: [r["reg"] for r in row["reads"] if r.get("carried")] for row in real}
+    # v[116:119] is loaded at 19, behind the MFMAs that read its halves; an accumulator is carried into its
+    # first MFMA only; s2 is carried into the instruction that writes it; v66, v75, s9 are never written
+    assert _producers(real[2]) == {"v[80:81]": (0, 0), "v[116:117]": (19, 0), "v[60:63]": (3, 0)}
+    assert carried[2] == ["v[116:117]", "v[60:63]"] and carried[3] == ["v[118:119]"] and carried[0] == []
+    assert _producers(real[3]) == {"v[82:83]": (0, 2), "v[118:119]": (19, 2), "v[60:63]": (2, 0)}
+    assert _producers(real[20]) == {"s2": (20, 0)} and carried[20] == ["s2"]
+    assert _producers(real[21]) == {"s2": (20, 0)} and carried[21] == []
+    assert _producers(real[9])["s9"] == ("live-in", 0)
+    assert [real[k]["kind"] for k in (16, 17, 18, 22)] == ["lds-write", "lds-write", "barrier", "branch"]
+    # the LDS write reads the load: an offset the text gives, and 0 where it gives none
+    assert _producers(real[16]) == {"v67": ("live-in", 0), "v[120:123]": (9, 0)} and real[16]["lds"] == [4096]
+    assert real[17]["lds"] == [0] and real[18]["lds"] is None
+    table = [" ".join(line.split()) for line in text.splitlines()]
+    assert "20 other s2=20 - s2 s_add_i32 s2, s2, 2" in table
+    assert "16 lds-write v67=live-in v[120:123]=9 4096 - ds_write_b128 v67, v[120:123] offset:4096" in table
+
+    # a slice that ends in front of the branch is no loop body; an objdump text has no @N: --loop says it
+    cut = _steps(tmp_path, "cut", LOOP_BODY, "--slice", "0:15")[0]
+    assert cut["loop"] is False and not any(r.get("carried") for row in cut["rows"] for r in row["reads"])
+    plain = LOOP_BODY.replace("s_cbranch_scc1 @0", "s_cbranch_scc1 65300")
+    assert _steps(tmp_path, "plain", plain)[0]["loop"] is False
+    named = _steps(tmp_path, "named", plain, "--loop")
+    assert named[0]["loop"] is True and named[1].splitlines()[2] == "a loop body (--loop)"
+
+
+ENTERED = """\
+v_mov_b32 v1, v0
+v_add_u32 v2, v1, v3
+v_add_u32 v1, v1, v4
+s_cmp_lt_u32 s2, 60
+s_cbranch_scc1 @1
+"""
+
+
+def test_a_listing_that_holds_lines_in_front_of_its_loop_is_no_loop_body(tmp_path):
+    """v1 at position 1 is the result of position 0 only in the first iteration: the table of the whole listing
+    carries nothing and names the slice that is the body."""
+    whole = _steps(tmp_path, "whole", ENTERED)
+    said = "not a loop body (the last line branches back to @1, behind the first line): nothing is carried; "
+    assert whole[0]["loop"] is False and whole[1].splitlines()[2] == said + "--slice 1:4 is the body"
+    assert not any(r.get("carried") for row in whole[0]["rows"] for r in row["reads"])
+    assert _steps(tmp_path, "said", ENTERED, "--loop")[0]["loop"] is False
+    body, text = _steps(tmp_path, "body", ENTERED, "--slice", "1:4")
+    assert body["loop"] is True and text.splitlines()[2] == "a loop body (the last line branches back to @1)"
+    first = body["rows"][0]
+    assert first["pos"] == 1 and _producers(first)["v1"] == (2, 0) and first["reads"][0]["carried"] is True
+
+
+UNSURE = """\
+v_mov_b32 v1, v0
+v_nop
+s_cbranch_scc0 @4
+ds_load_b128 v[80:83], v1 offset:16
+v_mov_b32 v2, v1
+ds_read2_b32 v[4:5], v2 offset0:1 offset1:2
+s_endpgm
+"""
+
+
+def test_the_head_of_the_step_table_says_what_the_table_cannot(tmp_path):
+    data, text = _steps(tmp_path, "unsure", UNSURE)
+    head = text[: text.index("\n\n")].splitlines()
+    assert head[4].startswith("lds: the offset of an LDS read or write as the line gives it (offset0,offset1 of")
+    assert head[5] == (
+        "a row is one step: name it by its pos, an mma also by the steps its producer cells name, a load or an "
+        "LDS read by its address register and offset"
+    )
+    assert head[6:] == [
+        "not in the instruction list: 1 lines (positions 3): every register such a line names is taken as read "
+        "and the first one as written too, so its result also stands as a read",
+        "branches in front of the last line: 1 (positions 2): a producer is the last writer in the order of the "
+        "lines, whichever path runs",
+    ]
+    rows = data["rows"]
+    # a v_nop is counted as --slice counts it: the line behind it has the same position in a slice
+    assert [(row["pos"], row["kind"]) for row in rows[:4]] == [(0, "other"), (1, "nop"), (2, "branch"), (3, "lds-read")]
+    assert rows[3]["lds"] == [16] and rows[5]["lds"] == [1, 2] and _producers(rows[4]) == {"v1": (0, 0)}
+    cut = _steps(tmp_path, "cut", UNSURE, "--slice", "3:5")[0]["rows"]
+    assert [(row["pos"], row["asm"]) for row in cut] == [(row["pos"], row["asm"]) for row in rows[3:6]]
+    assert len(_steps(tmp_path, "sure", FRAGMENT)[1].split("\n\n")[0].splitlines()) == 6
+
+    # a list without the column of implicit operands: the table says that the flags are not followed
+    names = tmp_path / "four-columns.tsv"
+    full = _instruction_list(tmp_path, "gfx942").read_text().splitlines()
+    names.write_text("\n".join("\t".join(line.split("\t")[:4]) for line in full) + "\n")
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    listing, out = tmp_path / "flags.lst", tmp_path / "flags-steps"
+    listing.write_text(FRAGMENT)
+    assert tool.main([str(listing), "--steps", "--out", str(out), "--name", "flags", "--oplist", str(names)]) == 0
+    assert (out / "flags_steps.txt").read_text().split("\n\n")[0].splitlines()[6:] == [
+        "the instruction list has no column of implicit operands: SCC, VCC and M0 are followed only where a line "
+        "names them"
+    ]

@@ -25,6 +25,10 @@ second one sets ``FLYDSL_REGION_MODE`` to ``<region>=auto`` for every region the
 second compile's switch instead. Both compiles get a JIT cache of their own, and ``FLYDSL_REGION_LOCK=update`` is
 taken out of their environment: this tool never rewrites a lock.
 
+The command runs twice with the same arguments, so it must be one that can be repeated: a command that makes an
+output directory which has to be new (a fixed ``--out``) fails in its second run. The reports and the JIT cache of
+each run are the tool's own.
+
 A region that a switch makes auto is not compared with its lock (the compile gives one ``RegionWarning`` for it),
 so a ``lock=True`` region can be compared.
 
@@ -320,7 +324,13 @@ def _run(command, env, label):
     text = done.stdout + done.stderr
     if done.returncode != 0:
         tail = "\n".join(text.splitlines()[-25:])
-        raise SystemExit(f"region_compare: the {label} compile failed (exit {done.returncode}):\n{tail}")
+        cure = {
+            "first": "fix: run the command by itself until it compiles the kernel and exits with 0",
+            "second": "fix: the command ran a second time with the same arguments and the regions switched to "
+            "auto: give a command that can be repeated (no output path that its first run made); if it repeats "
+            "by itself, the kernel does not compile with these regions as auto and the lines above say why",
+        }[label]
+        raise SystemExit(f"region_compare: the {label} compile failed (exit {done.returncode}):\n{tail}\n{cure}")
     found = []
     for line in text.splitlines():
         _, mark, rest = line.partition("RegionWarning:")
