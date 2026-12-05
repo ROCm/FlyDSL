@@ -1,0 +1,53 @@
+{
+ "gfx950": {
+  "fp8_gemm_8wave/bench5120": {
+   "core": 7017,
+   "instructions": 8301,
+   "nop_lines": 545,
+   "vgpr": 248,
+   "waits": 739
+  },
+  "fp8_gemm_8wave/bench8192": {
+   "core": 6925,
+   "instructions": 8193,
+   "nop_lines": 540,
+   "vgpr": 248,
+   "waits": 728
+  },
+  "fp8_gemm_8wave/small512": {
+   "core": 4191,
+   "instructions": 4995,
+   "nop_lines": 396,
+   "vgpr": 152,
+   "waits": 408
+  },
+  "fp8_gemm_8wave/t16384p": {
+   "core": 12818,
+   "instructions": 15052,
+   "nop_lines": 802,
+   "vgpr": 248,
+   "waits": 1432
+  },
+  "fp8_gemm_8wave/t8192p": {
+   "core": 6933,
+   "instructions": 8203,
+   "nop_lines": 542,
+   "vgpr": 248,
+   "waits": 728
+  },
+  "preshuffle_gemm/bench256": {
+   "core": 1337,
+   "instructions": 1858,
+   "nop_lines": 265,
+   "vgpr": 84,
+   "waits": 256
+  },
+  "preshuffle_gemm/fp8_m33": {
+   "core": 324,
+   "instructions": 638,
+   "nop_lines": 275,
+   "vgpr": 100,
+   "waits": 39
+  }
+ }
+}

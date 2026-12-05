@@ -1,0 +1,437 @@
+# FlyDSL region lock, format 4. One section per locked region, one ": <part>" block per
+# part of it, in the order of the part names. Checked on every compile; a
+# difference is a RegionError. Rewrite with FLYDSL_REGION_LOCK=update.
+# A register written <class>%<n> is one nobody planned: it stands for a value,
+# numbered by first appearance in the part, so the lock holds which value feeds
+# which instruction and not which register the allocator chose. Planned
+# registers, and every register of a section marked "= check" or "= literal",
+# are literal.
+# Lines starting with "~" are what the compiler added when the lock was written:
+# waits, nops and copies between unplanned registers. A change of them is a
+# RegionWarning (a copy is compared without its register numbers); a change of the
+# waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
+# A part of a region locked with lock="digest" is one line "= digest sha256:<hex>
+# lines=<n>": the hash of the part's lines without the "~" ones. A difference
+# names the part; lock=True shows its lines.
+
+[kernel_gemm_0/hot.10@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:844afc985d7efa46b6b29f8c08551bc03a1dc275c7051649cceb704a35a7fcd4 lines=43
+
+[kernel_gemm_0/hot.11@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:b3975905120e61939df552771cfeece2316405f76ac89739bd24d5711ee5cb5d lines=43
+
+[kernel_gemm_0/hot.12@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:efe2980681c9348e1d35d9a6ac379b46d65e4e6e0311a7a4451192ad1b0e879d lines=43
+
+[kernel_gemm_0/hot.13@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:341e72293aa47221dbcd1350c604abf571de9110ad416f581dc06e8a045d812a lines=43
+
+[kernel_gemm_0/hot.14@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:07cc651dfcd1f508b17449b88fcebe120e6f090ef40b912e7ada5accb6dce093 lines=43
+
+[kernel_gemm_0/hot.15@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:a03f5ee914b891c23acdd08cef082069abbadd26b271d4119046e42a3f0c3cf1 lines=43
+
+[kernel_gemm_0/hot.16@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:1c0a1c1849c34753b3d96291120c5a468d1aaa92327b21d8201020ebdc1fcb33 lines=43
+
+[kernel_gemm_0/hot.17@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:b86411ee511b770297e9f4f4c6df2d67cdd37410b9f8d95c067ff7ffe569eb7b lines=43
+
+[kernel_gemm_0/hot.18@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:8bea6f61f41b37c851b25ecce2920d3e7edb5d6818677f1438fd13115ae0f214 lines=43
+
+[kernel_gemm_0/hot.19@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:eaa006217273bcf4859a8ec900fbde274be665e0061d874e47ac0313e9d4d2f7 lines=43
+
+[kernel_gemm_0/hot.20@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:53d69ee2113973aeb37af48c9d8352e0d7f629be12fdf053b5579bdc620a960a lines=43
+
+[kernel_gemm_0/hot.21@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:cd59419f53b2387835befacd7c13ab6f7c3cbb755c7b18ed0925d75cf3d28358 lines=43
+
+[kernel_gemm_0/hot.22@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:4338192bf8c624a60582f1fe4b04e26cc37efb09ebe8e78c7354c4ef455b4c7d lines=43
+
+[kernel_gemm_0/hot.23@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:53c474499ec3d66839833ed22bc02e4988fb5e8795aa253fe87540908e12998c lines=43
+
+[kernel_gemm_0/hot.24@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:17af2445919d76f4f4c77197560858f6f7145db7b6c045f350f38ba54a11b170 lines=43
+
+[kernel_gemm_0/hot.25@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:806503333c23d56da0f76e4603e24a9871d661fcf921737576ce86d6590c8d95 lines=43
+
+[kernel_gemm_0/hot.26@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:18f6fa16d3418ae405dc3830d9de2bf99c62a8b9f09d14f0c1816f798cf68df0 lines=43
+
+[kernel_gemm_0/hot.27@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:ee0e79a68d6a61b33b5e399880520261b3f45747f51585b284e62b5849a3f33d lines=43
+
+[kernel_gemm_0/hot.28@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:5e9bf6613f6a1fd203b6bfe69058f82cec0eb97afa5e903cb159d94b7b0edffa lines=25
+
+[kernel_gemm_0/hot.2@gfx950#13ad683d-d3bd07d4]
+# K=2048, N=1024, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=8, dsrd_preload=2, dvmem_preload=2, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=4, lds_stage=2, lock=True, m_repeat=2, num_a_loads=4, num_acc_n=1, num_b_loads=8, num_ds_load=16, num_gmem_loads=12, num_tiles=4, num_waves=4, tile_k=512, tile_m=32, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=100 agprs=0 sgprs=28 lds=32768 waves=4 lds_waves=4
+: 0
+s_mov_b32 m0, s%0
+v_or_b32_e32 v%1, 0x400, v%0
+buffer_load_dwordx4 v%1, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%5
+v_or_b32_e32 v%3, 0x400, v%2
+buffer_load_dwordx4 v%3, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%6
+v_or_b32_e32 v%5, 0x400, v%4
+buffer_load_dwordx4 v%5, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%7
+v_or_b32_e32 v%7, 0x400, v%6
+buffer_load_dwordx4 v%7, s%[1:4], 0 offen lds
+v_or_b32_e32 v%9, 0x4000, v%8
+buffer_load_dwordx4 v%[10:13], v%9, s%[8:11], 0 offen
+buffer_load_dwordx4 v%[14:17], v%9, s%[8:11], 0 offen offset:256
+ds_read_b128 v%[19:22], v%18 offset:16384
+ds_read_b128 v%[24:27], v%23 offset:16384
+~ s_waitcnt vmcnt(12) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[40:43], v%{19,20,21,22,24,25,26,27}, v%[28:35], v%[36:39]
+ds_read_b128 v%[45:48], v%44 offset:16384
+ds_read_b128 v%[50:53], v%49 offset:16384
+buffer_load_dwordx4 v%[54:57], v%9, s%[8:11], 0 offen offset:2048
+buffer_load_dwordx4 v%[58:61], v%9, s%[8:11], 0 offen offset:2304
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[66:69], v%{45,46,47,48,50,51,52,53}, v%[28:35], v%[62:65]
+ds_read_b128 v%[71:74], v%70 offset:16384
+ds_read_b128 v%[76:79], v%75 offset:16384
+v_or_b32_e32 v%80, 0x5000, v%8
+buffer_load_dwordx4 v%[81:84], v%80, s%[8:11], 0 offen
+~ s_waitcnt vmcnt(13) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[93:96], v%{71,72,73,74,76,77,78,79}, v%[85:92], v%[40:43]
+ds_read_b128 v%[98:101], v%97 offset:16384
+ds_read_b128 v%[103:106], v%102 offset:16384
+buffer_load_dwordx4 v%[107:110], v%80, s%[8:11], 0 offen offset:256
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[111:114], v%{98,99,100,101,103,104,105,106}, v%[85:92], v%[66:69]
+ds_read_b128 v%[116:119], v%115 offset:16384
+buffer_load_dwordx4 v%[120:123], v%80, s%[8:11], 0 offen offset:2048
+ds_read_b128 v%[125:128], v%124 offset:16384
+ds_read_b128 v%[130:133], v%129 offset:16384
+~ s_waitcnt vmcnt(13) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[142:145], v%{125,126,127,128,130,131,132,133}, v%[134:141], v%[111:114]
+ds_read_b128 v%[147:150], v%146 offset:16384
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[151:154], v%{116,117,118,119,147,148,149,150}, v%[134:141], v%[93:96]
+ds_read_b128 v%[156:159], v%155 offset:16384
+ds_read_b128 v%[161:164], v%160 offset:16384
+~ s_waitcnt vmcnt(11) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[173:176], v%{156,157,158,159,161,162,163,164}, v%[165:172], v%[151:154]
+buffer_load_dwordx4 v%[177:180], v%80, s%[8:11], 0 offen offset:2304
+ds_read_b128 v%[182:185], v%181 offset:16384
+ds_read_b128 v%[187:190], v%186 offset:16384
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[191:194], v%{182,183,184,185,187,188,189,190}, v%[165:172], v%[142:145]
+s_waitcnt vmcnt(8) expcnt(0) lgkmcnt(0)
+s_barrier
+
+[kernel_gemm_0/hot.2@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:f8f70b10f1c467eb8bace1e0cef17c56834bf8d6961474952e764ec59ee0cdae lines=43
+
+[kernel_gemm_0/hot.3@gfx950#13ad683d-d3bd07d4]
+# K=2048, N=1024, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=8, dsrd_preload=2, dvmem_preload=2, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=4, lds_stage=2, lock=True, m_repeat=2, num_a_loads=4, num_acc_n=1, num_b_loads=8, num_ds_load=16, num_gmem_loads=12, num_tiles=4, num_waves=4, tile_k=512, tile_m=32, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=100 agprs=0 sgprs=28 lds=32768 waves=4 lds_waves=4
+: 0
+s_mov_b32 m0, s%0
+v_or_b32_e32 v%1, 0x600, v%0
+buffer_load_dwordx4 v%1, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%5
+v_or_b32_e32 v%3, 0x600, v%2
+buffer_load_dwordx4 v%3, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%6
+v_or_b32_e32 v%5, 0x600, v%4
+buffer_load_dwordx4 v%5, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%7
+v_or_b32_e32 v%7, 0x600, v%6
+buffer_load_dwordx4 v%7, s%[1:4], 0 offen lds
+v_or_b32_e32 v%9, 0x6000, v%8
+buffer_load_dwordx4 v%[10:13], v%9, s%[8:11], 0 offen
+buffer_load_dwordx4 v%[14:17], v%9, s%[8:11], 0 offen offset:256
+ds_read_b128 v%[19:22], v%18
+ds_read_b128 v%[24:27], v%23
+~ s_waitcnt vmcnt(12) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[40:43], v%{19,20,21,22,24,25,26,27}, v%[28:35], v%[36:39]
+ds_read_b128 v%[45:48], v%44
+ds_read_b128 v%[50:53], v%49
+buffer_load_dwordx4 v%[54:57], v%9, s%[8:11], 0 offen offset:2048
+buffer_load_dwordx4 v%[58:61], v%9, s%[8:11], 0 offen offset:2304
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[66:69], v%{45,46,47,48,50,51,52,53}, v%[28:35], v%[62:65]
+ds_read_b128 v%[71:74], v%70
+ds_read_b128 v%[76:79], v%75
+v_or_b32_e32 v%80, 0x7000, v%8
+buffer_load_dwordx4 v%[81:84], v%80, s%[8:11], 0 offen
+~ s_waitcnt vmcnt(13) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[93:96], v%{71,72,73,74,76,77,78,79}, v%[85:92], v%[40:43]
+ds_read_b128 v%[98:101], v%97
+ds_read_b128 v%[103:106], v%102
+buffer_load_dwordx4 v%[107:110], v%80, s%[8:11], 0 offen offset:256
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[111:114], v%{98,99,100,101,103,104,105,106}, v%[85:92], v%[66:69]
+ds_read_b128 v%[116:119], v%115
+buffer_load_dwordx4 v%[120:123], v%80, s%[8:11], 0 offen offset:2048
+ds_read_b128 v%[125:128], v%124
+ds_read_b128 v%[130:133], v%129
+~ s_waitcnt vmcnt(13) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[142:145], v%{125,126,127,128,130,131,132,133}, v%[134:141], v%[111:114]
+ds_read_b128 v%[147:150], v%146
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[151:154], v%{116,117,118,119,147,148,149,150}, v%[134:141], v%[93:96]
+ds_read_b128 v%[156:159], v%155
+ds_read_b128 v%[161:164], v%160
+~ s_waitcnt vmcnt(11) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[173:176], v%{156,157,158,159,161,162,163,164}, v%[165:172], v%[151:154]
+buffer_load_dwordx4 v%[177:180], v%80, s%[8:11], 0 offen offset:2304
+ds_read_b128 v%[182:185], v%181
+ds_read_b128 v%[187:190], v%186
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[191:194], v%{182,183,184,185,187,188,189,190}, v%[165:172], v%[142:145]
+s_waitcnt vmcnt(8) expcnt(0) lgkmcnt(0)
+s_barrier
+
+[kernel_gemm_0/hot.3@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:e657ef92b7b1bc439201b631513865fa7b407958526ea25fa16b43bd4b267a5a lines=43
+
+[kernel_gemm_0/hot.4@gfx950#13ad683d-d3bd07d4]
+# K=2048, N=1024, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=8, dsrd_preload=2, dvmem_preload=2, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=4, lds_stage=2, lock=True, m_repeat=2, num_a_loads=4, num_acc_n=1, num_b_loads=8, num_ds_load=16, num_gmem_loads=12, num_tiles=4, num_waves=4, tile_k=512, tile_m=32, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=100 agprs=0 sgprs=28 lds=32768 waves=4 lds_waves=4
+: 0
+ds_read_b128 v%[1:4], v%0 offset:16384
+ds_read_b128 v%[6:9], v%5 offset:16384
+~ s_waitcnt vmcnt(9) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[22:25], v%{1,2,3,4,6,7,8,9}, v%[10:17], v%[18:21]
+ds_read_b128 v%[27:30], v%26 offset:16384
+ds_read_b128 v%[32:35], v%31 offset:16384
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[40:43], v%{27,28,29,30,32,33,34,35}, v%[10:17], v%[36:39]
+ds_read_b128 v%[45:48], v%44 offset:16384
+ds_read_b128 v%[50:53], v%49 offset:16384
+~ s_waitcnt vmcnt(7) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[62:65], v%{45,46,47,48,50,51,52,53}, v%[54:61], v%[22:25]
+ds_read_b128 v%[67:70], v%66 offset:16384
+ds_read_b128 v%[72:75], v%71 offset:16384
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[76:79], v%{67,68,69,70,72,73,74,75}, v%[54:61], v%[40:43]
+ds_read_b128 v%[81:84], v%80 offset:16384
+ds_read_b128 v%[86:89], v%85 offset:16384
+ds_read_b128 v%[91:94], v%90 offset:16384
+~ s_waitcnt vmcnt(5) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[103:106], v%{86,87,88,89,91,92,93,94}, v%[95:102], v%[76:79]
+ds_read_b128 v%[108:111], v%107 offset:16384
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[112:115], v%{81,82,83,84,108,109,110,111}, v%[95:102], v%[62:65]
+ds_read_b128 v%[117:120], v%116 offset:16384
+ds_read_b128 v%[122:125], v%121 offset:16384
+~ s_waitcnt vmcnt(3) lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[134:137], v%{117,118,119,120,122,123,124,125}, v%[126:133], v%[112:115]
+ds_read_b128 v%[139:142], v%138 offset:16384
+ds_read_b128 v%[144:147], v%143 offset:16384
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[148:151], v%{139,140,141,142,144,145,146,147}, v%[126:133], v%[103:106]
+s_barrier
+~ s_waitcnt vmcnt(1)
+
+[kernel_gemm_0/hot.4@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:9c6c4bbcce4594bcc06f6fa2221a138f8a515910f8a550afe8b83923ca899382 lines=43
+
+[kernel_gemm_0/hot.5@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:268986fb34c06dcbfa126776a367516fdabcd58ae12b3119e8734c67b34e240e lines=43
+
+[kernel_gemm_0/hot.6@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:335d61d3160defa97bd25a6992b76950f499c0d45885731a6aff1ee5f1539c45 lines=43
+
+[kernel_gemm_0/hot.7@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:7a0b0cdfe78c448e6add20e07a2737a8b5ba52655f6c0e859022c56f80268f96 lines=43
+
+[kernel_gemm_0/hot.8@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:cd976a4a58b20374cceaa3d761fa17b6a9791f495f18e096772f0d7e5c459ff8 lines=43
+
+[kernel_gemm_0/hot.9@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:7e01d8ce8fb54b1951cdfb866eea3ee480c6d23aea7a13145f596eb9a7dba2ad lines=43
+
+[kernel_gemm_0/hot@gfx950#13ad683d-d3bd07d4]
+# K=2048, N=1024, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=8, dsrd_preload=2, dvmem_preload=2, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=4, lds_stage=2, lock=True, m_repeat=2, num_a_loads=4, num_acc_n=1, num_b_loads=8, num_ds_load=16, num_gmem_loads=12, num_tiles=4, num_waves=4, tile_k=512, tile_m=32, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=100 agprs=0 sgprs=28 lds=32768 waves=4 lds_waves=4
+: 0
+s_mov_b32 m0, s%0
+v_or_b32_e32 v%1, 0x200, v%0
+buffer_load_dwordx4 v%1, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%5
+v_or_b32_e32 v%3, 0x200, v%2
+buffer_load_dwordx4 v%3, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%6
+v_or_b32_e32 v%5, 0x200, v%4
+buffer_load_dwordx4 v%5, s%[1:4], 0 offen lds
+s_mov_b32 m0, s%7
+v_or_b32_e32 v%7, 0x200, v%6
+buffer_load_dwordx4 v%7, s%[1:4], 0 offen lds
+v_or_b32_e32 v%9, 0x2000, v%8
+buffer_load_dwordx4 v%[10:13], v%9, s%[8:11], 0 offen
+buffer_load_dwordx4 v%[14:17], v%9, s%[8:11], 0 offen offset:256
+v_bitop3_b32 v%21, v%18, v%19, v%20 bitop3:0x36
+ds_read_b128 v%[22:25], v%21
+v_bitop3_b32 v%27, v%26, v%19, 16 bitop3:0x36
+ds_read_b128 v%[28:31], v%27
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[40:43], v%{22,23,24,25,28,29,30,31}, v%[32:39], 0
+s_movk_i32 s%12, 0x100
+v_or_b32_e32 v%44, 0x100, v%19
+v_bitop3_b32 v%45, v%26, v%44, s%13 bitop3:0x36
+ds_read_b128 v%[46:49], v%45
+s_movk_i32 s%14, 0x2010
+v_bitop3_b32 v%50, v%26, v%44, s%14 bitop3:0x36
+ds_read_b128 v%[51:54], v%50
+buffer_load_dwordx4 v%[55:58], v%9, s%[8:11], 0 offen offset:2048
+buffer_load_dwordx4 v%[59:62], v%9, s%[8:11], 0 offen offset:2304
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[63:66], v%{46,47,48,49,51,52,53,54}, v%[32:39], 0
+s_movk_i32 s%15, 0x80
+v_bitop3_b32 v%67, v%26, v%19, s%15 bitop3:0x36
+ds_read_b128 v%[68:71], v%67
+s_movk_i32 s%16, 0x90
+v_bitop3_b32 v%72, v%26, v%19, s%16 bitop3:0x36
+ds_read_b128 v%[73:76], v%72
+v_or_b32_e32 v%77, 0x3000, v%8
+buffer_load_dwordx4 v%[78:81], v%77, s%[8:11], 0 offen
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[90:93], v%{68,69,70,71,73,74,75,76}, v%[82:89], v%[40:43]
+s_movk_i32 s%17, 0x2080
+~ s_nop 5
+v_bitop3_b32 v%94, v%26, v%44, s%17 bitop3:0x36
+ds_read_b128 v%[95:98], v%94
+s_movk_i32 s%18, 0x2090
+v_bitop3_b32 v%99, v%26, v%44, s%18 bitop3:0x36
+ds_read_b128 v%[100:103], v%99
+buffer_load_dwordx4 v%[104:107], v%77, s%[8:11], 0 offen offset:256
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[108:111], v%{95,96,97,98,100,101,102,103}, v%[82:89], v%[63:66]
+v_bitop3_b32 v%112, v%26, v%19, s%12 bitop3:0x36
+ds_read_b128 v%[113:116], v%112
+buffer_load_dwordx4 v%[117:120], v%77, s%[8:11], 0 offen offset:2048
+s_movk_i32 s%19, 0x2100
+v_bitop3_b32 v%121, v%26, v%44, s%19 bitop3:0x36
+ds_read_b128 v%[122:125], v%121
+s_movk_i32 s%20, 0x2110
+v_bitop3_b32 v%126, v%26, v%44, s%20 bitop3:0x36
+ds_read_b128 v%[127:130], v%126
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[139:142], v%{122,123,124,125,127,128,129,130}, v%[131:138], v%[108:111]
+s_movk_i32 s%21, 0x110
+v_bitop3_b32 v%143, v%26, v%19, s%21 bitop3:0x36
+ds_read_b128 v%[144:147], v%143
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[148:151], v%{113,114,115,116,144,145,146,147}, v%[131:138], v%[90:93]
+s_movk_i32 s%22, 0x180
+~ s_nop 0
+v_bitop3_b32 v%152, v%26, v%19, s%22 bitop3:0x36
+ds_read_b128 v%[153:156], v%152
+s_movk_i32 s%23, 0x190
+v_bitop3_b32 v%157, v%26, v%19, s%23 bitop3:0x36
+ds_read_b128 v%[158:161], v%157
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[170:173], v%{153,154,155,156,158,159,160,161}, v%[162:169], v%[148:151]
+buffer_load_dwordx4 v%[174:177], v%77, s%[8:11], 0 offen offset:2304
+s_movk_i32 s%24, 0x2180
+v_bitop3_b32 v%178, v%26, v%44, s%24 bitop3:0x36
+ds_read_b128 v%[179:182], v%178
+s_movk_i32 s%25, 0x2190
+v_bitop3_b32 v%183, v%26, v%44, s%25 bitop3:0x36
+ds_read_b128 v%[184:187], v%183
+~ s_waitcnt lgkmcnt(0)
+v_mfma_f32_16x16x128_f8f6f4 v%[188:191], v%{179,180,181,182,184,185,186,187}, v%[162:169], v%[139:142]
+s_waitcnt vmcnt(8) expcnt(0) lgkmcnt(0)
+s_barrier
+
+[kernel_gemm_0/hot@gfx950#6968a2d3-80c9049f]
+# K=7168, N=2112, _has_bias=False, _has_epilogue=False, _has_gelu=False, _has_relu=False, _has_silu=False, a_load_bytes=16, acc_size=16, dsrd_preload=4, dvmem_preload=4, elem_bytes=1, enable_scheduler=True, is_8bit=True, is_gfx942=False, is_int8=False, is_two_wave=False, k_iters=2, lds_stage=2, lock='digest', m_repeat=4, num_a_loads=4, num_acc_n=1, num_b_loads=4, num_ds_load=16, num_gmem_loads=8, num_tiles=28, num_waves=4, tile_k=256, tile_m=64, tile_n=64, total_threads=256, use_async_copy=True, use_mfma_k32=False, use_mfma_scale_128=True, xcd_swizzle=0
+# occupancy: vgprs=84 agprs=0 sgprs=28 lds=32768 waves=5 lds_waves=4
+: 0
+= digest sha256:f3a82d98720f31d512e6b61a085ebcb0a4097a37f081fb9505d384cda7026faa lines=66
