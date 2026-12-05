@@ -27,6 +27,7 @@ removed without a deprecation period.
 | `fx.place`, `place.read`, `r.exit`: a `compiler="none"` region with exits (experimental; the form `tools/asm2raw.py --split` writes) | the same module |
 | compile hints `launch_ids`, `descriptor_vgprs`, `descriptor_agprs`, `descriptor_sgprs` of a `compiler="none"` kernel | `python/flydsl/compiler/backends/rocm.py` |
 | `tools/asm2raw.py` | lifts every kernel of a code object one to one into a `compiler="none"` kernel; `--split` cuts one at its loops into `compiler="none"` regions, with exits where a branch crosses a cut, `--lift` writes a loop among them as a `compiler="check"` region |
+| what each version changed | [`region_modes_changelog.md`](region_modes_changelog.md) |
 
 ## Modes
 
