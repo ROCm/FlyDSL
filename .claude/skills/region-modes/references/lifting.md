@@ -130,8 +130,8 @@ modifiers (`-v`, `|v|`, `clamp`, `mul:2`), other DPP control words, SDWA compare
 ## Replacing inline asm in an existing kernel
 
 Most inline-asm use sites have a replacement (`fx.rocdl.mir`, or wait and barrier ops in a `manual` region);
-value anchors have no documented replacement; a `compiler="check"` region holds no inline asm, value anchors
-included (a `ValueError` at the end of the `with`: write it in front of or behind the region); a site that
+a value anchor (`"=v,0"`) is `reg.anchor(v, reg.rocdl.VGPR32)`, which a `compiler="check"` region accepts; any
+other inline asm there is a `ValueError` at the end of the `with` (write it in front of or behind the region); a site that
 writes M0 needs the M0 keyword and a buffer-resource operand (both exist). When converting: delete
 hand-written hazard nops where the compiler adds (`"assist"` code and
 `hazards="fix"`; it adds its own on top) and keep them in a `compiler="check"` region under `"warn"` / `"error"` on

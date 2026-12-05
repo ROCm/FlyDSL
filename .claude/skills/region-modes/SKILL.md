@@ -79,7 +79,8 @@ Region modes need the LLVM extension patches listed under `extensions` in
 `thirdparty/llvm-build-info.json` (`fly-region-modes`, `fly-region-check`, `fly-regplan`,
 `fly-region-plan`, `fly-machine-op`, `fly-region-spans`, `fly-region-vopd`,
 `fly-region-access`, `fly-mir-fixes`, `fly-region-anchor`, `fly-mir-raw`, `fly-region-report`,
-`fly-mir-raw-region`, `fly-region-written`, `fly-mir-raw-region-exits`; `compiler="none"`, §13a,
+`fly-mir-raw-region`, `fly-region-written`, `fly-mir-raw-region-exits`, `fly-region-manual-hoist`;
+`compiler="none"`, §13a,
 is in `fly-mir-raw`, such a region inside other code in `fly-mir-raw-region`, and one with exits
 in `fly-mir-raw-region-exits`).
 `bash scripts/build_llvm.sh` applies them unless `FLYDSL_LLVM_NO_EXT=1` is set; then
@@ -91,7 +92,9 @@ Nothing is switched on by hand. For a kernel with manual-mode code, an `fx.regio
 register group or a cap FlyDSL passes `-amdgpu-fly-region-modes`, `-amdgpu-fly-regplan`,
 `-amdgpu-fly-region-plan`, `-amdgpu-fly-region-spans`, `-amdgpu-fly-region-accesses` and a
 report path; for a kernel that uses `fx.rocdl.mir`, `-amdgpu-fly-machine-op`,
-`-amdgpu-fly-machine-op-warn` and `-amdgpu-fly-mir-fixes`. A kernel that uses none of this compiles to
+`-amdgpu-fly-machine-op-warn` and `-amdgpu-fly-mir-fixes`; for a region written `hoist=True`,
+`-amdgpu-fly-manual-hoist=1` (an LLVM without `fly-region-manual-hoist` refuses that compile with a
+`RuntimeError` that names the switch). A kernel that uses none of this compiles to
 the same bytes as on an LLVM without the extensions.
 
 Check (compile only, no device):
@@ -153,7 +156,7 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
 | Level | You write | Checked | Stays the compiler's |
 |---|---|---|---|
 | `auto` (kernel default, or a region) | a name | nothing; the region's two ends are scheduling boundaries, so the code differs from the kernel without it | everything |
-| `manual` region (level `compiler="assist"`, the default), or kernel (`FLYDSL_REGION_MODE=manual`, compile hint `region_mode`) | the order of everything in it: instruction-level ops are guaranteed, arithmetic comes out in source order | each instruction-level op is emitted once, in the block it was written in, in the written order | unplaced registers; waits and nops; *which* instructions compute arithmetic; branches, loop control, block layout |
+| `manual` region (level `compiler="assist"`, the default), or kernel (`FLYDSL_REGION_MODE=manual`, compile hint `region_mode`) | the order of everything in it: instruction-level ops are guaranteed; arithmetic is not checked, and two independent steps can be merged (see below) | each instruction-level op is emitted once, in the block it was written in, in the written order | unplaced registers; waits and nops; *which* instructions compute arithmetic; branches, loop control, block layout |
 | `compiler="check"` region (`mode="manual", compiler="check"`) | order, every register, every encoding; straight-line code | on top: every defined register is placed; only instruction-level ops; `fx.rocdl.mir` ops kept as written; a wait or nop the compiler needs and you did not write is a finding, which `hazards=` makes a warning (default), an error or an accepted addition | what is added in front of the region for the first instruction (a warning, also under `hazards="error"`, except in a block that branches back to itself with other code in front of the region, where it follows `hazards=`) |
 | `compiler="none"` region (`mode="manual", compiler="none"`): the whole kernel, or a region inside other code | every instruction on registers, with labels and branches; for the whole kernel the launch state (compile hints), for a region inside other code the values bound in front (`r.bind`) and read behind (`r.read`) | only that LLVM can encode it as written and that what the code reads is loaded at launch (whole kernel) or bound or written (region); nothing is added inside: what the compiler would have added is a finding in the report, never a warning or an error | the whole kernel: nothing, it encodes; a region: the code around it, which puts the bound values into their registers and keeps its own values out of the ones the region writes (§13a) |
 
@@ -213,11 +216,16 @@ as `fx.rocdl.mir`.
   (one region around a loop body with a softmax can be slower than regions around the memory
   and MMA stretches with the softmax left between them). Put a region *inside* the loop: around a `for` loop it keeps the loop's test at
   the top. A `manual` kernel is refused on real kernels (fused loads).
-- **Arithmetic in manual-mode code: its position is as written, its content is still the
-  compiler's.** It is emitted in source order between the instruction-level ops it is
-  written between (the scheduler does not order it); it may still be folded, merged,
+- **Arithmetic in manual-mode code: the scheduler does not move it, its content is still
+  the compiler's.** It may still be folded, merged,
   selected in another form, and partly moved out of the loop (an address that depends on
-  the loop counter; the report counts it as `moved`). §5 lists what follows.
+  the loop counter; the report counts it as `moved`). §5 lists what follows. **Its place
+  between the instruction-level ops is not checked**: the IR vectorizer can merge two
+  independent steps into `v_pk_*` instructions at the later step (gfx942: MFMA, softmax
+  step 0, MFMA, step 1 came out MFMA, MFMA, steps 0 and 1), and the report still says
+  `order ok`, the order of the instruction-level ops (the line under the report table says
+  so). A dependent chain came out as written (gfx942). Read the listing when the place
+  matters.
 - **Waits and hazard padding are computed by the compiler** at every level but
   `compiler="none"`, by design: recomputed for the final order; a wait you write can only
   add; none can be switched off. In a `compiler="none"` region nothing is added and nothing
@@ -257,17 +265,38 @@ histogram against the reference (`v_mul_lo`, `v_lshl_add`, `v_add_u32`, `s_mov_b
 
 | The compiler no longer | You | What forgetting it looks like |
 |---|---|---|
-| hoists loop invariants; **every loop that holds manual-mode code is fenced, the outer ones too** | compute them before the loop | more instructions in the loop than in the shipped kernel |
-| keeps a constant in a register across the loop: it is materialised in front of each use, also when written before the loop | a placed named move before the loop: `fx.rocdl.mir("S_MOV_B32", bits, type=fx.Int32, out=reg.rocdl.SGPR32[n])` | a move per constant in every iteration |
+| hoists loop invariants; **every loop that holds manual-mode code is fenced, the outer ones too** | compute them before the loop, or write `hoist=True` on the region (below) | more instructions in the loop than in the shipped kernel |
+| keeps a constant in a register across the loop: it is materialised in front of each use, also when written before the loop | a placed named move before the loop: `fx.rocdl.mir("S_MOV_B32", bits, type=fx.Int32, out=reg.rocdl.SGPR32[n])`, or `hoist=True` | a move per constant in every iteration |
 | merges arithmetic shared by branch arms | compute it once before the first branch and pass it in | the same product computed in every arm |
 | fuses neighbouring LDS reads or writes into wide ones (no error) | name the wide instruction (`fx.rocdl.mir("DS_READ2_B64_gfx9", ...)`) | `ds_read_b64` pairs where one `ds_read2_b64` was meant |
-| orders arithmetic: the written order is the emitted order | reorder the statements (producers apart from their readers: all compares, then all selects), or keep the stretch between two regions | a hazard `s_nop` behind every `v_exp` written in front of its reader; a softmax inside the region can be slower |
+| orders arithmetic: the written order is the emitted order, except that two independent steps can be merged into packed instructions (§4) | reorder the statements (producers apart from their readers: all compares, then all selects), or keep the stretch between two regions | a hazard `s_nop` behind every `v_exp` written in front of its reader; a softmax inside the region can be slower |
 | issues loads ahead of the arithmetic between them | write the loads first; compare the skeleton of memory instructions, barriers and waits with the `auto` build (`skeleton.py`, §11) | "load, arithmetic, load, arithmetic": every load waited for before the next is issued |
 | refines a wait the kernel wrote into what each consumer needs: a written wait stays as written and the compiler adds its own | delete the kernel's own pipeline waits in the region; keep only those that carry a promise of yours (in front of a barrier; in front of reads an alias scope declared apart from a load) | the old wait blocks longer than before; with none written the compiler emits exact per-consumer waits (more lines, no loss) |
 | computes load addresses outside the loop when the tile index is dynamic | slice the atoms of tile 0 before the loop, pass the tile as `soffset=` (**needs no region**: try it on the shipped kernel first) | `v_add_u32` for the load addresses in every iteration |
 
 A VALU instruction between two matrix instructions is not free (only waits, LDS reads and
 scalar instructions hide), so every arithmetic instruction left in the loop counts.
+
+**`hoist=True`** (`with fx.region("pa", mode="manual", hoist=True):`, level `assist` only; a
+nested region does not inherit it; no kernel-level spelling) lets the compiler take the
+region's loop-invariant arithmetic and its constants out of the loop. Memory accesses, MMAs,
+waits, `fx.rocdl.mir` ops, placements and the instruction that defines a placed register
+stay. It is an arm of its own, with costs:
+
+- **Registers**: what left holds its register across the whole loop. Read the occupancy
+  line (§8, §9) of both arms.
+- **The lock** fails once when something left the loop (`removed: position N ... is locked
+  but was not emitted`, and `operands changed` behind it): read the diff, then
+  `FLYDSL_REGION_LOCK=update`. With nothing invariant, the listing and the lock stay.
+- **Anchor in front of the loop**: the producer of a value under `reg.anchor` in the loop
+  can leave while the anchor stays, which keeps one `v_mov` in every iteration. Anchored,
+  or placed, in front of the loop, the value is computed there and the loop has no copy
+  (compiled for gfx950, not run on a device); a placed value holds its register across the
+  loop. Of a placed value in the loop only the instruction that defines it stays, not what
+  it reads.
+- **The `hoisted` count is a lower bound** (§9): a constant the compiler made that no
+  statement wrote (in the loop it was a `created ... [by compiler]` line) is in no list
+  when it leaves. Count the loop's instructions in the listing, not the `hoisted` lines.
 
 ## 6. Writing the region
 
@@ -330,7 +359,9 @@ output, and time each step before the next.
    `compiler="check"` region too; `current_compiler()` beside it gives the level of the
    innermost region); a fence helper emits `sched_barrier(0)` only for
    `"auto"`, so the original path stays byte for byte what it was outside the region and
-   on other targets.
+   on other targets. A helper in a shared module that a migration of one kernel must not
+   change: subclass it in the copy, and let each overridden method call the original
+   (`super()`) when `current_mode() == "auto"`.
 3. **Fences out, region in, order from the listing.** With the fences deleted the code
    comes out in *source* order, which is not what the fenced build emitted (and can be slower).
    Decode the reference listing into a step table, one emitter, a dependency
@@ -338,7 +369,8 @@ output, and time each step before the next.
    kernel sets priorities) until only waits and nops differ.
 4. **Work off the table of §5**: the kernel's own waits out, invariants and shared
    arithmetic hoisted by hand, constants placed, arithmetic-heavy stretches left between
-   regions.
+   regions. Hoist the pointer, not only the index: with the index hoisted, the shift from
+   element to byte offset stays in the fenced loop, for every pointer in every iteration.
 5. **Inline asm to `fx.rocdl.mir`**, with an alias scope on every LDS access of the loop
    (`references/api.md`, "Patterns from production kernels").
 6. **Lock, then the survival test** (§10): an edit outside the regions, one between two
@@ -375,6 +407,14 @@ allocation and checked after it; a placement that is not met is a `RegionError`.
   common subexpression, the same value in library code, an induction variable, a shared
   constant. Place a value where it is computed last, and in the part where it is read. In
   a `compiler="check"` region the copy is an error.
+- **A value anchor is not a placement**: `v = reg.anchor(v, reg.rocdl.VGPR32)` (a list or
+  tuple gives the same shape back) keeps the value in some VGPR at that point, no fixed number;
+  the compiler neither moves its computation across the call nor folds it into its reader.
+  It replaces the hand-written empty inline asm (`"=v,0"`) and works in a
+  `compiler="check"` region too, where it adds no instruction; there the value must already
+  have its register (it enters the region, or `out=` made it), and reading the value
+  without the anchor behind the call is an error. Use the returned value from there on.
+  `docs/experimental/register_allocation.md`, "`reg.anchor`".
 - **Placing is not always a gain**: fixed registers against write-after-read,
   placed LDS offsets and placed invariants can gain nothing or cost. Measure each.
 - **Placements are checked only in a kernel that has a region, manual-mode code, a group or
@@ -399,6 +439,10 @@ table by data flow; the added waits against the reference (a read through
 `fx.inttoptr` of a placed address can lose its LDS buffer and add `s_waitcnt vmcnt(0)`
 lines, status `ok`); nops; `moved`; `created ... s_mov_b32 ... [by compiler]` lines (constants in
 the loop); the waves per SIMD.
+With a `hoist=True` region the table has a `hoisted` column, and a part lists
+`hoisted  s_mov_b32 s12, 0x4000 (k 7) now in bb.3` (left the loop; the source line is
+printed before `now` when the compile has one) and, where it landed in manual-mode code,
+`created ... [by hoisted]`: asked for, never a violation.
 
 | Message starts with | Meaning | Change |
 |---|---|---|
@@ -464,7 +508,13 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   proves nothing) must still pass, and a swap of two instructions inside it must fail with
   `region lock check failed` (`operands changed` at the positions that use the swapped
   results, or `removed` + `added`; `swapped: positions` only with planned registers). A
-  lock holds the region, not the code around it.
+  lock holds the region, not the code around it. **But its `~` lines depend on that code**:
+  an edit in front of the loop that leaves a load pending at the region's entry adds a
+  wait inside the region (`what the compiler added changed`, `+ s_waitcnt lgkmcnt(0) after
+  position 8`), and the lock fails. Then read the added line and, if the edit is intended,
+  `FLYDSL_REGION_LOCK=update`; no way round was verified. Test one edit in front of the
+  loop and one between two regions inside it. Writing or dropping `hoist=True` fails the
+  lock once too when something left the loop, by `removed` and `operands changed` (§5).
 - **Occupancy is recorded, the waves the registers allow are compared**: each section
   keeps the comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` of the whole
   kernel, and a compile whose registers allow another number of waves per SIMD fails the
@@ -550,7 +600,8 @@ Method, instruments and levers: `references/tuning.md`. The levers below are tho
    (loads, LDS writes, barriers, VALU instructions).
 2. **Take the gains that are not order, and name them as such**: occupancy (the VGPR count
    of every variant); address arithmetic out of the loop through `soffset=` (no region
-   needed); the instruction form through `fx.rocdl.mir`.
+   needed); the instruction form through `fx.rocdl.mir`; `hoist=True` on the region (§5),
+   as an arm of its own, with the waves per SIMD of both arms.
 3. **Then the order, one change per arm**, each timed:
 
    ```bash

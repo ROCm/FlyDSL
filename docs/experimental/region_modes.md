@@ -87,7 +87,8 @@ The kernel's default mode is the compile hint `region_mode` (`"auto"` unless set
 for the code in the block. Without editing the kernel, the compile hint `region_mode` and the environment
 variable `FLYDSL_REGION_MODE` override both, in one grammar: `"manual"` sets the kernel default,
 `"*=auto,mma=manual"` the default and single regions by name. The environment wins over the hint, the hint
-over the source. The switches set the mode only, `"auto"` or `"manual"`; any other value is an error. A
+over the source. `*` (and the bare `"manual"`) sets the kernel default only: a region whose source writes
+`mode=` keeps it. To switch such regions, name each (`FLYDSL_REGION_MODE=qk=auto,v=auto`). The switches set the mode only, `"auto"` or `"manual"`; any other value is an error. A
 switch that names no region is an error in the hint and a `flydsl.RegionWarning` in
 `FLYDSL_REGION_MODE`. A `compiler="check"` region that a switch sets to `"auto"` is an auto region for that
 compile: the checks of its level are off and its instructions are not kept as written (order and encodings are
@@ -125,8 +126,9 @@ for k in range(0, n, 2):
   | `<n>.loop.<m>` | the blocks of a loop that is element `<n>` of a sequence; for a loop with its test at the top `<n>.loop.0` is the test and `<n>.loop.1` the body |
   | `<name>+<k>` | the k-th stretch of a block after a region nested in it |
 
-- Inside a part the written order is the emitted order. Between parts the compiler lays out the blocks and
-  writes the branch and lane-mask instructions; those are in no listing. Every part is emitted once.
+- Inside a part the instruction-level ops are emitted in the written order (arithmetic: "What the compiler still
+  does in manual-mode code"). Between parts the compiler lays out the blocks and writes the branch and
+  lane-mask instructions; those are in no listing. Every part is emitted once.
 - A loop is emitted in the shape it is written. `for i in range(...)` has its test at the top and keeps
   it there: one compare, and one branch back per iteration more than the rotated loop the compiler makes
   outside a region.
@@ -135,10 +137,13 @@ for k in range(0, n, 2):
 
 ## What the compiler still does in manual-mode code
 
-- **Arithmetic is emitted where it is written, but its content is the compiler's.** In manual-mode code an
-  index or address computation, a compare, a select stands at the place of the statement that wrote it:
-  the schedulers do not move it, so its order relative to the instruction-level ops is yours to write.
-  What the compiler may still do to it: fold it, merge two identical ones, rewrite it into other
+- **The schedulers do not move arithmetic, but its content is the compiler's.** In manual-mode code an
+  index or address computation, a compare, a select is not moved by the schedulers. Its place relative to the instruction-level ops is not checked: the IR
+  vectorizer can merge the arithmetic of two independent steps into packed instructions (`v_pk_mul_f32`,
+  `v_pk_add_f32`) and emit them at the later step, behind an instruction-level op written between the two.
+  Seen on gfx942: MFMA, softmax step 0, MFMA, step 1 is emitted as MFMA, MFMA, steps 0 and 1; the report
+  still says `ok` in its `order` column, which is the order of the instruction-level ops. A dependent chain
+  came out as written, also on gfx942. What the compiler may still do to it: fold it, merge two identical ones, rewrite it into other
   instructions, and move a rewritten part out of the region (an address that depends on the loop counter is
   split into a part computed before the loop and an increment in it; cheap arithmetic of a branch arm may
   be computed before the branch). This also holds for the address arithmetic inside a single-atom
@@ -150,7 +155,7 @@ for k in range(0, n, 2):
   | The compiler does not | Write instead |
   | --- | --- |
   | hoists loop-invariant arithmetic out of a loop that holds manual-mode code (the outer loops too) | compute it before the loop, or write `hoist=True` on the region (below) |
-  | keeps a constant in a register across the loop: it is materialised in front of each use | a placed named move before the loop, `fx.rocdl.mir("S_MOV_B32", bits, type=fx.Int32, out=reg.rocdl.SGPR32[n])` |
+  | keeps a constant in a register across the loop: it is materialised in front of each use | a placed named move before the loop, `fx.rocdl.mir("S_MOV_B32", bits, type=fx.Int32, out=reg.rocdl.SGPR32[n])`, or `hoist=True` on the region |
   | merges arithmetic that two branch arms share | compute it once before the branch |
   | fuses neighbouring LDS reads or writes into a wide one (`ds_read2_b64`), or neighbouring stores | name the wide instruction with `fx.rocdl.mir`, or write the wide access |
   | reorders arithmetic and loads for the wait counters | write the loads first, and producers apart from their readers |
@@ -162,8 +167,21 @@ for k in range(0, n, 2):
   an error. A nested region does not inherit it: write it on each region. `hoist=True` on an `"auto"` region
   (the compiler hoists there anyway), on a `compiler="check"` or a `compiler="none"` region (emitted as written)
   is an error at the `with` line. A switch that makes the region `"auto"` makes it auto code. The listing changes
-  with it, so a locked region fails its lock once: rewrite it with `FLYDSL_REGION_LOCK=update`. There is no
+  with it when something leaves the loop, so a locked region then fails its lock once (`removed` and
+  `operands changed`): rewrite it with `FLYDSL_REGION_LOCK=update`. There is no
   kernel-level spelling: put the loop into a region.
+- **What `hoist=True` moves, and what it costs.** What may leave the loop is the region's loop-invariant
+  arithmetic and the constants instruction selection made for it. What stays: a memory access, an MMA, a wait, nop or barrier, an
+  `fx.rocdl.mir` op, a call, the region's markers, a placement and the instruction that defines a placed
+  register; what that instruction reads can leave. A value that left the loop holds its register across the
+  whole loop: read the occupancy line of the report with and without `hoist=True`. To make a block in front of
+  the loop the compiler may split an edge, so `now in bb.N` can name a block the code without `hoist=True` does
+  not have. The move is made after instruction selection; the IR passes still hoist nothing out of such a loop.
+  FlyDSL asks for it through the hidden LLVM option `-amdgpu-fly-manual-hoist=1`, which it sets for a
+  kernel with a `hoist=True` region. An LLVM without `fly-region-manual-hoist.patch` refuses that compile with
+  a `RuntimeError` that names the switch. For a developer, `=0` (the default) moves nothing, and the code and
+  the report are those of an LLVM without the patch; `=2` treats all manual-mode code that is not a
+  `compiler="check"` or `compiler="none"` region as asking, for lit tests and A/B measurement. FlyDSL has no option for `=2`.
 - **What is written is emitted.** A memory access, a wait, nop or barrier, an MMA or an `fx.rocdl.mir` op of
   manual-mode code that the compiler merges with an identical one, deletes because its value is unused, or
   fuses with a neighbour into a wider access is the violation `removed`. A memory access or target intrinsic
@@ -249,7 +267,15 @@ In a kernel with a `hoist=True` region, the `order` of a part can hold the key `
 the column `hoisted` (`-` for a part without the key); any other report has neither. Each item is an instruction that
 left the loop: `asm`, `k`, `ir`, `src` and `by`, where it went (`"now in bb.3"`); `pos` is -1. It can be a
 constant that instruction selection made for the arithmetic. The text report lists them under the part,
-`hoisted  s_mov_b32 s12, 0x4000 (k 7) now in bb.3`. They are never a violation.
+`hoisted  s_mov_b32 s12, 0x4000 (k 7) now in bb.3`, with the source line in front of `now` when the compile
+has one. They are never a violation. Where a hoisted instruction
+lands in manual-mode code (the block in front of the loop is in a `manual` kernel or region), that part lists it
+under `created` with `by` `"hoisted"` (`[by hoisted]` in the text), also never a violation. The count of `hoisted` is a
+lower bound. A constant the compiler made that no statement wrote (in the loop it was a `created ...
+[by compiler]` line) is in no list when it leaves. One that is merged with an identical instruction in front of
+the loop or deleted later is in the line `N instructions folded or merged away (allowed)`, and so is arithmetic
+in the loop that constants which left made identical and the compiler then merged; that line is not the
+violation `removed` of an instruction-level op, and the status stays `ok`.
 
 For a part the compiler adds nothing to (gfx942 and gfx950, `hazards="warn"` or `"error"`) the text report has
 one line under the table, `region "mma": needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the
@@ -321,9 +347,10 @@ result. In a `compiler="check"` region such ops are kept as written: not shrunk,
   the region. A buffer resource can be placed (`reg.rocdl.SGPR32[36:40](fx.rocdl.make_buffer_tensor(A))`,
   see [`register_allocation.md`](register_allocation.md)); the addresses that `fx.copy` computes inside
   itself cannot, and under the lock rule below they do not have to be.
-- Open: an inline-asm value anchor (an empty asm string that only holds a value in a register class) has no
-  replacement, and a `compiler="check"` region refuses it as inline asm; a compiler-added wait for one given
-  load cannot be switched off; placing one word of an already placed four-word value somewhere else is
+- A value anchor (an empty inline asm that only holds a value in a register class) is written
+  `reg.anchor(v, reg.rocdl.VGPR32)`; in a `compiler="check"` region, which refuses inline asm, it adds no
+  instruction ([`register_allocation.md`](register_allocation.md), "`reg.anchor`").
+- Open: a compiler-added wait for one given load cannot be switched off; placing one word of an already placed four-word value somewhere else is
   refused (`two-places`), the way round is a named move.
 
 ## `compiler="none"`: a kernel written on registers
@@ -1622,6 +1649,12 @@ wrote, the lock holds the rewritten line, and the same source compiled under `"w
 them as written) does not match it, and the other way round: write the lock under the `hazards=` value the
 region is compiled with.
 
+The `~` lines depend on the code in front of the region. A load that is still pending when the region
+begins (a scalar load in front of the loop, say) is waited for inside the region, where its value is first
+read, so an edit outside the region that changes what is pending can fail the lock: `what the compiler added
+changed (N locked, N+1 now)`, then `+ s_waitcnt lgkmcnt(0) after position 8 (...)`. Read the changed line; if
+the edit is intended, rewrite the lock with `FLYDSL_REGION_LOCK=update`. No way round was verified.
+
 `lock="literal"` compares every register and every copy as emitted.
 
 ```
@@ -1703,6 +1736,7 @@ switch name that is no region) comes before any check: made an error, it stops t
 | `one-block` | a region begins and ends in different blocks and the LLVM in use has no `fly-region-spans.patch` |
 | `sched-hint` | a scheduling hint reached the code generator in manual-mode code (one written through the DSL is stopped earlier, see below) |
 | `loop-fence` | a loop that holds manual-mode code lost the metadata that keeps code motion off it |
+| `hoist` | the flag of `hoist=True` stands on a region that is not `mode="manual"` at level `assist` (`region 1 has the flag 8 (its arithmetic may leave a loop), which is for a manual region that is not exact: the flag is ignored`). FlyDSL refuses such a region at the `with` line, so it comes from IR written by hand; nothing leaves the region |
 | `exact` | an instruction of a `compiler="check"` region is arithmetic, was added by the compiler, or is the copy of a placement |
 | `added:` | a pass added a wait or nop in a `compiler="check"` region it should have left alone: a defect of the compiler, not of the source. One case comes from the source: on gfx942 and gfx950 a 64-bit shift by a register (`V_LSHLREV_B64_e64`, `V_LSHRREV_B64_e64`, `V_ASHRREV_I64_e64`) whose amount is in the last register of a block of eight (`v7`, `v15`, ...) with the next register unused gets a fix-up from the compiler (a wait and two `v_swap_b32`), and under `"warn"` / `"error"` that wait is this violation: put the amount in another register. A second: the wait of an `fx.memory_fence` in the region is the compiler's, and under `"warn"` / `"error"` on gfx942 and gfx950 it is this violation (`added: 's_waitcnt lgkmcnt(0)' was added by the compiler in a region that is emitted as written` for an acquire fence of the work-group; a `Release`, `AcqRel` or `SeqCst` fence of the work-group has a second violation behind it, `added: 's_waitcnt_lds_direct' was added by the compiler in a region that is emitted as written`: `s_waitcnt_lds_direct` is a wait inside the compiler without an encoding (the point where the wave waits for the loads into LDS; the compiler turns it into a `s_waitcnt vmcnt` or drops it), not an instruction that can be written); under `hazards="fix"` or in `compiler="assist"` code the region compiles and the report lists that wait as the compiler's |
 | `written-wait:` | a wait the author wrote was changed or is gone; the message gives the written and the emitted text: a defect of the compiler, not of the source |
@@ -1721,7 +1755,9 @@ compiler="check"`; `None` for `mode`, `compiler` or `hazards`; a `lock` that is 
 on a region written `mode="auto"`; a switch value other than `auto` or `manual`; an `"auto"` region inside manual-mode
 code; a region, branch, loop or inline asm inside a `compiler="check"` region; a scheduling hint (`fx.rocdl.sched_group_barrier`,
 `sched_barrier` with a mask, `sched_mfma` and the like) written in manual-mode code; a string as an operand of
-`fx.rocdl.mir` outside a `compiler="none"` region, or `keep=False` on one inside a `compiler="check"` region. A spelling of earlier builds
+`fx.rocdl.mir` outside a `compiler="none"` region, or `keep=False` on one inside a `compiler="check"` region;
+a `hoist` other than `True` or `False`, or `hoist=True` on a region that is not `mode="manual"` at level
+`"assist"`. A spelling of earlier builds
 (`mode="exact"`, `padding=`, the hint `region_modes`, the old name of `fx.rocdl.mir`) is an error that gives the line
 to write instead. The errors of a `compiler="none"` region follow.
 
@@ -1762,6 +1798,11 @@ stands inside other code.
   region's own ops are part of the same function, so the code outside a region can come out differently
   with the region than without it.
 - A loop with a second exit cannot be inside a region.
+- `hoist=True`: experimental; compiled on gfx942 and gfx950, and the repository's tests do not run it on a
+  device. Only the instruction that defines a placed register is held in the loop: what it reads, and the
+  producer of an anchored value, can leave (anchor or place such a value in front of the loop). Manual-mode
+  code outside a region (a `manual` kernel) cannot ask for it. Not every instruction that left is listed
+  (section "The report").
 - The check that a placed value lives exactly as long as planned is not implemented.
 - `compiler="none"`: on gfx942 and gfx950 only; any other target is refused when the kernel is compiled. On
   the device, `tests/unit/test_region_none_device.py` runs two small kernels on gfx942;

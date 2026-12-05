@@ -19,7 +19,7 @@ from flydsl.experimental import register_allocation as reg
 
 ## Regions
 
-`with fx.region(name, *, mode=..., compiler=..., hazards=..., preserves=..., lock=False):` (everything but the
+`with fx.region(name, *, mode=..., compiler=..., hazards=..., preserves=..., lock=False, hoist=False):` (everything but the
 name by keyword; leave an argument out for its default)
 
 | Argument | Values | |
@@ -30,6 +30,7 @@ name by keyword; leave an argument out for its default)
 | `hazards` | `"warn"` (also when left out), `"error"`, `"fix"`; written only with `mode="manual", compiler="check"`, also `"warn"`; `None` is refused | what a wait or nop the compiler needs and the region does not write becomes: a `flydsl.RegionWarning` and the compile passes (on gfx942 and gfx950 the compiler does not add it and the binary is the region as written; on any other target it adds it and the warning names what it added); a `flydsl.RegionError` (the same lines; nothing added on gfx942 and gfx950); added and listed as the compiler's, no warning. Waits and nops only: any other inserted instruction (an `s_setreg`, say) is an `exact:` error under every value. A region that spans several blocks gets what a later part needs between the parts (a warning) |
 | `preserves` | a tuple or list of `"exec"`, `"mode"`; left out or empty: nothing is promised; written only with `compiler="none"` | what a region inside other code leaves as it found it itself: the compiler does not save and restore it around the region. A name makes the region one inside other code. Nothing checks the promise |
 | `lock` | `False`, `True` (planned registers literal, the others as values), `"literal"` (every register and copy as emitted); an error on a region written `mode="auto"` | "The lock file" below |
+| `hoist` | `False` (also when left out), `True`; `True` only with `mode="manual"` at level `"assist"` (a `ValueError` otherwise, a `TypeError` for a value that is not a `bool`); not inherited by a nested region | the region's invariant arithmetic and constants may leave the loop; the instruction-level ops, placements and the instruction that defines a placed register stay. Listed under `hoisted` in the report. Needs `fly-region-manual-hoist` (SKILL.md §1, §5) |
 
 Left out, `compiler` is `"assist"` wherever the region is: no level comes from the region around it or from
 the kernel. `from flydsl.expr.region import current_mode, current_compiler`: the mode of the code being traced,
@@ -51,7 +52,8 @@ are written in the source only. A `compiler="check"` region overridden to `"auto
 compile: the checks of its level are off and its instructions are not kept as written (order and encodings are the
 compiler's); placements, the register plan and a lock still apply. The compile gives one `flydsl.RegionWarning`;
 overridden to `"manual"` it stays a `compiler="check"` region. An override that names no region is an error in the hint and a
-`flydsl.RegionWarning` in `FLYDSL_REGION_MODE`. A mode override does not switch a lock off. An `"auto"` region is
+`flydsl.RegionWarning` in `FLYDSL_REGION_MODE`. `*` (and the bare `manual`) sets the kernel default only: a
+region whose source writes `mode=` keeps it; name each such region to switch it (`qk=auto,v=auto`). A mode override does not switch a lock off. An `"auto"` region is
 not transparent: its two ends are scheduling boundaries.
 
 **Instruction-level ops** (what a `manual` region orders and a `compiler="check"` region may hold): `fx.copy` of
@@ -94,6 +96,8 @@ text report), `accesses` (the loads and stores the code generator was given per 
 `kind`, `want`, `got`, `result`, `why`, `copy_of`), `relocated`, `violations`, `regions`; per region entry `name`, `mode`, `block`,
 `status`, `instructions`, `waits`, `nops`, `vgpr_footprint`, `order`, `violations`, `listing` (`pos`, `k`, `asm`,
 `defs`, `ir`), `padding` (`asm`, `origin`: `author` or `compiler`, `after_pos`, `for_pos`), `relocated`,
+`order.hoisted` (only in a compile with a `hoist=True` region: `pos` -1, `k`, `asm`, `ir`, `src`, `by` `"now in
+bb.N"`; the text report adds the summary column `hoisted`),
 `unplanned_registers`, `loop_block`, `lock_key`, `lock_kind`. A region of several parts has one entry per part
 with `part` (and `parent` for a nested one), `mode` (`"auto"` / `"manual"`) and `compiler` (`"assist"` /
 `"check"`; an auto region is `"assist"`). LLVM's findings inside a message keep their names: a line starting
@@ -149,6 +153,7 @@ shape, so its lock is for one shape. The `locked` kernel of `example_min.py` sho
 | `x = reg.rocdl.VGPR32[40](x)`; `acc = reg.rocdl.VGPR32[64:68](acc)`; `reg.register_value(x, cls, start_idx=n)` | an SSA value. **Only the returned value is placed** |
 | `gA = reg.rocdl.SGPR32[36:40](fx.rocdl.make_buffer_tensor(A))` | a buffer resource: four SGPRs from a multiple of 4; every `fx.copy` through the returned tensor and tensors made from it uses them |
 | `fx.rocdl.mir(..., out=reg.rocdl.VGPR32[20])` | the result of a named instruction, also one nothing reads |
+| `v = reg.anchor(v, reg.rocdl.VGPR32)`; `o0, o1 = reg.anchor([o0, o1], reg.rocdl.VGPR32)` | a value anchor, not a placement: the value in some VGPR at this point, no fixed number; nothing moves its computation across the call or folds it into its reader. VGPR32 only. `auto` / `assist`: the empty tied asm (`"=v,0"`). `compiler="check"`: no instruction; the value must already have its register (enters the region, or `out=`); made in the region by an `fx.rocdl.mir` without `out=`, or read again without the anchor, is a `ValueError` at the end of the `with` |
 | `reg.RegisterAllocator(cls, start_idx).allocate(T)` | new register memory, laid out like `fx.SharedAllocator`. Not for an SGPR scalar carried round a loop |
 | `reg.cap("hot", vgprs=128)` | the region may not use `v128` or above; checked, reported under the region |
 | `reg.separate([...])`, `reg.ring(name, [...])`, `reg.share([...])` | groups: members in different registers / in one register. Preferences for vector registers; reported |
@@ -258,8 +263,8 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
   is a warning or an error: the author writes every wait and nop.
 - Limits: a long compare whose result is read by an instruction that names `vcc` as an operand does not write
   VCC (use the short select with `vcc=`, or place the mask in an SGPR pair); VCC cannot be connected on a wave32
-  target; EXEC is not an operand; an inline-asm value anchor has no replacement (a `compiler="check"` region
-  refuses it as inline asm); a compiler wait for one given load cannot be switched off.
+  target; EXEC is not an operand; a compiler wait for one given load cannot be switched off. An inline-asm value
+  anchor is `reg.anchor` ("Registers" above), also in a `compiler="check"` region.
 
 ## A kernel written on registers: `compiler="none"`
 

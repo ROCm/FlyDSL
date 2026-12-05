@@ -54,6 +54,9 @@ Rules that held across the kernels:
    per-iteration `v_add_u32`. Try
    such changes on the shipped kernel first and take *its* listing as the starting order; report them apart
    from the order. Not every such change gains: scalar tile offsets on the MoE kernel were slower.
+   Inside a `manual` region invariant arithmetic stays in the loop unless the region is written `hoist=True`
+   (SKILL.md §5): time it as an arm of its own, with the waves per SIMD of both arms (what leaves holds its
+   registers across the loop), and report it apart from the order too.
 3. **Gains from the instruction form.** Arithmetic written as `fx.rocdl.mir` fixes which instruction is emitted
    (and is ordered like a memory instruction). Softmax gained from this, not from order. Report it as
    "instruction form", not as order.
@@ -110,6 +113,7 @@ its own processes with fresh caches, arm order rotated per round, the first `--a
 | The next stage's first reads issued ahead (behind the barrier, or some MFMAs ahead of their use) | example; GEMM bf16; GEMM fp8 for two reads | GEMM fp8: one read must *not* be ahead (unequal turns); more reads ahead slower at one size |
 | Memory instructions in the places where the wave waits anyway | paged attention: two loads per waiting place (three or four are slower) | |
 | Constants and addresses in placed registers, set before the loop | paged attention | MoE: fragments in fixed registers; paged attention: placed LDS offsets no gain, placed invariants cost |
+| Loop-invariant arithmetic out of the loop with `hoist=True` (SKILL.md §5) | a paged-attention decode loop on gfx942, one measurement on a loaded host: 2.9 % faster than the same manual-mode code without it, every round beyond the A/A band, output bit-identical; measured with the developer switch `-amdgpu-fly-manual-hoist=2` (all manual-mode code asking), which gives the same code object as `hoist=True` on the region | not measured on another kernel |
 | The barrier's position among the MFMAs | MoE: the best position depends on the waves per SIMD | production GEMM: within noise |
 | Fewer wait lines (an order that lets the compiler need fewer; written group waits) | nowhere: a wait that does not block is free (example, paged attention: fewer wait lines, no gain) | |
 | Removing compiler padding | not available and not provable | |

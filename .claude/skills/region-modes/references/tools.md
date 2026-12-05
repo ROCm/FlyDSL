@@ -179,15 +179,26 @@ kernel (are the loads issued together, or is each one waited for?).
   first launch and `bitident.py` answers `NOT COMPARABLE` instead of `DIFFERENT`. `bitident.py` explains a
   difference only for element sizes 2, 4, 8.
 - **A kernel launched through a host wrapper**: do not retype the launcher's arguments. Call the shipped host
-  function with its `_run_compiled` replaced by a recorder, take `args` from the recorded call, and assert that
-  the compile keywords are the ones the case compiles with.
+  function with its launch replaced by a recorder and take `args` from the recorded call. Two cases:
+  - The host function launches through `_run_compiled` (`kernels/common/tensor_shim.py`, imported by many
+    kernel modules): replace it in the module that imported it, and assert that the compile keywords are the
+    ones the case compiles with.
+  - The `@flyc.jit` launcher is a free variable of the host function (`kernels/attention/flash_attn_generic.py`):
+    it is a cell of `host_fn.__closure__` (names in `host_fn.__code__.co_freevars`). Set its `cell_contents` to
+    a recorder that raises with its arguments and `CompilationContext.get_compile_hints()`
+    (`flydsl.compiler.kernel_function`), restore the cell, and enter `CompilationContext.compile_hints(hints)`
+    around the calls of the launcher. The host function can set `llvm_options` and fast math: without them the
+    case compiles another build.
 - **Use the kernel's own test**: its inputs, seed, configuration and tolerance (`reference_ok`, behind an
   environment switch so that the A/B processes do not pay for it). Say when the test itself was not run.
 - **Compile-only without a device**: with host tensors and `fx.Stream(None)` in `make_inputs` (switch on
   `COMPILE_ONLY`) a case compiles under `REGION_GPU=none`. Such a compile can differ from the device build in
   kernel-argument offsets: compare listings, not sha256. The lock section is the same.
 - **Positive-control arms**: the kernel's own switch (its scheduler option off, its fences removed), not
-  `example04:nohints`. Compare the code objects first: the hints can be inactive in the configuration.
+  `example04:nohints`. Compare the code objects first: the hints can be inactive in the configuration. For a
+  migrated kernel, the arm with its regions `auto`: `FLYDSL_REGION_MODE='*=auto'` does not switch regions written
+  `mode="manual"` (it sets the kernel default only), and naming them (`qk=auto,v=auto`) needs a comma, which an
+  arm's `K=V` cannot hold: make it a copy of the source with the regions written `mode="auto"`.
 - **Freeze the sources** of an `ab.py` run: every process imports them again. An arm's `K=V` cannot hold a
   comma. For a kernel whose launch is so long that the default 2100 launches would take minutes per process:
   `--samples 20 --launches 5 --warmup 10`.
