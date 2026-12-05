@@ -11,7 +11,63 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
-## region-v0.7
+## region-v0.8
+
+One wait call for every target; the default of `hazards=` follows the target; region messages and findings say
+what to write; the report marks what each region needs; a step table of a listing; a first example and a short
+skill card.
+
+1. **`fx.rocdl.wait(*, load=None, lds=None, **counters)`** writes a wait by counter on every target. `load=` and
+   `lds=` exist everywhere; any other keyword is a counter of the target by its own name (`vmcnt`, `lgkmcnt`,
+   `expcnt` on gfx942, gfx950 and gfx11; `loadcnt`, `storecnt`, `dscnt`, `kmcnt` on gfx120x; these and `xcnt`,
+   `asynccnt`, `tensorcnt` on gfx1250). On gfx942 and gfx950 its code object is byte-equal to that of
+   `fx.rocdl.s_waitcnt`, which stays. A counter the target lacks, one counter named twice, no counter and a count
+   out of range are errors that name the target's counters and end with their cure. The messages that name a
+   wait the compiler needs name it as `fx.rocdl.wait(...)`.
+2. **`hazards=` left out on a `compiler="check"` region is `"warn"` on gfx942 and gfx950 and `"fix"` on any other
+   target**, where most waits and nops the compiler needs are ones no call writes. A written value is kept on
+   every target. The report prints the value each check region was compiled with under the region table
+   (`region "clamp": hazards="error"`), and its entry in `report["regions"]` has the key `"hazards"`.
+3. **Messages and findings end with their cure** (`fix:` or `accept:`). Each kind of region check finding gets
+   one sentence behind its first line; a `bad-start` placement names the two nearest places that fit; the line on
+   an op that is not an instruction-level op is printed `check: ... a compiler="check" region holds ...` with its
+   cure; a scalar word of a fused value says to place the whole value; a carried value that changes its structure
+   says to write `fx.range_constexpr`; a scheduling hint refused in manual code names the call as written and the
+   block `with fx.region.drop_hints_in_manual():`; `tools/region_report.py --lock` names the cure of a key the
+   lock file lacks. A test checks every raise and warning text of the region code for a cure.
+4. **The report says what each region needs**: each entry of `report["regions"]` has `"action"` (`"none"`,
+   `"accept"`, `"fix"`), the report has `"action_needed"`. What the checks allow (code folded or merged away,
+   arithmetic emitted outside its region) stands in one block, `allowed, no action:`, apart from the findings.
+   The column `moved` of the region table is `relocated`, the listing marks a copy the compiler added with `c`,
+   and the occupancy line says `(static LDS only)`. `compiled.region_report_text()` returns the printed report.
+5. **`tools/asm2region.py LISTING --steps`** lifts nothing and prints the step table of a listing: per
+   instruction its position (as `--slice` counts), its kind, the position of the instruction that wrote each
+   register it reads or `live-in`, the offset of an LDS access, and in a loop body the registers carried from
+   the iteration before; head lines say how to name a step and where the table is less sure. The listing may be
+   the `hotloop.py` listing of one's own build. `--out DIR --name NAME` also writes `NAME_steps.txt` and
+   `NAME_steps.json`.
+6. **`lock=` on a region that the kernel's own mode makes `"auto"` is a `RegionError`** naming the `with` line.
+   A region that `FLYDSL_REGION_MODE` switches is reported on stderr, not as a warning, so a build that makes
+   warnings errors still runs the experiment: `region "hot": lock not compared: FLYDSL_REGION_MODE ("*=auto")
+   makes the region auto. fix: ...`, and the same for a `compiler="check"` region compiled as auto. Under the
+   `region_mode` hint both stay a `RegionWarning`.
+7. **The region helpers are reached from `fx.region` and `fx.rocdl`**: `fx.region.current_mode()`,
+   `fx.region.current_compiler()`, `with fx.region.drop_hints_in_manual():` and `fx.rocdl.kept_as_written`.
+   The import paths of `flydsl.expr.region` stay.
+8. **The lift tools name the instruction list `--oplist`**: `tools/asm2region.py` and `tools/asm2raw.py` both
+   take it, `--list` is refused with its cure, and without `--oplist` asm2region.py has llc of `$MLIR_PATH` or
+   `$REF_LLVM` write the list. `asm2region.py --hazards warn` writes `hazards="warn"`; `asm2raw.py` takes
+   `--hazards warn|error|fix`. `tools/region_compare.py` says that its command runs twice and must be one that
+   can be repeated. The skill's `hotloop.py --slice` prints the slice it took, and a function with no loop names
+   `--whole`.
+9. **Example 00** (`00-starter.py`): the smallest whole kernel with a region, its MMA written as `fx.gemm` and as
+   `fx.rocdl.mir(...)`, with the report and listing of both builds.
+10. **The region-modes skill is a short card** with its detail in references; the documents describe the calls,
+    options and texts above, the first build of a locked region (`FLYDSL_REGION_LOCK=update`), how to make a
+    `RegionWarning` an error (`python3 -W error::RuntimeWarning`; `-W error::flydsl.RegionWarning` in pytest),
+    and the placement of a live-in that is part of a wider value in a lifted region.
+
+## region-v0.7 (`4703cedcae16`)
 
 A lock change of what the compiler added is a warning; one switch to `"auto"` covers regions written manual; a
 buffer pointer of an element wider than a byte carries a byte offset; a tool compares a manual build with the
