@@ -69,9 +69,13 @@ def load_text(path, objdump=None):
     return codeobject.disassemble(path, objdump)
 
 
-def read_listing(text, func=None, path="the listing"):
-    """Lines of a hotloop.py listing, or of the largest (or named) function of an objdump text."""
-    funcs = OrderedDict()
+def read_listing(text, func=None, path="the listing", spans=None):
+    """Lines of a hotloop.py listing, or of the largest (or named) function of an objdump text.
+
+    spans: name -> (address, size) of the functions of a code object. A function is then every instruction in
+    its span, the label symbols inside it included; without it every symbol line of the text starts a function.
+    """
+    funcs, every = OrderedDict(), []
     cur = funcs.setdefault("", [])
     for raw in text.splitlines():
         m = codeobject.OBJDUMP_SYMBOL.match(raw)
@@ -82,6 +86,7 @@ def read_listing(text, func=None, path="the listing"):
         if m:
             asm = " ".join(m.group(1).split())
             cur.append(Line(asm, is_wait(asm) or is_nop(asm), int(m.group(2), 16)))
+            every.append(cur[-1])
             continue
         text = " ".join(raw.split())
         if not text or text.startswith(("#", "Disassembly of", ".amdgcn_target")) or "file format" in text:
@@ -91,6 +96,8 @@ def read_listing(text, func=None, path="the listing"):
         if not re.match(r"^[a-z_][a-z0-9_]*(\s|$)", text):
             continue
         cur.append(Line(text, is_wait(text) or is_nop(text)))
+    if spans:
+        funcs = {name: [line for line in every if lo <= line.addr < lo + size] for name, (lo, size) in spans.items()}
     if func is not None:
         if func not in funcs:
             raise SystemExit(f"asm2region: no function {func!r} in {path}; it has {[f for f in funcs if f]}")
@@ -2777,7 +2784,11 @@ def main(argv=None):
     if flow_oplist_path not in _OPLISTS:  # read once per process (asm2kernel.py lifts block after block)
         _OPLISTS[flow_oplist_path] = OpList(flow_oplist_path)
     oplist = _OPLISTS[flow_oplist_path]
-    lines = read_listing(load_text(a.listing, a.objdump), a.func, a.listing)
+    spans = None
+    if a.listing != "-" and codeobject.is_code_object(a.listing):
+        with open(a.listing, "rb") as fh:
+            spans = {f.name: (f.addr, f.size) for f in codeobject.functions(codeobject.Elf(fh.read()))}
+    lines = read_listing(load_text(a.listing, a.objdump), a.func, a.listing, spans)
     # the generated files name the listing by file name: its directory is the machine's, not part of the lift
     src = "standard input" if a.listing == "-" else os.path.basename(a.listing)
     if a.addr:

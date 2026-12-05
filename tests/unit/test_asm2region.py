@@ -879,6 +879,44 @@ def test_the_arch_of_a_code_object_is_the_one_its_elf_flags_name(tmp_path, capsy
     assert "(arch gfx942)" in (tmp_path / "lst" / "k_census.txt").read_text().splitlines()[0]
 
 
+def test_a_kernel_of_a_code_object_holds_the_labels_inside_it(tmp_path):
+    """No compile: a label symbol inside a kernel (a symbol with no type) gets its own line in the objdump text.
+    For a code object, --func names the kernel as the ELF has it, from its symbol to its end, labels included;
+    an objdump text given as a file is read as it is, so there the label starts a function of its own."""
+    bin_dir = os.path.join(os.environ.get("MLIR_PATH") or os.environ.get("REF_LLVM") or "", "bin")
+    if not os.path.isfile(os.path.join(bin_dir, "llvm-mc")):
+        pytest.skip("needs llvm-mc and llvm-objdump ($MLIR_PATH or $REF_LLVM)")
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    names = tmp_path / "ops.tsv"
+    names.write_text(GAP_OPS)
+    source, code_object = tmp_path / "k.s", tmp_path / "k.o"
+    body = ["v_mov_b32_e32 v1, v0", "v_not_b32_e32 v2, v1", "v_xor_b32_e32 v3, v2, v1", "v_and_b32_e32 v4, v3, v0"]
+    asm = "".join(f"\t{line}\n" for line in body)
+    source.write_text("\t.text\n\t.globl\tk\n\t.type\tk,@function\nk:\n" + asm.replace("\tv_xor", "inner:\n\tv_xor"))
+    mc = [os.path.join(bin_dir, "llvm-mc"), "-triple=amdgcn-amd-amdhsa", "-mcpu=gfx950", "-filetype=obj"]
+    subprocess.run(mc + [str(source), "-o", str(code_object)], check=True, capture_output=True)
+    objdump = os.path.join(bin_dir, "llvm-objdump")
+    argv = ["--name", "k", "--oplist", str(names), "--objdump", objdump]
+
+    def lifted(path, out, *options):
+        assert tool.main([str(path), "--out", str(tmp_path / out), *argv, *options]) == 0
+        expected = (tmp_path / out / "k.expected.lst").read_text().splitlines()
+        return [line for line in expected if not line.startswith("#")]
+
+    # the instructions behind the label, picked by address in the kernel
+    assert lifted(code_object, "behind", "--func", "k", "--addr", "8:c") == body[2:]
+    # the kernel's name, and no --func at all, select the whole kernel
+    assert lifted(code_object, "whole", "--func", "k") == body
+    assert lifted(code_object, "largest") == body
+    # the same code as objdump text: the label ends the kernel there
+    text = tmp_path / "k.txt"
+    text.write_text(tool.load_text(str(code_object), objdump))
+    with pytest.raises(SystemExit, match="asm2region: no instructions"):
+        tool.main([str(text), "--out", str(tmp_path / "text"), *argv, "--func", "k", "--addr", "8:c"])
+    assert lifted(text, "text_k", "--func", "k") == body[:2]
+    assert lifted(text, "text_inner", "--func", "inner") == body[2:]
+
+
 def test_the_generated_files_name_the_listing_without_its_directory(tmp_path):
     """No compile: the files a lift writes name the listing (and the instruction list) by file name; the
     directory, here given as the absolute path, is the machine's and stays out of what a user keeps. Covered:
