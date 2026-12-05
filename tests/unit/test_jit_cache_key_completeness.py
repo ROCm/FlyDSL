@@ -332,6 +332,18 @@ def test_memory_only_cache_never_fingerprints_the_toolchain(frontend, monkeypatc
     assert len(frontend) == 1
 
 
+def test_unwritable_cache_dir_compiles_uncached(frontend, monkeypatch, tmp_path):
+    (tmp_path / "file").touch()
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "file" / "cache"))
+
+    @flyc.jit
+    def launch(x: fx.Int32):
+        _ = x + 1
+
+    _compile(launch, 3)
+    assert len(frontend) == 1
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows resolves the toolkit from the installed ROCm SDK")
 def test_rocm_device_bitcode_namespaces_disk_entries(monkeypatch, tmp_path):
     from flydsl.compiler.backends import rocm
