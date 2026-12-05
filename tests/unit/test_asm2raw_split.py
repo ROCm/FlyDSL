@@ -1552,7 +1552,7 @@ JOINED_BEHIND = """\
 
 def _run(llvm, code_object: Path, out: Path, *extra):
     """(exit status, what the tool printed) of the tool on ``code_object`` with the flags ``extra``."""
-    argv = [str(code_object), "--out", str(out), "--lld", base.LINKER, "--list", llvm["list"], *extra]
+    argv = [str(code_object), "--out", str(out), "--lld", base.LINKER, "--oplist", llvm["list"], *extra]
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
         rc = tool.main(argv)

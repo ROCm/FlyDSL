@@ -612,6 +612,51 @@ def test_a_lifted_region_whose_hazards_the_compiler_fixes_passes_the_check_by_wh
 
 
 @base.end_to_end
+def test_a_lifted_region_is_written_with_the_hazards_asked_and_its_note_says_what_that_does(llvm):
+    """Only the written text: the split is not compiled, so the nop the region lacks is no error here."""
+    work = llvm["work"] / "hazards_text"
+    original = base._assemble(
+        llvm, work / "pads.co", cut.FRAME.format(name="pads_kernel", body=PADS.format(nop=""), **ASKS)
+    )
+    spans = [span for span, _verdict in cut._loops(llvm, original, work / "out", "pads_kernel")]
+    says = {
+        "warn": "reports what it needs.",
+        "error": "refuses the compile for a wait or nop it needs and does not hold.",
+        "fix": "adds the waits and nops the region needs.",
+    }
+    for hazards, note in says.items():
+        out = work / f"out_{hazards}"
+        flags = (split.LIFT_FLAG, "range1", split.HAZARDS_FLAG, hazards)
+        rc, report = cut._cut(llvm, original, out, "pads_kernel", spans, *flags)
+        text = (out / f"pads_kernel{split.SUFFIX}.py").read_text()
+        assert rc == 0, report
+        assert f'compiler="check", hazards="{hazards}"):\n' in text
+        assert f'under hazards="{hazards}" it ' in " ".join(text.split()) and note in " ".join(text.split()), text
+
+
+@base.end_to_end
+def test_a_lifted_region_whose_hazards_are_errors_compiles_only_where_it_holds_what_it_needs(llvm):
+    """Under --hazards error the compiler adds nothing: the loop that lacks its nop does not compile and fails the
+    check, the same loop with the nop written is the original."""
+    name = "refused_kernel"
+    rc, report, _loops, out, _original = _lift(llvm, name, PADS.format(nop=""), "range1", split.HAZARDS_FLAG, "error")
+    lines = report.splitlines()
+    assert rc == 1 and "check: the FlyDSL kernel did not compile" in lines, report
+    refused = 'detail: RegionError: a compiler="check" region needs a wait or nop that is not written'
+    assert any(line.strip().startswith(refused) for line in lines), report
+    assert lines[-1] == (
+        f"SPLIT FAILED: it did not compile; {name}{split.SUFFIX}.py and its code object are not kept"
+    ), report
+    produced = sorted(path.name for path in out.iterdir() if split.SUFFIX in path.name)
+    assert produced == [f"{name}{split.SUFFIX}.{kind}" for kind in ("region.json", "report.txt")]
+
+    name = "held_kernel"
+    held = _lift(llvm, name, PADS.format(nop="\ts_nop 0\n"), "range1", split.HAZARDS_FLAG, "error")
+    rc, report, _loops, out, original = held
+    assert 'compiler="check", hazards="error"):\n' in _same(rc, report, out, original, name)
+
+
+@base.end_to_end
 def test_what_the_compiler_added_in_a_lifted_region_fails_the_check_where_the_region_was_to_report(llvm, monkeypatch):
     """The check is told that the region reports its hazards: then the kernel is to be the original, and the
     nop the compiler added is a difference like any other."""
@@ -716,7 +761,7 @@ def test_the_flags_of_a_lifted_range_go_with_a_split_and_name_its_ranges(llvm, c
         (["--func", "pair_kernel", split.LIFT_FLAG, "range1"], "--lift names ranges of a split: give --split"),
         (["--func", "pair_kernel", split.HAZARDS_FLAG, "warn"], "--hazards is the hazards= of the lifted ranges"),
         ([*cutting, split.HAZARDS_FLAG, "fix"], "--hazards is the hazards= of the lifted ranges: give --lift"),
-        ([*cutting, split.LIFT_FLAG, "range1", split.HAZARDS_FLAG, "error"], "invalid choice: 'error'"),
+        ([*cutting, split.LIFT_FLAG, "range1", split.HAZARDS_FLAG, "bogus"], "invalid choice: 'bogus'"),
         ([*cutting, split.LIFT_FLAG, "range3"], "--lift 'range3' is not a range of this split: it has range1, range2"),
         ([*cutting, split.LIFT_FLAG, "range1,part1"], "--lift 'part1' is not a range of this split: it has range1, "),
         ([*cutting, split.LIFT_FLAG, ""], "--lift '' is not a range of this split"),

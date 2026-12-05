@@ -19,9 +19,10 @@ A line that cannot be written and has written lines on both sides cuts the fragm
 (<name>_p0, <name>_p1, ...). With --census nothing is lifted: the instructions are only counted.
 
 The instruction names and their operand classes are not built in: they are read from the list that LLVM
-writes with -amdgpu-fly-machine-op-list (--oplist, default oplist/mi-list-<arch>.tsv beside this file).
-A compile with the hint llvm_options={"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": <file>}
-writes that list for the arch it compiles for.
+writes with -amdgpu-fly-machine-op-list (--oplist). Without --oplist the tool has llc write the list for
+the arch into --out (llc of $MLIR_PATH or $REF_LLVM). A compile with the hint
+llvm_options={"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": <file>} writes the same list
+for the arch it compiles for.
 
 See docs/experimental/region_modes.md, "Lifting assembly into a region".
 """
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
@@ -2181,7 +2183,8 @@ def emit_region(a, insts, flow, name, src, skip=None):
     elif a.compiler == "assist":  # (asm2kernel.py --manual) the instructions in this order, not kept as written
         L.append('    with fx.region(name, mode="manual", lock=lock):')
     else:
-        hazards = "" if a.hazards in (None, "warn") else f', hazards="{a.hazards}"'
+        # a level that was asked is written: one left out is the region's default, not "warn" on every target
+        hazards = f', hazards="{a.hazards}"' if a.hazards else ""
         L.append(f'    with fx.region(name, mode="manual", compiler="check"{hazards}, lock=lock):')
     body = 0
     for k, inst in enumerate(insts):
@@ -2694,6 +2697,25 @@ flow_oplist_path = ""
 _OPLISTS = {}
 
 
+def write_oplist(arch, path):
+    """Have llc write the instruction list of ``arch`` to ``path``."""
+    root = os.environ.get("MLIR_PATH") or os.environ.get("REF_LLVM") or ""
+    llc = os.path.join(root, "bin", "llc") if root else "llc"
+    command = [llc, "-mtriple=amdgcn-amd-amdhsa", f"-mcpu={arch}", "-amdgpu-fly-machine-op"]
+    command += [f"-amdgpu-fly-machine-op-list={path}", "-filetype=null"]
+    try:
+        done = subprocess.run(command, input="define void @f() {\n  ret void\n}\n", capture_output=True, text=True)
+        why = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["it failed"])[-1]
+    except OSError as err:
+        why = str(err)
+    if why or not os.path.isfile(path) or os.path.getsize(path) == 0:
+        raise SystemExit(
+            f"asm2region: no --oplist was given and {llc} wrote no instruction list for {arch}"
+            + (f" ({why})" if why else "")
+            + ". fix: give --oplist FILE, or set REF_LLVM to an LLVM install built with the fly-machine-op extension"
+        )
+
+
 def main(argv=None):
     global flow_oplist_path
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -2703,7 +2725,12 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="directory for the generated files")
     ap.add_argument("--name", default="frag", help="name of the region and prefix of the files")
     ap.add_argument("--arch", help="the target (default: read from the code object's ELF flags; for a listing gfx942)")
-    ap.add_argument("--oplist", help="the list LLVM writes with -amdgpu-fly-machine-op-list for the arch")
+    ap.add_argument(
+        "--oplist",
+        help="the list LLVM writes with -amdgpu-fly-machine-op-list for the arch "
+        "(default: written to --out as machine-op-list-<arch>.tsv by llc of $MLIR_PATH or $REF_LLVM)",
+    )
+    ap.add_argument("--list", help=argparse.SUPPRESS)  # the name is --oplist in every tool: say so
     ap.add_argument("--func", help="objdump text: the function (default: the largest)")
     ap.add_argument("--addr", metavar="A:B", help="objdump input: the instructions at hex addresses A..B")
     ap.add_argument("--objdump", help="llvm-objdump for a code object (default: $REF_LLVM/bin/llvm-objdump)")
@@ -2727,9 +2754,9 @@ def main(argv=None):
         "--hazards",
         choices=("warn", "error", "fix"),
         help="with --compiler check: the hazards= written into the region, what a wait or nop the compiler needs and "
-        "the region does not hold becomes: warn (default, not written) a flydsl.RegionWarning, error a "
-        "flydsl.RegionError (on gfx942 / gfx950 the compiler adds it under neither: the binary of warn lacks it), "
-        "fix the compiler adds it (listed in the report as the compiler's)",
+        "the region does not hold becomes: warn a flydsl.RegionWarning, error a flydsl.RegionError (on gfx942 / "
+        "gfx950 the compiler adds it under neither: the binary of warn lacks it), fix the compiler adds it (listed "
+        "in the report as the compiler's); not given: no hazards= is written and the region takes its default",
     )
     # asm2kernel.py --manual: a manual region, not kept as written
     ap.add_argument("--plain-manual", action="store_true", help=argparse.SUPPRESS)
@@ -2773,6 +2800,8 @@ def main(argv=None):
         "with branches); writes <name>_census.txt/.json and no region",
     )
     a = ap.parse_args(argv)
+    if a.list is not None:
+        ap.error("--list is spelled --oplist. fix: write --oplist FILE")
     if a.hazards and a.compiler != "check":
         ap.error('--hazards is the hazards= of a compiler="check" region: --compiler assist has none')
     try:
@@ -2780,7 +2809,10 @@ def main(argv=None):
     except ValueError as err:
         ap.error(str(err))
 
-    flow_oplist_path = a.oplist or os.path.join(HERE, "oplist", f"mi-list-{a.arch}.tsv")
+    flow_oplist_path = a.oplist or os.path.join(a.out, f"machine-op-list-{a.arch}.tsv")
+    if not a.oplist and not os.path.exists(flow_oplist_path):
+        os.makedirs(a.out, exist_ok=True)
+        write_oplist(a.arch, flow_oplist_path)
     if flow_oplist_path not in _OPLISTS:  # read once per process (asm2kernel.py lifts block after block)
         _OPLISTS[flow_oplist_path] = OpList(flow_oplist_path)
     oplist = _OPLISTS[flow_oplist_path]

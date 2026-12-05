@@ -775,7 +775,7 @@ def _region_line(source):
 
 def test_the_level_is_written_in_the_region_call_and_is_no_parameter(tmp_path):
     """The generated function takes the live-ins, name and lock; the level (compiler= and hazards=) is written
-    literally into its fx.region call, and the default hazards="warn" is not written."""
+    literally into its fx.region call; a hazards= that is not asked is not written."""
     source, test = _lift_prologue(tmp_path, "default")
     (fn,) = [f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name == "pro"]
     assert [arg.arg for arg in fn.args.kwonlyargs] == ["name", "lock"]
@@ -783,8 +783,7 @@ def test_the_level_is_written_in_the_region_call_and_is_no_parameter(tmp_path):
     assert "padding" not in source and "hazards" not in source
     # the test kernel calls the region with its live-ins only
     assert "out = lifted.pro(**ins)" in test and "PADDING" not in test and "padding" not in test
-    assert _lift_prologue(tmp_path, "warn", "--hazards", "warn")[0] == source
-    for hazards in ("error", "fix"):
+    for hazards in ("warn", "error", "fix"):
         line = _region_line(_lift_prologue(tmp_path, hazards, "--hazards", hazards)[0])
         assert line == f'with fx.region(name, mode="manual", compiler="check", hazards="{hazards}", lock=lock):'
 
@@ -953,3 +952,46 @@ def test_the_generated_files_name_the_listing_without_its_directory(tmp_path):
             ), written
     assert (tmp_path / "out" / "cut" / "cut_p1_region.py").exists()  # the cut run did write pieces
     assert json.loads((tmp_path / "out" / "whole" / "whole_report.json").read_text())["oplist"] == "ops.tsv"
+
+
+def test_the_help_writes_no_file(tmp_path):
+    tool = REPO_ROOT / "tools" / "asm2region.py"
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    done = subprocess.run([sys.executable, str(tool), "--help"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode == 0 and "--oplist" in done.stdout
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_instruction_list_has_one_option_name(tmp_path, capsys):
+    """--list is no name of the instruction list: the refusal says which name to write."""
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    with pytest.raises(SystemExit) as refused:
+        tool.main([str(listing), "--out", str(tmp_path / "out"), "--list", str(tmp_path / "ops.tsv")])
+    assert refused.value.code == 2
+    assert "--list is spelled --oplist. fix: write --oplist FILE" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_without_an_instruction_list_llc_writes_one_into_the_output_directory(monkeypatch, tmp_path):
+    root = os.environ.get("MLIR_PATH") or os.environ.get("REF_LLVM") or ""
+    if not os.path.exists(os.path.join(root, "bin", "llc")):
+        pytest.skip("needs llc ($MLIR_PATH or $REF_LLVM)")
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    out = tmp_path / "out"
+    assert tool.main([str(listing), "--out", str(out), "--name", "own"]) == 0
+    written = out / "machine-op-list-gfx942.tsv"
+    # the list llc writes is the one a compile writes: the lift it gives is the lift of the compile's list
+    assert written.read_text() == _instruction_list(tmp_path, "gfx942").read_text()
+    assert json.loads((out / "own_report.json").read_text())["oplist"] == written.name
+
+    # an LLVM without the extension, or none: the tool says what to give, and lifts nothing
+    monkeypatch.setenv("MLIR_PATH", str(tmp_path / "no-llvm"))
+    with pytest.raises(SystemExit) as refused:
+        tool.main([str(listing), "--out", str(tmp_path / "out2"), "--name", "own"])
+    text = str(refused.value)
+    assert "wrote no instruction list for gfx942" in text and "fix: give --oplist FILE" in text
+    assert not list((tmp_path / "out2").glob("own*"))

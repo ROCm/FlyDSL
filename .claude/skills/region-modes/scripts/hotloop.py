@@ -17,8 +17,9 @@ Listing file format (what compare_listing.py compares):
 
 Usage:
     hotloop.py <code object> [--func NAME] [--loop N] [--out FILE] [--json FILE] [--whole]
-    hotloop.py <code object> --slice A:B --out FRAG.lst     instructions A..B of the hot loop (waits and
-                                                            nops not counted), with the '~' lines between them
+    hotloop.py <code object> --slice A:B --out FRAG.lst     instructions A..B of the hot loop, both ends
+                                                            included, counted from 0 without waits and nops,
+                                                            with the '~' lines between them
 """
 
 import argparse
@@ -251,6 +252,12 @@ def slice_lines(lines: List[str], first: int, last: int) -> List[str]:
     return out
 
 
+def slice_note(first: int, last: int, lines: List[str]) -> str:
+    """The line for stderr that says what a --slice holds: a range past the end of the loop gives fewer than asked."""
+    held = sum(1 for line in lines if not line.startswith("~"))
+    return f"hotloop: slice {first}:{last}: {held} instructions ({first}..{last} inclusive)"
+
+
 def render(info: dict) -> str:
     c = info["counts"]
     head = [
@@ -275,12 +282,18 @@ def main(argv=None) -> int:
     ap.add_argument("--whole", action="store_true", help="list the whole function instead of the hot loop")
     ap.add_argument("--out", help="write the listing here (default: stdout)")
     ap.add_argument("--json", help="write counts and metadata here")
-    ap.add_argument("--slice", metavar="A:B", help="only instructions A..B of the listing (a fragment)")
+    ap.add_argument(
+        "--slice",
+        metavar="A:B",
+        help="only instructions A..B of the listing (a fragment): both ends included, counted from 0 without waits "
+        "and nops; the waits and nops between them stay, and the slice is reported on stderr",
+    )
     a = ap.parse_args(argv)
     info = extract(a.code_object, a.func, a.loop, a.whole)
     if a.slice:
         first, last = (int(v) for v in a.slice.split(":"))
         info["lines"] = slice_lines(info["lines"], first, last)
+        print(slice_note(first, last, info["lines"]), file=sys.stderr)
         info["counts"] = counts(info["lines"])
         info["span"] = [f"instruction {first}", f"instruction {last} of {info['span'][0]}..{info['span'][1]}"]
     text = render(info)

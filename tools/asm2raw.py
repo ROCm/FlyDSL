@@ -1187,7 +1187,11 @@ def main(argv=None):
     ap.add_argument("--func", help="the kernel to lift (default: every kernel of the code object)")
     ap.add_argument("--llvm", help="LLVM install with the fly.mir.raw extension (default: $MLIR_PATH, $REF_LLVM)")
     ap.add_argument("--lld", help="the linker for --check (default: bin/ld.lld of --llvm, else ld.lld on PATH)")
-    ap.add_argument("--list", help="the list LLVM writes with -amdgpu-fly-machine-op-list (default: written to --out)")
+    ap.add_argument(
+        "--oplist", help="the list LLVM writes with -amdgpu-fly-machine-op-list (default: written to --out)"
+    )
+    # Hidden, and defined so that argparse's prefix matching cannot read --list (or --lis) as another option.
+    ap.add_argument("--list", help=argparse.SUPPRESS)
     ap.add_argument("--emit", default="ll,py", help="what to write: ll, py (default: both)")
     ap.add_argument(
         "--check",
@@ -1199,8 +1203,15 @@ def main(argv=None):
     ap.add_argument("--ranges", action="store_true", help="list the loop ranges of the kernel --func")
     ap.add_argument("--split", metavar="A:B[,C:D...]", help="write the kernel --func cut at these ranges (--emit py)")
     ap.add_argument("--lift", metavar="range1[,range2...]", help="with --split: lift these ranges into check regions")
-    ap.add_argument("--hazards", choices=("warn", "fix"), help="with --lift: the hazards= of the lifted regions")
+    ap.add_argument(
+        "--hazards",
+        choices=("warn", "error", "fix"),
+        help="with --lift: the hazards= of the lifted regions (default: warn): a wait or nop the region needs and "
+        "does not hold is a warning (warn), a compile error (error), or added by the compiler (fix)",
+    )
     args = ap.parse_args(argv)
+    if args.list is not None:
+        ap.error("--list is spelled --oplist. fix: write --oplist FILE")
 
     emit = set(args.emit.split(","))
     if not emit or emit - {"ll", "py"}:
@@ -1239,7 +1250,7 @@ def main(argv=None):
     os.makedirs(args.out, exist_ok=True)
     built_dir = args.built or args.out
     os.makedirs(built_dir, exist_ok=True)
-    list_path = args.list or os.path.join(args.out, f"machine-op-list-{args.arch}.tsv")
+    list_path = args.oplist or os.path.join(args.out, f"machine-op-list-{args.arch}.tsv")
     if not os.path.exists(list_path):
         make_list(tools, args.arch, list_path)
     table = read_list(list_path)

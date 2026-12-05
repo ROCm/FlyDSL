@@ -68,12 +68,13 @@ the loop; one the body writes and a later region reads is taken out of the body'
 the body reads and writes is a variable of the loop. A region behind the loop takes a register the loop names
 from the loop, also one the loop only reads: beside a value put together from several registers and placed,
 LLVM refuses those registers' values of the region in front. The compiler checks a lifted region: by default
-(--hazards warn) it adds nothing and the report names the waits and nops the region needs; under --hazards fix
-it adds them and the report names them: where the instructions differ by these alone, --check says so and
-passes, and any other difference fails it. A range that is no such loop, or holds what asm2region.py cannot
-write, is refused before anything is written, and --ranges says of each range that can be cut whether it is
-such a loop with every instruction one asm2region.py can write; whether the lifted kernel compiles to the
-original's instructions only --check says.
+(--hazards warn) it adds nothing and the report names the waits and nops the region needs; under --hazards error
+it adds nothing either, and a wait or nop the region needs and does not hold is a compile error
+(flydsl.RegionError), which fails the --check; under --hazards fix it adds them and the report names them: where
+the instructions differ by these alone, --check says so and passes, and any other difference fails it. A range
+that is no such loop, or holds what asm2region.py cannot write, is refused before anything is written, and
+--ranges says of each range that can be cut whether it is such a loop with every instruction one asm2region.py
+can write; whether the lifted kernel compiles to the original's instructions only --check says.
 
 Experimental, like the rest of region modes (docs/experimental/region_modes.md).
 """
@@ -885,7 +886,10 @@ def write(lifted, arch: str, regions, labels: dict, wires=None, launch=(), helpe
                 "branch, as tools/asm2region.py writes them, on values placed in the registers the original has "
                 "them in. The loop goes round as long as the range's compare says, and its body runs before the "
                 f'first test. The compiler checks such a region, and under hazards="{hazards}" it '
-                + ("adds the waits and nops the region needs." if hazards == "fix" else "reports what it needs."),
+                + {
+                    "fix": "adds the waits and nops the region needs.",
+                    "error": "refuses the compile for a wait or nop it needs and does not hold.",
+                }.get(hazards, "reports what it needs."),
                 110,
             ),
         ]
@@ -1603,7 +1607,7 @@ def run(args, lifted, tools: dict, built_dir: str, given) -> int:
 
     def oplist():
         # The list asm2raw.py read the kernel with, as the lifter reads it.
-        return lifter.OpList(args.list or os.path.join(args.out, f"machine-op-list-{args.arch}.tsv"))
+        return lifter.OpList(args.oplist or os.path.join(args.out, f"machine-op-list-{args.arch}.tsv"))
 
     if args.ranges:
         sys.stdout.write(raw.report_text(lifted, None) + ranges_text(lifted, oplist()))

@@ -14,38 +14,47 @@ LLVM writes the list once per process, so make one list per arch, each in a proc
 Compile only: nothing is launched. The compile is the one of tests/unit/test_asm2region.py.
 """
 
+import argparse
 import os
 import sys
 
-import torch
 
-import flydsl.compiler as flyc
-import flydsl.expr as fx
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("out", help="the file to write (its directory is made)")
+    args = ap.parse_args(argv)
+    out = os.path.abspath(args.out)
 
-if len(sys.argv) != 2:
-    sys.exit(__doc__)
-out = os.path.abspath(sys.argv[1])
-os.makedirs(os.path.dirname(out), exist_ok=True)
+    # Imported here: a wrong call or --help must not load a runtime or compile.
+    import torch
+
+    import flydsl.compiler as flyc
+    import flydsl.expr as fx
+
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer):
+        tid = fx.thread_idx.x
+        A[tid] = tid
+
+    @flyc.jit
+    def launch(A: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    hints = {"llvm_options": {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": out}}
+    flyc.compile[hints](launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
+    if not os.path.isfile(out) or os.path.getsize(out) == 0:
+        sys.exit(f"write_oplist: the compile did not write {out} (was a warm JIT cache used?)")
+    with open(out) as fh:
+        lines = fh.read().splitlines()
+    print(
+        f"write_oplist: {out}: {len(lines)} names for {os.environ.get('FLYDSL_GPU_ARCH', '?')}, "
+        f"{sum(1 for line in lines if line.split(chr(9))[1:2] == ['ok'])} usable"
+    )
+    return 0
 
 
-@flyc.kernel
-def kernel(A: fx.Pointer):
-    tid = fx.thread_idx.x
-    A[tid] = tid
-
-
-@flyc.jit
-def launch(A: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-    kernel(A).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-
-buf = torch.zeros(64, dtype=torch.int32)
-hints = {"llvm_options": {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": out}}
-flyc.compile[hints](launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
-if not os.path.isfile(out) or os.path.getsize(out) == 0:
-    sys.exit(f"write_oplist: the compile did not write {out} (was a warm JIT cache used?)")
-lines = open(out).read().splitlines()
-print(
-    f"write_oplist: {out}: {len(lines)} names for {os.environ.get('FLYDSL_GPU_ARCH', '?')}, "
-    f"{sum(1 for line in lines if line.split(chr(9))[1:2] == ['ok'])} usable"
-)
+if __name__ == "__main__":
+    sys.exit(main())

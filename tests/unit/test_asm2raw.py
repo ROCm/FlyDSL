@@ -324,6 +324,47 @@ def test_a_function_the_code_object_does_not_have_is_a_usage_error_before_anythi
 
 
 @pytest.mark.l0_backend_agnostic
+@pytest.mark.parametrize("spelling", ["--list", "--lis"])
+def test_the_option_of_the_other_tool_is_refused_with_the_spelling_to_write(tmp_path, capsys, spelling):
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as stop:
+        tool.main([str(tmp_path / "k.co"), "--out", str(out), spelling, str(tmp_path / "list.tsv")])
+    err = capsys.readouterr().err
+    assert stop.value.code == 2 and "--list is spelled --oplist. fix: write --oplist FILE" in err, err
+    assert not out.exists()
+
+
+@pytest.mark.l0_backend_agnostic
+def test_an_abbreviation_shared_by_two_options_stays_ambiguous(tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        tool.main([str(tmp_path / "k.co"), "--out", str(tmp_path / "out"), "--li", "x"])
+    assert stop.value.code == 2 and "ambiguous option: --li" in capsys.readouterr().err
+
+
+@pytest.mark.l0_backend_agnostic
+@pytest.mark.parametrize("value", ["warn", "error", "fix"])
+def test_every_value_of_hazards_is_taken_and_none_goes_without_lift(tmp_path, capsys, value):
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as stop:
+        tool.main([str(tmp_path / "k.co"), "--out", str(out), "--hazards", value])
+    err = capsys.readouterr().err
+    assert stop.value.code == 2 and "invalid choice" not in err, err
+    assert "--hazards is the hazards= of the lifted ranges: give --lift" in err
+    assert not out.exists()
+
+
+@pytest.mark.l0_backend_agnostic
+def test_help_writes_nothing(tmp_path):
+    """--help prints the usage and creates no file, also no byte code beside the tool."""
+    run = subprocess.run(
+        [sys.executable, "-B", str(TOOLS_DIR / "asm2raw.py"), "--help"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert run.returncode == 0 and "--oplist" in run.stdout and "--list" not in run.stdout
+    assert "{warn,error,fix}" in run.stdout
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.l0_backend_agnostic
 def test_relocations_against_the_code_are_counted():
     code = b"\0" * 16
     linked = co.Elf(_elf(code, 0x1000, [("k", 0x1000, 0)], {}, {}))
@@ -1476,7 +1517,7 @@ def _build(llvm, path: Path, wait="", preload=False) -> Path:
 
 def _lift(llvm, code_object: Path, out: Path, *extra, name=NAME, emit="ll"):
     """(exit status, report text of the kernel ``name``) of the tool run on ``code_object``."""
-    argv = [str(code_object), "--out", str(out), "--lld", LINKER, "--list", llvm["list"], "--emit", emit, *extra]
+    argv = [str(code_object), "--out", str(out), "--lld", LINKER, "--oplist", llvm["list"], "--emit", emit, *extra]
     rc = tool.main(argv)
     return rc, (out / f"{name}.report.txt").read_text()
 
@@ -1993,7 +2034,7 @@ def test_a_check_of_the_ir_without_a_linker_is_a_set_up_error_before_any_compile
     empty = tmp_path / "list.tsv"
     empty.write_text("")
     with pytest.raises(ValueError, match="holds no instruction"):
-        tool.main(argv + ["--emit", "py", "--list", str(empty)])
+        tool.main(argv + ["--emit", "py", "--oplist", str(empty)])
     assert not marker.exists()
 
 
