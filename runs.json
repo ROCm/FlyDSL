@@ -1,8 +1,45 @@
 {
  "schema": 1,
- "updated": "2026-12-05T00:43:26Z",
+ "updated": "2026-12-05T02:08:26Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47460290425,
+   "pr": 1577,
+   "commit": "f2d1df2d8c22840b42cc3e2fef4c7bc7756984f4",
+   "branch": "jit-cache-unwritable",
+   "event": "pull_request",
+   "title": "[Bugfix] Compile without the disk cache when its directory cannot be written",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47460290425",
+   "created_at": "2026-12-05T01:16:56Z",
+   "updated_at": "2026-12-05T02:05:33Z",
+   "actor": "Arist12",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-05T01:34:38Z",
+     "completed_at": "2026-12-05T02:05:32Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47460290425/job/145490055909",
+     "machine": "gbt350-odcdh1-b10-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-05T01:34:37Z",
+     "completed_at": "2026-12-05T02:00:23Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47460290425/job/145490055916"
+    }
+   ]
+  },
   {
    "run_id": 47416548827,
    "pr": 1575,
@@ -2009,49 +2046,6 @@
      "started_at": "2026-12-01T01:42:35Z",
      "completed_at": "2026-12-01T02:41:49Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862258"
-    }
-   ]
-  },
-  {
-   "run_id": 46552726463,
-   "pr": null,
-   "commit": "4e070a2fe6851cd8cec6bfe1856dda7347f5ad60",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463",
-   "created_at": "2026-12-01T01:21:47Z",
-   "updated_at": "2026-12-01T01:40:32Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-01T01:36:06Z",
-     "completed_at": "2026-12-01T01:40:15Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463/job/142326158261"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-01T01:35:36Z",
-     "completed_at": "2026-12-01T01:40:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463/job/142326158286"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-01T01:35:26Z",
-     "completed_at": "2026-12-01T01:40:12Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46552726463/job/142326158381"
     }
    ]
   }
