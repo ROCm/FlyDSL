@@ -35,9 +35,11 @@ from .lanes import lane_in_mask as lane_in_mask
 from .lanes import set_inactive as set_inactive
 from .lanes import strict_wwm as strict_wwm
 from .lanes import writelane as writelane
+from .mir import kept_as_written as kept_as_written
 from .mir import mir as mir
 from .universal import *
 from .utils import require_lds_dma_support
+from .wait import wait as wait
 
 # These ODS builders come from a not-yet-upstreamed LLVM patch. The DSL wrappers
 # live in .experimental; do not leave the raw callables on this module.
@@ -47,7 +49,8 @@ del _unaccepted_sched
 
 # The same for the fly-machine-op patch: ``mir`` is the wrapper, and it stays out
 # of ``__all__`` because it is unstable, as do the provisional lane-mask, inactive-lane
-# and kernel-ABI functions of ``.lanes`` and ``.kernel_abi``. ``fly_mir_raw`` is what a
+# and kernel-ABI functions of ``.lanes`` and ``.kernel_abi``, and ``kept_as_written``, the context
+# manager that goes with ``mir``. ``fly_mir_raw`` is what a
 # ``compiler="none"`` region becomes, ``fly_mir_raw_region`` with its ``_read`` inside other code; it
 # is written with ``mir`` too.
 for _machine_op in ("fly_mir", "fly_mir_se", "fly_mir_raw", "fly_mir_raw_region", "fly_mir_raw_region_read"):
@@ -75,6 +78,8 @@ __all__ = [
     "experimental",
     # Enums
     "SyncScope",
+    # From .wait
+    "wait",
     # Re-exported from .universal
     "s_waitcnt",
     "asyncmark",
@@ -197,7 +202,7 @@ def _hint_emitted(hint) -> bool:
         f'{hint} is a scheduling hint, and it is written in "{mode}" code (the kernel\'s region_mode, or '
         "the enclosing fx.region), where the written instruction order is final. fix: drop the hint and write "
         'the instructions in the order you want; for a helper shared with "auto" code, wrap its call in '
-        '"with drop_hints_in_manual():" (from flydsl.expr.region import drop_hints_in_manual).'
+        '"with fx.region.drop_hints_in_manual():".'
     )
 
 

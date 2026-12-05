@@ -867,7 +867,17 @@ class region:
     ``hazards=``. ``preserves=`` is written only together with
     ``compiler="none"``: a tuple of the names ``"exec"`` and ``"mode"``, what
     the region leaves as it found it; not written, nothing is promised.
+
+    The mode and level of the code being traced, and the block that drops
+    scheduling hints in manual code, are reached from the class too:
+    ``fx.region.current_mode()``, ``fx.region.current_compiler()`` and
+    ``with fx.region.drop_hints_in_manual():``.
     """
+
+    # The same objects as the module's functions, so one spelling reaches them from ``fx``.
+    current_mode = staticmethod(current_mode)
+    current_compiler = staticmethod(current_compiler)
+    drop_hints_in_manual = staticmethod(drop_hints_in_manual)
 
     def __init__(
         self,

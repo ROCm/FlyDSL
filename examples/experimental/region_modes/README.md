@@ -15,6 +15,7 @@ and compile for gfx950, and that document is the reference for everything below.
 
 | File | Shows | What you see when you run it |
 | --- | --- | --- |
+| `00-starter.py` | start here: the smallest whole kernel, loads, MFMAs and stores, with the MFMA written as `fx.gemm` and as `fx.rocdl.mir`; a `fx.range_constexpr` loop and a `fx.const_expr` flag in it; the region report printed | the row of the region says `manual`, order `ok`, and the waits are the compiler's; the listing is the written order, two loads and an MFMA per K step, and it is the same for `fx.gemm` and for `fx.rocdl.mir` |
 | `01-written_order.py` | `mode="manual"` against `mode="auto"`, with and without scheduler hints; the row and the listing of the report | the listing of the region is the schedule table, row by row; two rows swapped in the table are swapped in the listing; in `"auto"` code a line says whether the compiler's order happens to be the table's |
 | `02-check_and_hazards.py` | `compiler="check"`, `fx.rocdl.mir` with `out=` and `type=`, `hazards="warn"`, `"error"`, `"fix"` | one missing wait as a `flydsl.RegionWarning`, as a `flydsl.RegionError` with the call to write, and added by the compiler; the report says who wrote each wait and nop, the author or the compiler |
 | `03-register_plan.py` | values pinned to registers and a cap in a manual region; the register plan of the report | every pin `honoured`, and the pinned registers are the destinations in the listing; a pin at or above the cap is a `flydsl.RegionError` that names the register |
@@ -30,7 +31,7 @@ and compile for gfx950, and that document is the reference for everything below.
 From the repository root, with FlyDSL importable as for the other examples:
 
 ```bash
-python3 examples/experimental/region_modes/01-written_order.py
+python3 examples/experimental/region_modes/00-starter.py
 python3 -m pytest tests/unit/test_region_examples.py -k gfx950
 ```
 
@@ -56,7 +57,7 @@ device the script launches what it compiled.
 | Part | Example |
 | --- | --- |
 | `mode="auto"` | 01 |
-| `mode="manual"`, `compiler="assist"` (the level when none is written) | 01, 03, 04, 08, 09 |
+| `mode="manual"`, `compiler="assist"` (the level when none is written) | 00, 01, 03, 04, 08, 09 |
 | `compiler="check"` | 02; 07 (the region `asm2region.py` writes) |
 | `compiler="none"` | 05 (inside compiled code), 06 (the whole kernel), 07 (the kernel `asm2raw.py` writes) |
 | `hazards=` | 02 (`"warn"`, `"error"`, `"fix"`) |
@@ -64,8 +65,9 @@ device the script launches what it compiled.
 | `hoist=` | 09 |
 | the register plan | 03 (pins, `reg.cap`); 01, 04, 08 (`reg.register_place`); 02 (`out=`) |
 | `reg.anchor` (not a placement) | 09 |
-| `fx.rocdl.mir` | 02, 05, 06 |
-| the region report | 01 (row, listing), 02 (findings, who added a wait), 03 (plan), 05 (`raw_regions`), 06 (`raw`), 08, 09 (`hoisted`, copies) |
+| `fx.rocdl.mir` | 00 (an MFMA in an assist region), 02, 05, 06 |
+| the region report | 00 (the whole text report), 01 (row, listing), 02 (findings, who added a wait), 03 (plan), 05 (`raw_regions`), 06 (`raw`), 08, 09 (`hoisted`, copies) |
+| `fx.range_constexpr`, `fx.const_expr` (Python that runs while the kernel is traced) | 00 |
 | `r.bind`, `r.read`, `preserves=` | 05; `r.label` in 06 |
 | `tools/asm2raw.py`, `tools/asm2region.py` | 07 |
 

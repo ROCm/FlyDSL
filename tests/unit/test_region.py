@@ -3011,7 +3011,7 @@ def test_a_hint_in_manual_code_is_refused_by_the_name_written(monkeypatch, tmp_p
     assert text.startswith(f'{written} is a scheduling hint, and it is written in "manual" code'), text
     assert text.endswith(
         'fix: drop the hint and write the instructions in the order you want; for a helper shared with "auto" '
-        'code, wrap its call in "with drop_hints_in_manual():" (from flydsl.expr.region import drop_hints_in_manual).'
+        'code, wrap its call in "with fx.region.drop_hints_in_manual():".'
     ), text
 
 
@@ -3053,3 +3053,66 @@ def test_hazards_not_written_follows_the_target(monkeypatch, tmp_path, arch, wri
     assert [[entry["hazards"] for entry in table] for table in tables] == [[recorded]]
     (region,) = _only_report(compiled)["regions"]
     assert region["status"] == "ok"
+
+
+def test_the_queries_of_the_traced_code_are_reached_from_fx_region_and_fx_rocdl():
+    kept = importlib.import_module("flydsl.expr.rocdl.mir")
+    assert fx.region.current_mode is region_mod.current_mode
+    assert fx.region.current_compiler is region_mod.current_compiler
+    assert fx.region.drop_hints_in_manual is region_mod.drop_hints_in_manual
+    assert fx.rocdl.kept_as_written is kept.kept_as_written
+    from flydsl.expr.region import current_compiler, current_mode, drop_hints_in_manual
+    from flydsl.expr.rocdl.mir import kept_as_written
+
+    assert (current_mode, current_compiler, drop_hints_in_manual) == (
+        fx.region.current_mode,
+        fx.region.current_compiler,
+        fx.region.drop_hints_in_manual,
+    )
+    assert kept_as_written is fx.rocdl.kept_as_written
+
+
+def _compile_class_level_queries(seen, hint):
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        with fx.region("r", mode="manual"):
+            seen["mode"] = fx.region.current_mode()
+            seen["compiler"] = fx.region.current_compiler()
+            used = hint()
+            y = A[tid] + tid
+            if used is not None:
+                y = y + used
+        C[tid] = y
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    return flyc.compile(launch, ptr, ptr, compile_only=True)
+
+
+def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(name, raising=False)
+
+    def dropped():
+        with fx.region.drop_hints_in_manual():
+            fx.rocdl.sched_dsrd(1)
+
+    def kept():
+        with fx.rocdl.kept_as_written():
+            return fx.rocdl.mir("V_ADD_U32_e64", fx.thread_idx.x, fx.thread_idx.x, type=fx.Int32)
+
+    seen = {}
+    _compile_class_level_queries(seen, dropped)
+    assert seen == {"mode": "manual", "compiler": "assist"}
+    with pytest.raises(ValueError, match="is a scheduling hint"):
+        _compile_class_level_queries({}, lambda: fx.rocdl.sched_dsrd(1))
+    if hasattr(mlir_rocdl, "fly_mir"):
+        _compile_class_level_queries({}, kept)

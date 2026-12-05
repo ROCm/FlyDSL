@@ -37,6 +37,7 @@ EXAMPLE_ARCHITECTURES = {
     "extension/coop/01-warp_collectives.py": ("*",),
     "extension/coop/02-block_scan.py": ("*",),
     "experimental/register_allocation.py": ("gfx942", "gfx95*"),
+    "experimental/region_modes/00-starter.py": ("gfx942",),
     "experimental/region_modes/01-written_order.py": ("gfx942",),
     "experimental/region_modes/02-check_and_hazards.py": ("gfx942",),
     "experimental/region_modes/03-register_plan.py": ("gfx942",),
