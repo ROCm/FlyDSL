@@ -186,6 +186,9 @@ _ORDER_KINDS = (
     ("duplicated", "duplicated"),
     ("created", "created"),
 )
+# Arithmetic of a region written hoist=True that the compiler moved out of its loop: asked for, never a violation.
+# The key is in the report only when the compile had the switch; "by" says where it went ("now in bb.3").
+_HOISTED = "hoisted"
 # What the "order" column is a result of: printed under the summary table when a row has one.
 _ORDER_SCOPE = (
     "order: of the instruction-level ops only; arithmetic between them is not checked and can be merged or emitted "
@@ -1156,6 +1159,16 @@ def _plan_problems(plan: Sequence[dict], unchecked: bool = False) -> List[str]:
     return out
 
 
+def _hoisted_where(item: dict) -> str:
+    """``s_mov_b32 s12, 0x4000 (k 7) (k.py:9) now in bb.3``: a hoisted instruction has no position in its region."""
+    text = _norm(item.get("asm") or "?")
+    if item.get("k") is not None:
+        text += f" (k {item['k']})"
+    if item.get("src"):
+        text += f" ({item['src']})"
+    return f"{text} {item['by']}" if item.get("by") else text
+
+
 def _violation_lines(items: Sequence[object]) -> List[str]:
     out = []
     for item in items:
@@ -1175,6 +1188,8 @@ def _region_problems(region: dict, unchecked: bool = False) -> List[str]:
         found = False
         for key, verb in _ORDER_KINDS:
             for item in order.get(key) or []:
+                if key == "created" and item.get("by") == _HOISTED:
+                    continue  # the copy of a hoisted instruction in a manual kernel: asked for
                 found = True
                 out.append(f"order: {verb}: {_where(item)}")
         # The result is "violated" for any violation of the region; say so only if nothing else explains it.
@@ -1762,6 +1777,12 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
         moved = len(region["relocated"]) if "relocated" in region else "-"
         rows.append([_label(region), _level(region), region.get("block", "?"), status, *counts, *feet, moved, order])
     headers = ["region", "mode", "block", "status", "insts", "waits", "nops", "copies", "vgprs", "agprs", "moved"]
+    # Only a compile with the hoist switch has the key: any other report prints as before.
+    if any(_HOISTED in (region.get("order") or {}) for region in report["regions"]):
+        headers.append(_HOISTED)
+        for row, region in zip(rows, report["regions"]):
+            order = region.get("order") or {}
+            row.insert(-1, len(order[_HOISTED]) if _HOISTED in order else "-")
     if rows or not raw_regions(report):
         lines.extend(_table([*headers, "order"], rows))
     if any(row[-1] != "-" for row in rows):
@@ -1790,6 +1811,7 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
     for region in report["regions"]:
         order = region.get("order") or {}
         rows = [[key, _where(item)] for key in dict(_ORDER_KINDS) for item in order.get(key) or []]
+        rows += [[_HOISTED, _hoisted_where(item)] for item in order.get(_HOISTED) or []]
         # A register placement is a marker in the IR, not an instruction that was folded away.
         removed = [item for item in order.get("removed") or [] if not str(item.get("ir") or "").startswith(_PLACEMENT)]
         if listing:

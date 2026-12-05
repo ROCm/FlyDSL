@@ -50,6 +50,9 @@ REGION_SPANS_LLVM_SWITCH = "amdgpu-fly-region-spans"
 #: of accesses per region and the registers and occupancy of the kernel
 #: (``fly-region-access.patch``).
 REGION_ACCESSES_LLVM_SWITCH = "amdgpu-fly-region-accesses"
+#: Under it, loop-invariant arithmetic of a region written ``hoist=True`` may leave its loop; 0 (the default) is
+#: none, 1 as the regions say. An unsigned cl::opt: the value passed is an int.
+HOIST_LLVM_SWITCH = "amdgpu-fly-manual-hoist"
 #: ``gpu.func`` attribute written by ``register_allocation.cap``: a JSON list of
 #: ``{"region", "vgprs", "agprs"}``; and the function attribute that carries the
 #: caps to LLVM by region id, ``"<id>:<vgprs>:<agprs>,..."`` with -1 for no bound.
@@ -738,6 +741,9 @@ class RocmBackend(BaseBackend):
                     REGION_ACCESSES_LLVM_SWITCH: True,
                 }
             )
+        # A region written hoist=True: LLVM reads its flag only under this switch, 1 = as the regions say.
+        if module is not None and _has_hoist_region(module):
+            options[HOIST_LLVM_SWITCH] = 1
         # LLVM selects rocdl.fly.mir / rocdl.fly.mir.se only under the switch of the fly-machine-op
         # patch. An op it rejects comes back as a warning that the pipeline runner raises: an
         # LLVM error diagnostic does not fail the pass, so it could not be raised from here.
@@ -933,6 +939,16 @@ def _iter_gpu_kernel_funcs(module):
         for op in top.regions[0].blocks[0].operations:
             if op.operation.name == "gpu.func" and ("kernel" in op.attributes or "gpu.kernel" in op.attributes):
                 yield op
+
+
+def _has_hoist_region(module) -> bool:
+    """Whether a kernel of ``module`` has a region written ``hoist=True`` that is manual-mode code."""
+    from ...expr.region import kernel_regions
+
+    with module.context:
+        return any(
+            entry.get("hoist") for func_op in _iter_gpu_kernel_funcs(module) for entry in kernel_regions(func_op)
+        )
 
 
 def _has_machine_op(module) -> bool:

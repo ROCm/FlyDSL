@@ -216,6 +216,38 @@ def test_the_order_column_says_what_it_is_a_result_of():
     assert scope not in rr.format_report(report)
 
 
+def test_hoisted_instructions_are_listed_and_are_not_violations():
+    """A region written hoist=True: what left its loop is in ``order.hoisted``, asked for, never a violation."""
+    report = _report()
+    without = rr.format_report(report)
+    assert "hoisted" not in without  # a report of a compile without the switch prints as before
+    order = report["regions"][0]["order"]
+    order["hoisted"] = []  # the switch was on, nothing left the loop
+    text = rr.format_report(report)
+    header = next(line for line in text.splitlines() if line.startswith("region"))
+    assert header.split()[-3:] == ["moved", "hoisted", "order"]
+    hoisted = {"pos": -1, "k": 7, "asm": "s_mov_b32 s12, 0x4000", "by": "now in bb.3", "ir": "mul", "src": "k.py:9"}
+    order["hoisted"] = [hoisted]
+    rr.check_report(report)
+    text = rr.format_report(report)
+    row = next(line for line in text.splitlines() if line.startswith("region #3"))
+    assert row.split()[-2:] == ["1", "ok"]
+    assert "hoisted  s_mov_b32 s12, 0x4000 (k 7) (k.py:9) now in bb.3" in text
+    # A failed region lists its violations and not what was hoisted, nor its copy in a manual kernel.
+    order["created"] = [dict(hoisted, by="hoisted")]
+    report["regions"][0]["status"] = "violation"
+    order["result"] = "violated"
+    order["reordered"] = [{"pos": 3, "asm": "ds_read_b128 v[0:3], v8"}]
+    with pytest.raises(rr.RegionError) as failed:
+        rr.check_report(report)
+    assert "order: reordered: pos 3: ds_read_b128" in str(failed.value)
+    assert "s_mov_b32" not in str(failed.value)
+    # Positive control: the same copy made by anything else is a violation.
+    order["created"] = [dict(hoisted, by="allocation")]
+    with pytest.raises(rr.RegionError, match="order: created: .*s_mov_b32"):
+        rr.check_report(report)
+
+
 def test_removed_instructions_and_reported_copies_are_not_violations():
     report = _report()
     order = report["regions"][0]["order"]

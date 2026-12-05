@@ -24,7 +24,12 @@ from flydsl._mlir._mlir_libs import _mlirDialectsFly
 from flydsl._mlir.dialects import llvm
 from flydsl._mlir.dialects import rocdl as mlir_rocdl
 from flydsl.compiler import jit_function, region_report
-from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH, REGION_SPANS_LLVM_SWITCH, RocmBackend
+from flydsl.compiler.backends.rocm import (
+    HOIST_LLVM_SWITCH,
+    REGION_MODES_LLVM_SWITCH,
+    REGION_SPANS_LLVM_SWITCH,
+    RocmBackend,
+)
 from flydsl.experimental import register_allocation as reg
 
 torch = pytest.importorskip("torch")
@@ -222,6 +227,8 @@ def _begin_flags(ir_text: str) -> list:
 _AUTO, _ASSIST, _CHECK = 0, 1, 3
 #: Bit 2, beside the two of a check region: the compiler adds no wait and no nop in it.
 _NOTHING_ADDED = 4
+#: Bit 3, beside bit 0 only: loop invariants of the region may leave its loop (``hoist=True``).
+_HOIST = 8
 _BUILT_WITHOUT = "The code was built without them: on the device it can read a value before it has arrived."
 #: The region arguments of a check region.
 CHECK = {"mode": "manual", "compiler": "check"}
@@ -616,6 +623,87 @@ def test_the_level_reaches_llvm_as_the_flags_of_the_begin_marker(compile_region,
     monkeypatch.setenv("FLYDSL_REGION_MODE", "manual")
     compile_region(variant="nested")
     assert _begin_flags(compile_region.counter["ir"]) == [_ASSIST, _ASSIST]
+
+
+def test_hoist_is_written_on_a_manual_assist_region_only_and_the_error_says_why():
+    with pytest.raises(TypeError, match="region hoist must be True or False, got 1"):
+        fx.region("body", mode="manual", hoist=1)
+    for region, why in (
+        ({}, 'write mode="manual" on the region itself'),
+        ({"mode": "auto"}, 'in "auto" code the compiler moves loop invariants anyway'),
+        (CHECK, 'a compiler="check" region is emitted as written, nothing leaves it'),
+        ({"mode": "manual", "compiler": "none"}, 'a compiler="none" region is emitted as written, nothing leaves it'),
+    ):
+        with pytest.raises(
+            ValueError, match='hoist=True is written only with mode="manual" and compiler="assist"'
+        ) as no:
+            fx.region("body", hoist=True, **region)
+        assert why in str(no.value)
+        fx.region("body", hoist=False, **region)  # False is what not writing it is
+    fx.region("body", mode="manual", hoist=True)
+    fx.region("body", mode="manual", compiler="assist", hoist=True)
+
+
+def _has_hoist_switch() -> bool:
+    try:
+        _mlirDialectsFly.set_llvm_option_int(
+            HOIST_LLVM_SWITCH, _mlirDialectsFly.set_llvm_option_int(HOIST_LLVM_SWITCH, 0)
+        )
+        return True
+    except RuntimeError:
+        return False
+
+
+def test_hoist_reaches_llvm_as_a_flag_and_a_switch(compile_region, monkeypatch):
+    """``hoist=True`` is bit 3 of the begin marker, ``"hoist"`` in the region table, and the switch at 1.
+
+    No other region and no other kernel gets either: their LLVM options do not change.
+    """
+    asked = []
+    real = RocmBackend.required_llvm_options
+
+    def spy(self, module=None, *, compile_hints):
+        options = real(self, module, compile_hints=compile_hints)
+        asked.append(options)
+        return options
+
+    monkeypatch.setattr(RocmBackend, "required_llvm_options", spy)
+    built = _has_hoist_switch()
+    for region, variant, flags, hoisted in (
+        ({"mode": "manual", "hoist": True}, None, _ASSIST | _HOIST, True),
+        ({"mode": "manual", "hoist": True}, "around_loop", _ASSIST | _HOIST, True),
+        ({"mode": "manual"}, None, _ASSIST, False),
+        ({}, None, _AUTO, False),
+        # Not inherited: the inner region says it itself.
+        ({"mode": "manual", "hoist": True}, "nested", [_ASSIST | _HOIST, _ASSIST], True),
+    ):
+        asked.clear()
+        if variant == "nested":
+            monkeypatch.setenv("FLYDSL_REGION_MODE", "manual")  # the inner region is manual-mode code too
+        refused = None
+        try:
+            compile_region(region=region, variant=variant)
+        except RuntimeError as err:
+            refused = str(err)
+        # An LLVM without the switch refuses the compile that needs it, by name; it never drops the switch.
+        assert (refused is not None) == (hoisted and not built), refused
+        assert refused is None or HOIST_LLVM_SWITCH in refused, refused
+        monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
+        expected = flags if isinstance(flags, list) else [flags]
+        assert _begin_flags(compile_region.counter["ir"]) == expected, region
+        assert (asked[-1].get(HOIST_LLVM_SWITCH) == 1) is hoisted, (region, asked[-1])
+        assert isinstance(asked[-1].get(HOIST_LLVM_SWITCH, 0), int) and not isinstance(
+            asked[-1].get(HOIST_LLVM_SWITCH), bool
+        )
+        # The region table, a JSON string attribute of the IR: only a hoist=True region has the key.
+        assert compile_region.counter["ir"].count("\\22hoist\\22: true") == (1 if hoisted else 0), region
+
+    # A switch that makes the region "auto" makes it auto code: no flag and no switch, so the same
+    # compile as the auto region above, which the cache answers.
+    monkeypatch.setenv("FLYDSL_REGION_MODE", "body=auto")
+    compiles = compile_region.counter["n"]
+    compile_region(region={"mode": "manual", "hoist": True})
+    assert compile_region.counter["n"] == compiles
 
 
 @pytest.mark.parametrize("arch, asked", [("gfx942", True), ("gfx950", True), ("gfx1250", False)])

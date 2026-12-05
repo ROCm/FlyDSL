@@ -204,6 +204,8 @@ FLAG_MANUAL = 1
 FLAG_EXACT = 2
 #: With the two above: the compiler adds no wait and no nop in the region and reports the ones it needs.
 FLAG_REPORT = 4
+#: With ``FLAG_MANUAL`` only: the compiler may move loop-invariant arithmetic of the region out of its loop.
+FLAG_HOIST = 8
 #: The targets whose compiler reads ``FLAG_REPORT``. For any other the compiler adds what it needs.
 _REPORT_ARCHS = ("gfx942", "gfx950")
 _SWITCH_SETS = 'a switch sets only "auto" / "manual"'
@@ -733,6 +735,10 @@ class region:
     compiler="check"``; not written it is ``"warn"``. ``None`` is not a value
     of any of the three: leave the argument out.
 
+    ``hoist=True``, only with ``mode="manual"`` at level ``"assist"``, lets the
+    compiler move the region's loop-invariant arithmetic out of its loop; the
+    report lists it under ``hoisted``. A nested region does not inherit it.
+
     ``lock=True`` keeps the region in ``<kernel file>.regions.lock`` and compares
     it on every compile (``FLYDSL_REGION_LOCK=update`` rewrites the file): the
     instruction order, the waits and nops written in it, and the registers the
@@ -763,6 +769,7 @@ class region:
         hazards: Literal["warn", "error", "fix"] = _NOT_WRITTEN,
         preserves: Sequence[Literal["exec", "mode"]] = _NOT_WRITTEN,
         lock: Union[bool, Literal["literal"]] = False,
+        hoist: bool = False,
         padding=_REMOVED,
     ):
         if not isinstance(name, str) or not _NAME.match(name):
@@ -826,12 +833,30 @@ class region:
                 f'region "{name}": lock={lock!r} on a compiler="{compiler}" region: its code is emitted as written, '
                 "so there is nothing a lock could keep. Leave lock= out"
             )
+        if not isinstance(hoist, bool):
+            raise _refused(hoist, bool)(f"region hoist must be True or False, got {hoist!r}")
+        if hoist and (mode != "manual" or compiler in ("check", COMPILER_NONE)):
+            level = "assist" if compiler is _NOT_WRITTEN else compiler
+            raise ValueError(
+                f'region "{name}": hoist=True is written only with mode="manual" and compiler="assist", got '
+                f"mode={mode!r}, compiler={level!r}: "
+                + (
+                    'write mode="manual" on the region itself'
+                    if mode is None
+                    else (
+                        'in "auto" code the compiler moves loop invariants anyway'
+                        if mode != "manual"
+                        else f'a compiler="{level}" region is emitted as written, nothing leaves it'
+                    )
+                )
+            )
         self.base_name = name
         self.declared = mode
         self.declared_compiler = "assist" if compiler is _NOT_WRITTEN else compiler
         self.declared_hazards = "warn" if hazards is _NOT_WRITTEN else hazards
         self.preserves = promised
         self.lock = lock
+        self.declared_hoist = hoist
 
     def __enter__(self):
         from ..compiler.kernel_function import CompilationContext
@@ -854,6 +879,8 @@ class region:
         self.compiler = self.declared_compiler if self.mode == "manual" else "assist"
         # Outside a check region there is nothing to choose: the compiler adds what it needs.
         self.hazards = self.declared_hazards if self.compiler == "check" else "fix"
+        # A region a switch makes "auto" is auto code, which the compiler hoists from anyway.
+        self.hoist = self.declared_hoist and self.mode == "manual"
         stack = _open_regions()
         outer = stack[-1] if stack else None
         if outer is not None and outer.compiler == "check":
@@ -927,6 +954,8 @@ class region:
             # hazards="fix" is the compiler adding the waits and nops it needs; the other two are it adding none.
             if self.hazards != "fix" and _target_arch().startswith(_REPORT_ARCHS):
                 flags |= FLAG_REPORT
+        if self.hoist:
+            flags |= FLAG_HOIST
         self._begin = rocdl.fly_region_begin(self.id, flags)
         if self.compiler == "check":
             # What is written in a check region is what is emitted: its machine-instruction
@@ -1003,6 +1032,8 @@ class region:
             "lock": self.lock,
             "file": self._file,
         }
+        if self.hoist:
+            entry["hoist"] = True  # left out otherwise: the table of a region that does not ask is unchanged
         if self.compiler == COMPILER_NONE:
             # The first read made the op: nothing but reads stands behind it.
             if self._read:

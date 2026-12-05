@@ -16,7 +16,7 @@ removed without a deprecation period.
 
 | Piece | Where |
 | --- | --- |
-| `fx.region(name, *, mode=..., compiler=..., hazards=..., preserves=..., lock=False)` | `python/flydsl/expr/region.py` |
+| `fx.region(name, *, mode=..., compiler=..., hazards=..., preserves=..., lock=False, hoist=False)` | `python/flydsl/expr/region.py` |
 | compile hint `region_mode`; `FLYDSL_REGION_MODE` | the same module |
 | the region report, `flydsl.RegionError`, `flydsl.RegionWarning`, the region lock | `python/flydsl/compiler/region_report.py` |
 | `tools/region_report.py` | prints reports, compares them with a lock file |
@@ -149,11 +149,21 @@ for k in range(0, n, 2):
 
   | The compiler does not | Write instead |
   | --- | --- |
-  | hoists loop-invariant arithmetic out of a loop that holds manual-mode code (the outer loops too) | compute it before the loop |
+  | hoists loop-invariant arithmetic out of a loop that holds manual-mode code (the outer loops too) | compute it before the loop, or write `hoist=True` on the region (below) |
   | keeps a constant in a register across the loop: it is materialised in front of each use | a placed named move before the loop, `fx.rocdl.mir("S_MOV_B32", bits, type=fx.Int32, out=reg.rocdl.SGPR32[n])` |
   | merges arithmetic that two branch arms share | compute it once before the branch |
   | fuses neighbouring LDS reads or writes into a wide one (`ds_read2_b64`), or neighbouring stores | name the wide instruction with `fx.rocdl.mir`, or write the wide access |
   | reorders arithmetic and loads for the wait counters | write the loads first, and producers apart from their readers |
+- **`hoist=True`** on a `mode="manual"` region of level `assist` lets the compiler move the region's
+  loop-invariant arithmetic out of its loop: `with fx.region("pa", mode="manual", hoist=True):`. Memory
+  accesses, MMAs and the other instruction-level ops stay where they are written, and so does a `reg.anchor`;
+  invariant arithmetic in front of an anchor can still leave the loop, and the anchor then costs a copy in the
+  loop: anchor such a value in front of the loop. What left the loop is listed in the report (`hoisted`, below); it is never
+  an error. A nested region does not inherit it: write it on each region. `hoist=True` on an `"auto"` region
+  (the compiler hoists there anyway), on a `compiler="check"` or a `compiler="none"` region (emitted as written)
+  is an error at the `with` line. A switch that makes the region `"auto"` makes it auto code. The listing changes
+  with it, so a locked region fails its lock once: rewrite it with `FLYDSL_REGION_LOCK=update`. There is no
+  kernel-level spelling: put the loop into a region.
 - **What is written is emitted.** A memory access, a wait, nop or barrier, an MMA or an `fx.rocdl.mir` op of
   manual-mode code that the compiler merges with an identical one, deletes because its value is unused, or
   fuses with a neighbour into a wider access is the violation `removed`. A memory access or target intrinsic
@@ -234,6 +244,12 @@ what the compiler added against the lock; the register plan. The kernel's placem
 line, and the ones that were not met are printed; `--plan` prints all, `--listing` the instructions.
 When a row has an order result, the line `order: of the instruction-level ops only; arithmetic between them is
 not checked and can be merged or emitted behind an op written after it` stands under the table.
+
+In a kernel with a `hoist=True` region, the `order` of a part can hold the key `hoisted`, and the summary has
+the column `hoisted` (`-` for a part without the key); any other report has neither. Each item is an instruction that
+left the loop: `asm`, `k`, `ir`, `src` and `by`, where it went (`"now in bb.3"`); `pos` is -1. It can be a
+constant that instruction selection made for the arithmetic. The text report lists them under the part,
+`hoisted  s_mov_b32 s12, 0x4000 (k 7) now in bb.3`. They are never a violation.
 
 For a part the compiler adds nothing to (gfx942 and gfx950, `hazards="warn"` or `"error"`) the text report has
 one line under the table, `region "mma": needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the
