@@ -338,7 +338,6 @@ ALLOWLIST = [
     ("python/flydsl/expr/region.py", "__init__", "region compiler must be one of {}, got {"),
     ("python/flydsl/expr/region.py", "__init__", "region hazards must be one of {}, got {}"),
     ("python/flydsl/expr/region.py", "__init__", "region hoist must be True or False, got "),
-    ("python/flydsl/expr/region.py", "__init__", 'region lock must be False, True or "lite'),
     ("python/flydsl/expr/region.py", "__init__", "region mode must be one of {}, got {}"),
     ("python/flydsl/expr/region.py", "__init__", "region name must match {}, got {}"),
     ("python/flydsl/expr/region.py", "_bound_value", '{} of region "{}": the value is an index'),

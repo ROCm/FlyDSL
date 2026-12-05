@@ -6,9 +6,14 @@ The detail behind the card (`SKILL.md`), which keeps the procedure.
 
 `fx.region(..., lock=True)` stores the region's emitted instructions in
 `<file>.regions.lock`, beside the source file that contains the `with fx.region(...)`
-statement, and compares them on a compile and on a disk-cache hit. The first build of a locked
-region (a new file, a copied example, a new shape) has no entry and fails: build it first with
-`FLYDSL_REGION_LOCK=update`, as below, then without. A locked region that a
+statement, and compares them on a compile and on a disk-cache hit. A build whose lock file does
+not exist yet (a new file, a copied example in a directory of its own) writes the file and goes on,
+with one line on stderr: `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.` A lock file
+that existed when the process started but has no section for the region (a new shape, another arch, a
+region added to a locked kernel) fails: build it with `FLYDSL_REGION_LOCK=update`, as below, then without.
+A lock file this process wrote on a first build takes the sections it lacks (another arch, shape or
+configuration later in the process; its present sections are compared as always), with one line on stderr:
+`region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`. A locked region that a
 switch makes `auto` is an experiment: not compared, one `RegionWarning` (`region "qk": lock not
 compared: ...`), and `FLYDSL_REGION_LOCK=update` under the switch is a `RegionError` that
 leaves the file as it is. A later call in the same process
@@ -26,9 +31,9 @@ FLYDSL_REGION_LOCK=update REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --cas
 REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --out $PWD/try2'                             # check
 ```
 
-- **Write it only with `FLYDSL_REGION_LOCK=update`, never by hand**: the file is the
-  compiler's statement of what it emitted. A copied kernel needs its lock copied or
-  rewritten.
+- **Write it only by a build (the first one, or `FLYDSL_REGION_LOCK=update`), never by hand**: the file is the
+  compiler's statement of what it emitted. A copied kernel writes its own lock on
+  its first build, or takes a copy of the original's.
 - It compares (*lock format 3*): order, opcodes, immediates, the waits and nops you wrote,
   and planned registers literally; unplanned registers as values, per part; what the
   compiler added (`~` lines): a change is one `RegionWarning` and the compile goes on,

@@ -185,14 +185,19 @@ an error: `warnings.simplefilter("error", flydsl.RegionWarning)`, or `python3 -W
 
 `lock=True` on a `mode="manual"` region keeps its emitted instructions in `<file>.regions.lock`, beside the
 source file that holds the `with fx.region(...)` statement, and compares them on every compile and cache hit.
-Its first build (a new file, a copied example) has no entry and fails: run it with `FLYDSL_REGION_LOCK=update`.
+A build whose lock file does not exist yet writes it and goes on, with one line on stderr:
+`region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.`
+A lock file that existed when the process started but has no section for the region (a new shape, another
+arch) fails: run that build with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a first build
+takes the sections it lacks (another arch, shape or configuration later in the process), with one line on
+stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`
 
 ```bash
 FLYDSL_REGION_LOCK=update REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'       # write
 REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'                                 # check
 ```
 
-- **Write it only with `FLYDSL_REGION_LOCK=update`, never by hand.**
+- **Write it only by a build (the first one, or `FLYDSL_REGION_LOCK=update`), never by hand.**
 - It compares order, opcodes, immediates, your waits and nops, and planned registers literally; unplanned
   registers as values (`v%3`), so an edit elsewhere that renumbers registers does not fail it. `lock="literal"`
   compares every register. The waves per SIMD the registers allow are compared too.

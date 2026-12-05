@@ -851,7 +851,9 @@ class region:
     register of a ``compiler="check"`` region). A register nobody planned is
     compared as a value, which instruction it feeds, not by its number, so an
     edit elsewhere that only renumbers registers does not fail the lock.
-    ``lock="literal"`` compares every register as emitted. A change of the
+    ``lock="literal"`` compares every register as emitted. ``lock="digest"``
+    keeps one sha256 line per part instead of its lines; a difference names the
+    part, and a rewrite with ``lock=True`` shows the lines. A change of the
     waves per SIMD that the registers of the kernel allow fails the lock too;
     a change of the waits, nops and register copies the compiler adds is a
     :class:`flydsl.RegionWarning`, since code in front of the region can change them.
@@ -887,7 +889,7 @@ class region:
         compiler: Literal["assist", "check", "none"] = _NOT_WRITTEN,
         hazards: Literal["warn", "error", "fix"] = _NOT_WRITTEN,
         preserves: Sequence[Literal["exec", "mode"]] = _NOT_WRITTEN,
-        lock: Union[bool, Literal["literal"]] = False,
+        lock: Union[bool, Literal["literal", "digest"]] = False,
         hoist: bool = False,
         padding=_REMOVED,
     ):
@@ -942,9 +944,12 @@ class region:
                 f"compiler={compiler!r}: it names what a region written on registers leaves as it found it. "
                 "Leave preserves= out"
             )
-        # A bool or "literal", as the annotation says: 1 is neither, although 1 == True.
-        if not isinstance(lock, (bool, str)) or lock not in (False, True, "literal"):
-            raise _refused(lock, bool, str)(f'region lock must be False, True or "literal", got {lock!r}')
+        # A bool, "literal" or "digest", as the annotation says: 1 is neither, although 1 == True.
+        if not isinstance(lock, (bool, str)) or lock not in (False, True, "literal", "digest"):
+            raise _refused(lock, bool, str)(
+                f'region lock must be False, True, "literal" or "digest", got {lock!r}. fix: pass one of them, or '
+                "leave lock= out"
+            )
         if lock and mode == "auto":
             raise ValueError(
                 f'region "{name}": lock={lock!r} on a region written mode="auto": a lock records the instruction '

@@ -98,7 +98,10 @@ unplanned registers, is recorded on ``~`` lines: a change there is a
 :class:`RegionWarning` with one line per change, since code in front of the
 region can change it too; which registers such a copy uses is not compared. In a
 compile that fails the lock these lines are part of the error.
-``lock="literal"`` compares every register and every copy.
+``lock="literal"`` compares every register and every copy. ``lock="digest"``
+keeps one line per part instead of its lines, the sha256 of what a ``lock=True``
+part compares: a difference names the part, and what the compiler added is not
+compared there.
 
 ``accesses`` counts the loads and stores of the kernel that reached the code
 generator, per region and kind (``load.as1``). The front end counts what was
@@ -117,6 +120,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import warnings
 from collections import Counter
@@ -162,7 +166,9 @@ __all__ = [
 ]
 
 LOCK_SUFFIX = ".regions.lock"
-LOCK_FORMAT = 3
+LOCK_FORMAT = 4
+# Read as well: format 3 has no digest part and no "lds_waves=", and is otherwise this format.
+_LOCK_READ = (3, LOCK_FORMAT)
 _PADDING_MARK = "~"
 # In a printed listing only: a copy the compiler added, counted in the "copies" column.
 _COPY_MARK = "c"
@@ -185,7 +191,14 @@ _LOCK_HEADER = f"""\
 # waits, nops and copies between unplanned registers. A change of them is a
 # RegionWarning (a copy is compared without its register numbers); a change of the
 # waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
+# A part of a region locked with lock="digest" is one line "= digest sha256:<hex>
+# lines=<n>": the hash of the part's lines without the "~" ones. A difference
+# names the part; lock=True shows its lines.
 """
+# One line for the lines of a part of a lock="digest" region.
+_DIGEST_LINE = re.compile(r"= digest sha256:[0-9a-f]{64} lines=(\d+)")
+# A part locked as a digest that differs, with the counts of its lines then and now.
+_DIGEST_CHANGE = re.compile(r"differs from the digest the lock holds \((\d+) lines locked, (\d+) now\)")
 _ORDER_KINDS = (
     ("moved_out", "moved out of the region"),
     ("reordered", "reordered"),
@@ -262,6 +275,18 @@ class RegionWarning(RuntimeWarning):
 
 
 _held = threading.local()
+# The lock files a first build of this process wrote: the same source built later in the process for another
+# arch, shape or configuration is a first build of those sections too. Each keeps the identity of the file this
+# process last wrote there: a file another process or a checkout put in its place since is not this process's.
+_created_locks: Dict[Path, Optional[Tuple[int, int, int]]] = {}
+
+
+def _file_identity(path: Path) -> Optional[Tuple[int, int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns
 
 
 def _warn(text: str, stacklevel: int = 3) -> None:
@@ -298,7 +323,8 @@ class RegionInfo:
 
     name: str
     #: ``True``: locked, unplanned registers compared as values. ``"literal"``:
-    #: locked, every register and copy compared as emitted.
+    #: locked, every register and copy compared as emitted. ``"digest"``: locked
+    #: as ``True`` compares, with one line per part kept in the file.
     lock: Union[bool, str] = False
     kernel_file: Optional[str] = None  # the lock lives in <kernel_file>.regions.lock
     mode: str = "manual"  # "auto" or "manual"
@@ -2193,6 +2219,10 @@ def section_lines(report: dict, rid: int, kind: Optional[str] = None) -> List[st
     return lines
 
 
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 def lock_file(kernel_file) -> Path:
     """``<kernel file>.regions.lock``, beside the kernel."""
     return Path(str(kernel_file) + LOCK_SUFFIX)
@@ -2239,7 +2269,7 @@ def read_lock(path) -> Dict[str, List[str]]:
     was written before a lock compared unplanned registers as values, format 2
     before the section of a ``compiler="check"`` region was marked ``= check``.
     A file of a later format was written by a newer build, and the error says
-    that instead.
+    that instead. Format 3 is read: it is format 4 without digest parts.
     """
     fmt, sections = _read_lock(path)
     if fmt > LOCK_FORMAT:
@@ -2248,7 +2278,7 @@ def read_lock(path) -> Dict[str, List[str]]:
             f"which reads and writes format {LOCK_FORMAT}. Compile with the build that wrote it; "
             f"FLYDSL_REGION_LOCK=update with this one would rewrite the file in format {LOCK_FORMAT}"
         )
-    if fmt != LOCK_FORMAT:
+    if fmt not in _LOCK_READ:
         raise RegionError(
             f"{path} is a region lock of format {fmt}; rewrite it with FLYDSL_REGION_LOCK=update "
             f"(format {LOCK_FORMAT} compares the registers nobody planned as values, not by number, and marks "
@@ -2277,19 +2307,23 @@ def _read_comments(path) -> Dict[str, List[str]]:
 
 
 _OCCUPANCY = "occupancy:"
+_LDS_WAVES = re.compile(r" lds_waves=\d+")
 
 
 def _occupancy_text(occupancy: Optional[Mapping[str, int]]) -> str:
     """The comment line a lock keeps for the registers of the kernel and the waves per SIMD they allow.
 
     Empty without an occupancy. The waves a SIMD holds in one launch also follow from the LDS of its
-    work-group size; that part is the launch's and is not in the lock.
+    work-group size; ``lds_waves=`` is what the LDS of the compile that wrote the lock allowed, and it
+    is not compared: the same kernel is launched with more than one work-group size.
     """
     if not occupancy:
         return ""
     fields = (("vgprs", "vgprs"), ("agprs", "agprs"), ("sgprs", "sgprs"), ("lds", "lds_bytes"))
     counts = " ".join(f"{name}={occupancy.get(key, 0)}" for name, key in fields)
-    return f"{_OCCUPANCY} {counts} waves={occupancy.get('waves_by_registers', 0)}"
+    text = f"{_OCCUPANCY} {counts} waves={occupancy.get('waves_by_registers', 0)}"
+    # What the LDS of the launch the lock was written with allows: kept beside, never compared.
+    return text + (f" lds_waves={occupancy['waves_by_lds']}" if "waves_by_lds" in occupancy else "")
 
 
 def _locked_occupancy(comments: Sequence[str]) -> Dict[str, int]:
@@ -2363,7 +2397,7 @@ def _split_section(lines: Sequence[str]) -> Tuple[str, Dict[str, List[str]]]:
     """``(kind, {part name: lines})`` of a lock section."""
     kind, parts, current = "values", {}, None
     for line in lines:
-        if line.startswith(_KIND_MARK + " "):
+        if line.startswith(_KIND_MARK + " ") and not _DIGEST_LINE.fullmatch(line):
             kind = line[len(_KIND_MARK) :].strip()
         elif line.startswith(_PART_MARK + " "):
             current = parts.setdefault(line[len(_PART_MARK) :].strip(), [])
@@ -2386,6 +2420,68 @@ def _kind_words(kind: str, mode: str = "") -> str:
     return words.get(mode, 'a lock=True region that is not compiler="check"')
 
 
+def _is_digest(part_lines: Sequence[str]) -> bool:
+    return len(part_lines) == 1 and bool(_DIGEST_LINE.fullmatch(part_lines[0]))
+
+
+def _digest_line(part_lines: Sequence[str]) -> str:
+    """The one line a ``lock="digest"`` region keeps of a part: the sha256 of its compared lines."""
+    if _is_digest(part_lines):
+        return part_lines[0]
+    compared = _compared(part_lines)
+    digest = hashlib.sha256("\n".join(compared).encode("utf-8")).hexdigest()
+    return f"{_KIND_MARK} digest sha256:{digest} lines={len(compared)}"
+
+
+def _lost_lines(change: str) -> bool:
+    """Whether a change of :func:`diff_section` is a locked line that is missing: one that may have left its loop."""
+    change = _PART_HEAD.sub("", change)
+    counts = _DIGEST_CHANGE.match(change)
+    return change.startswith("removed: ") or bool(counts and int(counts[2]) < int(counts[1]))
+
+
+def _any_digest(*sections: Sequence[str]) -> bool:
+    return any(_is_digest(part) for lines in sections for part in _split_section(lines)[1].values())
+
+
+def digest_section(lines: Sequence[str]) -> List[str]:
+    """A lock section (:func:`section_lines`) as ``lock="digest"`` writes it: one line per part."""
+    kind, parts = _split_section(lines)
+    out = [] if kind == "values" else [f"{_KIND_MARK} {kind}"]
+    for part, part_lines in parts.items():
+        out.extend([f"{_PART_MARK} {part}", _digest_line(part_lines)])
+    return out
+
+
+def _as_locked(locked: Sequence[str], current: Sequence[str]) -> List[str]:
+    """``current`` with its parts written as digests when ``locked`` keeps any, for a diff of the text.
+
+    Every part, not only the ones the lock keeps as digests: a part the lock lacks would otherwise be printed
+    in full in an error that says a digest keeps no lines.
+    """
+    if not _any_digest(locked):
+        return list(current)
+    out, part, held = [], None, []
+
+    def flush():
+        if part is not None and held:
+            out.append(_digest_line(held))
+        else:
+            out.extend(held)
+
+    for line in current:
+        if line.startswith(_PART_MARK + " "):
+            flush()
+            part, held = line[len(_PART_MARK) :].strip(), []
+            out.append(line)
+        elif part is None:
+            out.append(line)
+        else:
+            held.append(line)
+    flush()
+    return out
+
+
 def diff_section(
     locked: Sequence[str], current: Sequence[str], emitted: Optional[Sequence[str]] = None, *, mode: str = ""
 ) -> List[str]:
@@ -2406,6 +2502,15 @@ def diff_section(
             out.append(f"{head}is locked ({len(_compared(was[part]))} lines) but the region has no such part now")
         elif part not in was:
             out.append(f"{head}is new: the lock has no such part ({len(_compared(now[part]))} lines)")
+        elif _is_digest(was[part]) or _is_digest(now[part]):
+            locked_line, line = _digest_line(was[part]), _digest_line(now[part])
+            if locked_line != line:
+                counts = (_DIGEST_LINE.fullmatch(text).group(1) for text in (locked_line, line))
+                out.append(
+                    f"part {part}: differs from the digest the lock holds ({' lines locked, '.join(counts)} now), "
+                    "and a digest keeps no lines. fix: to see the lines, lock the region with lock=True and "
+                    "rewrite the lock with FLYDSL_REGION_LOCK=update"
+                )
         else:
             lines = now[part]
             out.extend(
@@ -2415,9 +2520,14 @@ def diff_section(
 
 
 def _added_by_compiler(lines: Sequence[str]) -> Dict[str, List[Tuple[int, str]]]:
-    """``{part: [(index of the compared line it follows, text)]}`` of the ``~`` lines of a section."""
+    """``{part: [(index of the compared line it follows, text)]}`` of the ``~`` lines of a section.
+
+    A part a digest stands for is not in it.
+    """
     out: Dict[str, List[Tuple[int, str]]] = {}
     for part, part_lines in _split_section(lines)[1].items():
+        if _is_digest(part_lines):
+            continue  # a digest keeps nothing of what the compiler added
         index, items = -1, []
         for line in part_lines:
             if line.startswith(_PADDING_MARK):
@@ -2438,6 +2548,15 @@ def _added_counts(items: Sequence[Tuple[int, str]]) -> Dict[str, int]:
 def _padding_changes(locked: Sequence[str], current: Sequence[str]) -> Dict[str, List[str]]:
     """What the compiler added now and not when the lock was written, and the other way round: ``{part: lines}``."""
     was, now = _added_by_compiler(locked), _added_by_compiler(current)
+    # Not compared in a part either side keeps as a digest.
+    digests = {
+        part
+        for lines in (locked, current)
+        for part, part_lines in _split_section(lines)[1].items()
+        if _is_digest(part_lines)
+    }
+    was = {part: items for part, items in was.items() if part not in digests}
+    now = {part: items for part, items in now.items() if part not in digests}
     was_lines = {part: _compared(lines) for part, lines in _split_section(locked)[1].items()}
     now_lines = {part: _compared(lines) for part, lines in _split_section(current)[1].items()}
 
@@ -2493,7 +2612,10 @@ def check_locks(
     (default: the ``FLYDSL_REGION_LOCK=update`` switch) nothing is compared and
     the lock files are rewritten instead; a file that would not change is left
     untouched. Returns the notes, which only an update has: each is a
-    :class:`RegionWarning` too.
+    :class:`RegionWarning` too. A lock file that does not exist is written as
+    an update would, with one line on stderr, and nothing is compared. A file
+    written that way takes the sections it lacks for the rest of the process,
+    with one line on stderr each time; the sections it holds are compared.
     """
     if update is None:
         update = env.region.lock == "update"
@@ -2504,6 +2626,7 @@ def check_locks(
     kernel, arch = report.get("kernel", "?"), report.get("arch", "?")
     wanted: Dict[Path, Dict[str, List[str]]] = {}
     emitted: Dict[str, List[str]] = {}
+    full: Dict[str, List[str]] = {}
     comments: Dict[str, str] = {}
     region_of: Dict[str, int] = {}
     owned: Dict[Path, set] = {}
@@ -2522,7 +2645,9 @@ def check_locks(
         kind = _lock_kind(info, parts[rid][0])
         planned = _planned(report)
         lines = section_lines(report, rid, kind)
-        wanted.setdefault(path, {})[key] = lines
+        full[key] = lines
+        # What the file holds: a region locked with lock="digest" keeps one line per part.
+        wanted.setdefault(path, {})[key] = digest_section(lines) if info.lock == "digest" else lines
         # The assembly text behind every line, for the findings.
         texts = iter([asm for part in parts[rid] for _line, asm in _part_lines(part, planned, kind)])
         emitted[key] = [line if line[:1] in (_KIND_MARK, _PART_MARK, _NESTED_MARK) else next(texts) for line in lines]
@@ -2537,9 +2662,11 @@ def check_locks(
     # Each with its place among the errors: when the compile fails it is part of the one error, in order.
     added: List[Tuple[int, str]] = []
     for path, current in wanted.items():
-        if update:
+        # The first build of a locked region: the file is written and the build goes on.
+        new = not update and not path.exists()
+        if update or new:
             fmt, stored = _read_lock(path)
-            if fmt != LOCK_FORMAT and stored:
+            if fmt not in _LOCK_READ and stored:
                 # Its sections cannot be turned into this format: only a compile of their kernel can write them.
                 dropped = sorted(key for key in stored if key not in current)
                 if dropped:
@@ -2555,8 +2682,14 @@ def check_locks(
                 if not any(key.startswith(head) and key.endswith(tail) for head, tail in owned[path])
             }
             for key, lines in current.items():
-                if key in stored and _compared(stored[key]) != _compared(lines):
-                    count = len(diff_section(stored[key], lines)) or 1
+                changes = diff_section(stored[key], lines) if key in stored else []
+                # The same code locked with lock=True and now with lock="digest", or the other way, is no change.
+                if (
+                    key in stored
+                    and _compared(stored[key]) != _compared(lines)
+                    and (changes or not _any_digest(stored[key], lines))
+                ):
+                    count = len(changes) or 1
                     notes.append(f"[{key}] rewritten in {path}: {count} differences from what was locked")
                 # What the compiler added, as the section written here holds it: kept in the report.
                 locked_added = _added_by_compiler(lines)
@@ -2568,12 +2701,37 @@ def check_locks(
             # The comments of the sections that stay as they are stay with them.
             was = {key: "\n".join(lines) for key, lines in _read_comments(path).items()}
             now = {**was, **{key: comments[key] for key in current}}
-            if kept != stored or fmt != LOCK_FORMAT or not path.exists() or any(now[k] != was.get(k) for k in current):
+            # What the LDS of one launch allows is no reason to write: another launch of the kernel differs there.
+            changed = any(_LDS_WAVES.sub("", now[k]) != _LDS_WAVES.sub("", was.get(k, "")) for k in current)
+            if kept != stored or fmt != LOCK_FORMAT or not path.exists() or changed:
                 _write_lock(path, kept, now)
+            if new:
+                _created_locks[path.resolve()] = _file_identity(path)
+                total = sum(len(lines) for lines in current.values())
+                print(
+                    f"region lock: {path} did not exist; wrote it with {_plural(total, 'line')} for "
+                    f"{_plural(len(current), 'region')}. Later builds are compared with it.",
+                    file=sys.stderr,
+                )
             continue
         stored = read_lock(path)
         locked_comments = _read_comments(path)
-        for key, lines in current.items():
+        own = _created_locks.get(path.resolve())
+        lacking = [key for key in current if key not in stored] if own and own == _file_identity(path) else []
+        if lacking:
+            stored.update((key, current[key]) for key in lacking)
+            locked_comments.update((key, comments[key].split("\n")) for key in lacking)
+            _write_lock(path, stored, {key: "\n".join(lines) for key, lines in locked_comments.items()})
+            _created_locks[path.resolve()] = _file_identity(path)
+            total = sum(len(current[key]) for key in lacking)
+            print(
+                f"region lock: {path} was written by a first build earlier in this process and had no entry for "
+                f"{_plural(len(lacking), 'region')} of this build; added {_plural(total, 'line')}. "
+                "Later builds are compared with it.",
+                file=sys.stderr,
+            )
+        for key in current:
+            lines = full[key]
             if key not in stored:
                 base = key.split("#", 1)[0]
                 others = sorted(other for other in stored if other.split("#", 1)[0] == base)
@@ -2589,23 +2747,25 @@ def check_locks(
                 continue
             info = regions[region_of[key]]
             changes = diff_section(stored[key], lines, emitted[key], mode=info.mode)
-            if changes and info.switched:
-                changes.insert(
-                    0,
-                    f'{info.switched} switches the region to "auto" for this compile, and a lock is compared with '
-                    "the region as it is compiled",
-                )
             left = sum(_left_the_loop(part) for part in parts[region_of[key]])
-            if left and any(_PART_HEAD.sub("", change).startswith("removed: ") for change in changes):
+            if left and any(_lost_lines(change) for change in changes):
                 # Only a locked instruction that is missing can be one that left the loop; the lock does not record
                 # whether it was written with hoist=True, so the line is a condition.
                 changes.insert(
                     0,
-                    f"hoist=True took {left} instructions of the region out of its loop (the hoisted column of the "
-                    "report); if the lock was written without hoist=True, they are among the changes below",
+                    f"hoist=True took {_plural(left, 'instruction')} of the region out of its loop (the hoisted "
+                    "column of the report); if the lock was written without hoist=True, "
+                    + ("it is" if left == 1 else "they are")
+                    + " among the changes below",
+                )
+            if changes and _any_digest(stored[key]) and not any(_DIGEST_CHANGE.search(c) for c in changes):
+                # A part the lock lacks or no longer has is shown as a digest too; the change says where the text is.
+                changes.append(
+                    "a digest lock keeps no lines, so the parts are shown as digests. fix: to see the lines, lock "
+                    "the region with lock=True and rewrite the lock with FLYDSL_REGION_LOCK=update"
                 )
             if changes:
-                was, now = _compared(stored[key]), _compared(lines)
+                was, now = _compared(stored[key]), _compared(_as_locked(stored[key], lines))
                 diff = difflib.unified_diff(was, now, "locked", "compiled", lineterm="", n=2)
                 errors.append("\n".join([f"[{key}] no longer matches {path}:", *(f"  {c}" for c in changes), *diff]))
             # The number of waves a SIMD can hold follows from the registers of the whole kernel: a change
@@ -2614,8 +2774,9 @@ def check_locks(
             was_occupancy, occupancy = _locked_occupancy(locked_comments.get(key, [])), report.get("occupancy") or {}
             allowed = occupancy.get("waves_by_registers")
             if was_occupancy.get("waves") and allowed and was_occupancy["waves"] != allowed:
-                now_text = _occupancy_text(occupancy)[len(_OCCUPANCY) :].strip()
-                was_text = " ".join(f"{name}={value}" for name, value in was_occupancy.items())
+                # Without lds_waves=, which is not what differs here.
+                now_text = _LDS_WAVES.sub("", _occupancy_text(occupancy)[len(_OCCUPANCY) :]).strip()
+                was_text = " ".join(f"{name}={value}" for name, value in was_occupancy.items() if name != "lds_waves")
                 errors.append(
                     f"[{key}] the registers of the kernel now allow {allowed} waves per SIMD, the lock was written "
                     f"at {was_occupancy['waves']} (locked: {was_text}; now: {now_text})"

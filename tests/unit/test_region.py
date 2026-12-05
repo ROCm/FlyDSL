@@ -271,8 +271,8 @@ def test_mode_overrides_resolve_in_order(monkeypatch):
         ("mode", (1, True, ["manual"]), "fast", "region mode must be one of auto, manual, got"),
         ("compiler", (1, True, ["check"]), "strict", "region compiler must be one of assist, check, none, got"),
         ("hazards", (0, False, ["fix"]), "ignore", "region hazards must be one of warn, error, fix, got"),
-        # The annotation is a bool or "literal": 1 is neither, although 1 == True.
-        ("lock", (1, 0, None, []), "order", 'region lock must be False, True or "literal", got'),
+        # The annotation is a bool, "literal" or "digest": 1 is none of them, although 1 == True.
+        ("lock", (1, 0, None, []), "order", 'region lock must be False, True, "literal" or "digest", got'),
     ],
 )
 def test_a_wrong_type_is_a_type_error_and_a_wrong_value_a_value_error(argument, wrong_types, wrong_value, message):
@@ -284,10 +284,11 @@ def test_a_wrong_type_is_a_type_error_and_a_wrong_value_a_value_error(argument, 
     for value in wrong_types:
         with pytest.raises(TypeError, match=re.escape(message)) as wrong:
             region(value)
-        assert str(wrong.value).endswith(f"got {value!r}")
+        # The text up to its cure, where it has one.
+        assert str(wrong.value).split(". fix: ")[0].endswith(f"got {value!r}")
     with pytest.raises(ValueError, match=re.escape(message)) as wrong:
         region(wrong_value)
-    assert str(wrong.value).endswith(f"got {wrong_value!r}")
+    assert str(wrong.value).split(". fix: ")[0].endswith(f"got {wrong_value!r}")
 
 
 def test_mode_and_compiler_are_given_by_keyword():
@@ -1714,7 +1715,8 @@ def test_the_errors_of_every_kernel_of_a_launch_come_before_any_warning(monkeypa
                 compile()
         assert not [w for w in seen if issubclass(w.category, flydsl.RegionWarning)]
 
-    # A compile. The kernel checked first has the warning, the one behind it has no lock yet.
+    # A compile. The kernel checked first has the warning, the one behind it has no section in the lock yet.
+    lock_file.write_text("")
     for strict in (False, True):
         fails(_two_kernels_in_one_launch(), strict, r"second_\d+/copy@gfx942.* has no entry in ")
     assert len(compiles) == 2 and not list((tmp_path / "cache").rglob("*.pkl"))
@@ -2074,13 +2076,14 @@ def test_a_check_region_inside_an_assist_one(monkeypatch, tmp_path):
     assert any(m.startswith("global_store") for m in _asm(outer["0+1"]))
     assert [rec["asm"].split(",")[0] for rec in inner["listing"]] == ["v_add_u32_e64 v20"]
 
+    lock_file.write_text("")
     with pytest.raises(flydsl.RegionError, match="has no entry in .*FLYDSL_REGION_LOCK=update"):
         _compile_check(outer=True, lock=True)
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     _compile_check(outer=True, lock=True)
     text = lock_file.read_text()
     # The inner region is marked in the outer one; its registers are literal, the outer one's are values.
-    assert text.startswith("# FlyDSL region lock, format 3.")
+    assert text.startswith("# FlyDSL region lock, format 4.")
     assert "\n: 0\n" in text and "\n@ sum\n: 0+1\n" in text and "\n= check\n: 0\n" in text
     assert "v_add_u32_e64 v20, " in text and re.search(r"\nglobal_load_dword v%\d+, ", text)
     # The key carries the constants the kernel was built with, and the section says which.
@@ -2153,12 +2156,28 @@ def test_a_region_cap_is_checked(compile_region):
 # ──────────────────────────────────────────────────────────────
 
 
+def test_a_digest_lock_is_written_and_checked_through_fx_region(compile_region):
+    digest = {"mode": "manual", "lock": "digest"}
+    compile_region(region=digest)  # a first build writes the file
+    written = compile_region.lock_file.read_text()
+    assert re.search(r"/body@gfx942#[^\n]*\]\n(# [^\n]*\n)*: 0\n= digest sha256:[0-9a-f]{64} lines=\d+\n", written)
+    assert "global_load_dwordx4" not in written
+    assert compile_region(region=digest)
+    with pytest.raises(flydsl.RegionError, match="part 0: differs from the digest the lock holds") as inside:
+        compile_region(region=digest, variant="wait_inside")
+    assert "s_waitcnt vmcnt(0) lgkmcnt(0)" not in str(inside.value), "a digest lock keeps no line to show"
+    # The same code locked with lock=True compares as the digest did.
+    assert compile_region(region={"mode": "manual", "lock": True})
+    assert compile_region.lock_file.read_text() == written
+
+
 def test_lock_is_checked_on_a_compile_and_on_a_cache_hit(compile_region, monkeypatch):
     locked = {"mode": "manual", "lock": True}
+    compile_region.lock_file.write_text("")
     with pytest.raises(flydsl.RegionError, match="has no entry in .*FLYDSL_REGION_LOCK=update"):
         compile_region(region=locked)
     assert compile_region.counter["n"] == 1
-    assert not compile_region.lock_file.exists() and not list(compile_region.cache.rglob("*.pkl"))
+    assert compile_region.lock_file.read_text() == "" and not list(compile_region.cache.rglob("*.pkl"))
 
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     compile_region(region=locked)
@@ -2361,12 +2380,10 @@ def test_a_lock_file_that_changed_between_two_calls_is_checked_and_fails_every_c
     write_keeping_the_times(written)
     _again()
     assert len(stored_checks) == 3
-    # A lock file that is gone is a change too.
+    # A lock file that is gone is a change too: the call writes it again, as a first build does.
     lock_file.unlink()
-    for checks in (4, 5):
-        with pytest.raises(flydsl.RegionError, match="has no entry in "):
-            _again()
-        assert len(stored_checks) == checks
+    _again()
+    assert len(stored_checks) == 4 and lock_file.read_text() == written
     assert compile_region.counter["n"] == 1
 
 
@@ -2704,7 +2721,7 @@ def test_a_lock_of_the_first_format_asks_to_be_rewritten(compile_region, monkeyp
     with pytest.warns(flydsl.RegionWarning, match="was a region lock of format 1"):
         compile_region(region=locked)
     monkeypatch.delenv("FLYDSL_REGION_LOCK")
-    assert compile_region.lock_file.read_text().startswith("# FlyDSL region lock, format 3.")
+    assert compile_region.lock_file.read_text().startswith("# FlyDSL region lock, format 4.")
     compile_region(region=locked)
 
 
@@ -2861,7 +2878,7 @@ def test_the_waves_per_simd_of_the_kernel_are_in_the_report_and_the_lock(compile
     monkeypatch.delenv("FLYDSL_REGION_LOCK")
     assert (occupancy["vgprs"], occupancy["agprs"], occupancy["waves_per_simd"]) == (60, 0, 8)
     assert "\n# occupancy: vgprs=60 agprs=0 " in compile_region.lock_file.read_text()
-    assert " waves=8\n" in compile_region.lock_file.read_text()
+    assert " waves=8 lds_waves=" in compile_region.lock_file.read_text()
 
     # Four registers more, 64: still eight waves, the lock holds and nothing is said.
     with warnings.catch_warnings():
@@ -2885,7 +2902,7 @@ def test_the_waves_per_simd_of_the_kernel_are_in_the_report_and_the_lock(compile
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     compiled(64)
     monkeypatch.delenv("FLYDSL_REGION_LOCK")
-    assert " waves=7\n" in compile_region.lock_file.read_text()
+    assert re.search(r" waves=7( lds_waves=\d+)?\n", compile_region.lock_file.read_text())
     with warnings.catch_warnings():
         warnings.simplefilter("error", flydsl.RegionWarning)
         compiled(64)
@@ -2927,7 +2944,9 @@ def test_one_lock_holds_for_two_work_group_sizes_of_a_kernel(monkeypatch, tmp_pa
         one = occupancy(first)
         monkeypatch.delenv("FLYDSL_REGION_LOCK")
         text = lock_file.read_text()
-        assert text.count("\n[") == 1 and f" waves={one['waves_by_registers']}\n" in text
+        assert (
+            text.count("\n[") == 1 and f" waves={one['waves_by_registers']} lds_waves={one['waves_by_lds']}\n" in text
+        )
         # The other launch of the same kernel: other waves per SIMD, the same section, and the lock holds.
         with warnings.catch_warnings():
             warnings.simplefilter("error", flydsl.RegionWarning)

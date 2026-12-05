@@ -248,7 +248,7 @@ def gemm_kernel(
 
     for k_iter in range(0, K // BLOCK_K - 2, 2):
         # The region is the loop body, not the loop. Its lock is 08-gemm_hot_loop.py.regions.lock: a copy of this
-        # file has none, so its first build runs with FLYDSL_REGION_LOCK=update.
+        # file has none, so its first build writes one and says so on stderr.
         with fx.region("hot", mode="manual", lock=True):
             run_pipeline_stage(read_stage=0, next_k=k_iter + 1)
             run_pipeline_stage(read_stage=1, next_k=k_iter + 2)

@@ -330,8 +330,8 @@ def test_a_lock_error_names_the_hoist(kernel_file):
     with pytest.raises(rr.RegionError, match="is locked but was not emitted") as exc:
         rr.check_locks(hoisted, _regions(kernel_file))
     assert (
-        "\n  hoist=True took 1 instructions of the region out of its loop (the hoisted column of the report); if the "
-        "lock was written without hoist=True, they are among the changes below\n  removed: position 4 "
+        "\n  hoist=True took 1 instruction of the region out of its loop (the hoisted column of the report); if the "
+        "lock was written without hoist=True, it is among the changes below\n  removed: position 4 "
     ) in str(exc.value)
     # The same difference without the hoist: no such line.
     del hoisted["regions"][0]["order"]["removed"][0]["by"]
@@ -596,15 +596,18 @@ def test_a_register_that_is_written_again_is_a_new_value():
 def test_update_switch_writes_the_lock_and_a_matching_listing_passes(kernel_file, monkeypatch):
     lock = rr.lock_file(kernel_file)
     assert lock.name == "my_kernel.py.regions.lock" and not lock.exists()
+    # A file that exists without the region's section is an error, and the check leaves it as it was.
+    lock.write_text("")
     with pytest.raises(
         rr.RegionError, match=r"\[gemm_kernel_0/mma@gfx942\] has no entry in .*FLYDSL_REGION_LOCK=update"
     ):
         rr.check_locks(_report(), _regions(kernel_file))
-    assert not lock.exists(), "a failed check must not create the lock"
+    assert lock.read_text() == "", "a failed check must not write the lock"
+    lock.unlink()
 
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     rr.check_locks(_report(), _regions(kernel_file))
-    assert lock.read_text().startswith("# FlyDSL region lock, format 3.")
+    assert lock.read_text().startswith(f"# FlyDSL region lock, format {rr.LOCK_FORMAT}.")
     assert rr.read_lock(lock) == {KEY: rr.section_lines(_report(), 3)}
     # An update that changes nothing leaves the file alone.
     stamp = lock.stat().st_mtime_ns
@@ -614,6 +617,73 @@ def test_update_switch_writes_the_lock_and_a_matching_listing_passes(kernel_file
     monkeypatch.delenv("FLYDSL_REGION_LOCK")
     assert rr.check_locks(_report(), _regions(kernel_file)) == []
     assert rr.enforce(_write(kernel_file.parent, _report()), _regions(kernel_file))["regions"][0]["name"] == "mma"
+
+
+def test_first_build_writes_a_missing_lock_file_and_goes_on(kernel_file, capsys):
+    lock = rr.lock_file(kernel_file)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rr.RegionWarning)
+        assert rr.check_locks(_report(), _regions(kernel_file)) == []
+    lines = len(rr.section_lines(_report(), 3))
+    assert capsys.readouterr().err == (
+        f"region lock: {lock} did not exist; wrote it with {lines} lines for 1 region. "
+        "Later builds are compared with it.\n"
+    )
+    assert rr.read_lock(lock) == {KEY: rr.section_lines(_report(), 3)}
+    # The next build is compared with it, and says nothing.
+    assert rr.check_locks(_report(), _regions(kernel_file)) == []
+    assert capsys.readouterr().err == ""
+    with pytest.raises(rr.RegionError, match="no longer matches"):
+        rr.check_locks(_report(listing=_swap(0, 3)), _regions(kernel_file))
+
+
+def test_a_lock_file_a_first_build_wrote_takes_the_sections_it_lacks_later_in_the_process(kernel_file, capsys):
+    lock = rr.lock_file(kernel_file)
+    with rr.warnings_last():
+        rr.check_locks(_report(), _regions(kernel_file))
+    capsys.readouterr()
+    # A later request: the same source built for another arch, shape or configuration.
+    second = "second_kernel_0/mma@gfx942"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rr.RegionWarning)
+        with rr.warnings_last():
+            assert rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file)) == []
+    assert capsys.readouterr().err == (
+        f"region lock: {lock} was written by a first build earlier in this process and had no entry for 1 region "
+        f"of this build; added {len(rr.section_lines(_report(), 3))} lines. Later builds are compared with it.\n"
+    )
+    assert rr.read_lock(lock) == {KEY: rr.section_lines(_report(), 3), second: rr.section_lines(_report(), 3)}
+    # The sections it holds are compared as always.
+    with pytest.raises(rr.RegionError, match=re.escape(f"[{second}] no longer matches")):
+        with rr.warnings_last():
+            rr.check_locks(dict(_report(listing=_swap(0, 3)), kernel="second_kernel_0"), _regions(kernel_file))
+    assert capsys.readouterr().err == ""
+
+
+def test_a_lock_file_the_process_found_does_not_take_sections_it_lacks(kernel_file, capsys):
+    # Written by an update, not by a first build: as a file that was there when the process started.
+    rr.check_locks(_report(), _regions(kernel_file), update=True)
+    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no entry in .*; write it with"):
+        with rr.warnings_last():
+            rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
+    assert "region lock:" not in capsys.readouterr().err
+    assert set(rr.read_lock(rr.lock_file(kernel_file))) == {KEY}
+
+
+def test_a_lock_file_replaced_since_the_first_build_wrote_it_does_not_take_sections_it_lacks(kernel_file, capsys):
+    lock = rr.lock_file(kernel_file)
+    with rr.warnings_last():
+        rr.check_locks(_report(), _regions(kernel_file))
+    capsys.readouterr()
+    # Another process's update or a checkout puts a file of the same text in its place.
+    copy = lock.with_name(lock.name + ".copy")
+    copy.write_text(lock.read_text())
+    copy.replace(lock)
+    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no entry in .*; write it with"):
+        with rr.warnings_last():
+            rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
+    assert "region lock:" not in capsys.readouterr().err
+    assert set(rr.read_lock(lock)) == {KEY}
 
 
 def _renumbered(listing=LISTING):
@@ -649,17 +719,6 @@ def test_lock_literal_fails_on_the_renumbering(kernel_file):
     assert "'values'" not in str(exc.value) and "compared as" not in str(exc.value)
     with pytest.raises(rr.RegionError, match='the region is now an "auto" region\n'):
         rr.check_locks(_report(), _regions(kernel_file, mode="auto"))
-    # A switch that made a check region "auto" for this compile is named: that is why it differs.
-    switched = _regions(kernel_file, mode="auto", switched="FLYDSL_REGION_MODE")
-    with pytest.raises(rr.RegionError) as exc:
-        rr.check_locks(_report(), switched)
-    assert (
-        '  FLYDSL_REGION_MODE switches the region to "auto" for this compile, and a lock is compared with the '
-        'region as it is compiled\n  the lock was written for a lock="literal" region, the region is now an "auto" '
-        "region\n" in str(exc.value)
-    )
-    # The switch is named for a difference only.
-    assert rr.check_locks(_report(), _regions(kernel_file, lock="literal", mode="auto", switched="X")) == []
     # Without the mode (a report read by a tool) the kind is still said in those words.
     values = rr.section_lines(_report(), 3)
     literal = rr.read_lock(rr.lock_file(kernel_file))[KEY]
@@ -884,7 +943,9 @@ def test_a_change_of_the_waves_the_registers_allow_fails_the_lock(kernel_file):
         return dict(_report(), occupancy=dict(counts, **limits))
 
     rr.check_locks(report(60, 8), _regions(kernel_file), update=True)
-    assert "\n# occupancy: vgprs=60 agprs=0 sgprs=30 lds=0 waves=8\n" in rr.lock_file(kernel_file).read_text()
+    assert (
+        "\n# occupancy: vgprs=60 agprs=0 sgprs=30 lds=0 waves=8 lds_waves=16\n" in rr.lock_file(kernel_file).read_text()
+    )
     # More registers and the same number of waves: the lock holds.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -902,7 +963,7 @@ def test_a_change_of_the_waves_the_registers_allow_fails_the_lock(kernel_file):
     assert rr.check_locks(report(68, 7), _regions(kernel_file)) == []
 
 
-def test_the_waves_one_launch_allows_are_not_in_the_lock(kernel_file):
+def test_the_waves_one_launch_allows_are_kept_in_the_lock_and_not_compared(kernel_file):
     """One kernel, launched with two work-group sizes: the LDS of a launch limits its waves, the lock is one."""
 
     def report(by_lds, by_registers=8):
@@ -919,7 +980,7 @@ def test_the_waves_one_launch_allows_are_not_in_the_lock(kernel_file):
         lock.unlink(missing_ok=True)
         rr.check_locks(report(first), _regions(kernel_file), update=True)
         text = lock.read_text()
-        assert "\n# occupancy: vgprs=60 agprs=0 sgprs=30 lds=16384 waves=8\n" in text
+        assert f"\n# occupancy: vgprs=60 agprs=0 sgprs=30 lds=16384 waves=8 lds_waves={first}\n" in text
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert rr.check_locks(report(second), _regions(kernel_file)) == []
@@ -1032,13 +1093,14 @@ def test_a_lock_of_the_first_format_is_not_compared(kernel_file):
 
 
 def test_a_lock_of_format_2_is_not_compared_either(kernel_file):
-    """Format 2 marked a check region ``= exact``; format 3 says ``= check``, and reads no other word for it."""
+    """Format 2 marked a check region ``= exact``; formats 3 and 4 say ``= check``, and read no other word for it."""
     rr.check_locks(_branch_report(), _branch_regions(kernel_file), update=True)
     lock = rr.lock_file(kernel_file)
     new = lock.read_text()
-    assert new.startswith("# FlyDSL region lock, format 3.") and "\n= check\n" in new and "= exact" not in new
+    assert new.startswith(f"# FlyDSL region lock, format {rr.LOCK_FORMAT}.") and "\n= check\n" in new
+    assert "= exact" not in new
     assert 'marked "= check" or "= literal"' in new
-    old = new.replace("format 3.", "format 2.", 1).replace("\n= check\n", "\n= exact\n")
+    old = new.replace(f"format {rr.LOCK_FORMAT}.", "format 2.", 1).replace("\n= check\n", "\n= exact\n")
     lock.write_text(old)
     with pytest.raises(rr.RegionError, match=r"is a region lock of format 2; rewrite it with FLYDSL_REGION_LOCK="):
         rr.check_locks(_branch_report(), _branch_regions(kernel_file))
@@ -1187,7 +1249,7 @@ def test_a_missing_instruction_of_a_region_of_several_parts_opens_with_the_hoist
         rr.check_locks(rr.name_report(report, _branch_regions(kernel_file)), _branch_regions(kernel_file))
     text = str(exc.value)
     assert "part 0.then.0: removed: " in text
-    assert "hoist=True took 1 instructions of the region out of its loop" in text
+    assert "hoist=True took 1 instruction of the region out of its loop" in text
 
 
 def test_a_region_with_a_branch_is_locked_part_by_part(kernel_file):
@@ -1945,7 +2007,7 @@ def test_tool_says_that_a_lock_of_another_format_is_not_read(tmp_path, kernel_fi
     named = rr.name_report(_report(), regions)
     rr.check_locks(named, regions, update=True)
     lock = rr.lock_file(kernel_file)
-    lock.write_text(lock.read_text().replace("format 3.", "format 2.", 1))
+    lock.write_text(lock.read_text().replace(f"format {rr.LOCK_FORMAT}.", "format 2.", 1))
     # The text of the format, and a status that is not 0; no traceback.
     assert tool.main([str(_write(tmp_path, named, "same.json")), "--lock", str(lock)]) == 2
     captured = capsys.readouterr()

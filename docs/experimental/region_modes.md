@@ -1757,9 +1757,12 @@ LLVM owns EXEC; these give a lifted kernel what the listing does with it. All na
 
 ## The lock
 
-The first build of a locked region has no entry in the lock file and fails (`region lock check failed`, `has no
-entry`); it is made with `FLYDSL_REGION_LOCK=update`, also for a region copied from an example, whose lock file
-does not come with it. `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
+A build of a locked region whose lock file does not exist yet writes the file and goes on, with one line on
+stderr (no warning): `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.` A lock file
+that existed when the process started but has no section for the region fails (`region lock check failed`,
+`has no entry`); that section is made with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a
+first build takes the sections it lacks (another arch, shape or configuration later in the process; its present
+sections are compared as always), with one line on stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`. `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
 fix: give --lock the lock of the kernel this report is of, or write the entry with a build under
 FLYDSL_REGION_LOCK=update.`
 
