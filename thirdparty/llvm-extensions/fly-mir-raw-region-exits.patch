@@ -1,0 +1,3516 @@
+diff --git a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
+index 1f875e4ed..4bbe6789d 100644
+--- a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
+@@ -3644,6 +3644,11 @@ void SelectionDAGBuilder::visitCallBr(const CallBrInst &I) {
+   } else {
+     assert(!I.hasOperandBundles() &&
+            "Can't have operand bundles for intrinsics");
++    // FlyDSL extension: the node of this intrinsic is selected as a
++    // terminator, so what is pending for the end of the block goes in front
++    // of it.
++    if (I.getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw_region)
++      DAG.setRoot(getControlRoot());
+     visitCallBrIntrinsic(I);
+   }
+   CopyToExportRegsIfNeeded(&I);
+@@ -3660,7 +3665,8 @@ void SelectionDAGBuilder::visitCallBr(const CallBrInst &I) {
+   // this changes, we might need to enhance
+   // Target->setIsInlineAsmBrIndirectTarget or add something similar for
+   // intrinsic indirect branches.
+-  if (I.isInlineAsm()) {
++  if (I.isInlineAsm() ||
++      I.getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw_region) {
+     for (BasicBlock *Dest : I.getIndirectDests()) {
+       MachineBasicBlock *Target = FuncInfo.getMBB(Dest);
+       Target->setIsInlineAsmBrIndirectTarget();
+diff --git a/llvm/lib/IR/VerifierAMDGPU.cpp b/llvm/lib/IR/VerifierAMDGPU.cpp
+index 5d7b46357..b06233082 100644
+--- a/llvm/lib/IR/VerifierAMDGPU.cpp
++++ b/llvm/lib/IR/VerifierAMDGPU.cpp
+@@ -171,6 +171,7 @@ bool llvm::isAMDGPUCallBrIntrinsic(Intrinsic::ID ID) {
+   default:
+     return false;
+   case Intrinsic::amdgcn_kill:
++  case Intrinsic::amdgcn_fly_mir_raw_region:
+     return true;
+   }
+ }
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+index 96d865471..e9dcfd437 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+@@ -266,15 +266,19 @@
+ ///   Some writes of the mode register are refused (checkStateWrites, with
+ ///   the reasons), and so is the indexed-register mode (checkNoIndexMode). A
+ ///   raw kernel has all of them;
+-///   is entered at its start and left at its end: SCC, VCC or M0 read before
+-///   the raw region writes it is an error (a flag cannot be passed into it),
+-///   and so is an instruction that ends the program, returns or branches to
+-///   an address in a register (checkNoWayOut);
++///   is entered at its start and left at its end, or, where the call is a
++///   callbr, by a branch to one of the destinations of the callbr, which the
++///   body names "@exit<k>" (checkExits): SCC, VCC or M0 read before the raw
++///   region writes it is an error (a flag cannot be passed into it), and so
++///   is an instruction that ends the program, returns or branches to an
++///   address in a register (checkNoWayOut);
+ ///   writes no register that the function keeps for itself and binds no
+ ///   value to one (checkVectorLimit, checkScalarLimit, checkReservedWrites);
+ ///   says what it writes from selection on: FLY_MIR_RAW_REGION, and
+ ///   FLY_MIR_RAW_REGION_FLAGS, whose description defines SCC, VCC and M0, for
+-///   a raw region that writes one of the three. Selection wires a reader of
++///   a raw region that writes one of the three; a raw region with exits is
++///   FLY_MIR_RAW_REGION_BR, a terminator whose description defines the three
++///   as well. Selection wires a reader of
+ ///   such a register to its producer before the custom inserter adds the
+ ///   registers written, and only a definition of the description keeps the
+ ///   raw region from standing between the two: with it the producer is
+@@ -338,7 +342,8 @@
+ ///   "fixup"            an instruction that the hazard recognizer puts in
+ ///                      front of the first instruction.
+ ///
+-/// What the author answers for: nothing branches into or out of a raw region.
++/// What the author answers for: nothing branches into a raw region, and
++/// nothing out of it but a branch to an exit that the callbr form names.
+ //
+ //===----------------------------------------------------------------------===//
+ 
+@@ -367,7 +372,9 @@
+ #include "llvm/CodeGen/MachineInstrBuilder.h"
+ #include "llvm/CodeGen/SelectionDAG.h"
+ #include "llvm/CodeGen/SelectionDAGNodes.h"
++#include "llvm/IR/CFG.h"
+ #include "llvm/IR/Constants.h"
++#include "llvm/IR/InlineAsm.h"
+ #include "llvm/IR/InstIterator.h"
+ #include "llvm/IR/IntrinsicInst.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+@@ -384,6 +391,7 @@
+ #include "llvm/Support/JSON.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include "llvm/Target/TargetMachine.h"
++#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+ 
+ using namespace llvm;
+ 
+@@ -427,6 +435,13 @@ static cl::opt<bool> FlyMIRRawRegionBackstop(
+     cl::desc("FlyDSL: report code behind a raw region inside a kernel that "
+              "reads SCC, VCC or M0 as the raw region left it"));
+ 
++// Off for the tests that show the refusal.
++static cl::opt<bool> FlyMIRRawRegionExits(
++    "amdgpu-fly-mir-raw-region-exits", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: accept a raw region with exits, a callbr of "
++             "llvm.amdgcn.fly.mir.raw.region (off for testing: such a raw "
++             "region is refused)"));
++
+ /// A llvm.amdgcn.fly.mir.raw or llvm.amdgcn.fly.mir.raw.region call as it was
+ /// read and accepted (AMDGPU::validateFlyMIRRaw). The function keeps it
+ /// (SIMachineFunctionInfo::getFlyMIRRawRegions): it is read once.
+@@ -471,8 +486,50 @@ struct llvm::AMDGPU::FlyMIRRawRegion {
+   /// found it ("exec", "mode"), which the compiler then does not save.
+   bool PreservesExec = false;
+   bool PreservesMode = false;
++  /// A raw region with exits: the call is a callbr, the terminator of its
++  /// block, with this number of exits (its indirect destinations). A branch
++  /// names the k-th one by the label "@exit<k>".
++  bool IsBr = false;
++  unsigned NumExits = 0;
+ };
+ 
++/// Whether \p Label has the form of the name of an exit: "@exit" and digits.
++/// A label of a raw region has no such name, whatever the number is.
++static bool isExitName(StringRef Label) {
++  return Label.consume_front("@exit") && !Label.empty() &&
++         all_of(Label, [](char C) { return isDigit(C); });
++}
++
++/// The number k of the exit that the label \p Label names ("@exit<k>", k
++/// decimal and without a leading zero), or -1 if it names none.
++static int getExitIndex(StringRef Label) {
++  if (!isExitName(Label))
++    return -1;
++  StringRef Digits = Label.drop_front(strlen("@exit"));
++  unsigned K;
++  if ((Digits.size() > 1 && Digits.front() == '0') ||
++      Digits.getAsInteger(10, K) || K > unsigned(INT_MAX))
++    return -1;
++  return K;
++}
++
++/// The llvm.amdgcn.fly.mir.raw or llvm.amdgcn.fly.mir.raw.region call that
++/// \p I is, or null: a call, or the callbr of a raw region with exits.
++static const CallBase *getRegionCall(const Instruction &I) {
++  const auto *CB = dyn_cast<CallBase>(&I);
++  if (!CB || !(isa<CallInst>(CB) || isa<CallBrInst>(CB)))
++    return nullptr;
++  Intrinsic::ID IID = CB->getIntrinsicID();
++  if (IID == Intrinsic::amdgcn_fly_mir_raw_region ||
++      (IID == Intrinsic::amdgcn_fly_mir_raw && isa<CallInst>(CB)))
++    return CB;
++  return nullptr;
++}
++static CallBase *getRegionCall(Instruction &I) {
++  return const_cast<CallBase *>(
++      getRegionCall(static_cast<const Instruction &>(I)));
++}
++
+ using RawRegion = AMDGPU::FlyMIRRawRegion;
+ using Item = RawRegion::Item;
+ using Operand = RawRegion::Operand;
+@@ -1043,7 +1100,7 @@ static std::string parseInst(const MDTuple &Node, const GCNSubtarget &ST,
+ /// call, or null if it is not one. That of a raw region inside a kernel may
+ /// have a third operand, the node of the registers of its values, and behind
+ /// it a fourth, the node of what it preserves.
+-static const MDTuple *getRegionNode(const IntrinsicInst &II) {
++static const MDTuple *getRegionNode(const CallBase &II) {
+   const auto *MAV = dyn_cast<MetadataAsValue>(II.getArgOperand(0));
+   const auto *Node = MAV ? dyn_cast<MDTuple>(MAV->getMetadata()) : nullptr;
+   bool HasIns = Node &&
+@@ -1075,7 +1132,7 @@ static std::optional<unsigned> getRegionId(const MDNode &Node) {
+ /// names, one per value of the call, in order. A register is one a value can
+ /// be in (parseValueRegister), is bound once, and its value has its size.
+ /// Returns the error text.
+-static std::string parseBound(const IntrinsicInst &II, const MDTuple &Node,
++static std::string parseBound(const CallBase &II, const MDTuple &Node,
+                               const GCNSubtarget &ST, RawRegion &R) {
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+   unsigned NumValues = II.arg_size() - 1;
+@@ -1149,7 +1206,7 @@ static std::string parsePreserves(const MDTuple &Node, RawRegion &R) {
+ }
+ 
+ /// Read the call \p II into \p R. Returns the error text.
+-static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
++static std::string parseRegion(const CallBase &II, const GCNSubtarget &ST,
+                                RawRegion &R) {
+   const MDTuple *Node = getRegionNode(II);
+   if (!Node)
+@@ -1171,6 +1228,10 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
+         .str();
+   }
+   R.Id = *Id;
++  if (const auto *CBI = dyn_cast<CallBrInst>(&II)) {
++    R.IsBr = true;
++    R.NumExits = CBI->getNumIndirectDests();
++  }
+ 
+   ImmEncoding Enc(ST);
+   StringSet<> Labels;
+@@ -1182,6 +1243,10 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
+       It.Label = Str->getString();
+       if (It.Label.empty())
+         return Where + "a label has a name";
++      if (isExitName(It.Label))
++        return (Where + "a label of the raw region cannot be named '" +
++                It.Label + "': that names an exit of a raw region")
++            .str();
+       if (!Labels.insert(It.Label).second)
+         return (Where + "label '" + It.Label + "' is defined twice").str();
+     } else if (const auto *Inst = dyn_cast_or_null<MDTuple>(MD)) {
+@@ -1193,15 +1258,41 @@ static std::string parseRegion(const IntrinsicInst &II, const GCNSubtarget &ST,
+     R.Items.push_back(std::move(It));
+   }
+ 
++  // A branch names a label of the raw region or one of its exits; every
++  // exit is named, so that the callbr has no destination that the raw region
++  // does not go to.
++  BitVector Named(R.NumExits);
+   K = 0;
+   for (const Item &It : R.Items) {
+-    for (const Operand &Op : It.Ops)
+-      if (Op.Kind == Operand::IsLabel && !Labels.count(Op.Label))
+-        return ("item " + Twine(K) + ": '" + It.Name + "' branches to '" +
+-                Op.Label + "', which is not a label of the raw region")
++    for (const Operand &Op : It.Ops) {
++      if (Op.Kind != Operand::IsLabel)
++        continue;
++      std::string Where = ("item " + Twine(K) + ": ").str();
++      if (!isExitName(Op.Label)) {
++        if (!Labels.count(Op.Label))
++          return (Where + "'" + It.Name + "' branches to '" + Op.Label +
++                  "', which is not a label of the raw region")
++              .str();
++        continue;
++      }
++      StringRef Digits = Op.Label.drop_front(strlen("@exit"));
++      if (Digits.size() > 1 && Digits.front() == '0')
++        return (Where + "'" + Op.Label +
++                "' is not the name of an exit: the number has no leading "
++                "zero")
++            .str();
++      int Exit = getExitIndex(Op.Label);
++      if (Exit < 0 || unsigned(Exit) >= R.NumExits)
++        return (Where + "'" + Op.Label +
++                "' names no exit: the raw region has " +
++                (R.NumExits ? Twine(R.NumExits) : Twine("none")))
+             .str();
++      Named.set(Exit);
++    }
+     ++K;
+   }
++  if (int Unnamed = Named.find_first_unset(); Unnamed >= 0)
++    return ("exit " + Twine(Unnamed) + " is named by no instruction").str();
+   if (!R.InFunction)
+     return {};
+   if (std::string Err = parseBound(II, *Node, ST, R); !Err.empty())
+@@ -1536,6 +1627,13 @@ static BlockLayout layOutBlocks(const RawRegion &R, const SIInstrInfo &TII) {
+   return L;
+ }
+ 
++/// The block that the label \p Label names: one of \p L, or
++/// L.NumBlocks + 1 + k for the exit k (L.NumBlocks is the code behind).
++static unsigned getTargetBlock(const BlockLayout &L, StringRef Label) {
++  int Exit = getExitIndex(Label);
++  return Exit >= 0 ? L.NumBlocks + 1 + Exit : L.Labels.lookup(Label);
++}
++
+ /// Whether the instruction \p It leaves to an address in a register: an
+ /// indirect branch, or the return from the trap handler, which the target
+ /// does not describe as a branch.
+@@ -1580,7 +1678,7 @@ getBlockSuccessors(const RawRegion &R, const BlockLayout &L,
+     Last[Block] = K;
+     for (const Operand &Op : It.Ops)
+       if (Op.Kind == Operand::IsLabel)
+-        Add(Block, L.Labels.lookup(Op.Label));
++        Add(Block, getTargetBlock(L, Op.Label));
+     if (TII.get(It.Opc).isIndirectBranch())
+       for (unsigned Target : LabelBlocks)
+         Add(Block, Target);
+@@ -1617,6 +1715,11 @@ struct RegionFlow {
+   /// Not written on some path from the start of the raw region to its end,
+   /// where it goes on into the code behind it.
+   BitVector UnwrittenAtEnd;
++  /// The same per exit of a raw region with exits, at the branches that name
++  /// it.
++  std::vector<BitVector> UnwrittenAtExit;
++  /// Whether a path from the start of the raw region reaches its end.
++  bool ReachesEnd = false;
+   /// The highest register of the vector, the accumulation and the scalar
+   /// register file that an instruction names, -1 for none, and the first
+   /// item that names it.
+@@ -1816,6 +1919,7 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+   Flow.Indexed.resize(R.Items.size());
+   Flow.Written.resize(NumUnits);
+   Flow.UnwrittenAtEnd.resize(NumUnits);
++  Flow.UnwrittenAtExit.assign(R.NumExits, BitVector(NumUnits));
+ 
+   BlockLayout L = layOutBlocks(R, TII);
+   std::vector<SmallVector<unsigned, 2>> Succs = getBlockSuccessors(R, L, TII);
+@@ -1861,8 +1965,14 @@ static RegionFlow analyzeFlow(const RawRegion &R, const GCNSubtarget &ST) {
+   // The state at the end of a block, or at an instruction that leaves it,
+   // joins the state at the start of the block To.
+   auto Flows = [&](const BitVector &State, IndexMode Mode, unsigned To) {
++    // An exit is an end of the raw region with a state of its own.
++    if (To > L.NumBlocks) {
++      Flow.UnwrittenAtExit[To - L.NumBlocks - 1] |= State;
++      return;
++    }
+     if (To == L.NumBlocks) {
+       Flow.UnwrittenAtEnd |= State;
++      Flow.ReachesEnd = true;
+       return;
+     }
+     BitVector Old = Unwritten[To];
+@@ -2508,7 +2618,7 @@ AMDGPU::getFlyMIRRawListWriter(const GCNSubtarget &ST) {
+ 
+ /// What \p I is, for a message.
+ static std::string describeInst(const Instruction &I) {
+-  if (const auto *II = dyn_cast<IntrinsicInst>(&I);
++  if (const CallBase *II = getRegionCall(I);
+       II && II->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw) {
+     const MDTuple *Node = getRegionNode(*II);
+     std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
+@@ -2533,7 +2643,7 @@ static std::string describeInst(const Instruction &I) {
+ /// region: the launch registers are what the hardware loads at the launch of
+ /// a kernel, the kernel descriptor is made for it, and nothing returns from
+ /// a raw region to a caller.
+-static std::string checkWholeFunction(const IntrinsicInst &II) {
++static std::string checkWholeFunction(const CallBase &II) {
+   const Function &F = *II.getFunction();
+   static const char Rule[] = "a raw kernel is the whole function, the call "
+                              "and 'ret void'; found ";
+@@ -2631,7 +2741,7 @@ static std::string checkFunctionInputs(const Function &F,
+ 
+ /// "raw region N: " for a message about the call \p II, or nothing if its
+ /// node has no number.
+-static std::string describeCall(const IntrinsicInst &II) {
++static std::string describeCall(const CallBase &II) {
+   const MDTuple *Node = getRegionNode(II);
+   std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
+   return Id ? ("raw region " + Twine(*Id) + ": ").str() : std::string();
+@@ -2648,7 +2758,7 @@ static unsigned getMarkerRegion(const IntrinsicInst &Marker) {
+ /// llvm.amdgcn.fly.region.begin in front of it in its block that no
+ /// llvm.amdgcn.fly.region.end follows there. None if it stands in no region:
+ /// a region is code of one block.
+-static std::optional<unsigned> getEnclosingRegion(const IntrinsicInst &II) {
++static std::optional<unsigned> getEnclosingRegion(const CallBase &II) {
+   for (const Instruction *I = II.getPrevNode(); I; I = I->getPrevNode()) {
+     const auto *Marker = dyn_cast<IntrinsicInst>(I);
+     if (!Marker)
+@@ -2718,23 +2828,312 @@ static bool isBehindRegion(const IntrinsicInst &II, unsigned Id) {
+   return false;
+ }
+ 
++/// The llvm.amdgcn.fly.mir.raw.region callbr that \p BB ends with, or null.
++static const CallBrInst *getRegionCallBr(const BasicBlock &BB) {
++  const auto *CBI = dyn_cast_or_null<CallBrInst>(BB.getTerminator());
++  return CBI && getRegionCall(*CBI) ? CBI : nullptr;
++}
++
++/// The name of \p BB for a message, "%name".
++static std::string getBlockName(const BasicBlock &BB) {
++  std::string Name;
++  raw_string_ostream OS(Name);
++  BB.printAsOperand(OS, /*PrintType=*/false);
++  return Name;
++}
++
++/// Whether \p I is a pin of the register plan that the allocator must obey,
++/// a llvm.amdgcn.sched.vgpr, .sgpr or .agpr call with a place and the strict
++/// flag, whose place holds a part of \p Reg.
++static bool isPinOn(const Instruction &I, MCRegister Reg,
++                    const SIRegisterInfo &TRI) {
++  const auto *II = dyn_cast<IntrinsicInst>(&I);
++  const TargetRegisterClass *RC = nullptr;
++  switch (II ? II->getIntrinsicID() : Intrinsic::not_intrinsic) {
++  case Intrinsic::amdgcn_sched_vgpr:
++    RC = &AMDGPU::VGPR_32RegClass;
++    break;
++  case Intrinsic::amdgcn_sched_sgpr:
++    RC = &AMDGPU::SGPR_32RegClass;
++    break;
++  case Intrinsic::amdgcn_sched_agpr:
++    RC = &AMDGPU::AGPR_32RegClass;
++    break;
++  default:
++    return false;
++  }
++  // The number -1 names no place.
++  uint64_t First = cast<ConstantInt>(II->getArgOperand(1))->getZExtValue();
++  if (First == ~0u || cast<ConstantInt>(II->getArgOperand(2))->isZero())
++    return false;
++  uint64_t Num = II->getDataLayout().getTypeSizeInBits(II->getType()) / 32;
++  return any_of(*RC, [&](MCPhysReg Phys) {
++    unsigned Idx = TRI.getHWRegIndex(Phys);
++    return Idx >= First && Idx < First + Num && TRI.regsOverlap(Phys, Reg);
++  });
++}
++
++/// The "def" property of \p I that can place a result in a part of \p Reg,
++/// or an empty string: \p I is a call of a machine instruction, one of the
++/// llvm.amdgcn.fly.mir intrinsics, whose node has "def<k>=<file><n>". The
++/// result starts at the register named and has the size of its register
++/// class, which the instruction decides: every register that starts there
++/// counts, and so does a place that names no register. \p Name gets the
++/// name of the instruction.
++static StringRef getDefPropertyOn(const Instruction &I, MCRegister Reg,
++                                  const GCNSubtarget &ST, StringRef &Name) {
++  const auto *II = dyn_cast<IntrinsicInst>(&I);
++  if (!II)
++    return {};
++  switch (II->getIntrinsicID()) {
++  case Intrinsic::amdgcn_fly_mir:
++  case Intrinsic::amdgcn_fly_mir2:
++  case Intrinsic::amdgcn_fly_mir_se:
++  case Intrinsic::amdgcn_fly_mir2_se:
++  case Intrinsic::amdgcn_fly_mir_void:
++    break;
++  default:
++    return {};
++  }
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  const auto *Arg = II->arg_size()
++                        ? dyn_cast<MetadataAsValue>(II->getArgOperand(0))
++                        : nullptr;
++  const auto *Node = Arg ? dyn_cast<MDNode>(Arg->getMetadata()) : nullptr;
++  for (unsigned K = 0, E = Node ? Node->getNumOperands() : 0; K != E; ++K) {
++    const auto *Str = dyn_cast_or_null<MDString>(Node->getOperand(K).get());
++    if (!Str)
++      continue;
++    StringRef Prop = Str->getString();
++    if (!K) {
++      Name = Prop;
++      continue;
++    }
++    if (!Prop.starts_with("def") || !Prop.contains('='))
++      continue;
++    StringRef Place = Prop.split('=').second;
++    // VCC is no register that a value is read from.
++    if (Place == "vcc")
++      continue;
++    MCRegister First = parseRegister(Place, ST);
++    if (!First)
++      return Prop;
++    for (MCPhysReg Super : TRI.superregs_inclusive(First))
++      if ((Super == First || TRI.getSubReg(Super, AMDGPU::sub0) == First) &&
++          TRI.regsOverlap(Super, Reg))
++        return Prop;
++  }
++  return {};
++}
++
++/// Whether the value of \p V is live into \p BB: a use of it is reached from
++/// the start of \p BB on a way that does not run through its definition.
++static bool isLiveInto(const Instruction &V, const BasicBlock &BB) {
++  const BasicBlock *Def = V.getParent();
++  SmallVector<const BasicBlock *, 8> Worklist;
++  for (const Use &U : V.uses()) {
++    const auto *User = cast<Instruction>(U.getUser());
++    // A PHI uses the value at the end of the block it takes it from.
++    const auto *PN = dyn_cast<PHINode>(User);
++    const BasicBlock *At = PN ? PN->getIncomingBlock(U) : User->getParent();
++    if (PN || At != Def)
++      Worklist.push_back(At);
++  }
++  SmallPtrSet<const BasicBlock *, 8> LiveIn;
++  while (!Worklist.empty()) {
++    const BasicBlock *Live = Worklist.pop_back_val();
++    // Live at the end of the block of the definition is not live into it.
++    if (Live == Def || !LiveIn.insert(Live).second)
++      continue;
++    append_range(Worklist, predecessors(Live));
++  }
++  return LiveIn.count(&BB);
++}
++
++/// Why the llvm.amdgcn.fly.mir.raw.region.read call \p II cannot read \p Reg
++/// behind the raw region with exits \p R, one of \p Regions, whose flows are
++/// \p Flows, or an empty string if it can; every raw region that leads to
++/// the block of the read then gets the register.
++///
++/// The register is live into the block of the read, so the block decides
++/// what the read gives:
++///  - Every way into the block is an edge of a raw region with exits, its
++///    end or one of its exits, and \p R is one of them. Code of the compiler
++///    in front of the block has the register for its own values.
++///  - On each of these edges the raw region leaves the register: it wrote it
++///    on every path to that exit or to its end, or a value is bound to it.
++///  - From the start of the block to the read the register keeps that value.
++///    The allocator gives a live register to no other value, so an
++///    instruction that the compiler selects does not write it. What names
++///    registers by itself may: a raw region, a region, a call, inline
++///    assembly, a machine instruction whose "def" property places a result
++///    in the register (getDefPropertyOn), and a pin of the register plan
++///    that places another value in the register while it is live. The
++///    register is live into the first block of machine code of the block
++///    only, and selection can make several of an instruction in front of
++///    the read: the copy out of the register is the first instruction of
++///    the block (placeFlyMIRRawReads). llvm.amdgcn.end.cf joins lanes of
++///    branches that the wave took one after the other: the register then
++///    holds what the raw region that ran last left, which is not what the
++///    edge of each lane left.
++///  - The register is read once in the block: a read ends its life.
++static std::string
++checkReadBehindExits(const IntrinsicInst &II, const ValueReg &Reg,
++                     const RawRegion &R,
++                     ArrayRef<std::shared_ptr<RawRegion>> Regions,
++                     ArrayRef<RegionFlow> Flows, const GCNSubtarget &ST) {
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  const BasicBlock *BB = II.getParent();
++  // The raw regions that lead to the block, each with its callbr.
++  SmallVector<std::pair<unsigned, const CallBrInst *>, 2> Reaching;
++  const BasicBlock *Other = nullptr;
++  bool Named = false;
++  for (const BasicBlock *Pred : predecessors(BB)) {
++    const CallBrInst *CBI = getRegionCallBr(*Pred);
++    const MDTuple *Node = CBI ? getRegionNode(*CBI) : nullptr;
++    std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
++    const auto *It =
++        find_if(Regions, [&Id](const std::shared_ptr<RawRegion> &From) {
++          return Id && From->Id == *Id;
++        });
++    if (It == Regions.end()) {
++      Other = Other ? Other : Pred;
++      continue;
++    }
++    Named |= It->get() == &R;
++    // A block is a predecessor once per edge.
++    if (!is_contained(Reaching, std::pair(unsigned(It - Regions.begin()), CBI)))
++      Reaching.emplace_back(It - Regions.begin(), CBI);
++  }
++  if (Other)
++    return ("the read of " + Reg.Name + " stands in the block " +
++            getBlockName(*BB) +
++            " that is also reached from code that is no raw region, the "
++            "block " +
++            getBlockName(*Other))
++        .str();
++  if (!Named)
++    return ("the read of " + Reg.Name +
++            " does not stand behind the raw region: neither the end nor an "
++            "exit of the raw region leads to its block " +
++            getBlockName(*BB))
++        .str();
++  for (auto [Idx, CBI] : Reaching) {
++    const RawRegion &From = *Regions[Idx];
++    const RegionFlow &Flow = Flows[Idx];
++    BitVector Bound = getBoundUnits(From, TRI);
++    for (unsigned S = 0, E = CBI->getNumSuccessors(); S != E; ++S) {
++      // The successor 0 is the default destination, the end of the raw
++      // region; the successor K + 1 is its exit K.
++      if (CBI->getSuccessor(S) != BB || (!S && !Flow.ReachesEnd))
++        continue;
++      const BitVector &Unwritten =
++          S ? Flow.UnwrittenAtExit[S - 1] : Flow.UnwrittenAtEnd;
++      for (MCRegUnit Unit : TRI.regunits(Reg.Reg)) {
++        if (!Unwritten.test(static_cast<unsigned>(Unit)) ||
++            Bound.test(static_cast<unsigned>(Unit)))
++          continue;
++        std::string Who = &From == &R ? "the raw region"
++                                      : "raw region " + std::to_string(From.Id);
++        std::string Edge =
++            S ? "over its exit " + std::to_string(S - 1) : "at its end";
++        return (Who + " reaches the read of " + Reg.Name + " in the block " +
++                getBlockName(*BB) + " " + Edge + " and does not leave " +
++                Reg.Name +
++                " there: it neither writes it on every path nor has a value "
++                "bound to it")
++            .str();
++      }
++    }
++  }
++
++  std::string Place = (" stands between the start of the block " +
++                       getBlockName(*BB) + " and the read of " + Reg.Name)
++                          .str();
++  for (const Instruction &I : *BB) {
++    if (&I == &II)
++      break;
++    const auto *Intr = dyn_cast<IntrinsicInst>(&I);
++    Intrinsic::ID IID =
++        Intr ? Intr->getIntrinsicID() : Intrinsic::not_intrinsic;
++    if (IID == Intrinsic::amdgcn_fly_mir_raw_region_read) {
++      const MDTuple *Read = getReadNode(*Intr);
++      unsigned Words;
++      MCRegister First = Read
++                             ? parseValueRegister(getReadName(*Read), ST, Words)
++                             : MCRegister();
++      if (First && TRI.regsOverlap(First, Reg.Reg))
++        return (Reg.Name + " is read twice in the block " + getBlockName(*BB) +
++                ": a register is read once per block")
++            .str();
++      continue;
++    }
++    if (const CallBase *Call = getRegionCall(I)) {
++      const MDTuple *Node = getRegionNode(*Call);
++      std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
++      return (Id ? "raw region " + std::to_string(*Id) : "a raw region") +
++             Place;
++    }
++    if (IID == Intrinsic::amdgcn_fly_region_begin ||
++        IID == Intrinsic::amdgcn_fly_region_end)
++      return "a region marker" + Place;
++    if (IID == Intrinsic::amdgcn_end_cf)
++      return "the end of a branch of the compiler (llvm.amdgcn.end.cf)" + Place;
++    StringRef Named;
++    if (StringRef Prop = getDefPropertyOn(I, Reg.Reg, ST, Named); !Prop.empty())
++      return ("the property '" + Prop + "' of '" + Named + "'" + Place).str();
++    if (isPinOn(I, Reg.Reg, TRI))
++      return ("a pin of the register plan on " + Reg.Name + Place).str();
++    if (const auto *Call = dyn_cast<CallBase>(&I); Call && !Intr)
++      return (Call->isInlineAsm() ? "inline assembly" : describeInst(I)) +
++             Place;
++  }
++  // A pin elsewhere whose value is in the register at the start of the
++  // block. The value that a pin takes is in the place of the pin as well
++  // where the pin is its one use.
++  for (const Instruction &I : instructions(*BB->getParent())) {
++    if (!isPinOn(I, Reg.Reg, TRI))
++      continue;
++    const auto *Src = dyn_cast<Instruction>(cast<CallBase>(I).getArgOperand(0));
++    if (isLiveInto(I, *BB) ||
++        (Src && Src->hasOneUse() && isLiveInto(*Src, *BB)))
++      return ("the register plan places another value in " + Reg.Name +
++              ", and that value is live at the start of the block " +
++              getBlockName(*BB) + ", where " + Reg.Name +
++              " holds the value that is read")
++          .str();
++  }
++  for (auto [Idx, CBI] : Reaching)
++    if (none_of(Regions[Idx]->Reads,
++                [&Reg](const ValueReg &Read) { return Read.Reg == Reg.Reg; }))
++      Regions[Idx]->Reads.push_back(Reg);
++  return {};
++}
++
+ /// Why the llvm.amdgcn.fly.mir.raw.region.read call \p II with the node
+-/// \p Node cannot read a register of the raw region \p R, whose flow is
+-/// \p Flow, or an empty string if it can; \p R then gets the register.
++/// \p Node cannot read a register of the raw region number \p Idx of
++/// \p Regions, whose flows are \p Flows, or an empty string if it can; the
++/// raw region then gets the register.
+ ///
+-/// The call stands behind the raw region (isBehindRegion). The register is
+-/// one a value can be in (parseValueRegister), the type of the call has its
+-/// size, and it is read once. What it holds at the end of the raw region is
+-/// what the raw region wrote, on every path to its end, or the value that is
+-/// bound to it, which the read then gives back; a register that is neither
+-/// holds what the compiler had there, which is no value of the raw region.
++/// The register is one a value can be in (parseValueRegister) and the type
++/// of the call has its size. A raw region with exits has the rule of
++/// checkReadBehindExits. Any other: the call stands behind the raw region
++/// (isBehindRegion), and the register is read once. What it holds at the end
++/// of the raw region is what the raw region wrote, on every path to its end,
++/// or the value that is bound to it, which the read then gives back; a
++/// register that is neither holds what the compiler had there, which is no
++/// value of the raw region.
+ static std::string checkRead(const IntrinsicInst &II, const MDTuple &Node,
+-                             RawRegion &R, const RegionFlow &Flow,
++                             unsigned Idx,
++                             ArrayRef<std::shared_ptr<RawRegion>> Regions,
++                             ArrayRef<RegionFlow> Flows,
+                              const GCNSubtarget &ST) {
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  RawRegion &R = *Regions[Idx];
++  const RegionFlow &Flow = Flows[Idx];
+   ValueReg Reg;
+   Reg.Name = getReadName(Node);
+-  if (!isBehindRegion(II, R.Id))
++  if (!R.IsBr && !isBehindRegion(II, R.Id))
+     return ("the read of " + Reg.Name +
+             " does not stand behind the raw region: it follows the call of "
+             "the raw region in its block, with only other reads of the raw "
+@@ -2751,6 +3150,8 @@ static std::string checkRead(const IntrinsicInst &II, const MDTuple &Node,
+           checkValueType(II.getType(), Reg, Words, *II.getFunction(), ST);
+       !Err.empty())
+     return ("the read of " + Reg.Name + ": " + Err).str();
++  if (R.IsBr)
++    return checkReadBehindExits(II, Reg, R, Regions, Flows, ST);
+   if (any_of(R.Reads,
+              [&Reg](const ValueReg &Read) { return Read.Reg == Reg.Reg; }))
+     return (Reg.Name + " is read twice: a register is read once per raw "
+@@ -2867,7 +3268,8 @@ static std::string checkStateWrites(const RawRegion &R,
+ /// program or returns, a call, and a branch to an address in a register, by
+ /// the properties of the instructions (isIndirectTransfer has the two that
+ /// the target does not describe). The code of the compiler behind the raw
+-/// region is reached from its end, and from nowhere else.
++/// region is reached from its end and, behind a raw region with exits, by
++/// the branches to its exits, and from nowhere else.
+ static std::string checkNoWayOut(const RawRegion &R, const GCNSubtarget &ST) {
+   const SIInstrInfo &TII = *ST.getInstrInfo();
+   for (unsigned K = 0, E = R.Items.size(); K != E; ++K) {
+@@ -2902,6 +3304,31 @@ static SmallVector<MCRegister, 8> getParts(ArrayRef<MCRegister> Regs,
+   return Parts;
+ }
+ 
++/// Why the destinations of the callbr \p II of the raw region \p R with
++/// exits, whose flow is \p Flow, do not fit it, or an empty string if they do
++/// or \p II is a call. A callbr has a default destination, where the code
++/// behind the end of the raw region stands. A raw region that cannot reach
++/// its end has no such code: its default destination is then the one of an
++/// exit, so that the callbr has no edge that the raw region does not take. A
++/// value that a PHI takes over an edge is moved on that edge, and an exit has
++/// no place for a move: the block of an exit has no PHI.
++static std::string checkExits(const CallBase &II, const RawRegion &R,
++                              const RegionFlow &Flow) {
++  const auto *CBI = dyn_cast<CallBrInst>(&II);
++  if (!CBI)
++    return {};
++  if (!Flow.ReachesEnd &&
++      !is_contained(CBI->getIndirectDests(), CBI->getDefaultDest()))
++    return "the raw region cannot reach its end: its default destination "
++           "must be the destination of one of its exits";
++  for (unsigned K = 0; K != R.NumExits; ++K)
++    if (isa<PHINode>(CBI->getIndirectDest(K)->front()))
++      return ("the exit " + Twine(K) +
++              " of the raw region leads to a block with a PHI")
++          .str();
++  return {};
++}
++
+ /// The parts (getParts) of what the instruction \p It of \p R writes, by an
+ /// operand or by its description.
+ static SmallVector<MCRegister, 8>
+@@ -3147,9 +3574,9 @@ static std::string checkReservedWrites(const MachineFunction &MF,
+ /// for (beside a region, at the top of this file). It has no instruction of the
+ /// indexed-register mode (checkNoIndexMode), writes of the mode register
+ /// only fields that can be saved (checkStateWrites) and is left at its end
+-/// only (checkNoWayOut). It writes no vector register above the number that the
+-/// function says it has (checkVectorLimit; the other registers that the
+-/// function keeps for itself are known later: checkScalarLimit,
++/// or at an exit only (checkNoWayOut). It writes no vector register above the
++/// number that the function says it has (checkVectorLimit; the other registers
++/// that the function keeps for itself are known later: checkScalarLimit,
+ /// checkReservedWrites). And what it reads it has written or has a value
+ /// bound to, but for EXEC, which is as the code in front left it; so every
+ /// other launch register (analyzeFlow, which follows neither the mode
+@@ -3158,8 +3585,7 @@ static std::string checkReservedWrites(const MachineFunction &MF,
+ /// bound register that the raw region does not read is its author's.
+ /// \p Flow gets what it does to the registers.
+ static std::string
+-checkRegionInFunction(const IntrinsicInst &II, const RawRegion &R,
+-                      unsigned NumCalls,
++checkRegionInFunction(const CallBase &II, const RawRegion &R, unsigned NumCalls,
+                       const SmallDenseSet<unsigned, 8> &MarkerIds,
+                       const GCNSubtarget &ST, RegionFlow &Flow) {
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+@@ -3180,6 +3606,12 @@ checkRegionInFunction(const IntrinsicInst &II, const RawRegion &R,
+     return Err;
+   if (std::string Err = checkStateWrites(R, ST); !Err.empty())
+     return Err;
++  // The compiler saves EXEC and the mode register in front of a raw region
++  // and restores them behind its end (saveState); an exit has no such place.
++  if (R.IsBr && !getSaveClasses(R, ST).empty())
++    return "a raw region with exits that writes EXEC or the mode register "
++           "preserves them (\"exec\", \"mode\"): the compiler does not save "
++           "them around a raw region with exits yet";
+   if (std::string Err = checkNoWayOut(R, ST); !Err.empty())
+     return Err;
+   if (std::string Err = checkVectorLimit(*II.getFunction(), R, ST);
+@@ -3187,6 +3619,8 @@ checkRegionInFunction(const IntrinsicInst &II, const RawRegion &R,
+     return Err;
+ 
+   Flow = analyzeFlow(R, ST);
++  if (std::string Err = checkExits(II, R, Flow); !Err.empty())
++    return Err;
+   // A flag that is read before the raw region writes it: the first one read,
+   // SCC before VCC before M0 at one instruction.
+   unsigned FlagAt = ~0u;
+@@ -3238,6 +3672,107 @@ bool AMDGPU::isFlyMIRRawRefused(const Function &F) {
+   return F.hasFnAttribute(RefusedAttr);
+ }
+ 
++/// The raw regions with exits that a function has behind the inliner
++/// (AMDGPUFlyMIRRawRecord), a function attribute: their numbers in
++/// the order of the blocks with commas between them, "?" for one whose
++/// number cannot be read.
++static const char ExitsAttr[] = "amdgpu-fly-mir-raw-exits";
++
++/// What ExitsAttr says for the raw region with exits \p CBI.
++static std::string getExitsToken(const CallBrInst &CBI) {
++  const MDTuple *Node = getRegionNode(CBI);
++  std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
++  return Id ? utostr(*Id) : "?";
++}
++
++/// The raw regions with exits that ExitsAttr of \p F names and that are not
++/// among the raw regions \p Calls of \p F, as ExitsAttr names them. A pass
++/// between AMDGPUFlyMIRRawRecord and selection that builds the
++/// branches of a part of the function anew takes the terminators of its
++/// blocks out, and a raw region with exits is one; a block that nothing
++/// reaches is deleted with its raw region. Without the attribute, which a
++/// pipeline that starts behind AMDGPUFlyMIRRawRecord does not set, nothing
++/// is known and nothing is returned.
++static SmallVector<std::string, 2> getLostRegions(const Function &F,
++                                                  ArrayRef<CallBase *> Calls) {
++  SmallVector<std::string, 2> Lost;
++  if (!F.hasFnAttribute(ExitsAttr))
++    return Lost;
++  SmallVector<std::string, 4> Here;
++  for (const CallBase *CB : Calls)
++    if (const auto *CBI = dyn_cast<CallBrInst>(CB))
++      Here.push_back(getExitsToken(*CBI));
++  SmallVector<StringRef, 4> Recorded;
++  F.getFnAttribute(ExitsAttr).getValueAsString().split(Recorded, ',', -1,
++                                                       /*KeepEmpty=*/false);
++  for (StringRef Token : Recorded) {
++    auto *It = find(Here, Token);
++    if (It != Here.end())
++      Here.erase(It);
++    else
++      Lost.push_back(Token.str());
++  }
++  return Lost;
++}
++
++/// Remove the call \p CB of a raw region that is refused. The callbr of a raw
++/// region with exits is the terminator of its block, and selection runs on
++/// the analyses of the blocks of the function as the passes in front of it
++/// computed them. A callbr of empty inline assembly takes its place, with
++/// the destinations of the raw region in their order and a label for each
++/// exit: it emits nothing, the block leaves for the default destination, and
++/// every edge of the block, with the PHIs behind it, is the one that the
++/// analyses know.
++static void removeRegionCall(CallBase *CB) {
++  if (auto *CBI = dyn_cast<CallBrInst>(CB)) {
++    SmallVector<BasicBlock *, 4> Exits(CBI->getIndirectDests());
++    std::string Labels;
++    for (unsigned Exit = 0, E = Exits.size(); Exit != E; ++Exit)
++      Labels += Exit ? ",!i" : "!i";
++    FunctionType *Ty =
++        FunctionType::get(Type::getVoidTy(CBI->getContext()), false);
++    CallBrInst::Create(
++        Ty, InlineAsm::get(Ty, "", Labels, /*hasSideEffects=*/true),
++        CBI->getDefaultDest(), Exits, {}, "", CBI->getIterator());
++  }
++  CB->eraseFromParent();
++}
++
++/// Let the callbr \p CBI of a raw region with exits lead to where its
++/// forwarding blocks lead. A forwarding block holds one unconditional branch
++/// and nothing else: what the loop passes leave on an edge that leaves a
++/// loop. An edge of the raw region then ends at the block that the code
++/// behind the raw region starts in, so that a register the raw region leaves
++/// is live into that block from the raw region itself, and the forwarding
++/// block, if nothing else leads to it, is deleted. A destination with a PHI
++/// keeps its forwarding block: the PHI names it. Returns whether an edge was
++/// changed.
++static bool skipForwardingBlocks(CallBrInst &CBI) {
++  bool Changed = false;
++  for (unsigned S = 0, E = CBI.getNumSuccessors(); S != E; ++S) {
++    BasicBlock *Old = CBI.getSuccessor(S);
++    BasicBlock *New = Old;
++    SmallPtrSet<BasicBlock *, 4> Seen;
++    while (auto *Br = dyn_cast<UncondBrInst>(&New->front())) {
++      if (!Seen.insert(New).second)
++        break;
++      New = Br->getSuccessor();
++    }
++    if (New == Old || isa<PHINode>(New->front()))
++      continue;
++    CBI.setSuccessor(S, New);
++    Changed = true;
++    // A forwarding block without a predecessor is code that nothing reaches:
++    // it is deleted, and with it the edge to the block behind it.
++    for (BasicBlock *Dead = Old; Dead != New && pred_empty(Dead);) {
++      BasicBlock *Next = Dead->getSingleSuccessor();
++      DeleteDeadBlock(Dead);
++      Dead = Next;
++    }
++  }
++  return Changed;
++}
++
+ /// Remove the llvm.amdgcn.fly.mir.raw.region.read calls \p Reads: a raw
+ /// region that is refused gives no value.
+ static void removeReads(ArrayRef<IntrinsicInst *> Reads) {
+@@ -3261,14 +3796,13 @@ static void removeReads(ArrayRef<IntrinsicInst *> Reads) {
+ /// calls are then removed: the function keeps none, and is marked as one
+ /// whose raw regions were refused (AMDGPU::isFlyMIRRawRefused), so that what
+ /// the rest of its code then lacks is not reported on top.
+-static void validateRegionCalls(MachineFunction &MF,
+-                                ArrayRef<IntrinsicInst *> Calls,
++static void validateRegionCalls(MachineFunction &MF, ArrayRef<CallBase *> Calls,
+                                 ArrayRef<IntrinsicInst *> Reads) {
+   Function &F = MF.getFunction();
+   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
+   auto RemoveCalls = [&F, &Calls, &Reads] {
+-    for (IntrinsicInst *II : Calls)
+-      II->eraseFromParent();
++    for (CallBase *CB : Calls)
++      removeRegionCall(CB);
+     removeReads(Reads);
+     F.addFnAttr(RefusedAttr);
+   };
+@@ -3336,7 +3870,7 @@ static void validateRegionCalls(MachineFunction &MF,
+   }
+ 
+   SmallDenseMap<unsigned, unsigned, 4> NumCalls;
+-  for (const IntrinsicInst *II : Calls)
++  for (const CallBase *II : Calls)
+     if (const MDTuple *Node = getRegionNode(*II))
+       if (std::optional<unsigned> Id = getRegionId(*Node))
+         ++NumCalls[*Id];
+@@ -3350,10 +3884,15 @@ static void validateRegionCalls(MachineFunction &MF,
+   std::vector<std::shared_ptr<RawRegion>> Regions;
+   std::vector<RegionFlow> Flows;
+   SmallDenseSet<unsigned, 4> Reported;
+-  for (const IntrinsicInst *II : Calls) {
++  for (const CallBase *II : Calls) {
+     auto R = std::make_shared<RawRegion>();
+     R->InFunction = true;
+-    Err = parseRegion(*II, ST, *R);
++    // With the switch off a raw region with exits is refused as it stands:
++    // nothing of it is read.
++    if (!FlyMIRRawRegionExits && isa<CallBrInst>(II))
++      Err = "a raw region with exits needs -amdgpu-fly-mir-raw-region-exits";
++    else
++      Err = parseRegion(*II, ST, *R);
+     RegionFlow Flow;
+     if (Err.empty())
+       Err = checkRegionInFunction(*II, *R, NumCalls.lookup(R->Id), MarkerIds,
+@@ -3384,7 +3923,7 @@ static void validateRegionCalls(MachineFunction &MF,
+       ReadsFit = false;
+       continue;
+     }
+-    Err = checkRead(*II, *Node, **It, Flows[It - Regions.begin()], ST);
++    Err = checkRead(*II, *Node, It - Regions.begin(), Regions, Flows, ST);
+     if (!Err.empty()) {
+       AMDGPU::reportFlyMIRRaw(F, II->getDebugLoc(),
+                               "raw region " + Twine(Id) + ": " + Err);
+@@ -3407,17 +3946,47 @@ void AMDGPU::validateFlyMIRRaw(MachineFunction &MF) {
+   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
+   // The intrinsic says which a function is: a raw kernel, or a kernel with
+   // raw regions inside other code.
+-  SmallVector<IntrinsicInst *, 2> Calls, RegionCalls, Reads;
++  SmallVector<CallBase *, 2> Calls, RegionCalls;
++  SmallVector<IntrinsicInst *, 2> Reads;
+   for (Instruction &I : instructions(F))
+-    if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+-      if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw)
+-        Calls.push_back(II);
+-      else if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw_region)
+-        RegionCalls.push_back(II);
+-      else if (II->getIntrinsicID() ==
+-               Intrinsic::amdgcn_fly_mir_raw_region_read)
+-        Reads.push_back(II);
++    if (CallBase *CB = getRegionCall(I)) {
++      if (CB->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw)
++        Calls.push_back(CB);
++      else
++        RegionCalls.push_back(CB);
++    } else if (auto *II = dyn_cast<IntrinsicInst>(&I);
++               II && II->getIntrinsicID() ==
++                         Intrinsic::amdgcn_fly_mir_raw_region_read) {
++      Reads.push_back(II);
+     }
++  // A raw region with exits that is not in the function as selection gets
++  // it: its instructions would be missing from the code without a word. The
++  // function is refused for each such raw region, and nothing else of it is
++  // checked.
++  SmallVector<std::string, 2> Lost = getLostRegions(F, RegionCalls);
++  if (!Lost.empty()) {
++    for (const std::string &Token : Lost) {
++      std::string Who = Token == "?" ? std::string("a raw region with exits")
++                                     : "raw region " + Token;
++      // Without -amdgpu-fly-machine-op every raw region is refused, and one
++      // that is gone has the text of one that is left.
++      AMDGPU::reportFlyMIRRaw(
++          F, DebugLoc(),
++          Who + (AMDGPU::flyMachineOpEnabled()
++                     ? ": the raw region with exits is not in the code that "
++                       "is selected: it stands where the compiler builds the "
++                       "branches of the function anew (under a branch that "
++                       "is taken per lane), or where no path leads"
++                     : ": needs -amdgpu-fly-machine-op"));
++    }
++    for (CallBase *Call : Calls)
++      removeRegionCall(Call);
++    for (CallBase *Call : RegionCalls)
++      removeRegionCall(Call);
++    removeReads(Reads);
++    F.addFnAttr(RefusedAttr);
++    return;
++  }
+   if (Calls.empty() && (!RegionCalls.empty() || !Reads.empty())) {
+     validateRegionCalls(MF, RegionCalls, Reads);
+     return;
+@@ -3438,7 +4007,7 @@ void AMDGPU::validateFlyMIRRaw(MachineFunction &MF) {
+   }
+ 
+   // One report for the function, at its first raw region.
+-  IntrinsicInst *II = Calls.front();
++  CallBase *II = Calls.front();
+   auto R = std::make_shared<RawRegion>();
+   std::string Err;
+   if (!AMDGPU::flyMachineOpEnabled())
+@@ -3485,23 +4054,75 @@ void AMDGPU::validateFlyMIRRaw(MachineFunction &MF) {
+   AMDGPU::reportFlyMIRRaw(F, II->getDebugLoc(),
+                           Id ? "raw region " + Twine(*Id) + ": " + Err
+                              : Twine(Err));
+-  for (IntrinsicInst *Call : Calls)
+-    Call->eraseFromParent();
+-  for (IntrinsicInst *Call : RegionCalls)
+-    Call->eraseFromParent();
++  for (CallBase *Call : Calls)
++    removeRegionCall(Call);
++  for (CallBase *Call : RegionCalls)
++    removeRegionCall(Call);
+   removeReads(Reads);
+ }
+ 
+ void AMDGPU::restoreFlyMIRRaw(MachineFunction &MF) {
+-  for (const Instruction &I : instructions(MF.getFunction()))
+-    if (const auto *II = dyn_cast<IntrinsicInst>(&I);
+-        II &&
+-        (II->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw ||
+-         II->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw_region ||
++  const Function &F = MF.getFunction();
++  // A raw region with exits is not built from machine code: the exits of its
++  // instruction and what is live into their blocks are made by selection.
++  for (const Instruction &I : instructions(F))
++    if (const CallBase *CB = getRegionCall(I);
++        isa_and_nonnull<CallBrInst>(CB)) {
++      AMDGPU::reportFlyMIRRaw(F, CB->getDebugLoc(),
++                              describeCall(*CB) +
++                                  "a raw region with exits cannot be read from "
++                                  "machine code yet");
++      MF.getInfo<SIMachineFunctionInfo>()->setFlyMIRRawReported();
++      return;
++    }
++  for (const Instruction &I : instructions(F)) {
++    const auto *II = dyn_cast<IntrinsicInst>(&I);
++    if (getRegionCall(I) ||
++        (II &&
+          II->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw_region_read)) {
+       AMDGPU::validateFlyMIRRaw(MF);
+       return;
+     }
++  }
++}
++
++void AMDGPU::placeFlyMIRRawReads(MachineFunction &MF) {
++  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
++  if (none_of(getRegions(MF), [](const std::shared_ptr<const RawRegion> &R) {
++        return R->IsBr;
++      }))
++    return;
++  for (MachineBasicBlock &MBB : MF) {
++    const BasicBlock *BB = MBB.getBasicBlock();
++    if (!BB)
++      continue;
++    MachineBasicBlock::iterator Front = MBB.SkipPHIsAndLabels(MBB.begin());
++    for (const Instruction &I : *BB) {
++      const auto *II = dyn_cast<IntrinsicInst>(&I);
++      const MDTuple *Node =
++          II && II->getIntrinsicID() ==
++                      Intrinsic::amdgcn_fly_mir_raw_region_read
++              ? getReadNode(*II)
++              : nullptr;
++      std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
++      const RawRegion *Named = Id ? findRegion(MF, *Id) : nullptr;
++      if (!Named || !Named->IsBr)
++        continue;
++      unsigned Words;
++      MCRegister Reg = parseValueRegister(getReadName(*Node), ST, Words);
++      // A read whose value has no use has no copy.
++      MachineBasicBlock::iterator Copy = Front;
++      while (Copy != MBB.end() &&
++             !(Copy->isCopy() && Copy->getOperand(1).getReg() == Reg))
++        ++Copy;
++      if (!Reg || Copy == MBB.end())
++        continue;
++      if (Copy == Front)
++        ++Front;
++      else
++        MBB.splice(Front, &MBB, Copy);
++    }
++  }
+ }
+ 
+ bool AMDGPU::isFlyMIRRawKernel(const MachineFunction &MF) {
+@@ -3785,6 +4406,16 @@ static void checkEmitted(const MachineFunction &MF, const RawRegion &R) {
+       return Fail("a block of the raw region was removed");
+     Blocks.push_back(&*Next);
+   }
++  // The blocks of the exits, as the instruction of the raw region names them
++  // from selection on (emitRegionValues): the expansion leaves them on it.
++  SmallVector<const MachineBasicBlock *, 4> Exits;
++  for (const MachineOperand &MO : Head->operands())
++    if (MO.isMBB())
++      Exits.push_back(MO.getMBB());
++  if (Exits.size() != R.NumExits)
++    return Fail("the place where the raw region starts names " +
++                Twine(Exits.size()) + " of its " + Twine(R.NumExits) +
++                " exits");
+   for (const MachineBasicBlock &MBB : MF)
+     for (const MachineInstr &MI : MBB.instrs()) {
+       unsigned Region, Item;
+@@ -3797,7 +4428,14 @@ static void checkEmitted(const MachineFunction &MF, const RawRegion &R) {
+       for (unsigned OpIdx = 0, E = R.Items[Item].Ops.size(); OpIdx != E;
+            ++OpIdx) {
+         const Operand &Op = R.Items[Item].Ops[OpIdx];
+-        if (Op.Kind == Operand::IsLabel &&
++        if (Op.Kind != Operand::IsLabel)
++          continue;
++        int Exit = getExitIndex(Op.Label);
++        if (Exit >= 0 && MI.getOperand(OpIdx).getMBB() != Exits[Exit])
++          return Fail("pos " + Twine(PosOf[Item]) + " ('" + R.Items[Item].Name +
++                      "') does not branch to the block of the exit " +
++                      Twine(Exit));
++        if (Exit < 0 &&
+             MI.getOperand(OpIdx).getMBB() != Blocks[L.Labels.lookup(Op.Label)])
+           return Fail("pos " + Twine(PosOf[Item]) + " ('" +
+                       R.Items[Item].Name + "') does not branch to the label '" +
+@@ -4263,6 +4901,10 @@ static SDNode *selectRegionInFunction(SDNode *N, SelectionDAG &DAG) {
+                       TRI.regsOverlap(Reg, AMDGPU::M0);
+              }))
+     Opc = AMDGPU::FLY_MIR_RAW_REGION_FLAGS;
++  // A raw region with exits: the terminator form, which defines the three
++  // flags.
++  if (R->IsBr)
++    Opc = AMDGPU::FLY_MIR_RAW_REGION_BR;
+ 
+   SmallVector<SDValue, 8> Ops;
+   Ops.push_back(DAG.getTargetConstant(R->Id, DL, MVT::i32));
+@@ -4450,6 +5092,65 @@ static void emitRegionValues(MachineInstr &MI, const RawRegion &R,
+                             /*isImp=*/true, /*isKill=*/false, /*isDead=*/true,
+                             /*isUndef=*/false, /*isEarlyClobber=*/true));
+ 
++  // A raw region with exits, the terminator form. Its exit blocks become
++  // operands, in the order of the indirect destinations of the callbr, and a
++  // register that a successor reads is live into that successor. The
++  // successor is marked as an indirect target of an INLINEASM_BR: before the
++  // PHIs are gone, the machine verifier allows an allocatable register live
++  // into a block only at the entry, a landing pad or such a target.
++  if (MI.getOpcode() == AMDGPU::FLY_MIR_RAW_REGION_BR) {
++    const BasicBlock *IRBB = MBB.getBasicBlock();
++    const auto *CBI =
++        IRBB ? dyn_cast<CallBrInst>(IRBB->getTerminator()) : nullptr;
++    if (!CBI || CBI->getNumIndirectDests() != R.NumExits) {
++      Fail("the block of the instruction does not end with the callbr of "
++           "the raw region");
++      return;
++    }
++    auto BlockOf = [&MBB](const BasicBlock *BB) -> MachineBasicBlock * {
++      for (MachineBasicBlock *Succ : MBB.successors())
++        if (Succ->getBasicBlock() == BB)
++          return Succ;
++      return nullptr;
++    };
++    for (unsigned K = 0; K != R.NumExits; ++K) {
++      MachineBasicBlock *Exit = BlockOf(CBI->getIndirectDest(K));
++      if (!Exit) {
++        Fail("exit " + Twine(K) + " is no successor of the block");
++        return;
++      }
++      MI.addOperand(MF, MachineOperand::CreateMBB(Exit));
++    }
++    SmallPtrSet<const BasicBlock *, 4> Seen;
++    for (unsigned S = 0, E = CBI->getNumSuccessors(); S != E; ++S) {
++      const BasicBlock *BB = CBI->getSuccessor(S);
++      MachineBasicBlock *Succ = BlockOf(BB);
++      if (!Succ || !Seen.insert(BB).second)
++        continue;
++      for (const Instruction &I : *BB) {
++        const auto *II = dyn_cast<IntrinsicInst>(&I);
++        const MDTuple *Node =
++            II && II->getIntrinsicID() ==
++                        Intrinsic::amdgcn_fly_mir_raw_region_read
++                ? getReadNode(*II)
++                : nullptr;
++        // A read behind a raw region with exits (checkReadBehindExits): the
++        // raw regions that lead to its block all leave the register.
++        std::optional<unsigned> Id = Node ? getRegionId(*Node) : std::nullopt;
++        const RawRegion *Named = Id ? findRegion(MF, *Id) : nullptr;
++        if (!Named || !Named->IsBr)
++          continue;
++        unsigned Words;
++        MCRegister Reg = parseValueRegister(getReadName(*Node), ST, Words);
++        if (Reg && !Succ->isLiveIn(Reg)) {
++          Succ->addLiveIn(Reg);
++          Succ->setIsInlineAsmBrIndirectTarget();
++        }
++      }
++    }
++    return;
++  }
++
+   MachineBasicBlock::iterator Behind = std::next(MI.getIterator());
+   for (const ValueReg &Reg : R.Reads) {
+     MachineBasicBlock::iterator Copy = Behind;
+@@ -4770,6 +5471,38 @@ void AMDGPUFlyMIRRawExpand::expand(
+   // on an instruction means one only in such a function.
+   MF.getInfo<SIMachineFunctionInfo>()->setHasFlyMIRRawCode();
+ 
++  // A raw region with exits: the terminator form becomes the form that the
++  // passes behind the expansion know, the instruction that marks where the
++  // raw region starts. It keeps the blocks of its exits as operands, for the
++  // last check (checkEmitted). What stands behind it in its block is at most
++  // the compiled branch to the block that the end of the raw region runs
++  // into.
++  SmallVector<MachineBasicBlock *, 4> Exits;
++  bool IsBr = MI.getOpcode() == AMDGPU::FLY_MIR_RAW_REGION_BR;
++  MachineBasicBlock *FallTo = nullptr;
++  if (IsBr) {
++    for (const MachineOperand &MO : MI.operands())
++      if (MO.isMBB())
++        Exits.push_back(MO.getMBB());
++    MI.setDesc(TII.get(AMDGPU::FLY_MIR_RAW_REGION_FLAGS));
++    MachineBasicBlock::iterator Behind = std::next(MI.getIterator());
++    if (Behind != Head->end() && Behind->getOpcode() == AMDGPU::S_BRANCH)
++      FallTo = Behind->getOperand(0).getMBB();
++    else if (Behind == Head->end() &&
++             std::next(Head->getIterator()) != MF.end())
++      FallTo = &*std::next(Head->getIterator());
++    if (!FallTo || !Head->isSuccessor(FallTo) ||
++        (Behind != Head->end() && std::next(Behind) != Head->end())) {
++      AMDGPU::reportFlyMIRRaw(F, DL,
++                              "raw region " + Twine(Id) +
++                                  ": what stands behind the instruction of "
++                                  "a raw region with exits is not one branch "
++                                  "to a successor of its block");
++      MF.getInfo<SIMachineFunctionInfo>()->setFlyMIRRawReported();
++      FallTo = nullptr;
++    }
++  }
++
+   // The code behind the raw region, the compiler's end of the program, gets
+   // a block of its own, with the successors of the block the raw region is
+   // in.
+@@ -4777,6 +5510,23 @@ void AMDGPUFlyMIRRawExpand::expand(
+   MF.insert(std::next(Head->getIterator()), Tail);
+   Tail->splice(Tail->end(), Head, std::next(MI.getIterator()), Head->end());
+   Tail->transferSuccessors(Head);
++  // A raw region with exits: its end goes to one block only. The compiled
++  // branch to it is dropped where that block follows, and is listed in the
++  // report ("edge", kind "branch") where it stays.
++  if (IsBr && FallTo) {
++    SmallVector<MachineBasicBlock *, 4> Succs(Tail->successors());
++    for (MachineBasicBlock *Succ : Succs)
++      if (Succ != FallTo)
++        Tail->removeSuccessor(Succ);
++    if (!Tail->empty()) {
++      if (std::next(Tail->getIterator()) != MF.end() &&
++          &*std::next(Tail->getIterator()) == FallTo)
++        Tail->back().eraseFromParent();
++      else
++        AMDGPU::markFlyMIRRawEdge(Tail->back(), Id, DEBUG_TYPE, "branch",
++                                  /*Behind=*/true);
++    }
++  }
+ 
+   // The instruction itself stays where the raw region starts and emits
+   // nothing. It still reads the registers that are live into the raw region
+@@ -4826,11 +5576,17 @@ void AMDGPUFlyMIRRawExpand::expand(
+       case Operand::IsImm:
+         New->addOperand(MF, MachineOperand::CreateImm(Op.Imm));
+         break;
+-      case Operand::IsLabel:
+-        New->addOperand(
+-            MF, MachineOperand::CreateMBB(Blocks[L.Labels.lookup(Op.Label)]));
++      case Operand::IsLabel: {
++        // A label that names an exit is the block of the exit.
++        int Exit = getExitIndex(Op.Label);
++        MachineBasicBlock *Target = Exit < 0 ? Blocks[L.Labels.lookup(Op.Label)]
++                                    : unsigned(Exit) < Exits.size()
++                                        ? Exits[Exit]
++                                        : Tail;
++        New->addOperand(MF, MachineOperand::CreateMBB(Target));
+         break;
+       }
++      }
+     }
+ 
+     // Written as it is emitted: an operand that is tied to another is the
+@@ -4882,8 +5638,16 @@ void AMDGPUFlyMIRRawExpand::expand(
+   for (unsigned I = 0, E = Blocks.size(); I != E; ++I) {
+     if (Failed)
+       Succs[I].assign(1, I + 1);
+-    for (unsigned Succ : Succs[I])
+-      Blocks[I]->addSuccessorWithoutProb(Succ != E ? Blocks[Succ] : Tail);
++    for (unsigned Succ : Succs[I]) {
++      // E + 1 + k is the exit k.
++      MachineBasicBlock *To = Succ < E    ? Blocks[Succ]
++                              : Succ == E ? Tail
++                              : Succ - E - 1 < Exits.size()
++                                  ? Exits[Succ - E - 1]
++                                  : Tail;
++      if (!Blocks[I]->isSuccessor(To))
++        Blocks[I]->addSuccessorWithoutProb(To);
++    }
+   }
+   New.push_back(Tail);
+ 
+@@ -5123,3 +5887,105 @@ INITIALIZE_PASS(AMDGPUFlyMIRRawReach, "amdgpu-fly-mir-raw-reach",
+ FunctionPass *llvm::createAMDGPUFlyMIRRawReachPass() {
+   return new AMDGPUFlyMIRRawReach();
+ }
++
++namespace {
++
++/// The edges of the raw regions with exits of a function, on IR: each ends
++/// at the block that the code behind the raw region starts in
++/// (skipForwardingBlocks). Selection then checks the function and changes no
++/// block of it: where a block stands on such an edge in front of a read, the
++/// read is refused (checkReadBehindExits). The pass changes the blocks of
++/// the function and keeps none of its analyses; the passes behind it compute
++/// the ones they need.
++class AMDGPUFlyMIRRawEdges : public FunctionPass {
++public:
++  static char ID;
++
++  AMDGPUFlyMIRRawEdges() : FunctionPass(ID) {}
++
++  bool runOnFunction(Function &F) override;
++
++  StringRef getPassName() const override {
++    return "AMDGPU FlyDSL edges of raw regions with exits";
++  }
++};
++
++} // end anonymous namespace
++
++bool AMDGPUFlyMIRRawEdges::runOnFunction(Function &F) {
++  // The blocks that are deleted hold a branch and nothing else: none of them
++  // ends in a raw region.
++  SmallVector<CallBrInst *, 4> Regions;
++  for (BasicBlock &BB : F)
++    if (auto *CBI = dyn_cast_or_null<CallBrInst>(BB.getTerminator());
++        CBI && getRegionCall(*CBI))
++      Regions.push_back(CBI);
++  bool Changed = false;
++  for (CallBrInst *CBI : Regions)
++    Changed |= skipForwardingBlocks(*CBI);
++  return Changed;
++}
++
++char AMDGPUFlyMIRRawEdges::ID = 0;
++
++INITIALIZE_PASS(AMDGPUFlyMIRRawEdges, "amdgpu-fly-mir-raw-edges",
++                "AMDGPU FlyDSL edges of raw regions with exits", false, false)
++
++FunctionPass *llvm::createAMDGPUFlyMIRRawEdgesPass() {
++  return new AMDGPUFlyMIRRawEdges();
++}
++
++namespace {
++
++/// Writes down the raw regions with exits of a function behind the inliner,
++/// those of the functions inlined into it among them, in the function
++/// attribute ExitsAttr, so that selection
++/// can tell that a pass in between took one out (getLostRegions). What the
++/// attribute says on the function that comes in does not count: it is
++/// written over. The pass changes no block and no instruction.
++class AMDGPUFlyMIRRawRecord : public FunctionPass {
++public:
++  static char ID;
++
++  AMDGPUFlyMIRRawRecord() : FunctionPass(ID) {}
++
++  bool runOnFunction(Function &F) override;
++
++  StringRef getPassName() const override {
++    return "AMDGPU FlyDSL record raw regions with exits";
++  }
++
++  void getAnalysisUsage(AnalysisUsage &AU) const override {
++    AU.setPreservesAll();
++  }
++};
++
++} // end anonymous namespace
++
++bool AMDGPUFlyMIRRawRecord::runOnFunction(Function &F) {
++  std::string Exits;
++  for (const BasicBlock &BB : F)
++    if (const CallBrInst *CBI = getRegionCallBr(BB)) {
++      if (!Exits.empty())
++        Exits += ',';
++      Exits += getExitsToken(*CBI);
++    }
++  bool Had = F.hasFnAttribute(ExitsAttr);
++  if (Had && F.getFnAttribute(ExitsAttr).getValueAsString() == Exits)
++    return false;
++  if (!Had && Exits.empty())
++    return false;
++  F.removeFnAttr(ExitsAttr);
++  if (!Exits.empty())
++    F.addFnAttr(ExitsAttr, Exits);
++  return true;
++}
++
++char AMDGPUFlyMIRRawRecord::ID = 0;
++
++INITIALIZE_PASS(AMDGPUFlyMIRRawRecord, "amdgpu-fly-mir-raw-record",
++                "AMDGPU FlyDSL record raw regions with exits", false, false)
++
++FunctionPass *llvm::createAMDGPUFlyMIRRawRecordPass() {
++  return new AMDGPUFlyMIRRawRecord();
++}
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
+index 470430bb4..143355173 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
+@@ -284,11 +284,19 @@ bool hasFlyMIRRawRegions(const MachineFunction &MF);
+ /// If \p N is a llvm.amdgcn.fly.mir.raw or llvm.amdgcn.fly.mir.raw.region
+ /// call, returns the node that stands for the raw region: FLY_MIR_RAW, or
+ /// FLY_MIR_RAW_REGION, or FLY_MIR_RAW_REGION_FLAGS if the raw region writes
+-/// SCC, VCC or M0, with the values of the call as its operands. If \p N is
++/// SCC, VCC or M0, or FLY_MIR_RAW_REGION_BR if it has exits, with the values
++/// of the call as its operands. If \p N is
+ /// a llvm.amdgcn.fly.mir.raw.region.read call, returns the copy out of its
+ /// register. Otherwise null.
+ SDNode *selectFlyMIRRaw(SDNode *N, SelectionDAG &DAG);
+ 
++/// Behind selection and in front of the custom inserters: the copy of a read
++/// behind a raw region with exits becomes the first instruction of its
++/// block, behind the PHIs. The register is live into that block of machine
++/// code only, and a custom inserter can make several blocks of an
++/// instruction that stands in front of the read.
++void placeFlyMIRRawReads(MachineFunction &MF);
++
+ /// Whether the llvm.amdgcn.fly.mir.raw.region.read call with the argument
+ /// \p MD gives a value per lane, a source of divergence: the register file
+ /// says it, as it does for llvm.read_register. A vector or an accumulation
+@@ -344,6 +352,21 @@ void initializeAMDGPUFlyMIRRawExpandPass(PassRegistry &);
+ FunctionPass *createAMDGPUFlyMIRRawReachPass();
+ void initializeAMDGPUFlyMIRRawReachPass(PassRegistry &);
+ 
++/// Lets each edge of a raw region with exits end at the block that the code
++/// behind the raw region starts in, past the blocks that hold a branch and
++/// nothing else. A pass on IR, the last of the passes that the target adds in
++/// front of selection.
++FunctionPass *createAMDGPUFlyMIRRawEdgesPass();
++void initializeAMDGPUFlyMIRRawEdgesPass(PassRegistry &);
++
++/// Writes down, in a function attribute, the raw regions with exits that a
++/// function has behind the inliner: one that a later pass on IR takes out of
++/// the function is then a refusal at selection. A pass on IR, behind the
++/// inliner and in front of every pass that changes a branch, with and without
++/// -amdgpu-fly-machine-op.
++FunctionPass *createAMDGPUFlyMIRRawRecordPass();
++void initializeAMDGPUFlyMIRRawRecordPass(PassRegistry &);
++
+ } // end namespace llvm
+ 
+ #endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYMIRRAW_H
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+index 851f2a4e6..a912c4acb 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+@@ -741,6 +741,8 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeAMDGPUTarget() {
+   initializeAMDGPUFlyRegionCheckPass(*PR);
+   initializeAMDGPUFlyMIRRawExpandPass(*PR);
+   initializeAMDGPUFlyMIRRawReachPass(*PR);
++  initializeAMDGPUFlyMIRRawEdgesPass(*PR);
++  initializeAMDGPUFlyMIRRawRecordPass(*PR);
+   initializeAMDGPURemoveIncompatibleFunctionsLegacyPass(*PR);
+   initializeAMDGPULowerModuleLDSLegacyPass(*PR);
+   initializeAMDGPULowerBufferFatPointersPass(*PR);
+@@ -1659,6 +1661,14 @@ void AMDGPUPassConfig::addIRPasses() {
+     addPass(createAMDGPULowerModuleLDSLegacyPass(&TM));
+   }
+ 
++  // FlyDSL: the raw regions with exits that the function has behind the
++  // inliner, where every one that selection is to see is in it, and in front
++  // of every pass that changes a branch. Without -amdgpu-fly-machine-op as
++  // well: a raw region with exits that a pass takes out of the function is
++  // refused like one that reaches selection.
++  if (TM.getTargetTriple().isAMDGCN())
++    addPass(createAMDGPUFlyMIRRawRecordPass());
++
+   // Run atomic optimizer before Atomic Expand
+   if ((TM.getTargetTriple().isAMDGCN()) &&
+       (TM.getOptLevel() >= CodeGenOptLevel::Less) &&
+@@ -1796,6 +1806,11 @@ bool GCNPassConfig::addPreISel() {
+   if (TM->getOptLevel() > CodeGenOptLevel::Less)
+     addPass(&AMDGPUPerfHintAnalysisLegacyID);
+ 
++  // FlyDSL: the edges of raw regions with exits, behind every pass that puts
++  // a block on an edge.
++  if (AMDGPU::flyMachineOpEnabled())
++    addPass(createAMDGPUFlyMIRRawEdgesPass());
++
+   return false;
+ }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+index 2138d4f92..716c80a76 100644
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -7197,6 +7197,7 @@ SITargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
+   case AMDGPU::FLY_MIR_RAW:
+   case AMDGPU::FLY_MIR_RAW_REGION:
+   case AMDGPU::FLY_MIR_RAW_REGION_FLAGS:
++  case AMDGPU::FLY_MIR_RAW_REGION_BR:
+     return AMDGPU::emitFlyMIRRaw(MI, BB, *getSubtarget());
+   case AMDGPU::SI_INIT_M0: {
+     MachineOperand &M0Init = MI.getOperand(0);
+@@ -20382,6 +20383,11 @@ void SITargetLowering::finalizeLowering(MachineFunction &MF) const {
+     }
+   }
+ 
++  // FlyDSL: no custom inserter has run, so a block is one block of machine
++  // code: a read behind a raw region with exits takes its register at the
++  // start of it, where the register is live.
++  AMDGPU::placeFlyMIRRawReads(MF);
++
+   TargetLoweringBase::finalizeLowering(MF);
+ }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index dd9a901fa..4ff7192d3 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -2138,6 +2138,7 @@ unsigned SIInstrInfo::getNumWaitStates(const MachineInstr &MI) {
+   case AMDGPU::FLY_MIR_RAW:
+   case AMDGPU::FLY_MIR_RAW_REGION:
+   case AMDGPU::FLY_MIR_RAW_REGION_FLAGS:
++  case AMDGPU::FLY_MIR_RAW_REGION_BR:
+     return 0;
+   // SI_RETURN_TO_EPILOG is a fallthrough to code outside of the function. The
+   // hazard, even if one exist, won't really be visible. Should we handle it?
+@@ -3434,6 +3435,10 @@ bool SIInstrInfo::analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
+     case AMDGPU::SI_KILL_F32_COND_IMM_TERMINATOR:
+       // FIXME: It's messy that these need to be considered here at all.
+       return true;
++    case AMDGPU::FLY_MIR_RAW_REGION_BR:
++      // FlyDSL: a raw region with exits is not a branch that a pass can
++      // analyze, remove or insert.
++      return true;
+     default:
+       llvm_unreachable("unexpected non-branch terminator inst");
+     }
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+index b8436de1f..7ec04ae5b 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -1789,11 +1789,13 @@ public:
+   /// FlyDSL: whether \p Opc is an instruction that stands for a raw region
+   /// until it is expanded and marks where it starts afterwards: FLY_MIR_RAW
+   /// of a raw kernel, FLY_MIR_RAW_REGION and FLY_MIR_RAW_REGION_FLAGS of a
+-  /// raw region inside a kernel with other code. A place that treats such an
+-  /// instruction by its opcode asks this.
++  /// raw region inside a kernel with other code, FLY_MIR_RAW_REGION_BR of one
++  /// with exits. A place that treats such an instruction by its opcode asks
++  /// this.
+   static bool isFlyMIRRawPseudo(unsigned Opc) {
+     return Opc == AMDGPU::FLY_MIR_RAW || Opc == AMDGPU::FLY_MIR_RAW_REGION ||
+-           Opc == AMDGPU::FLY_MIR_RAW_REGION_FLAGS;
++           Opc == AMDGPU::FLY_MIR_RAW_REGION_FLAGS ||
++           Opc == AMDGPU::FLY_MIR_RAW_REGION_BR;
+   }
+ 
+   /// FlyDSL: whether a pass behind the expansion of a raw region inserts
+diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
+index 146ce46d5..daeee92ab 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -721,6 +721,15 @@ def FLY_MIR_RAW_REGION : FlyMIRRawRegionPseudo;
+ let Defs = [SCC, VCC, M0] in
+ def FLY_MIR_RAW_REGION_FLAGS : FlyMIRRawRegionPseudo;
+ 
++// FlyDSL: a raw region with exits, the terminator of its block (a callbr of
++// llvm.amdgcn.fly.mir.raw.region). Its exit blocks are operands behind the
++// registers; it falls out of its end into the block that the branch behind it
++// names, or into the next block where no branch stands behind it. It defines
++// the three flags whatever it writes: a terminator stands behind every reader
++// of a flag of its block.
++let Defs = [SCC, VCC, M0], isTerminator = 1 in
++def FLY_MIR_RAW_REGION_BR : FlyMIRRawRegionPseudo;
++
+ def FLY_REGION_END : SPseudoInstSI<(outs), (ins i32imm:$id),
+   [(int_amdgcn_fly_region_end (i32 timm:$id))]> {
+   let SchedRW = [];
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits-errors.ll
+new file mode 100644
+index 000000000..3b1c384b3
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits-errors.ll
+@@ -0,0 +1,642 @@
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx950 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -verify-dom-info -verify-loop-info -filetype=null %s 2>&1 | FileCheck -check-prefix=NOFLAG %s
++
++; A raw region with exits, the callbr form of llvm.amdgcn.fly.mir.raw.region:
++; what is refused, a function per rule. Each function is refused, with one
++; error for each raw region or read that does not fit, and no machine code is
++; made of any.
++
++; Without -amdgpu-fly-machine-op every raw region is refused. The NOFLAG
++; lines are the functions whose raw region with exits a pass takes out in
++; front of selection: each is refused like one that is left.
++
++; The names of the exits. "@exit<k>" names the k-th indirect destination, k
++; without a leading zero.
++; CHECK: error: {{.*}} in function leading_zero {{.*}}: fly.mir.raw: raw region 1: item 1: '@exit01' is not the name of an exit: the number has no leading zero
++define amdgpu_kernel void @leading_zero(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit01"},
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done, label %done]
++
++next:
++  store i32 1, ptr addrspace(1) %out
++  br label %done
++
++done:
++  ret void
++}
++
++; A label of the raw region itself has no name of that form, whatever the
++; number of exits.
++; CHECK: error: {{.*}} in function label_named_exit {{.*}}: fly.mir.raw: raw region 2: item 2: a label of the raw region cannot be named '@exit7': that names an exit of a raw region
++define amdgpu_kernel void @label_named_exit(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !"@exit7",
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done]
++
++next:
++  store i32 1, ptr addrspace(1) %out
++  br label %done
++
++done:
++  ret void
++}
++
++; CHECK: error: {{.*}} in function no_such_exit {{.*}}: fly.mir.raw: raw region 3: item 1: '@exit1' names no exit: the raw region has 1
++define amdgpu_kernel void @no_such_exit(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit1"},
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done]
++
++next:
++  store i32 1, ptr addrspace(1) %out
++  br label %done
++
++done:
++  ret void
++}
++
++; CHECK: error: {{.*}} in function exit_not_named {{.*}}: fly.mir.raw: raw region 4: exit 1 is named by no instruction
++define amdgpu_kernel void @exit_not_named(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done, label %other]
++
++next:
++  store i32 1, ptr addrspace(1) %out
++  br label %done
++
++other:
++  store i32 2, ptr addrspace(1) %out
++  br label %done
++
++done:
++  ret void
++}
++
++; The call form has no exit.
++; CHECK: error: {{.*}} in function exit_of_a_call {{.*}}: fly.mir.raw: raw region 5: item 1: '@exit0' names no exit: the raw region has none
++define amdgpu_kernel void @exit_of_a_call(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3}}, !{!"s60"}}, i32 %a)
++  store i32 1, ptr addrspace(1) %out
++  ret void
++}
++
++; The end of the raw region is not reached, and its default destination is
++; the destination of no exit.
++; CHECK: error: {{.*}} in function no_end {{.*}}: fly.mir.raw: raw region 6: the raw region cannot reach its end: its default destination must be the destination of one of its exits
++define amdgpu_kernel void @no_end(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 6, !{
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3},
++      !{!"S_BRANCH", !"@exit0"}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done]
++
++next:
++  store i32 1, ptr addrspace(1) %out
++  br label %done
++
++done:
++  ret void
++}
++
++; A PHI in the block of an exit: its value would be moved on the exit.
++; CHECK: error: {{.*}} in function exit_phi {{.*}}: fly.mir.raw: raw region 7: the exit 0 of the raw region leads to a block with a PHI
++define amdgpu_kernel void @exit_phi(ptr addrspace(1) %out, i32 %a, i32 %b) #0 {
++entry:
++  %k = add i32 %b, 11
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 7, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done]
++
++next:
++  %m = mul i32 %b, 3
++  br label %done
++
++done:
++  %v = phi i32 [ %m, %next ], [ %k, %entry ]
++  store i32 %v, ptr addrspace(1) %out
++  ret void
++}
++
++; EXEC is written and not preserved: the compiler would save it around the
++; raw region, and has no place behind an exit to bring it back.
++; CHECK: error: {{.*}} in function saves_exec {{.*}}: fly.mir.raw: raw region 8: a raw region with exits that writes EXEC or the mode register preserves them ("exec", "mode"): the compiler does not save them around a raw region with exits yet
++define amdgpu_kernel void @saves_exec(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 8, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_MOV_B64", !"exec", i64 21}}, !{!"s60"}}, i32 %a)
++      to label %next [label %done]
++
++next:
++  store i32 1, ptr addrspace(1) %out
++  br label %done
++
++done:
++  ret void
++}
++
++; The read rule. Every way into the block of a read is an edge of a raw
++; region with exits: here the block is reached from other code as well.
++; CHECK: error: {{.*}} in function also_reached {{.*}}: fly.mir.raw: raw region 9: the read of s61 stands in the block %tail that is also reached from code that is no raw region, the block %next
++define amdgpu_kernel void @also_reached(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 9, !{
++      !{!"S_MOV_B32", !"s61", i64 2},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s60"}}, i32 %a)
++      to label %next [label %tail]
++
++next:
++  store volatile i32 1, ptr addrspace(1) %out
++  br label %tail
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 9, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A loop whose head is entered from code in front of it that is no raw
++; region: on that way nothing wrote the register.
++; CHECK: error: {{.*}} in function head_from_code {{.*}}: fly.mir.raw: raw region 10: the read of s62 stands in the block %head that is also reached from code that is no raw region, the block %entry
++define amdgpu_kernel void @head_from_code(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  br label %head
++
++head:
++  %c = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 10, !"s62"})
++  store volatile i32 %c, ptr addrspace(1) %out
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 10, !{
++      !{!"S_ADD_U32", !"s62", !"s60", i64 3},
++      !{!"S_SUB_U32", !"s60", !"s60", i64 1},
++      !{!"S_CMP_LG_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s60"}}, i32 %a)
++      to label %done [label %head]
++
++done:
++  ret void
++}
++
++; A loop with two exits to two blocks behind it: the loop passes give the
++; two one block that leaves the loop and decides between them, code of the
++; compiler in front of each read.
++; CHECK: error: {{.*}} in function two_exit_blocks {{.*}}: fly.mir.raw: raw region 11: the read of s60 stands in the block %over that is also reached from code that is no raw region, the block %loop.exit.guard
++; CHECK: error: {{.*}} in function two_exit_blocks {{.*}}: fly.mir.raw: raw region 11: the read of s61 stands in the block %done that is also reached from code that is no raw region, the block %loop.exit.guard
++define amdgpu_kernel void @two_exit_blocks(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 12, !{
++      !{!"S_MOV_B32", !"s61", i64 0}}, !{!"s60"}}, i32 %a)
++      to label %loop []
++
++loop:
++  %c = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 11, !"s60"})
++  %t = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 11, !"s61"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 11, !{
++      !{!"S_ADD_U32", !"s61", !"s61", i64 5},
++      !{!"S_CMP_GT_U32", !"s61", i64 90},
++      !{!"S_CBRANCH_SCC1", !"@exit1"},
++      !{!"S_SUB_U32", !"s60", !"s60", i64 1},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s60", !"s61"}}, i32 %c, i32 %t)
++      to label %loop [label %done, label %over]
++
++over:
++  %o = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 11, !"s60"})
++  store volatile i32 %o, ptr addrspace(1) %out
++  ret void
++
++done:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 11, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A loop of two raw regions that is entered at two places: the loop passes
++; give it one block to enter at, code of the compiler in front of both.
++; CHECK: error: {{.*}} in function two_entries {{.*}}: fly.mir.raw: raw region 13: the read of s60 stands in the block %second that is also reached from code that is no raw region, the block %irr.guard
++define amdgpu_kernel void @two_entries(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 13, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s60"}}, i32 %a)
++      to label %first [label %second]
++
++first:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 14, !{
++      !{!"S_ADD_U32", !"s61", !"s60", !"s60"}}, !{!"s60"}}, i32 %a)
++      to label %second []
++
++second:
++  %c = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 13, !"s60"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 15, !{
++      !{!"S_SUB_U32", !"s60", !"s60", i64 1},
++      !{!"S_CMP_LG_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s60"}}, i32 %c)
++      to label %done [label %first]
++
++done:
++  store volatile i32 %a, ptr addrspace(1) %out
++  ret void
++}
++
++; On every edge into the block the raw region of that edge leaves the
++; register. Here the exit is taken in front of the write.
++; CHECK: error: {{.*}} in function not_left {{.*}}: fly.mir.raw: raw region 16: the raw region reaches the read of s61 in the block %tail over its exit 0 and does not leave s61 there: it neither writes it on every path nor has a value bound to it
++define amdgpu_kernel void @not_left(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 16, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail [label %tail]
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 16, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; The same for a raw region that the read does not name.
++; CHECK: error: {{.*}} in function not_left_by_other {{.*}}: fly.mir.raw: raw region 18: raw region 17 reaches the read of s61 in the block %tail over its exit 0 and does not leave s61 there: it neither writes it on every path nor has a value bound to it
++define amdgpu_kernel void @not_left_by_other(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 17, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s60"}}, i32 %a)
++      to label %mid [label %tail]
++
++mid:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 18, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{}})
++      to label %tail []
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 18, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; The raw region that the read names leads to its block.
++; CHECK: error: {{.*}} in function not_behind {{.*}}: fly.mir.raw: raw region 19: the read of s61 does not stand behind the raw region: neither the end nor an exit of the raw region leads to its block %tail
++define amdgpu_kernel void @not_behind(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 19, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %mid []
++
++mid:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 20, !{
++      !{!"S_MOV_B32", !"s62", i64 4}}, !{}})
++      to label %tail []
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 19, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A register is read once per block.
++; CHECK: error: {{.*}} in function read_twice {{.*}}: fly.mir.raw: raw region 21: s61 is read twice in the block %tail: a register is read once per block
++define amdgpu_kernel void @read_twice(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 21, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 21, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  %q = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 21, !"s61"})
++  store volatile i32 %q, ptr addrspace(1) %out
++  ret void
++}
++
++; From the start of the block to the read stands nothing that names
++; registers by itself. A raw region, whatever it writes:
++; CHECK: error: {{.*}} in function region_in_front {{.*}}: fly.mir.raw: raw region 22: raw region 23 stands between the start of the block %tail and the read of s61
++define amdgpu_kernel void @region_in_front(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 22, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 23, !{
++      !{!"S_MOV_B32", !"s61", i64 9}}, !{}})
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 22, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A region marker:
++; CHECK: error: {{.*}} in function marker_in_front {{.*}}: fly.mir.raw: raw region 24: a region marker stands between the start of the block %tail and the read of s61
++define amdgpu_kernel void @marker_in_front(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 24, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  call void @llvm.amdgcn.fly.region.begin(i32 30, i32 1)
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 24, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  call void @llvm.amdgcn.fly.region.end(i32 30)
++  ret void
++}
++
++; A call of a function:
++; CHECK: error: {{.*}} in function call_in_front {{.*}}: fly.mir.raw: raw region 25: a call of 'helper' stands between the start of the block %tail and the read of s61
++define amdgpu_kernel void @call_in_front(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 25, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  call void @helper()
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 25, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; Inline assembly, whatever it writes:
++; CHECK: error: {{.*}} in function asm_in_front {{.*}}: fly.mir.raw: raw region 26: inline assembly stands between the start of the block %tail and the read of s61
++define amdgpu_kernel void @asm_in_front(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 26, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  call void asm sideeffect "s_mov_b32 s61, 1", "~{s61}"()
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 26, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; The join of branches that the compiler masks lanes for:
++; CHECK: error: {{.*}} in function end_cf_in_front {{.*}}: fly.mir.raw: raw region 27: the end of a branch of the compiler (llvm.amdgcn.end.cf) stands between the start of the block %tail and the read of s61
++define amdgpu_kernel void @end_cf_in_front(ptr addrspace(1) %out, i32 %a, i64 %mask) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 27, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  call void @llvm.amdgcn.end.cf.i64(i64 %mask)
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 27, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A pin of the register plan that places another value in the register, in
++; front of the read:
++; CHECK: error: {{.*}} in function pin_in_front {{.*}}: fly.mir.raw: raw region 28: a pin of the register plan on s61 stands between the start of the block %tail and the read of s61
++define amdgpu_kernel void @pin_in_front(ptr addrspace(1) %out, i32 %a, i32 %b) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 28, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s60"}}, i32 %a)
++      to label %tail []
++
++tail:
++  %p = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %b, i32 61, i32 1)
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 28, !"s61"})
++  %s = add i32 %r, %p
++  store volatile i32 %s, ptr addrspace(1) %out
++  ret void
++}
++
++; And one in front of the raw region whose value is used behind the read:
++; the value is in the register from the pin to that use, across the start of
++; the block. A pin of two registers, of which one is the register of the
++; read.
++; CHECK: error: {{.*}} in function pin_live_in {{.*}}: fly.mir.raw: raw region 29: the register plan places another value in s61, and that value is live at the start of the block %tail, where s61 holds the value that is read
++define amdgpu_kernel void @pin_live_in(ptr addrspace(1) %out, i32 %a, i64 %b) #0 {
++entry:
++  %w = add i64 %b, 3
++  %p = call i64 @llvm.amdgcn.sched.sgpr.i64(i64 %w, i32 60, i32 1)
++  %lo = trunc i64 %p to i32
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 29, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}, !{!"s62"}}, i32 %lo)
++      to label %tail []
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 29, !"s61"})
++  %x = zext i32 %r to i64
++  %s = add i64 %x, %p
++  store volatile i64 %s, ptr addrspace(1) %out
++  ret void
++}
++
++define void @helper() {
++  ret void
++}
++
++; A raw region with exits under a branch that is taken per lane, in front of
++; a loop of raw regions: the compiler builds the branches of that part of the
++; function anew and the raw region is not in what is selected. One error for
++; the raw region, with or without a read of it.
++; CHECK: error: {{.*}} in function lane_dropped {{.*}}: fly.mir.raw: raw region 30: the raw region with exits is not in the code that is selected: it stands where the compiler builds the branches of the function anew (under a branch that is taken per lane), or where no path leads
++; NOFLAG: error: {{.*}} in function lane_dropped {{.*}}: fly.mir.raw: raw region 30: needs -amdgpu-fly-machine-op
++define amdgpu_kernel void @lane_dropped(ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  store volatile i32 %tid, ptr addrspace(1) %out
++  %c = icmp eq i32 %tid, 5
++  br i1 %c, label %go, label %leave
++
++go:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 30, !{
++      !{!"S_MOV_B32", !"s71", i64 9}}, !{}})
++      to label %head []
++
++head:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 31, !{
++      !{!"S_MOV_B32", !"s70", i64 0},
++      !{!"S_CMP_EQ_U32", !"s70", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{}})
++      to label %body [label %done]
++
++body:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 32, !{
++      !{!"S_XOR_B32", !"s71", !"s71", i64 7},
++      !{!"S_BRANCH", !"@exit0"}}, !{}})
++      to label %head [label %head]
++
++done:
++  store volatile i32 3, ptr addrspace(1) %out
++  br label %leave
++
++leave:
++  ret void
++}
++
++; CHECK: error: {{.*}} in function lane_dropped_read {{.*}}: fly.mir.raw: raw region 33: the raw region with exits is not in the code that is selected:
++; NOFLAG: error: {{.*}} in function lane_dropped_read {{.*}}: fly.mir.raw: raw region 33: needs -amdgpu-fly-machine-op
++define amdgpu_kernel void @lane_dropped_read(ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  store volatile i32 %tid, ptr addrspace(1) %out
++  %c = icmp eq i32 %tid, 5
++  br i1 %c, label %go, label %leave
++
++go:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 33, !{
++      !{!"S_MOV_B32", !"s70", i64 15},
++      !{!"S_MOV_B32", !"s71", i64 9}}, !{}})
++      to label %head []
++
++head:
++  %n = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 33, !"s70"})
++  %a = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 33, !"s71"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 34, !{
++      !{!"S_CMP_EQ_U32", !"s70", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s70", !"s71"}}, i32 %n, i32 %a)
++      to label %body [label %done]
++
++body:
++  %n1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 34, !"s70"})
++  %a1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 34, !"s71"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 35, !{
++      !{!"S_XOR_B32", !"s71", !"s71", i64 7},
++      !{!"S_SUB_U32", !"s70", !"s70", i64 5},
++      !{!"S_BRANCH", !"@exit0"}}, !{!"s70", !"s71"}}, i32 %n1, i32 %a1)
++      to label %head [label %head]
++
++done:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 34, !"s71"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  br label %leave
++
++leave:
++  ret void
++}
++
++; The only raw region of a function, taken out: the function that selection
++; gets has no raw region, and it is refused all the same.
++; CHECK: error: {{.*}} in function lane_only {{.*}}: fly.mir.raw: raw region 36: the raw region with exits is not in the code that is selected:
++; NOFLAG: error: {{.*}} in function lane_only {{.*}}: fly.mir.raw: raw region 36: needs -amdgpu-fly-machine-op
++define amdgpu_kernel void @lane_only(ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  store volatile i32 %tid, ptr addrspace(1) %out
++  %c = icmp eq i32 %tid, 5
++  br i1 %c, label %go, label %leave
++
++go:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 36, !{
++      !{!"S_MOV_B32", !"s71", i64 9}}, !{}})
++      to label %done []
++
++done:
++  store volatile i32 3, ptr addrspace(1) %out
++  br label %leave
++
++leave:
++  ret void
++}
++
++; A raw region with exits that comes into the function with the code of a
++; function that is inlined is a raw region of the function: taken out, it is
++; refused in the same way.
++; CHECK: error: {{.*}} in function inlined_dropped {{.*}}: fly.mir.raw: raw region 37: the raw region with exits is not in the code that is selected:
++; NOFLAG: error: {{.*}} in function inlined_dropped {{.*}}: fly.mir.raw: raw region 37: needs -amdgpu-fly-machine-op
++define amdgpu_kernel void @inlined_dropped(ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  store volatile i32 %tid, ptr addrspace(1) %out
++  %c = icmp eq i32 %tid, 5
++  br i1 %c, label %go, label %leave
++
++go:
++  call void @inlined_part(ptr addrspace(1) %out)
++  br label %leave
++
++leave:
++  ret void
++}
++
++define internal void @inlined_part(ptr addrspace(1) %out) alwaysinline nounwind {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 37, !{
++      !{!"S_MOV_B32", !"s71", i64 9}}, !{}})
++      to label %done []
++
++done:
++  store volatile i32 3, ptr addrspace(1) %out
++  ret void
++}
++
++; A machine instruction whose "def" property places a result in the register
++; of the read, between the start of the block and the read: the result can
++; be two registers wide, so one that starts at the register in front counts
++; as well.
++; CHECK: error: {{.*}} in function def_in_front {{.*}}: fly.mir.raw: raw region 38: the property 'def2=s20' of 'V_MAD_U64_U32_e64' stands between the start of the block %tail and the read of s20
++define amdgpu_kernel void @def_in_front(ptr addrspace(1) %out, i64 %c) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = trunc i64 %c to i32
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 38, !{
++      !{!"S_MOV_B32", !"s20", i64 9}}, !{}})
++      to label %tail []
++
++tail:
++  %p = call { i64, i64 } (metadata, ...) @llvm.amdgcn.fly.mir2.i64.i64(metadata !{!"V_MAD_U64_U32_e64", !"def2=s20"}, i32 %x, i32 %tid, i64 %c, i1 false)
++  %lo = extractvalue { i64, i64 } %p, 0
++  store volatile i64 %lo, ptr addrspace(1) %out
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 38, !"s20"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK: error: {{.*}} in function def_in_front_wide {{.*}}: fly.mir.raw: raw region 39: the property 'def2=s20' of 'V_MAD_U64_U32_e64' stands between the start of the block %tail and the read of s21
++define amdgpu_kernel void @def_in_front_wide(ptr addrspace(1) %out, i64 %c) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = trunc i64 %c to i32
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 39, !{
++      !{!"S_MOV_B32", !"s21", i64 9}}, !{}})
++      to label %tail []
++
++tail:
++  %p = call { i64, i64 } (metadata, ...) @llvm.amdgcn.fly.mir2.i64.i64(metadata !{!"V_MAD_U64_U32_e64", !"def2=s20"}, i32 %x, i32 %tid, i64 %c, i1 false)
++  %lo = extractvalue { i64, i64 } %p, 0
++  store volatile i64 %lo, ptr addrspace(1) %out
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 39, !"s21"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++declare { i64, i64 } @llvm.amdgcn.fly.mir2.i64.i64(metadata, ...)
++declare i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata)
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare void @llvm.amdgcn.end.cf.i64(i64)
++declare i32 @llvm.amdgcn.sched.sgpr.i32(i32, i32, i32)
++declare i64 @llvm.amdgcn.sched.sgpr.i64(i64, i32, i32)
++attributes #0 = { nounwind }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll
+new file mode 100644
+index 000000000..bcef545ef
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll
+@@ -0,0 +1,483 @@
++; RUN: rm -rf %t && mkdir -p %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -amdgpu-fly-region-modes -verify-machineinstrs -amdgpu-fly-region-report=%t/gfx942. -filetype=obj -o %t/gfx942.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx942.o | FileCheck %s
++; RUN: cat %t/gfx942.skip_loop.json %t/gfx942.inner_loop.json %t/gfx942.top_test.json %t/gfx942.check_dest.json | FileCheck -check-prefix=EDGE %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -S %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -amdgpu-fly-region-modes -verify-machineinstrs -filetype=obj -o %t/gfx942.O2.o
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx942.O2.o | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -amdgpu-fly-region-modes -verify-machineinstrs -amdgpu-fly-region-report=%t/gfx950. -filetype=obj -o %t/gfx950.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx950.o | FileCheck %s
++; RUN: cat %t/gfx950.skip_loop.json %t/gfx950.inner_loop.json %t/gfx950.top_test.json %t/gfx950.check_dest.json | FileCheck -check-prefix=EDGE %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -passes='default<O2>' -S %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -amdgpu-fly-region-modes -verify-machineinstrs -filetype=obj -o %t/gfx950.O2.o
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx950.O2.o | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -O0 -filetype=obj -o %t/gfx942.O0.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx942.O0.o | FileCheck -check-prefix=O0 %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -amdgpu-fly-region-modes -verify-machineinstrs -stop-after=finalize-isel -o %t/isel.mir %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -start-after=finalize-isel -filetype=null %t/isel.mir 2>&1 | FileCheck -check-prefix=MIR %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-dom-info -verify-loop-info -amdgpu-fly-region-modes -verify-machineinstrs -amdgpu-fly-mir-raw-region-exits=false -filetype=null %s 2>&1 | FileCheck -check-prefix=OFF --implicit-check-not=error: %s
++
++; A raw region with exits: the callbr form of llvm.amdgcn.fly.mir.raw.region.
++; The raw region is the terminator of its block, "@exit<k>" in a branch of
++; it names the k-th indirect destination of the callbr, and its end is the
++; default destination. The code that is emitted is the instructions of the
++; raw regions in the order of the blocks. In the loop shapes nothing of the
++; compiler stands on an edge between two raw regions: no copy, no branch, no
++; block. A value bound to a raw region is copied in front of it (join). The
++; same holds behind the middle end (the RUN lines with opt).
++
++; The report of every raw region of the loop shapes lists nothing that the
++; compiler placed at its edges: each "edge" list is empty.
++; EDGE-NOT: "edge": [{{$}}
++; EDGE: "kernel": "skip_loop"
++; EDGE-COUNT-2: "edge": [],
++; EDGE-NOT: "edge": [{{$}}
++; EDGE: "kernel": "inner_loop"
++; EDGE-COUNT-4: "edge": [],
++; EDGE-NOT: "edge": [{{$}}
++; EDGE: "kernel": "top_test"
++; EDGE-COUNT-3: "edge": [],
++; EDGE-NOT: "edge": [{{$}}
++; EDGE: "kernel": "check_dest"
++; EDGE-COUNT-1: "edge": [],
++; EDGE-NOT: "edge": [{{$}}
++
++; Machine code with a raw region with exits is not read back.
++; MIR: error: {{.*}} in function plain_labels {{.*}}: fly.mir.raw: raw region 1: a raw region with exits cannot be read from machine code yet
++
++; With -amdgpu-fly-mir-raw-region-exits=false each raw region in the callbr
++; form is refused, one error for each, and nothing else of it is checked.
++; Every function of this file has at least one.
++; OFF-COUNT-1: error: {{.*}} in function plain_labels {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-1: error: {{.*}} in function two_exits {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-2: error: {{.*}} in function join {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-2: error: {{.*}} in function skip_loop {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-4: error: {{.*}} in function inner_loop {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-3: error: {{.*}} in function top_test {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-1: error: {{.*}} in function check_dest {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-1: error: {{.*}} in function kept_live {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-1: error: {{.*}} in function split_in_front {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-1: error: {{.*}} in function lane_if {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++; OFF-COUNT-1: error: {{.*}} in function inlined {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: a raw region with exits needs -amdgpu-fly-mir-raw-region-exits{{$}}
++
++; "@exit" without digits and "@exitx" are labels of the raw region itself. A
++; conditional exit may go where the end of the raw region goes.
++; CHECK-LABEL: <plain_labels>:
++; CHECK: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1 2
++; CHECK-NEXT: s_add_u32 s61, s60, 3
++; CHECK-NEXT: s_branch 1
++; CHECK-NEXT: s_mov_b32 s61, 7
++; CHECK-NEXT: s_cmp_eq_u32 s61, 9
++; CHECK-NEXT: s_cbranch_scc1 1
++; CHECK-NEXT: s_add_u32 s61, s61, 1
++; CHECK-NEXT: s_load_dwordx2
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s61
++define amdgpu_kernel void @plain_labels(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit"},
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3},
++      !{!"S_BRANCH", !"@exitx"},
++      !"@exit",
++      !{!"S_MOV_B32", !"s61", i64 7},
++      !"@exitx",
++      !{!"S_CMP_EQ_U32", !"s61", i64 9},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s61", i64 1}}, !{!"s60"}}, i32 %a)
++      to label %next [label %next]
++
++next:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s61"})
++  store i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; Two exits to two blocks, each with a read. The end of the raw region is not
++; reached: the default destination is the one of the exit 1. The branch to
++; the exit 1 stays as it is written, a branch to the instruction behind it.
++; CHECK-LABEL: <two_exits>:
++; CHECK: s_add_u32 s61, s60, 3
++; CHECK-NEXT: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1 7
++; CHECK-NEXT: s_add_u32 s61, s61, 5
++; CHECK-NEXT: s_branch 0
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s61
++; CHECK-NEXT: global_store_dword v0, v1, s[{{[0-9:]+}}] offset:4
++; CHECK-NEXT: s_endpgm
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s61
++define amdgpu_kernel void @two_exits(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_ADD_U32", !"s61", !"s60", i64 3},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s61", i64 5},
++      !{!"S_BRANCH", !"@exit1"}}, !{!"s60"}}, i32 %a)
++      to label %xb [label %xa, label %xb]
++
++xa:
++  %ra = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s61"})
++  store i32 %ra, ptr addrspace(1) %out
++  ret void
++
++xb:
++  %rb = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s61"})
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 1
++  store i32 %rb, ptr addrspace(1) %p
++  ret void
++}
++
++; A join: the block of the read has two ways in, the exit of one raw region
++; and the end of another. Both leave s61, and the read takes it where it is.
++; The value that the second raw region binds to s62 is copied in front of it.
++; CHECK-LABEL: <join>:
++; CHECK: s_mov_b32 s61, 5
++; CHECK-NEXT: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1 3
++; CHECK-NEXT: s_add_u32 s61, s61, 1
++; CHECK-NEXT: s_mov_b32 s62, s{{[0-9]+}}
++; CHECK-NEXT: s_add_u32 s61, s61, s62
++; CHECK-NEXT: s_load_dwordx2
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s61
++define amdgpu_kernel void @join(ptr addrspace(1) %out, i32 %a, i32 %b) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s61", i64 5},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s61", i64 1}}, !{!"s60"}}, i32 %a)
++      to label %mid [label %tail]
++
++mid:
++  %m = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s61"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_ADD_U32", !"s61", !"s61", !"s62"}}, !{!"s61", !"s62"}}, i32 %m, i32 %b)
++      to label %tail []
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A branch forward over a loop, with a join behind the loop: the tail is
++; reached from the exit of the front and from the end of the loop. The loop
++; passes put a block on the edge that leaves the loop and one in front of the
++; loop; neither becomes code.
++; CHECK-LABEL: <skip_loop>:
++; CHECK-NEXT: s_mov_b32 s70, 15
++; CHECK-NEXT: s_mov_b32 s71, 0
++; CHECK-NEXT: s_cmp_eq_u32 s70, 0
++; CHECK-NEXT: s_cbranch_scc1 5
++; CHECK-NEXT: s_xor_b32 s71, s71, s70
++; CHECK-NEXT: s_lshl_b32 s71, s71, 3
++; CHECK-NEXT: s_sub_u32 s70, s70, 5
++; CHECK-NEXT: s_cmp_lg_u32 s70, 0
++; CHECK-NEXT: s_cbranch_scc1 65531
++; CHECK-NEXT: s_load_dwordx2
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s71
++define amdgpu_kernel void @skip_loop(ptr addrspace(1) %out) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s70", i64 15},
++      !{!"S_MOV_B32", !"s71", i64 0},
++      !{!"S_CMP_EQ_U32", !"s70", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{}})
++      to label %loop [label %tail]
++
++loop:
++  %n = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s70"})
++  %a = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s71"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_XOR_B32", !"s71", !"s71", !"s70"},
++      !{!"S_LSHL_B32", !"s71", !"s71", i64 3},
++      !{!"S_SUB_U32", !"s70", !"s70", i64 5},
++      !{!"S_CMP_LG_U32", !"s70", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s70", !"s71"}}, i32 %n, i32 %a)
++      to label %tail [label %loop]
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s71"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; The back branch of an outer loop around a raw region that is an inner
++; loop.
++; CHECK-LABEL: <inner_loop>:
++; CHECK-NEXT: s_mov_b32 s70, 9
++; CHECK-NEXT: s_mov_b32 s72, 0
++; CHECK-NEXT: s_mov_b32 s71, 10
++; CHECK-NEXT: s_xor_b32 s72, s72, 5
++; CHECK-NEXT: s_lshl_b32 s72, s72, 3
++; CHECK-NEXT: s_xor_b32 s72, s72, s71
++; CHECK-NEXT: s_sub_u32 s71, s71, 5
++; CHECK-NEXT: s_cmp_lg_u32 s71, 0
++; CHECK-NEXT: s_cbranch_scc1 65531
++; CHECK-NEXT: s_sub_u32 s70, s70, 3
++; CHECK-NEXT: s_cmp_lg_u32 s70, 0
++; CHECK-NEXT: s_cbranch_scc1 65526
++; CHECK-NEXT: s_load_dwordx2
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s72
++define amdgpu_kernel void @inner_loop(ptr addrspace(1) %out) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s70", i64 9},
++      !{!"S_MOV_B32", !"s72", i64 0}}, !{}})
++      to label %outer []
++
++outer:
++  %n = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s70"})
++  %a = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s72"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_MOV_B32", !"s71", i64 10},
++      !{!"S_XOR_B32", !"s72", !"s72", i64 5}}, !{!"s70", !"s72"}}, i32 %n, i32 %a)
++      to label %inner []
++
++inner:
++  %n1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s70"})
++  %m1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s71"})
++  %a1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s72"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++      !{!"S_LSHL_B32", !"s72", !"s72", i64 3},
++      !{!"S_XOR_B32", !"s72", !"s72", !"s71"},
++      !{!"S_SUB_U32", !"s71", !"s71", i64 5},
++      !{!"S_CMP_LG_U32", !"s71", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s70", !"s71", !"s72"}}, i32 %n1, i32 %m1, i32 %a1)
++      to label %latch [label %inner]
++
++latch:
++  %n2 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 3, !"s70"})
++  %a2 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 3, !"s72"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++      !{!"S_SUB_U32", !"s70", !"s70", i64 3},
++      !{!"S_CMP_LG_U32", !"s70", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s70", !"s72"}}, i32 %n2, i32 %a2)
++      to label %tail [label %outer]
++
++tail:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 4, !"s72"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A loop with its test at the top: the head leaves the loop by its exit, and
++; the body ends in a branch back to the head, so that its end is not reached.
++; CHECK-LABEL: <top_test>:
++; CHECK-NEXT: s_mov_b32 s70, 21
++; CHECK-NEXT: s_mov_b32 s71, 1
++; CHECK-NEXT: s_cmp_le_i32 s70, 0
++; CHECK-NEXT: s_cbranch_scc1 4
++; CHECK-NEXT: s_lshl_b32 s71, s71, 3
++; CHECK-NEXT: s_xor_b32 s71, s71, 9
++; CHECK-NEXT: s_sub_u32 s70, s70, 7
++; CHECK-NEXT: s_branch 65530
++; CHECK-NEXT: s_load_dwordx2
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s71
++define amdgpu_kernel void @top_test(ptr addrspace(1) %out) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s70", i64 21},
++      !{!"S_MOV_B32", !"s71", i64 1}}, !{}})
++      to label %head []
++
++head:
++  %n = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s70"})
++  %a = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s71"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_CMP_LE_I32", !"s70", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}, !{!"s70", !"s71"}}, i32 %n, i32 %a)
++      to label %body [label %done]
++
++body:
++  %n1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s70"})
++  %a1 = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s71"})
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++      !{!"S_LSHL_B32", !"s71", !"s71", i64 3},
++      !{!"S_XOR_B32", !"s71", !"s71", i64 9},
++      !{!"S_SUB_U32", !"s70", !"s70", i64 7},
++      !{!"S_BRANCH", !"@exit0"}}, !{!"s70", !"s71"}}, i32 %n1, i32 %a1)
++      to label %head [label %head]
++
++done:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 2, !"s71"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; An exit that leads to a block with a region of the compiler's code: the
++; read stands in front of its marker.
++; CHECK-LABEL: <check_dest>:
++; CHECK-NEXT: s_load_dwordx2
++; CHECK-NEXT: s_mov_b32 s60, 9
++; CHECK-NEXT: s_mov_b32 s61, 1
++; CHECK-NEXT: s_cmp_eq_u32 s60, 4
++; CHECK-NEXT: s_cbranch_scc1 8
++; CHECK-NEXT: s_add_u32 s61, s61, 3
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s61
++; CHECK: s_endpgm
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, s61
++define amdgpu_kernel void @check_dest(ptr addrspace(1) %out) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_MOV_B32", !"s61", i64 1},
++      !{!"S_CMP_EQ_U32", !"s60", i64 4},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_ADD_U32", !"s61", !"s61", i64 3}}, !{}})
++      to label %done [label %checked]
++
++checked:
++  %a = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s61"})
++  call void @llvm.amdgcn.fly.region.begin(i32 7, i32 1)
++  store volatile i32 %a, ptr addrspace(1) %out
++  call void @llvm.amdgcn.fly.region.end(i32 7)
++  ret void
++
++done:
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s61"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; Code of the compiler in front of the read does not write the register:
++; it is live from the raw region to the read. The pointer that the stores
++; take is loaded into s[0:1] in the functions above and into s[2:3] here,
++; where s0 holds the value that is read.
++; CHECK-LABEL: <kept_live>:
++; CHECK: s_mov_b32 s0, 9
++; CHECK-NEXT: s_load_dwordx2 s[2:3],
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK-NEXT: v_mov_b32_e32 v1, 7
++; CHECK-NEXT: v_mov_b32_e32 v2, s0
++define amdgpu_kernel void @kept_live(ptr addrspace(1) %out) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s0", i64 9}}, !{}})
++      to label %tail []
++
++tail:
++  store volatile i32 7, ptr addrspace(1) %out
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s0"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; An instruction in front of the read that selection makes several blocks
++; of machine code of (a reduction over the lanes of a value per lane is a
++; loop): the register is live into the first of them only, and its value is
++; taken there, in front of the loop. The O0 lines are the same function
++; without optimization, where the value is put aside in front of the loop.
++; CHECK-LABEL: <split_in_front>:
++; CHECK: s_mov_b32 s70, 9
++; CHECK-NOT: s70
++; CHECK: s_cbranch_scc1
++; CHECK-NOT: s70
++; CHECK: v_mov_b32_e32 v0, s70
++; CHECK-NOT: s70
++; CHECK: s_endpgm
++; O0-LABEL: <split_in_front>:
++; O0: s_mov_b32 s70, 9
++; O0-NOT: s70
++; O0: v_writelane_b32 {{v[0-9]+}}, s70,
++; O0-NOT: s70
++; O0: s_cbranch_scc1
++; O0-NOT: s70
++; O0: s_endpgm
++define amdgpu_kernel void @split_in_front(ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s70", i64 9}}, !{}})
++      to label %tail []
++
++tail:
++  %m = call i32 @llvm.amdgcn.wave.reduce.umin.i32(i32 %tid, i32 1)
++  store volatile i32 %m, ptr addrspace(1) %out
++  %r = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata !{i32 1, !"s70"})
++  store volatile i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; A raw region with an exit under a branch that is taken per lane, with no
++; loop behind it: the block of the raw region keeps its terminator, and the
++; instructions of the raw region stand in the code as they are written.
++; CHECK-LABEL: <lane_if>:
++; CHECK: s_and_saveexec_b64
++; CHECK-NEXT: s_cbranch_execz
++; CHECK: s_mov_b32 s70, 15
++; CHECK-NEXT: s_mov_b32 s71, 9
++; CHECK-NEXT: s_cmp_eq_u32 s70, 3
++; CHECK-NEXT: s_cbranch_scc1 7
++; CHECK-NEXT: s_xor_b32 s71, s71, 7
++; CHECK-NEXT: v_mov_b32_e32 v0, 0
++; CHECK: s_endpgm
++define amdgpu_kernel void @lane_if(ptr addrspace(1) %out) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  store volatile i32 %tid, ptr addrspace(1) %out
++  %c = icmp eq i32 %tid, 5
++  br i1 %c, label %go, label %leave
++
++go:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s70", i64 15},
++      !{!"S_MOV_B32", !"s71", i64 9},
++      !{!"S_CMP_EQ_U32", !"s70", i64 3},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_XOR_B32", !"s71", !"s71", i64 7}}, !{}})
++      to label %first [label %second]
++
++first:
++  store volatile i32 1, ptr addrspace(1) %out
++  br label %leave
++
++second:
++  store volatile i32 2, ptr addrspace(1) %out
++  br label %leave
++
++leave:
++  ret void
++}
++
++; A raw region with exits in a function that is inlined into the kernel: its
++; instructions stand in the code of the kernel as they are written.
++; CHECK-LABEL: <inlined>:
++; CHECK: s_mov_b32 s71, 9
++; CHECK-NEXT: s_xor_b32 s71, s71, 7
++; CHECK: s_endpgm
++define amdgpu_kernel void @inlined(ptr addrspace(1) %out) #0 {
++entry:
++  store volatile i32 1, ptr addrspace(1) %out
++  call void @inlined_part(ptr addrspace(1) %out)
++  ret void
++}
++
++define internal void @inlined_part(ptr addrspace(1) %out) alwaysinline nounwind {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s71", i64 9},
++      !{!"S_XOR_B32", !"s71", !"s71", i64 7}}, !{}})
++      to label %done []
++
++done:
++  store volatile i32 3, ptr addrspace(1) %out
++  ret void
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare i32 @llvm.amdgcn.wave.reduce.umin.i32(i32, i32)
++declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++declare i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata)
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++attributes #0 = { nounwind }
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
+index d7daeb78c..3e211f634 100644
+--- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
+@@ -246,55 +246,18 @@ def ROCDL_FlyMIRRawOp
+ // A raw region inside a kernel with other code
+ //===----------------------------------------------------------------------===//
+ 
+-def ROCDL_FlyMIRRawRegionOp
+-    : ROCDL_Op<"fly.mir.raw.region">,
++// What the two forms of a raw region inside other code have in common: the
++// attributes and the values, the checks of the registers and of `preserves`,
++// and the arguments of the call.
++class ROCDL_FlyMIRRawRegionOpBase<string mnemonic, list<Trait> traits = []>
++    : ROCDL_Op<mnemonic, traits>,
+       Arguments<(ins I32Attr:$id, ArrayAttr:$body,
+                  OptionalAttr<StrArrayAttr>:$regs,
+                  OptionalAttr<StrArrayAttr>:$preserves,
+                  Variadic<LLVM_Type>:$values)> {
+-  let assemblyFormat = [{
+-    $id $body (`bind` $regs^ `(` $values `:` type($values) `)`)?
+-    (`preserves` $preserves^)? attr-dict
+-  }];
+-  let summary = "A raw region inside a kernel with other code";
+-  let description = [{
+-    A raw region inside a kernel that the compiler makes the rest of
+-    (`llvm.amdgcn.fly.mir.raw.region`, selected with `-amdgpu-fly-machine-op`):
+-    machine instructions with labels and branches, written on registers and
+-    emitted once, where the op stands, as written. `id` and `body` are those
+-    of `rocdl.fly.mir.raw`; the number is one of the numbers of the regions of
+-    the function.
+-
+-    Values pass in by `bind`: `regs` names a register per value (`"s60"`,
+-    `"s[62:65]"`, `"v70"`), a vector, scalar or accumulation register or
+-    range of the size of the value, and the value is in it when the raw
+-    region starts. A register that the raw region reads before it writes it
+-    has a value bound to it; EXEC, the mode register, `src_shared_base` and
+-    `sgpr_null` need none. A register is read behind the raw region with
+-    `rocdl.fly.mir.raw.region.read`. What needs the target is checked where
+-    the function is compiled; here the registers and the values are as many,
+-    and a name is not empty.
+-
+-    A raw region that writes EXEC or fields of the mode register has them
+-    saved in front of it and restored behind it by the compiler. `preserves`
+-    names what the raw region leaves as it found it by itself, `"exec"`,
+-    `"mode"` or both, each once: that is not saved.
+-
+-    Example:
+-    ```mlir
+-    rocdl.fly.mir.raw.region 3 [
+-        ["V_ADD_U32_e32", "v97", "s83", "v97"]]
+-        bind ["s83", "v97"] (%n, %x : i32, i32)
+-    %y = rocdl.fly.mir.raw.region.read 3 "v97" : i32
+-    rocdl.fly.mir.raw.region 4 [
+-        ["S_MOV_B64", "s[82:83]", "exec"], ["S_MOV_B64", "exec", 51],
+-        ["V_MOV_B32_e32", "v105", 7], ["S_MOV_B64", "exec", "s[82:83]"]]
+-        preserves ["exec"]
+-    ```
+-  }];
+   let hasVerifier = 1;
+-  let extraClassDefinition = [{
+-    ::llvm::LogicalResult $cppClass::verify() {
++  // The first statements of verify(): a check that fails returns.
++  string verifyRegsAndPreserves = [{
+       ::std::optional<::mlir::ArrayAttr> regs = getRegs();
+       if (regs && regs->empty())
+         return emitOpError("'bind' names a register per value, and at least "
+@@ -327,10 +290,10 @@ def ROCDL_FlyMIRRawRegionOp
+           *seen = true;
+         }
+       }
+-      return ::mlir::success();
+-    }
+   }];
+-  string llvmBuilder = [{
++  // The first statements of the builder: they leave the arguments of the
++  // call, the metadata node and the values, in `args`.
++  string llvmBuilderArgs = [{
+     llvm::LLVMContext &llvmContext = builder.getContext();
+     auto convert = [&](mlir::Attribute attr) -> llvm::Metadata * {
+       if (auto str = llvm::dyn_cast<mlir::StringAttr>(attr))
+@@ -355,9 +318,10 @@ def ROCDL_FlyMIRRawRegionOp
+         md = convert(item);
+       }
+       if (!md)
+-        return opInst.emitError(
+-            "rocdl.fly.mir.raw.region: an item of the body is a label (a "
+-            "string) or an instruction (an array of strings and integers)");
++        return opInst.emitError()
++               << opInst.getName().getStringRef()
++               << ": an item of the body is a label (a string) or an "
++                  "instruction (an array of strings and integers)";
+       items.push_back(md);
+     }
+     // The node has the registers of the values only if there are values or
+@@ -385,6 +349,58 @@ def ROCDL_FlyMIRRawRegionOp
+         llvmContext, llvm::MDNode::get(llvmContext, region)));
+     for (mlir::Value value : opInst.getOperands())
+       args.push_back(moduleTranslation.lookupValue(value));
++  }];
++}
++
++def ROCDL_FlyMIRRawRegionOp
++    : ROCDL_FlyMIRRawRegionOpBase<"fly.mir.raw.region"> {
++  let assemblyFormat = [{
++    $id $body (`bind` $regs^ `(` $values `:` type($values) `)`)?
++    (`preserves` $preserves^)? attr-dict
++  }];
++  let summary = "A raw region inside a kernel with other code";
++  let description = [{
++    A raw region inside a kernel that the compiler makes the rest of
++    (`llvm.amdgcn.fly.mir.raw.region`, selected with `-amdgpu-fly-machine-op`):
++    machine instructions with labels and branches, written on registers and
++    emitted once, where the op stands, as written. `id` and `body` are those
++    of `rocdl.fly.mir.raw`; the number is one of the numbers of the regions of
++    the function.
++
++    Values pass in by `bind`: `regs` names a register per value (`"s60"`,
++    `"s[62:65]"`, `"v70"`), a vector, scalar or accumulation register or
++    range of the size of the value, and the value is in it when the raw
++    region starts. A register that the raw region reads before it writes it
++    has a value bound to it; EXEC, the mode register, `src_shared_base` and
++    `sgpr_null` need none. A register is read behind the raw region with
++    `rocdl.fly.mir.raw.region.read`. What needs the target is checked where
++    the function is compiled; here the registers and the values are as many,
++    and a name is not empty.
++
++    A raw region that writes EXEC or fields of the mode register has them
++    saved in front of it and restored behind it by the compiler. `preserves`
++    names what the raw region leaves as it found it by itself, `"exec"`,
++    `"mode"` or both, each once: that is not saved.
++
++    Example:
++    ```mlir
++    rocdl.fly.mir.raw.region 3 [
++        ["V_ADD_U32_e32", "v97", "s83", "v97"]]
++        bind ["s83", "v97"] (%n, %x : i32, i32)
++    %y = rocdl.fly.mir.raw.region.read 3 "v97" : i32
++    rocdl.fly.mir.raw.region 4 [
++        ["S_MOV_B64", "s[82:83]", "exec"], ["S_MOV_B64", "exec", 51],
++        ["V_MOV_B32_e32", "v105", 7], ["S_MOV_B64", "exec", "s[82:83]"]]
++        preserves ["exec"]
++    ```
++  }];
++  let extraClassDefinition = [{
++    ::llvm::LogicalResult $cppClass::verify() {
++  }] # verifyRegsAndPreserves # [{
++      return ::mlir::success();
++    }
++  }];
++  string llvmBuilder = llvmBuilderArgs # [{
+     builder.CreateCall(
+         llvm::Intrinsic::getOrInsertDeclaration(
+             moduleTranslation.getLLVMModule(),
+@@ -393,6 +409,116 @@ def ROCDL_FlyMIRRawRegionOp
+   }];
+ }
+ 
++def ROCDL_FlyMIRRawRegionBrOp
++    : ROCDL_FlyMIRRawRegionOpBase<"fly.mir.raw.region.br", [Terminator]> {
++  let successors = (successor AnySuccessor:$next,
++                              VariadicSuccessor<AnySuccessor>:$exits);
++  let assemblyFormat = [{
++    $id $body (`bind` $regs^ `(` $values `:` type($values) `)`)?
++    (`preserves` $preserves^)? `to` $next `exits` ` ` `[` $exits `]`
++    attr-dict
++  }];
++  let summary = "A raw region inside a kernel that ends its block";
++  let description = [{
++    `rocdl.fly.mir.raw.region` as the terminator of its block: a raw region
++    whose instructions branch to other blocks of the function (a `callbr` of
++    `llvm.amdgcn.fly.mir.raw.region`). `id`, `body`, `bind` and `preserves`
++    are those of `rocdl.fly.mir.raw.region`.
++
++    `next` is the block that the last instruction of the raw region falls
++    to. `exits` are the blocks that its branches leave it to: a branch names
++    the first of them as its target `"@exit0"`, the second `"@exit1"`, and so
++    on, and any other target is a label of the body. Every exit is named by
++    an instruction. The number in the name of an exit is decimal, without a
++    leading zero, and no label of the body has a name of that form. A raw
++    region that no path takes to its end (for example one whose last item is
++    a branch that is always taken) falls to no block: its `next` is then one
++    of its exits.
++
++    No value passes on the way to a successor, which has no block arguments.
++    What the raw region leaves in a register is read in a successor with
++    `rocdl.fly.mir.raw.region.read`.
++
++    Example:
++    ```mlir
++      rocdl.fly.mir.raw.region.br 5 [
++          ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"],
++          ["S_SUB_U32", "s60", "s60", 1]]
++          bind ["s60"] (%n : i32) to ^more exits [^done]
++    ^more:
++      %m = rocdl.fly.mir.raw.region.read 5 "s60" : i32
++    ```
++  }];
++  let extraClassDefinition = [{
++    ::llvm::LogicalResult $cppClass::verify() {
++  }] # verifyRegsAndPreserves # [{
++      size_t numExits = getExits().size();
++      ::llvm::SmallVector<bool> named(numExits, false);
++      for (::mlir::Attribute item : getBody()) {
++        // A branch to such a label would leave the raw region for an exit
++        // instead, whether or not the op has that exit.
++        if (auto label = ::llvm::dyn_cast<::mlir::StringAttr>(item)) {
++          ::llvm::StringRef number = label.getValue();
++          if (number.consume_front("@exit") && !number.empty() &&
++              number.find_first_not_of("0123456789") ==
++                  ::llvm::StringRef::npos)
++            return emitOpError() << "a label of the body cannot be named '"
++                                 << label.getValue()
++                                 << "': that names an exit of the op";
++          continue;
++        }
++        auto inst = ::llvm::dyn_cast<::mlir::ArrayAttr>(item);
++        if (!inst)
++          continue;
++        for (::mlir::Attribute field : inst) {
++          auto target = ::llvm::dyn_cast<::mlir::StringAttr>(field);
++          if (!target)
++            continue;
++          ::llvm::StringRef number = target.getValue();
++          unsigned index;
++          if (!number.consume_front("@exit") ||
++              number.getAsInteger(10, index))
++            continue;
++          // One spelling per exit, as the translation to machine code reads
++          // it: "@exit01" would otherwise be a second name of "@exit1".
++          if (number.size() > 1 && number.front() == '0')
++            return emitOpError() << "'" << target.getValue()
++                                 << "' is not the name of an exit: the number "
++                                    "has no leading zero";
++          if (index >= numExits)
++            return emitOpError() << "'" << target.getValue()
++                                 << "' names no exit: the op has " << numExits;
++          named[index] = true;
++        }
++      }
++      for (size_t index = 0; index != numExits; ++index)
++        if (!named[index])
++          return emitOpError()
++                 << "exit " << index << " is named by no instruction";
++      // The translation to LLVM IR finds the value of a block argument only
++      // behind a branch of the `llvm` dialect.
++      for (::mlir::Block *successor : (*this)->getSuccessors())
++        if (successor->getNumArguments() != 0)
++          return emitOpError(
++              "a successor of the op takes no block arguments");
++      return ::mlir::success();
++    }
++  }];
++  string llvmBuilder = llvmBuilderArgs # [{
++    llvm::SmallVector<llvm::BasicBlock *> exits;
++    for (mlir::Block *block : llvm::drop_begin(opInst.getSuccessors()))
++      exits.push_back(moduleTranslation.lookupBlock(block));
++    moduleTranslation.mapBranch(
++        &opInst,
++        builder.CreateCallBr(
++            llvm::Intrinsic::getOrInsertDeclaration(
++                moduleTranslation.getLLVMModule(),
++                llvm::Intrinsic::amdgcn_fly_mir_raw_region),
++            moduleTranslation.lookupBlock(opInst.getSuccessor(0)), exits,
++            args));
++  }];
++}
++
+ def ROCDL_FlyMIRRawRegionReadOp
+     : ROCDL_Op<"fly.mir.raw.region.read">,
+       Arguments<(ins I32Attr:$id, StrAttr:$reg)>,
+@@ -404,8 +530,14 @@ def ROCDL_FlyMIRRawRegionReadOp
+     vector, scalar or accumulation register or range `reg`
+     (`llvm.amdgcn.fly.mir.raw.region.read`); the type has the size of the
+     register. The op follows its `rocdl.fly.mir.raw.region` in the block,
+-    with only other reads of that raw region between the two. The raw region
+-    writes the register on every path to its end, or a value is bound to it.
++    with only other reads of that raw region between the two. A read of a
++    `rocdl.fly.mir.raw.region.br` stands in a block that the raw region falls
++    or leaves to, and every way into that block is the edge of such a raw
++    region; what may stand in front of the read in its block is checked where
++    the function is compiled. The raw region writes the register on every
++    path to the read, or a value is bound to it; behind a
++    `rocdl.fly.mir.raw.region.br`, every raw region with an edge into the
++    block of the read does so.
+     A read of a vector or an accumulation register is a value per lane, a
+     read of a scalar register is one value for the wave.
+ 
+diff --git a/mlir/test/Conversion/GPUToROCDL/rocdl-fly-mir-raw-region-br.mlir b/mlir/test/Conversion/GPUToROCDL/rocdl-fly-mir-raw-region-br.mlir
+new file mode 100644
+index 000000000..d83b58303
+--- /dev/null
++++ b/mlir/test/Conversion/GPUToROCDL/rocdl-fly-mir-raw-region-br.mlir
+@@ -0,0 +1,67 @@
++// RUN: mlir-opt %s --pass-pipeline='builtin.module(gpu.module(convert-scf-to-cf,cse,convert-gpu-to-rocdl{chipset=gfx942 index-bitwidth=0 runtime=HIP use-bare-ptr-memref-call-conv=true}),func.func(convert-scf-to-cf),convert-vector-to-llvm,gpu-to-llvm{use-bare-pointers-for-host=true use-bare-pointers-for-kernels=true},reconcile-unrealized-casts)' | FileCheck %s
++// RUN: mlir-opt %s --pass-pipeline='builtin.module(gpu.module(convert-scf-to-cf,cse,canonicalize,convert-gpu-to-rocdl{chipset=gfx942 index-bitwidth=0 runtime=HIP use-bare-ptr-memref-call-conv=true}),func.func(convert-scf-to-cf),convert-vector-to-llvm,gpu-to-llvm{use-bare-pointers-for-host=true use-bare-pointers-for-kernels=true},reconcile-unrealized-casts)' | FileCheck %s
++
++// rocdl.fly.mir.raw.region.br in a kernel whose control flow is blocks, through
++// the passes that make the kernel a function of the llvm dialect: three raw
++// regions, the last two a loop, with compiled code in front of them and behind
++// them. Every raw region stays the terminator it is, with its blocks in their order, and every
++// read stays where it is; the code around becomes llvm dialect ops and its
++// branches llvm dialect branches.
++
++module attributes {gpu.container_module} {
++  gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
++    // CHECK-LABEL: llvm.func @loop(
++    // CHECK-SAME: %[[OUT:.*]]: !llvm.ptr<1>, %[[N:.*]]: i32)
++    // CHECK-NEXT: %[[ONE:.*]] = llvm.mlir.constant(1 : i32) : i32
++    // CHECK-NEXT: %[[COUNT:.*]] = llvm.add %[[N]], %[[ONE]] : i32
++    // CHECK-NEXT: rocdl.fly.mir.raw.region.br 1 {{\[}}["S_MOV_B32", "s61", 1]] bind ["s60"](%[[COUNT]] : i32) to ^[[HEAD:.*]] exits []
++    // CHECK-NEXT: ^[[HEAD]]:
++    // CHECK-NEXT: %[[I:.*]] = rocdl.fly.mir.raw.region.read 3 "s60" : i32
++    // CHECK-NEXT: %[[S:.*]] = rocdl.fly.mir.raw.region.read 3 "s61" : i32
++    // CHECK-NEXT: rocdl.fly.mir.raw.region.br 2 {{\[}}["S_CMP_LT_U32", "s60", 2], ["S_CBRANCH_SCC1", "@exit0"]] bind ["s60", "s61"](%[[I]], %[[S]] : i32, i32) to ^[[BODY:.*]] exits [^[[DONE:.*]]]
++    // CHECK-NEXT: ^[[BODY]]:
++    // CHECK-NEXT: %[[I2:.*]] = rocdl.fly.mir.raw.region.read 2 "s60" : i32
++    // CHECK-NEXT: %[[S2:.*]] = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++    // CHECK-NEXT: rocdl.fly.mir.raw.region.br 3 {{\[}}["S_LSHL_B32", "s61", "s61", 1], ["S_LSHR_B32", "s60", "s60", 1], ["S_BRANCH", "@exit0"]] bind ["s60", "s61"](%[[I2]], %[[S2]] : i32, i32) to ^[[HEAD]] exits [^[[HEAD]]]
++    // CHECK-NEXT: ^[[DONE]]:
++    // CHECK-NEXT: %[[R:.*]] = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++    // CHECK-NEXT: %[[MORE:.*]] = llvm.add %[[R]], %[[ONE]] : i32
++    // CHECK-NEXT: %[[BIG:.*]] = llvm.icmp "ugt" %[[MORE]], %[[N]] : i32
++    // CHECK-NEXT: llvm.cond_br %[[BIG]], ^[[STORE:.*]], ^[[END:.*]]
++    // CHECK-NEXT: ^[[STORE]]:
++    // CHECK-NEXT: llvm.store %[[MORE]], %[[OUT]] : i32, !llvm.ptr<1>
++    // CHECK-NEXT: llvm.br ^[[END]]
++    // CHECK-NEXT: ^[[END]]:
++    // CHECK-NEXT: llvm.return
++    gpu.func @loop(%out : !llvm.ptr<1>, %n : i32) kernel {
++      %one = arith.constant 1 : i32
++      %count = arith.addi %n, %one : i32
++      rocdl.fly.mir.raw.region.br 1 [["S_MOV_B32", "s61", 1]]
++          bind ["s60"] (%count : i32) to ^head exits []
++    ^head:
++      %i = rocdl.fly.mir.raw.region.read 3 "s60" : i32
++      %s = rocdl.fly.mir.raw.region.read 3 "s61" : i32
++      rocdl.fly.mir.raw.region.br 2 [
++          ["S_CMP_LT_U32", "s60", 2], ["S_CBRANCH_SCC1", "@exit0"]]
++          bind ["s60", "s61"] (%i, %s : i32, i32) to ^body exits [^done]
++    ^body:
++      %i2 = rocdl.fly.mir.raw.region.read 2 "s60" : i32
++      %s2 = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++      rocdl.fly.mir.raw.region.br 3 [
++          ["S_LSHL_B32", "s61", "s61", 1], ["S_LSHR_B32", "s60", "s60", 1],
++          ["S_BRANCH", "@exit0"]]
++          bind ["s60", "s61"] (%i2, %s2 : i32, i32) to ^head exits [^head]
++    ^done:
++      %r = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++      %one_more = arith.constant 1 : i32
++      %more = arith.addi %r, %one_more : i32
++      %big = arith.cmpi ugt, %more, %n : i32
++      cf.cond_br %big, ^store, ^end
++    ^store:
++      llvm.store %more, %out : i32, !llvm.ptr<1>
++      cf.br ^end
++    ^end:
++      gpu.return
++    }
++  }
++}
+diff --git a/mlir/test/Dialect/LLVMIR/rocdl-fly-mir-raw-region-br.mlir b/mlir/test/Dialect/LLVMIR/rocdl-fly-mir-raw-region-br.mlir
+new file mode 100644
+index 000000000..28070e661
+--- /dev/null
++++ b/mlir/test/Dialect/LLVMIR/rocdl-fly-mir-raw-region-br.mlir
+@@ -0,0 +1,272 @@
++// RUN: mlir-opt %s -split-input-file -verify-diagnostics | FileCheck %s
++// RUN: mlir-opt %s -split-input-file -canonicalize -verify-diagnostics | FileCheck %s
++// RUN: mlir-opt %s -split-input-file -mlir-print-op-generic -verify-diagnostics | mlir-opt -split-input-file | FileCheck %s
++
++// rocdl.fly.mir.raw.region.br: a raw region that ends its block. "to" names
++// the block its last instruction falls to, "exits" the blocks its
++// instructions branch to, which they name "@exit0", "@exit1", ... in that
++// order. Neither it nor a block behind it is removed or merged away.
++
++// CHECK-LABEL: @region_br
++// CHECK-NEXT: rocdl.fly.mir.raw.region.br 1 {{\[}}["S_MOV_B32", "s61", 0]] to ^[[NEXT:.*]] exits []
++// CHECK-NEXT: ^[[NEXT]]:
++// CHECK-NEXT: return
++func.func @region_br() {
++  rocdl.fly.mir.raw.region.br 1 [["S_MOV_B32", "s61", 0]] to ^next exits []
++^next:
++  return
++}
++
++// -----
++
++// Bound values and two exits. The reads stand in the blocks behind the raw
++// region and name its number.
++
++// CHECK-LABEL: @region_br_exits
++// CHECK-NEXT: rocdl.fly.mir.raw.region.br 2 {{\[}}["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"], ["S_CMP_EQ_U32", "s60", "s61"], ["S_CBRANCH_SCC1", "@exit1"], ["S_ADD_U32", "s62", "s60", "s61"]] bind ["s60", "s61"](%{{.*}}, %{{.*}} : i32, i32) to ^[[NEXT:.*]] exits [^[[ZERO:.*]], ^[[SAME:.*]]]
++// CHECK-NEXT: ^[[NEXT]]:
++// CHECK-NEXT: %[[SUM:.*]] = rocdl.fly.mir.raw.region.read 2 "s62" : i32
++// CHECK-NEXT: return %[[SUM]] : i32
++// CHECK-NEXT: ^[[ZERO]]:
++// CHECK-NEXT: %[[B:.*]] = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++// CHECK-NEXT: return %[[B]] : i32
++// CHECK-NEXT: ^[[SAME]]:
++// CHECK-NEXT: %[[A:.*]] = rocdl.fly.mir.raw.region.read 2 "s60" : i32
++// CHECK-NEXT: return %[[A]] : i32
++func.func @region_br_exits(%a : i32, %b : i32) -> i32 {
++  rocdl.fly.mir.raw.region.br 2 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"],
++      ["S_CMP_EQ_U32", "s60", "s61"], ["S_CBRANCH_SCC1", "@exit1"],
++      ["S_ADD_U32", "s62", "s60", "s61"]]
++      bind ["s60", "s61"] (%a, %b : i32, i32) to ^next exits [^zero, ^same]
++^next:
++  %sum = rocdl.fly.mir.raw.region.read 2 "s62" : i32
++  return %sum : i32
++^zero:
++  %y = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++  return %y : i32
++^same:
++  %x = rocdl.fly.mir.raw.region.read 2 "s60" : i32
++  return %x : i32
++}
++
++// -----
++
++// Two raw regions, the second a loop. The second ends in a branch that is
++// always taken, so the block it falls to is the block of that exit. A label of
++// the body is no exit, and an exit may be named by more than one instruction.
++
++// CHECK-LABEL: @region_br_loop
++// CHECK-NEXT: rocdl.fly.mir.raw.region.br 3 {{\[}}["S_MOV_B32", "s61", 0]] bind ["s60"](%{{.*}} : i32) to ^[[HEAD:.*]] exits []
++// CHECK-NEXT: ^[[HEAD]]:
++// CHECK-NEXT: %[[N:.*]] = rocdl.fly.mir.raw.region.read 4 "s60" : i32
++// CHECK-NEXT: %[[S:.*]] = rocdl.fly.mir.raw.region.read 4 "s61" : i32
++// CHECK-NEXT: rocdl.fly.mir.raw.region.br 4 {{\[}}["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit1"], ["S_CMP_LT_U32", "s60", 8], ["S_CBRANCH_SCC1", "small"], ["S_ADD_U32", "s61", "s61", "s60"], "small", ["S_ADD_U32", "s61", "s61", 1], ["S_SUB_U32", "s60", "s60", 1], ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit1"], ["S_BRANCH", "@exit0"]] bind ["s60", "s61"](%[[N]], %[[S]] : i32, i32) to ^[[HEAD]] exits [^[[HEAD]], ^[[DONE:.*]]]
++// CHECK-NEXT: ^[[DONE]]:
++// CHECK-NEXT: %[[R:.*]] = rocdl.fly.mir.raw.region.read 4 "s61" : i32
++// CHECK-NEXT: return %[[R]] : i32
++func.func @region_br_loop(%n : i32) -> i32 {
++  rocdl.fly.mir.raw.region.br 3 [["S_MOV_B32", "s61", 0]]
++      bind ["s60"] (%n : i32) to ^head exits []
++^head:
++  %i = rocdl.fly.mir.raw.region.read 4 "s60" : i32
++  %s = rocdl.fly.mir.raw.region.read 4 "s61" : i32
++  rocdl.fly.mir.raw.region.br 4 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit1"],
++      ["S_CMP_LT_U32", "s60", 8], ["S_CBRANCH_SCC1", "small"],
++      ["S_ADD_U32", "s61", "s61", "s60"], "small",
++      ["S_ADD_U32", "s61", "s61", 1], ["S_SUB_U32", "s60", "s60", 1],
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit1"],
++      ["S_BRANCH", "@exit0"]]
++      bind ["s60", "s61"] (%i, %s : i32, i32) to ^head exits [^head, ^done]
++^done:
++  %r = rocdl.fly.mir.raw.region.read 4 "s61" : i32
++  return %r : i32
++}
++
++// -----
++
++// "preserves" stands in front of the blocks, as on rocdl.fly.mir.raw.region.
++
++// CHECK-LABEL: @region_br_preserves
++// CHECK-NEXT: rocdl.fly.mir.raw.region.br 5 {{\[}}["S_MOV_B64", "s[82:83]", "exec"], ["S_CBRANCH_EXECZ", "@exit0"], ["V_ADD_U32_e32", "v104", "s88", "v104"], ["S_MOV_B64", "exec", "s[82:83]"]] bind ["s88", "v104"](%{{.*}}, %{{.*}} : i32, i32) preserves ["exec"] to ^[[NEXT:.*]] exits [^[[NONE:.*]]]
++// CHECK-NEXT: ^[[NEXT]]:
++// CHECK-NEXT: rocdl.fly.mir.raw.region.br 6 {{\[}}["S_NOP", 0]] preserves ["mode", "exec"] to ^[[NONE]] exits []
++// CHECK-NEXT: ^[[NONE]]:
++// CHECK-NEXT: return
++func.func @region_br_preserves(%n : i32, %x : i32) {
++  rocdl.fly.mir.raw.region.br 5 [
++      ["S_MOV_B64", "s[82:83]", "exec"], ["S_CBRANCH_EXECZ", "@exit0"],
++      ["V_ADD_U32_e32", "v104", "s88", "v104"],
++      ["S_MOV_B64", "exec", "s[82:83]"]]
++      bind ["s88", "v104"] (%n, %x : i32, i32) preserves ["exec"]
++      to ^next exits [^none]
++^next:
++  rocdl.fly.mir.raw.region.br 6 [["S_NOP", 0]] preserves ["mode", "exec"]
++      to ^none exits []
++^none:
++  return
++}
++
++// -----
++
++func.func @region_br_no_such_exit(%n : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op '@exit1' names no exit: the op has 1}}
++  rocdl.fly.mir.raw.region.br 7 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"],
++      ["S_CMP_EQ_U32", "s60", 1], ["S_CBRANCH_SCC1", "@exit1"]]
++      bind ["s60"] (%n : i32) to ^next exits [^done]
++^next:
++  return
++^done:
++  return
++}
++
++// -----
++
++func.func @region_br_no_exit_at_all() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op '@exit0' names no exit: the op has 0}}
++  rocdl.fly.mir.raw.region.br 8 [["S_BRANCH", "@exit0"]] to ^next exits []
++^next:
++  return
++}
++
++// -----
++
++func.func @region_br_exit_not_named(%n : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op exit 1 is named by no instruction}}
++  rocdl.fly.mir.raw.region.br 9 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"]]
++      bind ["s60"] (%n : i32) to ^next exits [^done, ^next]
++^next:
++  return
++^done:
++  return
++}
++
++// -----
++
++// A label of the body cannot take the name of an exit: an instruction names
++// an exit, a label does not.
++
++func.func @region_br_exit_named_by_label() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op a label of the body cannot be named '@exit0': that names an exit of the op}}
++  rocdl.fly.mir.raw.region.br 10 ["@exit0", ["S_NOP", 0]]
++      to ^next exits [^next]
++^next:
++  return
++}
++
++// -----
++
++// Nor when every exit is named by an instruction.
++
++func.func @region_br_label_named_like_exit(%n : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op a label of the body cannot be named '@exit1': that names an exit of the op}}
++  rocdl.fly.mir.raw.region.br 19 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"], "@exit1",
++      ["S_NOP", 0]]
++      bind ["s60"] (%n : i32) to ^next exits [^done]
++^next:
++  return
++^done:
++  return
++}
++
++// -----
++
++// The number of an exit has one spelling: "@exit01" is not "@exit1".
++
++func.func @region_br_exit_leading_zero(%n : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op '@exit01' is not the name of an exit: the number has no leading zero}}
++  rocdl.fly.mir.raw.region.br 20 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"],
++      ["S_CMP_EQ_U32", "s60", 1], ["S_CBRANCH_SCC1", "@exit01"]]
++      bind ["s60"] (%n : i32) to ^next exits [^done, ^one]
++^next:
++  return
++^done:
++  return
++^one:
++  return
++}
++
++// -----
++
++func.func @region_br_next_takes_argument() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op a successor of the op takes no block arguments}}
++  rocdl.fly.mir.raw.region.br 11 [["S_NOP", 0]] to ^next exits []
++^next(%x : i32):
++  return
++}
++
++// -----
++
++func.func @region_br_exit_takes_argument() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op a successor of the op takes no block arguments}}
++  rocdl.fly.mir.raw.region.br 12 [["S_BRANCH", "@exit0"]]
++      to ^done exits [^done]
++^done(%x : i32):
++  return
++}
++
++// -----
++
++// What rocdl.fly.mir.raw.region checks of the registers and of "preserves".
++
++func.func @region_br_more_values(%n : i32, %x : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op binds 2 values and names 1 register}}
++  rocdl.fly.mir.raw.region.br 13 [["S_NOP", 0]] bind ["s60"] (%n, %x : i32, i32)
++      to ^next exits []
++^next:
++  return
++}
++
++// -----
++
++func.func @region_br_more_names(%n : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op binds 1 value and names 2 registers}}
++  rocdl.fly.mir.raw.region.br 14 [["S_NOP", 0]] bind ["s60", "s61"] (%n : i32)
++      to ^next exits []
++^next:
++  return
++}
++
++// -----
++
++func.func @region_br_empty_name(%n : i32, %x : i32) {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op the name of a register is not empty}}
++  rocdl.fly.mir.raw.region.br 15 [["S_NOP", 0]]
++      bind ["s60", ""] (%n, %x : i32, i32) to ^next exits []
++^next:
++  return
++}
++
++// -----
++
++func.func @region_br_bind_nothing() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op 'bind' names a register per value, and at least one}}
++  "rocdl.fly.mir.raw.region.br"()[^next] {id = 16 : i32, body = [["S_NOP", 0]], regs = []} : () -> ()
++^next:
++  return
++}
++
++// -----
++
++func.func @region_br_preserves_unknown() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op 'preserves' names "exec" or "mode", got 'scc'}}
++  rocdl.fly.mir.raw.region.br 17 [["S_NOP", 0]] preserves ["exec", "scc"]
++      to ^next exits []
++^next:
++  return
++}
++
++// -----
++
++func.func @region_br_preserves_twice() {
++  // expected-error@+1 {{'rocdl.fly.mir.raw.region.br' op 'preserves' names "mode" twice}}
++  rocdl.fly.mir.raw.region.br 18 [["S_NOP", 0]] preserves ["mode", "exec", "mode"]
++      to ^next exits []
++^next:
++  return
++}
+diff --git a/mlir/test/Target/LLVMIR/rocdl-fly-mir-raw-region-br.mlir b/mlir/test/Target/LLVMIR/rocdl-fly-mir-raw-region-br.mlir
+new file mode 100644
+index 000000000..80a377f64
+--- /dev/null
++++ b/mlir/test/Target/LLVMIR/rocdl-fly-mir-raw-region-br.mlir
+@@ -0,0 +1,159 @@
++// RUN: mlir-translate -mlir-to-llvmir %s | FileCheck %s
++
++// rocdl.fly.mir.raw.region.br becomes a callbr of
++// llvm.amdgcn.fly.mir.raw.region that ends its block, with the metadata node
++// and the arguments of the call rocdl.fly.mir.raw.region becomes. The block
++// behind "to" is the default destination; a raw region without exits has no
++// other.
++
++// CHECK-LABEL: define void @region_br()
++llvm.func @region_br() {
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$PLAIN:[0-9]+]])
++  // CHECK-NEXT: to label %[[NEXT:[0-9]+]] []
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[NEXT]]:
++  // CHECK-NEXT: ret void
++  rocdl.fly.mir.raw.region.br 1 [["S_MOV_B32", "s61", 0]] to ^next exits []
++^next:
++  llvm.return
++}
++
++// The exits are the other destinations, in their order, which is the order
++// the instructions of the body name them in. A read is the call it is behind
++// rocdl.fly.mir.raw.region, in whichever block it stands.
++
++// CHECK-LABEL: define i32 @region_br_exits(i32 %0, i32 %1)
++llvm.func @region_br_exits(%a : i32, %b : i32) -> i32 {
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$BOUND:[0-9]+]], i32 %0, i32 %1)
++  // CHECK-NEXT: to label %[[NEXT:[0-9]+]] [label %[[ZERO:[0-9]+]], label %[[SAME:[0-9]+]]]
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[NEXT]]:
++  // CHECK-NEXT: %[[SUM:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_SUM:[0-9]+]])
++  // CHECK-NEXT: ret i32 %[[SUM]]
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[ZERO]]:
++  // CHECK-NEXT: %[[Y:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_B:[0-9]+]])
++  // CHECK-NEXT: ret i32 %[[Y]]
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[SAME]]:
++  // CHECK-NEXT: %[[X:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_A:[0-9]+]])
++  // CHECK-NEXT: ret i32 %[[X]]
++  rocdl.fly.mir.raw.region.br 2 [
++      ["S_CMP_EQ_U32", "s60", 0], ["S_CBRANCH_SCC1", "@exit0"],
++      ["S_CMP_EQ_U32", "s60", "s61"], ["S_CBRANCH_SCC1", "@exit1"],
++      ["S_ADD_U32", "s62", "s60", "s61"]]
++      bind ["s60", "s61"] (%a, %b : i32, i32) to ^next exits [^zero, ^same]
++^next:
++  %sum = rocdl.fly.mir.raw.region.read 2 "s62" : i32
++  llvm.return %sum : i32
++^zero:
++  %y = rocdl.fly.mir.raw.region.read 2 "s61" : i32
++  llvm.return %y : i32
++^same:
++  %x = rocdl.fly.mir.raw.region.read 2 "s60" : i32
++  llvm.return %x : i32
++}
++
++// Three raw regions, the last two a loop. The last one ends in a branch that
++// is always taken: the block it falls to and the block of its exit are one
++// block, which the callbr names twice.
++
++// CHECK-LABEL: define i32 @region_br_loop(i32 %0)
++llvm.func @region_br_loop(%n : i32) -> i32 {
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$FRONT:[0-9]+]], i32 %0)
++  // CHECK-NEXT: to label %[[HEAD:[0-9]+]] []
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[HEAD]]:
++  // CHECK-NEXT: %[[I:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_I:[0-9]+]])
++  // CHECK-NEXT: %[[S:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_S:[0-9]+]])
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$TEST:[0-9]+]], i32 %[[I]], i32 %[[S]])
++  // CHECK-NEXT: to label %[[BODY:[0-9]+]] [label %[[DONE:[0-9]+]]]
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[BODY]]:
++  // CHECK-NEXT: %[[I2:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_I2:[0-9]+]])
++  // CHECK-NEXT: %[[S2:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_S2:[0-9]+]])
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$STEP:[0-9]+]], i32 %[[I2]], i32 %[[S2]])
++  // CHECK-NEXT: to label %[[HEAD]] [label %[[HEAD]]]
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[DONE]]:
++  // CHECK-NEXT: %[[R:.*]] = call i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata ![[$READ_S2]])
++  // CHECK-NEXT: ret i32 %[[R]]
++  rocdl.fly.mir.raw.region.br 3 [["S_MOV_B32", "s61", 1]]
++      bind ["s60"] (%n : i32) to ^head exits []
++^head:
++  %i = rocdl.fly.mir.raw.region.read 5 "s60" : i32
++  %s = rocdl.fly.mir.raw.region.read 5 "s61" : i32
++  rocdl.fly.mir.raw.region.br 4 [
++      ["S_CMP_LT_U32", "s60", 2], ["S_CBRANCH_SCC1", "@exit0"]]
++      bind ["s60", "s61"] (%i, %s : i32, i32) to ^body exits [^done]
++^body:
++  %i2 = rocdl.fly.mir.raw.region.read 4 "s60" : i32
++  %s2 = rocdl.fly.mir.raw.region.read 4 "s61" : i32
++  rocdl.fly.mir.raw.region.br 5 [
++      ["S_LSHL_B32", "s61", "s61", 1], ["S_LSHR_B32", "s60", "s60", 1],
++      ["S_BRANCH", "@exit0"]]
++      bind ["s60", "s61"] (%i2, %s2 : i32, i32) to ^head exits [^head]
++^done:
++  %r = rocdl.fly.mir.raw.region.read 4 "s61" : i32
++  llvm.return %r : i32
++}
++
++// What the raw region preserves is the fourth operand of the node, as for
++// rocdl.fly.mir.raw.region.
++
++// CHECK-LABEL: define void @region_br_preserves(i32 %0, i32 %1)
++llvm.func @region_br_preserves(%n : i32, %x : i32) {
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$KEEPS_BOUND:[0-9]+]], i32 %0, i32 %1)
++  // CHECK-NEXT: to label %[[NEXT:[0-9]+]] [label %[[NONE:[0-9]+]]]
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[NEXT]]:
++  // CHECK-NEXT: callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata ![[$KEEPS:[0-9]+]])
++  // CHECK-NEXT: to label %[[NONE]] []
++  // CHECK-EMPTY:
++  // CHECK-NEXT: [[NONE]]:
++  // CHECK-NEXT: ret void
++  rocdl.fly.mir.raw.region.br 6 [
++      ["S_MOV_B64", "s[82:83]", "exec"], ["S_CBRANCH_EXECZ", "@exit0"],
++      ["V_ADD_U32_e32", "v104", "s88", "v104"],
++      ["S_MOV_B64", "exec", "s[82:83]"]]
++      bind ["s88", "v104"] (%n, %x : i32, i32) preserves ["exec"]
++      to ^next exits [^none]
++^next:
++  rocdl.fly.mir.raw.region.br 7 [["S_NOP", 0]] preserves ["exec", "mode"]
++      to ^none exits []
++^none:
++  llvm.return
++}
++
++// CHECK-DAG: declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++// CHECK-DAG: declare i32 @llvm.amdgcn.fly.mir.raw.region.read.i32(metadata)
++// CHECK-DAG: ![[$PLAIN]] = !{i32 1, ![[PLAIN_BODY:[0-9]+]]}
++// CHECK-DAG: ![[PLAIN_BODY]] = !{![[MOV:[0-9]+]]}
++// CHECK-DAG: ![[MOV]] = !{!"S_MOV_B32", !"s61", i64 0}
++// CHECK-DAG: ![[$BOUND]] = !{i32 2, ![[BODY:[0-9]+]], ![[INS:[0-9]+]]}
++// CHECK-DAG: ![[BODY]] = !{![[CMP_ZERO:[0-9]+]], ![[TO_ZERO:[0-9]+]], ![[CMP_SAME:[0-9]+]], ![[TO_SAME:[0-9]+]], ![[ADD:[0-9]+]]}
++// CHECK-DAG: ![[CMP_ZERO]] = !{!"S_CMP_EQ_U32", !"s60", i64 0}
++// CHECK-DAG: ![[TO_ZERO]] = !{!"S_CBRANCH_SCC1", !"@exit0"}
++// CHECK-DAG: ![[CMP_SAME]] = !{!"S_CMP_EQ_U32", !"s60", !"s61"}
++// CHECK-DAG: ![[TO_SAME]] = !{!"S_CBRANCH_SCC1", !"@exit1"}
++// CHECK-DAG: ![[ADD]] = !{!"S_ADD_U32", !"s62", !"s60", !"s61"}
++// CHECK-DAG: ![[INS]] = !{!"s60", !"s61"}
++// CHECK-DAG: ![[$READ_SUM]] = !{i32 2, !"s62"}
++// CHECK-DAG: ![[$READ_B]] = !{i32 2, !"s61"}
++// CHECK-DAG: ![[$READ_A]] = !{i32 2, !"s60"}
++// CHECK-DAG: ![[$FRONT]] = !{i32 3, ![[FRONT_BODY:[0-9]+]], ![[FRONT_INS:[0-9]+]]}
++// CHECK-DAG: ![[FRONT_INS]] = !{!"s60"}
++// CHECK-DAG: ![[$READ_I]] = !{i32 5, !"s60"}
++// CHECK-DAG: ![[$READ_S]] = !{i32 5, !"s61"}
++// CHECK-DAG: ![[$TEST]] = !{i32 4, ![[TEST_BODY:[0-9]+]], ![[INS]]}
++// CHECK-DAG: ![[$READ_I2]] = !{i32 4, !"s60"}
++// CHECK-DAG: ![[$READ_S2]] = !{i32 4, !"s61"}
++// CHECK-DAG: ![[$STEP]] = !{i32 5, ![[STEP_BODY:[0-9]+]], ![[INS]]}
++// CHECK-DAG: ![[STEP_BODY]] = !{![[SHL:[0-9]+]], ![[SHR:[0-9]+]], ![[BACK:[0-9]+]]}
++// CHECK-DAG: ![[BACK]] = !{!"S_BRANCH", !"@exit0"}
++// CHECK-DAG: ![[$KEEPS_BOUND]] = !{i32 6, ![[KEEPS_BOUND_BODY:[0-9]+]], ![[KEEPS_INS:[0-9]+]], ![[EXEC:[0-9]+]]}
++// CHECK-DAG: ![[KEEPS_INS]] = !{!"s88", !"v104"}
++// CHECK-DAG: ![[EXEC]] = !{!"exec"}
++// CHECK-DAG: ![[$KEEPS]] = !{i32 7, ![[KEEPS_BODY:[0-9]+]], ![[NO_INS:[0-9]+]], ![[BOTH:[0-9]+]]}
++// CHECK-DAG: ![[NO_INS]] = !{}
++// CHECK-DAG: ![[BOTH]] = !{!"exec", !"mode"}
