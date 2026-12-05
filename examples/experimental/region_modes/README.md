@@ -23,6 +23,7 @@ and compile for gfx950, and that document is the reference for everything below.
 | `06-none_kernel.py` | a whole kernel as one `compiler="none"` region: `r.label`, branches, a loop, the compile hint `launch_ids`; `raw` of the report | every instruction of the kernel is a line of the source; without its wait the code is one word shorter and the report has one finding; without the work-group id in `launch_ids` the kernel is refused at the instruction that reads it |
 | `07-lift_and_edit.py` | `tools/asm2raw.py`, `tools/asm2region.py` | a compiled kernel lifted back into source, `instruction identity: same`; one edited line changes that instruction alone; a stretch lifted into a `compiler="check"` region compiles with `manual check ok` |
 | `08-gemm_hot_loop.py` and its `.regions.lock` | the hot loop of `examples/04-preshuffle_gemm.py` as a schedule table: manual regions, placed fragments, `lock=True`, the report | the instructions of the loop body are the steps of the table on their placed registers, every wait is the compiler's, and the region is compared with its lock; the last two stages, behind the loop, are a second manual region, `tail`, checked against the same table |
+| `09-hints_to_manual.py` | a loop with scheduler hints migrated to a manual region, then `hoist=True` and `reg.anchor`; the forms compared at compile level | one line per form: the manual loop body is longer than the hinted one: the loop-invariant arithmetic stays in the loop, and the compiler adds two copies; with `hoist=True` it leaves again and the report lists it under `hoisted`; an anchor written in the loop costs instructions in every iteration, written in front of the loop it costs none |
 
 ## Running them
 
@@ -55,14 +56,16 @@ device the script launches what it compiled.
 | Part | Example |
 | --- | --- |
 | `mode="auto"` | 01 |
-| `mode="manual"`, `compiler="assist"` (the level when none is written) | 01, 03, 04, 08 |
+| `mode="manual"`, `compiler="assist"` (the level when none is written) | 01, 03, 04, 08, 09 |
 | `compiler="check"` | 02; 07 (the region `asm2region.py` writes) |
 | `compiler="none"` | 05 (inside compiled code), 06 (the whole kernel), 07 (the kernel `asm2raw.py` writes) |
 | `hazards=` | 02 (`"warn"`, `"error"`, `"fix"`) |
 | `lock=` | 04 (`True`, `"literal"`), 08 (`True`) |
+| `hoist=` | 09 |
 | the register plan | 03 (pins, `reg.cap`); 01, 04, 08 (`reg.register_place`); 02 (`out=`) |
+| `reg.anchor` (not a placement) | 09 |
 | `fx.rocdl.mir` | 02, 05, 06 |
-| the region report | 01 (row, listing), 02 (findings, who added a wait), 03 (plan), 05 (`raw_regions`), 06 (`raw`), 08 |
+| the region report | 01 (row, listing), 02 (findings, who added a wait), 03 (plan), 05 (`raw_regions`), 06 (`raw`), 08, 09 (`hoisted`, copies) |
 | `r.bind`, `r.read`, `preserves=` | 05; `r.label` in 06 |
 | `tools/asm2raw.py`, `tools/asm2region.py` | 07 |
 

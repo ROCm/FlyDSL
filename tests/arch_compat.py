@@ -45,4 +45,5 @@ EXAMPLE_ARCHITECTURES = {
     "experimental/region_modes/06-none_kernel.py": ("gfx942",),
     "experimental/region_modes/07-lift_and_edit.py": ("gfx942",),
     "experimental/region_modes/08-gemm_hot_loop.py": ("gfx942",),
+    "experimental/region_modes/09-hints_to_manual.py": ("gfx942",),
 }
