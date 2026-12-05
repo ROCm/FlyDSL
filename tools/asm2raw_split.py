@@ -22,7 +22,7 @@ below):
     3. every region is written with preserves=("exec", "mode");
     4. a register the code reads that nothing wrote is bound to an undefined value, and the report names it.
 
-The rules are no proof: only --check shows that the compiler added nothing. Without it the file is written
+The rules are no proof: only --check shows what the compiler added. Without it the file is written
 and neither compiled as it stands nor compared.
 
 Which registers a region reads before it writes them, and which it writes, LLVM says: in a region of the none
@@ -31,9 +31,12 @@ name reports both, region by region; nothing else of it is taken. Where a region
 pointer from the launch and an earlier region wrote the other half, that half alone is bound, cut out of the
 pointer in front of the first region. --check compiles the result and compares it with the original as for
 the whole kernel; it fails if an instruction differs (but for what the compiler added in a lifted range, see
---lift), if the launch state differs (the register counts aside, which LLVM sets), or if the region report
-lists an instruction of the compiler at the edge of a region (`edge`). A failed check keeps the report and the
-region report, and removes the FlyDSL kernel and its code object.
+--lift) or if the launch state differs (the register counts aside, which LLVM sets). Where nothing is lifted, a
+wait, a nop or a branch the compiler added at the edge of a region (`edge` in the region report) does not fail
+it if the region report lists each of them and the code is the original's instructions in their order with the
+listed ones at their edges: a branch goes to the place of its target or to the first of the additions directly
+in front of it. Any other instruction of the compiler at an edge fails it. A failed check keeps the report and
+the region report, and removes the FlyDSL kernel and its code object.
 
 A branch goes to a label of its own region, or leaves it for the first instruction behind it, a range's too.
 Any other branch is an exit of its region: the regions are cut again in front of its target until nothing
@@ -44,16 +47,16 @@ instruction, a region no way reaches, a region with no way out. Such a kernel is
 leaves its region names the place it goes to (r.exit). A region takes a register over where a region on a way
 to it wrote it; else it binds what the hardware loads, also where it only passes it on, or, where it reads it,
 an undefined value. A register a region takes over that is written on one way into it and not on another is
-refused in one line.
+taken over all the same: on a way that holds no value it is bound to the undefined value, also where a region
+only passes it on, and the report names it in one line (written on one way in only).
 An instruction that ends the program in front of the kernel's last and the indexed-register mode are refused
 in one line that names the instruction; a launch state with anything but the argument pointer in s[0:1],
 the work-group ids x, x and y or x, y and z and the work-item id x is refused in one line that names each
 descriptor field, as is a rounding mode or a private segment, which no compile hint sets. Nothing is then
-written. `can be cut` in the list of --ranges is the verdict of these rules except the one on a value written
-on one way in only and the one that the instruction list and the compiler agree on what a region writes, which
-only the compile of --split shows: --split can still refuse the range for them, and LLVM can still refuse the
-split, a flag read across a cut for one. `can be cut with exits` counts an exit once for each region and place it
-goes to.
+written. `can be cut` in the list of --ranges is the verdict of these rules except the one that the instruction
+list and the compiler agree on every register a region writes, which only the compile of --split shows: --split
+can still refuse the range for it, and LLVM can still refuse the split, a flag read across a cut for one.
+`can be cut with exits` counts an exit once for each region and place it goes to.
 
 --lift range1[,range2...] beside --split writes these ranges one level up: a range that is a counted loop (its
 last instructions are a compare of SCC and a conditional branch on SCC back to its first instruction, and it
@@ -114,7 +117,10 @@ EXITS_NOT_LIFTED = "the kernel is cut with exits (a lifted range and exits do no
 # A kernel cut with exits: every region but the first stands behind a place of its name, where it reads what it
 # takes over. The variable of a place, by the name of its region.
 PLACE = "at_{}"
-ONE_WAY = "a value written on one way in only"
+# A value a region takes over that one way into it holds and another does not; the line of the report that names
+# those registers, region by region.
+ONE_WAY_READS = "written on one way in only"
+ONE_WAY = f"a value {ONE_WAY_READS}"
 COUNTS_REFERENCE = "register counts (reference)"
 # The hazards= of a lifted region where --hazards names none: the region reports the waits and nops it needs and
 # the compiler adds none, so that a lifted loop compiles to the instructions of the original.
@@ -316,13 +322,13 @@ def _pieces(regions, cuts) -> list:
     return pieces
 
 
-def cut_at_targets(lifted, regions) -> list:
-    """``regions`` cut again, until nothing changes, in front of the target of every branch that goes to another
-    place than an instruction of its region or the first instruction behind it: such a branch is an exit, and an
-    exit goes to the first instruction of a region. Never behind a branch. A branch to the kernel's last
-    instruction needs no cut: it goes to the kernel's end."""
+def cut_at_targets(lifted, regions, extra=frozenset()) -> list:
+    """``regions`` cut again at the addresses ``extra``, and, until nothing changes, in front of the target of every
+    branch that goes to another place than an instruction of its region or the first instruction behind it: such a
+    branch is an exit, and an exit goes to the first instruction of a region. Never behind a branch. A branch to
+    the kernel's last instruction needs no cut: it goes to the kernel's end."""
     end = lifted.items[-1].inst.addr
-    cuts = set()
+    cuts = set(extra)
     while True:
         pieces = _pieces(regions, cuts)
         more = {
@@ -489,12 +495,41 @@ def refuse_shapes(regions, labels: dict) -> None:
             )
 
 
-def plan(lifted, ranges):
-    """(the regions, {address of a branch: its label, or the Exit it is}) of the kernel cut at ``ranges``, and
-    again at the targets of the branches that leave their region for another place than behind it; Refused if it
-    cannot be."""
+def _preheader_cuts(regions, labels: dict) -> set:
+    """The addresses to cut at so that a loop's first region, where the only way into it from outside the loop is
+    the fall out of the region in front of it and that region has another way on, gets a region in front of it
+    with one way on: behind the last branch of the region in front. The compiler's loop form can put a block of its
+    own on such a way in, in front of the place, and not take the read behind it. Not covered: an exit that
+    is the last instruction of the region in front (nothing to cut behind it), and a head with two ways in from
+    outside the loop."""
+    graph = ways(regions, labels)
+    into = {}
+    for name, out in graph.items():
+        for to in out:
+            into.setdefault(to, []).append(name)
+    number = {region.name: at for at, region in enumerate(regions)}
+    cuts = set()
+    for loop, entries in loops(_reached(graph)):
+        for head in entries if len(entries) == 1 else ():
+            outside = [name for name in into.get(head, []) if name not in loop]
+            if len(outside) != 1 or outside[0] == END:
+                continue
+            at = number[outside[0]]
+            region = regions[at]
+            if len(graph[region.name]) < 2 or _falls(regions, labels, at) != head:
+                continue
+            last = max(at_item for at_item, item in enumerate(region.items) if item.target is not None)
+            if last + 1 < len(region.items):
+                cuts.add(region.items[last + 1].inst.addr)
+    return cuts
+
+
+def plan(lifted, ranges, extra=frozenset()):
+    """(the regions, {address of a branch: its label, or the Exit it is}) of the kernel cut at ``ranges`` and at
+    ``extra``, and again at the targets of the branches that leave their region for another place than behind it,
+    and once more where _preheader_cuts() asks; Refused if it cannot be."""
     not_cut_anywhere(lifted)
-    regions = cut_at_targets(lifted, cut(lifted, ranges))
+    regions = cut_at_targets(lifted, cut(lifted, ranges), extra)
     first = {region.items[0].inst.addr: region for region in regions}
     labels = {
         item.inst.addr: branch_label(item, region, first)
@@ -512,6 +547,9 @@ def plan(lifted, ranges):
             for item in region.items:
                 if item.target == region.behind:
                     labels[item.inst.addr] = Exit(_behind(regions, number))
+    more = _preheader_cuts(regions, labels) - set(extra)
+    if more:
+        return plan(lifted, ranges, set(extra) | more)
     refuse_shapes(regions, labels)
     return regions, labels
 
@@ -1153,14 +1191,16 @@ def flow(regions, labels: dict, need: dict, written: dict, launch) -> tuple:
 
     ``need``, ``written``: {region name: the registers it reads before it writes them, the registers it writes},
     as LLVM says; ``launch``: the registers the hardware loads. Refused where the instruction list has a region
-    write on every path to a way out a register that LLVM does not have it write.
+    write another set of registers than LLVM has it write: a write LLVM misses would have a region bind an
+    undefined value where the register may hold a written one.
     """
     gone = left(regions, labels)
     for region in regions:
-        more = sorted(set().union(*gone[region.name].values()) - set(written[region.name]), key=_order)
-        if more:
+        listed = set().union(*(_writes(item) for item in region.items))
+        differ = sorted(listed ^ set(written[region.name]), key=_order)
+        if differ:
             raise Refused(
-                f"the instruction list and the compiler do not agree on what {region.name} writes: {', '.join(more)}"
+                f"the instruction list and the compiler do not agree on what {region.name} writes: {', '.join(differ)}"
             )
     graph = ways(regions, labels)
     names = [region.name for region in regions]
@@ -1175,20 +1215,29 @@ def flow(regions, labels: dict, need: dict, written: dict, launch) -> tuple:
     return gone, live, may, sure
 
 
+def one_way(live: dict, may: dict, sure: dict) -> dict:
+    """{region name: the registers it takes over, in their order, that a region on a way to it may have written
+    and not every way into it holds}, in the kernel's order, of what flow() gives; a region without one is left
+    out."""
+    found = {name: sorted(live[name] & may[name] - sure[name], key=_order) for name in may}
+    return {name: registers for name, registers in found.items() if registers}
+
+
 def carry(regions, labels: dict, need: dict, written: dict, launch: dict, taken):
     """({region name: Wires}, the lines in front of the first region, the helper's name or None) of a kernel cut
     with exits: what each region binds, and what it reads at its place.
 
     ``need``, ``written``: as flow() takes them; ``launch``: launch_values(); ``taken``: the names the generated
     file has already. A region binds each register it has live: what was read at its place where a region may
-    have written it, else the launch value, else, where it reads it, an undefined value. Every line that is neither
-    a place nor a place read stands in front of the first region. Refused, in one line: what flow() refuses, and
-    a region that takes over a register written on one way in only.
+    have written it, also where a way into it does not hold a value (one_way()), else the launch value, else, where
+    it reads it, an undefined value. A register that a region takes over on one way in only is bound to the
+    undefined value also where a region only passes it on: on a way in that holds no value, it is live, and the
+    compiler takes the read at the place only where something is bound. Every line that is neither a place nor a
+    place read stands in front of the first region. Refused, in one line: what flow() refuses.
     """
-    gone, live, may, sure = flow(regions, labels, need, written, launch)
-    graph = ways(regions, labels)
+    _gone, live, may, sure = flow(regions, labels, need, written, launch)
+    taken_over = set().union(*one_way(live, may, sure).values())
     names = [region.name for region in regions]
-    into = {name: [source for source in names for to in graph[source] if to == name] for name in names}
     at = places(regions, labels, taken)
     wires, loaded, parts, undefined, helper = {}, set(), {}, {}, None
     for region in regions:
@@ -1197,17 +1246,6 @@ def carry(regions, labels: dict, need: dict, written: dict, launch: dict, taken)
             before.append(at[name][1])
         for register in sorted(live[name], key=_order):
             if register in may[name]:
-                if register not in sure[name]:
-                    ways_in = [(q, register in sure[q] | gone[q][name]) for q in into[name]]
-                    # A way in that leaves the register written, where there is one (some region wrote it on a way
-                    # here, and not on every way to its end), and the first way in that does not.
-                    leaves = next((q for q, kept in ways_in if kept), None)
-                    lacks = next(q for q, kept in ways_in if not kept)
-                    said = f"{lacks} does not leave it there on every path"
-                    if leaves:
-                        said = f"{leaves} leaves it there and {lacks} does not"
-                    start = region.items[0].inst.addr
-                    raise Refused(f"{name} ({start:#x}) takes {register} over at its start: {ONE_WAY}: {said}")
                 bind = (register, _fresh(f"{name}_{register}", taken))
                 before.append(_place_read(bind[1], at[name][0], register))
             elif register in launch:
@@ -1220,7 +1258,7 @@ def carry(regions, labels: dict, need: dict, written: dict, launch: dict, taken)
                     parts[bind[1]] = PARTS[held.index(register)].format(_fresh(variable, taken))
                 else:
                     bind = (pair, _fresh(variable, taken))
-            elif register in need[name]:
+            elif register in need[name] or register in taken_over:
                 helper = _fresh(UNWRITTEN, taken)
                 bind = (register, _fresh(UNDEFINED.format(register), taken))
                 undefined[bind[1]] = f"    {bind[1]} = {helper}()"
@@ -1279,8 +1317,10 @@ def split(lifted, arch: str, ranges, workdir: str, lift=(), hazards=HAZARDS, opl
         reads[name], written[name] = list(takes), written[name] | set(at_end)
     launch = launch_values(raw.descriptor_fields(lifted.func.descriptor))
     taken = {name for name, _bytes in raw.parameters(lifted.func)}
+    taken_over = {}
     if exits:
         wires, lines, helper = carry(regions, labels, reads, written, launch, taken)
+        taken_over = one_way(*flow(regions, labels, reads, written, launch)[1:])
     else:
         wires, lines, helper = wire(regions, reads, written, launch, taken, set(loops))
     for region in regions:
@@ -1292,6 +1332,9 @@ def split(lifted, arch: str, ranges, workdir: str, lift=(), hazards=HAZARDS, opl
     }
     undefined = [f"{name}: {' '.join(registers)}" for name, registers in unwritten.items() if registers]
     report = [f"undefined reads: {'; '.join(undefined)}"] if undefined else []
+    if taken_over:
+        said = "; ".join(f"{name}: {' '.join(registers)}" for name, registers in taken_over.items())
+        report.append(f"{ONE_WAY_READS}: {said}")
     return regions, write(lifted, arch, regions, labels, wires, lines, helper, loops, hazards), report
 
 
@@ -1329,6 +1372,92 @@ def lifted_regions(report: str, names):
         lines += [f"  violation: {name}: {v.get('check')}: {v.get('message')}" for v in violations]
         added += mine
     return lines, added
+
+
+# The kinds of the instructions the compiler may add at the edge of a region, as the region report names them,
+# and the names an instruction of each kind has.
+EDGE_KINDS = {"wait": ("s_waitcnt", "s_wait_"), "nop": ("s_nop",), "branch": ("s_branch",)}
+
+
+def _goes_to(at: int, code: bytes) -> int:
+    """Where the branch at ``at`` with the bytes ``code`` goes, read from its encoding as raw.lift() reads it."""
+    offset = int.from_bytes(code[:2], "little")
+    return at + 4 + 4 * (offset - (1 << 16) if offset >= (1 << 15) else offset)
+
+
+def only_at_edges(lifted, regions, built: str, tools: dict, reported: dict):
+    """How many instructions the compiler added at the edges of ``regions``, where the kernel in the code object
+    ``built`` is the original but for them and the region report ``reported`` lists each of them; else None.
+
+    The code is, in order: for each region its additions in front of it, its instructions and its additions
+    behind it, then what stands in no region (the kernel's end). An addition is the next one listed at its edge,
+    by its text (a branch by its name), of a kind of EDGE_KINDS and with a name of that kind. An instruction of
+    the original has its bytes, but for bits the encoding does not use; a branch may differ in its displacement
+    and goes to the place of its target or to the first of the additions directly in front of it. An added branch
+    goes to the first instruction behind it, or to the first of the additions between them.
+    """
+    with open(built, "rb") as fh:
+        mine = next((f for f in raw.functions(raw.Elf(fh.read())) if f.name == lifted.func.name), None)
+    if mine is None:
+        return None
+    bounds = raw.objdump_bounds(tools["llvm-objdump"], built)
+    ours = [
+        (at, mine.code[at - mine.addr : at - mine.addr + bounds[at][0]], bounds[at][1])
+        for at in sorted(bounds)
+        if mine.addr <= at < mine.addr + mine.size
+    ]
+    records = [record for entry in reported.values() for record in entry.get("edge", [])]
+    if any(
+        r.get("kind") not in EDGE_KINDS
+        or r.get("where") not in ("front", "behind")
+        or not (r.get("asm") or "").strip().startswith(EDGE_KINDS[r["kind"]])
+        for r in records
+    ):
+        return None
+    # What the code is to be: (an instruction of the original, None) or (None, the record of an addition).
+    expected, inside = [], set()
+    for region in regions:
+        edge = reported.get(region.name, {}).get("edge", [])
+        expected += [(None, record) for record in edge if record["where"] == "front"]
+        expected += [(item, None) for item in region.items]
+        expected += [(None, record) for record in edge if record["where"] == "behind"]
+        inside |= {id(item) for item in region.items}
+    expected += [(item, None) for item in lifted.items if id(item) not in inside]
+    if len(expected) != len(ours) or len(expected) - len(lifted.items) != len(records):
+        return None
+    place = {item.inst.addr: n for n, (item, _record) in enumerate(expected) if item is not None}
+
+    def lands(target: int, n: int, after: int = -1) -> bool:
+        # At the place n, or at the first of the additions directly in front of it (behind the place ``after``).
+        first = n
+        while first - 1 > after and expected[first - 1][0] is None:
+            first -= 1
+        return target in (ours[n][0], ours[first][0])
+
+    for n, ((item, record), (at, code, text)) in enumerate(zip(expected, ours)):
+        if item is None:
+            if record["kind"] == "branch":
+                behind = next((m for m in range(n + 1, len(expected)) if expected[m][0] is not None), None)
+                if text.split()[0] != record.get("asm", "").strip() or behind is None:
+                    return None
+                if not lands(_goes_to(at, code), behind, n):
+                    return None
+            elif " ".join(text.split()) != " ".join(record.get("asm", "").split()):
+                return None
+            continue
+        theirs = item.inst.raw
+        if len(code) != len(theirs):
+            return None
+        if item.target is not None:
+            if code[2:] != theirs[2:] or not lands(_goes_to(at, code), place[item.target]):
+                return None
+            continue
+        mask = raw.unused_bits(item.inst.encoding, item.inst.size)
+        for word in range(0, len(theirs), 4):
+            a, b = theirs[word : word + 4], code[word : word + 4]
+            if a != b and not raw.only_unused_differ(a, b, mask[word : word + 4]):
+                return None
+    return len(records)
 
 
 def check(
@@ -1375,7 +1504,7 @@ def check(
     ]
     said, added = lifted_regions(kept, lift)
     lines += said
-    why = []
+    why, at_edges = [], None
     if not raw.identical(result):
         # With what the compiler added in a lifted region the kernel is not the original. Where the author asked
         # for it (--hazards fix) and nothing else differs, that is said and is no failure: the instructions it
@@ -1387,11 +1516,22 @@ def check(
                 f"the instructions differ only by the {len(added)} instructions the compiler added in the lifted regions"
             )
         else:
-            why.append("the instructions differ")
+            # Where nothing is lifted and no finding says that the kernel does not end the program: what the compiler
+            # added at the edges of the regions alone is no failure, and the edge lines above name it.
+            tail = any(finding.get("kind") == "tail" for finding in findings)
+            if not lift and edges and not tail:
+                at_edges = only_at_edges(lifted, regions, built, tools, reported)
+            if at_edges:
+                lines.append(
+                    f"the instructions differ only by the {at_edges} instructions the compiler added at the edges of "
+                    "the regions"
+                )
+            else:
+                why.append("the instructions differ")
     # Unlike the whole kernel's, a split kernel's launch state decides: the split reproduces only its own.
     if result["launch"]:
         why.append(f"the launch state differs ({', '.join(result['launch'])})")
-    if edges:
+    if edges and not at_edges:
         why.append(f"the compiler added {len(edges)} instructions at the edges of the regions")
     if list(reported) != [region.name for region in regions if region.name not in lift]:
         why.append(f"the region report has the regions {', '.join(map(str, reported)) or 'none'}")
