@@ -1855,6 +1855,16 @@ class CompiledFunction:
         """
         return dict(self._keepalive.region_reports or {})
 
+    def region_report_text(self, *, listing: bool = False, plan: bool = False) -> str:
+        """Each report of :meth:`region_reports` as text, a blank line between kernels.
+
+        The text of each kernel is the one ``tools/region_report.py`` prints for it, without its ``==`` line
+        that names the file the report was read from: here there is no file.
+        """
+        from . import region_report as rr
+
+        return "\n\n".join(rr.format_report(r, listing=listing, plan=plan) for r in self.region_reports().values())
+
     def export_to_c(self, file_path: str, file_name: str, function_prefix: str = "") -> Dict[str, Any]:
         """Export this specialization as a standalone ``.o`` and C header.
 

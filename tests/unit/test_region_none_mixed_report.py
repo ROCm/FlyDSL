@@ -315,7 +315,7 @@ def test_the_printed_report_has_a_block_for_each_none_region(tmp_path):
     # Behind the table of the regions the compiler compiles. What describes the kernel (launch registers,
     # descriptor, occupancy) is not in a region's object and not in its block.
     lines = rr.format_report(_named(tmp_path, _object(4), _bare(6), regions=[_ordinary(3)])).splitlines()
-    assert lines[2].split() == "region mode block status insts waits nops copies vgprs agprs moved order".split()
+    assert lines[2].split() == "region mode block status insts waits nops copies vgprs agprs relocated order".split()
     assert lines[3].split()[:5] == ["region", '"mma"', "manual", "bb.2", "ok"]
     assert lines[4:] == ["", *_TAIL, "", *_HEAD]
     # Without such a region: the blocks alone, as for a kernel that is one none region.

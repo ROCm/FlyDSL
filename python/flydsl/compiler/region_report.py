@@ -110,6 +110,7 @@ they allow in a comment line, and a compile whose registers allow another number
 of waves fails the lock. What the LDS of one launch allows is not in the lock.
 """
 
+import copy
 import dataclasses
 import difflib
 import hashlib
@@ -163,6 +164,8 @@ __all__ = [
 LOCK_SUFFIX = ".regions.lock"
 LOCK_FORMAT = 3
 _PADDING_MARK = "~"
+# In a printed listing only: a copy the compiler added, counted in the "copies" column.
+_COPY_MARK = "c"
 _PART_MARK = ":"
 _PART_HEAD = re.compile(r"^part [^:]*: ")  # what diff_section puts before a change of a region of several parts
 _KIND_MARK = "="
@@ -196,6 +199,8 @@ _HOISTED = "hoisted"
 # Moved arithmetic that forms an address: the text of a "relocated" item names the IR opcode it was selected from,
 # behind the block and, when that block holds a region, the part it holds ("in bb.6, the block of region 2 (").
 _ADDRESS = re.compile(r"(?:' in bb\.\d+(?:, the block of [^(]*)?|^an instruction) \(getelementptr\b")
+# A reader of a printed report meets the word nowhere else; an error head stays short.
+_FENCED = " (loops that hold manual code: the compiler moves nothing out of them, except the arithmetic of a hoist=True region)"
 # What the "order" column is a result of: printed under the summary table when a row has one.
 _ORDER_SCOPE = (
     "order: of the instruction-level ops only; arithmetic between them is not checked and can be merged or emitted "
@@ -247,10 +252,12 @@ class RegionWarning(RuntimeWarning):
     of only the waits, nops and copies the compiler added in a locked region.
 
     To make it an error: ``warnings.simplefilter("error", flydsl.RegionWarning)``
-    in Python, ``-W error::flydsl.RegionWarning`` or a ``filterwarnings`` entry
-    for pytest; for a need of a ``compiler="check"`` region, also
-    ``hazards="error"`` on the region. ``python -W`` and
-    ``PYTHONWARNINGS`` cannot name the category.
+    in the script; for pytest, ``-W error::flydsl.RegionWarning`` or a
+    ``filterwarnings`` entry; for a need of a ``compiler="check"`` region, also
+    ``hazards="error"`` on the region. ``python -W`` and ``PYTHONWARNINGS``
+    cannot name the category (they look it up before flydsl is imported, and
+    ignore the option); ``error::RuntimeWarning`` there makes it an error
+    together with every other ``RuntimeWarning``.
     """
 
 
@@ -301,7 +308,8 @@ class RegionInfo:
     #: An auto region is ``"assist"``: it has no level.
     compiler: str = "assist"
     #: What a wait or nop the compiler needed in a ``"check"`` region becomes:
-    #: ``"warn"``, ``"error"`` or ``"fix"``. Not read for any other region.
+    #: ``"warn"``, ``"error"`` or ``"fix"``, as the front end resolved it (not
+    #: written, the default depends on the target). Not read for any other region.
     #: Whether the compiler added it is the report's to say, part by part
     #: (``compiler_adds``): under ``"fix"`` it always did.
     hazards: str = "warn"
@@ -980,7 +988,7 @@ def name_report(
     no wait and no nop to, the ones it needs there (one wait to write in place of
     written ones is one); ``unplanned_registers``; and
     for a locked region ``lock_key`` and ``lock_kind``, so that a kept report can
-    be compared with a lock file.
+    be compared with a lock file. Then :func:`mark_actions`.
     """
     regions = regions or {}
     tags = tags or {}
@@ -992,6 +1000,9 @@ def name_report(
         info = regions.get(rid)
         if info is not None:
             region["name"] = info.name
+            if info.compiler == "check":
+                # The value the compile ran with, so a report read on its own says it, written or a default.
+                region["hazards"] = info.hazards
             if info.lock:
                 region["lock_key"] = lock_key(report, region, info.spec)
                 region["lock_kind"] = _lock_kind(info, region)
@@ -1052,6 +1063,46 @@ def name_report(
             for member in item.get("members") or []:
                 if member.get("tag") in tags:
                     member["name"] = tags[member["tag"]]
+    return mark_actions(report, regions)
+
+
+#: ``regions[].action``: ``"fix"``, the source has to change (a violation, a placement nothing verified in a
+#: kernel that has a ``compiler="check"`` region, a wait or nop the code was built without); ``"accept"``, a
+#: finding whose cure may also be a switch (a wait or nop the compiler added in a ``compiler="check"`` region);
+#: ``"none"``, nothing to do.
+_ACTIONS = ("none", "accept", "fix")
+
+
+def mark_actions(report: dict, regions: Optional[Mapping[int, RegionInfo]] = None) -> dict:
+    """Write ``action`` into every entry of ``report["regions"]`` and ``action_needed`` into the report.
+
+    ``action_needed`` is true when an entry's action is not ``"none"``, or the kernel's own status or plan
+    asks for a change. The keys are added; no other key of the report changes.
+    """
+    regions = regions or {}
+    strict = any(region.get("compiler") == "check" for region in report["regions"])
+    unchecked = lambda plan: any(item.get("result") == _PLAN_UNCHECKED for item in plan or [])  # noqa: E731
+    arch = str(report.get("arch", ""))
+    for rid, entries in region_parts(report).items():
+        info = regions.get(rid)
+        for index, region in enumerate(entries):
+            action = "none"
+            if info is not None and info.compiler == "check" and info.hazards != "fix":
+                # Copies: the lines must not write entry_padding twice, and the report keeps what enforce writes.
+                probe = copy.deepcopy(region)
+                reported = probe.get("compiler_adds") is False
+                lines = _needed_lines(probe, arch, index > 0) if reported else _added_lines(probe, arch)
+                if any(needed for _, needed, _ in lines):
+                    action = "fix"
+                elif lines:
+                    action = "accept"
+            if region["status"] != "ok" or (strict and unchecked(region.get("plan"))):
+                action = "fix"
+            region["action"] = action
+    for region in report["regions"]:
+        region.setdefault("action", "fix" if region["status"] != "ok" else "none")
+    kernel = report.get("status", "ok") != "ok" or (strict and unchecked(report.get("plan")))
+    report["action_needed"] = kernel or any(region["action"] != "none" for region in report["regions"])
     return report
 
 
@@ -1073,14 +1124,14 @@ def _label(region: dict) -> str:
     return f"block {region.get('block', '?')}"
 
 
-def _kernel_line(report: dict) -> str:
+def _kernel_line(report: dict, explain: bool = False) -> str:
     parts = [f"kernel {report.get('kernel', '?')}", f"arch {report.get('arch', '?')}"]
     if report.get("llvm"):
         parts.append(f"llvm {report['llvm']}")
     parts.append(f"mode {report.get('kernel_mode', '?')}")
     parts.append(f"VGPR budget {report.get('vgpr_budget', '?')}")
     if report.get("fenced_loops"):
-        parts.append("fenced loops " + ", ".join(report["fenced_loops"]))
+        parts.append("fenced loops " + ", ".join(report["fenced_loops"]) + (_FENCED if explain else ""))
     return "  ".join(parts)
 
 
@@ -1147,8 +1198,125 @@ def _plan_got(item: dict) -> str:
     return f"peak {got}" if "peak" in item else str(got)
 
 
-def _plan_problems(plan: Sequence[dict], unchecked: bool = False) -> List[str]:
-    """One finding per plan item that failed; with ``unchecked`` also per item that nothing verified."""
+# The pinned value read as a part of a wider one: ``%15.sub0:vreg_64_align2``.
+_FUSED_READ = re.compile(r"=\s*\S+\s+(%\d+)\.sub(\d+)\S*:(\w+)")
+
+
+def _fused_pin(item: dict, plan: Sequence[dict]) -> str:
+    """For a pin whose value is a part of a wider value: what it was fused into, and how to keep it apart.
+
+    Two neighbouring loads become one wide load before registers are given out, so the value pinned has
+    no register of its own and nothing can verify the pin. ``""`` for any other pin.
+    """
+    found = _FUSED_READ.search(str(item.get("inst") or ""))
+    if item.get("kind") != "pin" or not found:
+        return ""
+    wide, word, _ = found.groups()
+    sgpr = str(item.get("want") or "").startswith("s")
+    merged = [
+        other["merged"]
+        for other in plan
+        if other is not item and other.get("inst") == item.get("inst") and isinstance(other.get("merged"), dict)
+    ]
+    size = f"{merged[0]['bits']}-bit " if merged and merged[0].get("bits") else ""
+    got = f", which got {merged[0]['got']}" if merged and merged[0].get("got") else ""
+    if sgpr:
+        # Scalar words are fused by the compiler whatever is written; only the whole value can be placed.
+        words = merged[0]["bits"] // 32 if merged and merged[0].get("bits") else 2
+        # A 64-bit scalar register starts at an even SGPR, every wider one at a multiple of 4.
+        align = 2 if words <= 2 else 4
+        return (
+            f"; the value is word {word} of {wide}, a {size}value made by fusing it with a neighbouring "
+            f"one{got}. fix: place the whole value instead of each word: `reg.rocdl.SGPR32[n:n + {words}](value)`, "
+            f"with n a multiple of {align}."
+        )
+    return (
+        f"; the value is word {word} of {wide}, a {size}value made by fusing its access with a neighbouring "
+        f"one{got}. fix: place the access through an anchor, which keeps it a load of its own: "
+        f"`reg.rocdl.VGPR32[n](reg.anchor(A[i], reg.rocdl.VGPR32))`."
+    )
+
+
+#: What to do about each kind of finding of the region check: one sentence that starts with its class,
+#: ``fix:`` (what to write, move or drop) or ``accept:`` (the switch that turns the check off). A message
+#: gives it once per kind, behind the first line of that kind.
+_KIND_CURES = {
+    "moved out": "fix: write the op inside the `if` that reads its value; for a buffer resource, make the buffer tensor before the region instead.",
+    "reordered": "fix: end the region in front of the instruction this line names, or write it as `fx.rocdl.mir`, whose place is kept.",
+    "duplicated": "fix: compute the value once in front of the region and read that value in the region.",
+    "created": "fix: the compiler made the constant for an op written in the region (an expansion such as `fx.math.exp`); write the op from instructions that read a constant placed in front of the region, as `fx.math.exp2(x * c)` with `c = reg.rocdl.SGPR32[n](fx.Float32(k))`.",
+    "removed": "fix: write the access once and use its value, or write the one wide access the compiler made of neighbouring ones.",
+    "unassigned": "fix: give the instruction a register, `out=reg.rocdl.VGPR32[n]`, or compute the value in front of the region.",
+    "past-budget": "fix: place the value below the budget this line names, or launch a smaller work-group.",
+    "unchecked": "fix: leave the placement out, or place a value that an instruction of the kernel defines in a register.",
+    "bad-start": "fix: ask for a place at which the whole register that holds the value starts at a multiple of its size in words, or place that whole value.",
+    "not one instruction": "fix: compute the value in front of the region and read it there, or keep its parts in registers of their own (`reg.rocdl.SGPR32[n]`, `reg.rocdl.VGPR32[n]`) and read the parts in the region, not a value built of them.",
+}
+# Which kind a line of the region check is, by how it begins.
+_KIND_OF_LINE = (
+    ("moved out", re.compile(r"order: moved out of the region: ")),
+    ("reordered", re.compile(r"order: reordered: ")),
+    ("duplicated", re.compile(r"order: duplicated: ")),
+    ("created", re.compile(r"order: created: ")),
+    ("removed", re.compile(r"removed: ")),
+    ("unassigned", re.compile(r"unassigned: ")),
+    ("past-budget", re.compile(r"plan: .*: past-budget\b")),
+    ("unchecked", re.compile(r"plan: .*: unchecked: ")),
+    ("bad-start", re.compile(r"plan: .*: bad-start: ")),
+    ("not one instruction", re.compile(r"(?:exact|check): .* is not an instruction-level op")),
+)
+# The code generator's lines name a compiler="check" region "exact"; the report uses the level's name.
+_EXACT_HEAD = re.compile(r"^(\s*)exact: (.* is not an instruction-level op: )an exact region ")
+# ``s8-s9 was asked for a 64-bit value, which the compiler holds as words 2-3 of the 128-bit register``, or
+# ``s45-s48 is not a place for a 128-bit value``; then ``... starts at a multiple of 4``.
+_BAD_START = re.compile(
+    r"bad-start: (?P<file>[sv])(?P<lo>\d+)(?:-[sv](?P<hi>\d+))? (?:was asked for|is not a place for) a "
+    r"(?P<bits>\d+)-bit value(?:, which the compiler holds as words? (?P<word>\d+)(?:-\d+)? of the "
+    r"(?P<wide>\d+)-bit register)?"
+)
+_MULTIPLE = re.compile(r"starts at a multiple of (\d+)")
+
+
+def _bad_start_cure(line: str) -> str:
+    """The cure of a ``bad-start`` line with the two nearest places that fit, or the general cure."""
+    found, multiple = _BAD_START.search(line), _MULTIPLE.search(line)
+    if not found or not multiple:
+        return _KIND_CURES["bad-start"]
+    file, lo, step = found["file"], int(found["lo"]), int(multiple.group(1))
+    count = int(found["bits"]) // 32
+    word = int(found["word"] or 0)
+    start = (lo - word) // step * step + word  # the place of the value when its whole register starts aligned
+    places = [p for p in (start, start + step) if p - word >= 0 and p != lo]
+    if not places:
+        return _KIND_CURES["bad-start"]
+    named = " or ".join(f"{file}{p}" + (f"-{file}{p + count - 1}" if count > 1 else "") for p in places)
+    whole = f"the {found['wide']}-bit register that holds the value" if found["wide"] else "the register"
+    return f"fix: ask for {named}, where {whole} starts at a multiple of {step}, or place that whole value."
+
+
+# A line that already says what to do: a cure sentence in it.
+_HAS_CURE = re.compile(r"(?:^|[.!?;] )(?:fix|accept):")
+
+
+def _cured(lines: Sequence[str], seen: set) -> List[str]:
+    """``lines`` with the cure of its kind behind the first line of each kind that ``seen`` does not hold yet."""
+    out = []
+    for line in lines:
+        line = _EXACT_HEAD.sub(r'\1check: \2a compiler="check" region ', line)
+        kind = next((kind for kind, start in _KIND_OF_LINE if start.match(line.lstrip())), None)
+        if kind and kind not in seen and not _HAS_CURE.search(line):
+            seen.add(kind)
+            cure = _bad_start_cure(line) if kind == "bad-start" else _KIND_CURES[kind]
+            line = f"{line.rstrip('.')}. {cure}"
+        out.append(line)
+    return out
+
+
+def _plan_problems(plan: Sequence[dict], unchecked: bool = False, whole: Optional[Sequence[dict]] = None) -> List[str]:
+    """One finding per plan item that failed; with ``unchecked`` also per item that nothing verified.
+
+    ``whole`` is the plan ``plan`` was taken from, where the other items of a fused value are.
+    """
     out = []
     for item in plan:
         unverified = item.get("result") == _PLAN_UNCHECKED
@@ -1161,6 +1329,7 @@ def _plan_problems(plan: Sequence[dict], unchecked: bool = False) -> List[str]:
             text += f", got {_plan_got(item)}"
         if unverified:
             text += ': unchecked: nothing verified the placement, and the kernel has a compiler="check" region'
+            text += _fused_pin(item, plan if whole is None else whole)
         else:
             text += f": {item.get('why') or item.get('result', 'no result')}"
         out.append(text)
@@ -1240,7 +1409,7 @@ def check_report(report: dict) -> None:
     strict = any(region.get("compiler") == "check" or region.get("mode") == exact for region in report["regions"])
 
     def unverified(plan):
-        return _plan_problems([item for item in plan if item.get("result") == _PLAN_UNCHECKED], strict)
+        return _plan_problems([item for item in plan if item.get("result") == _PLAN_UNCHECKED], strict, plan)
 
     blocks = []
     if report.get("status", "ok") != "ok":
@@ -1258,10 +1427,11 @@ def check_report(report: dict) -> None:
         return
     named = {rid: raw for rid, raw in raw_regions(report).items() if "name" in raw}
     lines = [f"region check failed: {_kernel_line(report)}"]
+    seen: set = set()
     for where, problems in blocks:
         lines.append(f"{where}:")
         # Fail closed: a violation the report does not explain is still a violation.
-        for problem in problems or ["status is not 'ok', but the report names no failed check"]:
+        for problem in _cured(problems, seen) or ["status is not 'ok', but the report names no failed check"]:
             lines.append(f"  {problem}")
             # LLVM knows a none region that is in the way by its number: a line says which region that is.
             lines.extend(f"    {name}" for name in _name_regions(problem, named))
@@ -1302,8 +1472,8 @@ def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]
                     f"  removed: '{kind}': {wrote} written in {where}, {got} reached code generation: the front end "
                     "merged two into one (two stores in the arms of an if / else become one behind the branch, at a "
                     "selected address and with a selected value; two identical accesses become one), or deleted one "
-                    "whose value nothing reads. Write a merged access once (behind the branch for the arms of an "
-                    "if / else); use the value of a deleted one, or leave that access out"
+                    "whose value nothing reads. fix: write a merged access once (behind the branch for the arms of "
+                    "an if / else); use the value of a deleted one, or leave that access out."
                 )
     if lines:
         raise RegionError("\n".join([f"region check failed: {_kernel_line(report)}", *lines]), report=report)
@@ -1370,22 +1540,35 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
 
 # A counter of an ``s_waitcnt`` as the assembly text names it: ``vmcnt(0)``.
 _WAIT_COUNTER = re.compile(r"(vmcnt|lgkmcnt|expcnt)\((\d+)\)")
+# A target with split counters waits on one per instruction, ``s_wait_loadcnt 0x0``; these are the
+# counters ``fx.rocdl.wait`` takes by name there.
+_SPLIT_WAIT = re.compile(r"s_wait_(loadcnt|storecnt|dscnt|kmcnt|xcnt|asynccnt|tensorcnt)$")
 
 
 def _call_to_write(asm: str, arch: str) -> Optional[str]:
-    """``fx.rocdl.s_waitcnt(vmcnt=0)`` for ``s_waitcnt vmcnt(0)``: the call that writes a wait or a nop.
+    """``fx.rocdl.wait(vmcnt=0)`` for ``s_waitcnt vmcnt(0)``: the call that writes a wait or a nop.
 
-    For the ``s_waitcnt`` and ``s_nop`` of a gfx9 target; ``None`` for anything else.
+    The counters keep the target's names, so the call writes the same instruction. For the
+    ``s_waitcnt`` and ``s_nop`` of a gfx9 target and the one-counter waits of a target with split
+    counters; ``None`` for anything else, which no call writes.
     """
     mnemonic, _, rest = asm.partition(" ")
+    split = _SPLIT_WAIT.match(mnemonic)
+    if split and re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)", rest.strip()):
+        return f"fx.rocdl.wait({split.group(1)}={int(rest.strip(), 0)})"
     if not arch.startswith("gfx9"):
         return None
     if mnemonic == "s_nop" and rest.isdigit():
         return f"fx.rocdl.s_nop({rest})"
     counters = _WAIT_COUNTER.findall(rest)
     if mnemonic == "s_waitcnt" and counters and len(counters) == len(rest.split()):
-        return f"fx.rocdl.s_waitcnt({', '.join(f'{name}={count}' for name, count in counters)})"
+        return f"fx.rocdl.wait({', '.join(f'{name}={count}' for name, count in counters)})"
     return None
+
+
+def _no_call(arch: str) -> str:
+    """The end of a line about a wait or nop that no call writes: only the compiler can add it."""
+    return f'; no call writes it on {arch or "this target"}: write hazards="fix"'
 
 
 #: What the compiler did with a wait or nop it needs and nobody wrote, by the ``origin`` of its ``padding``
@@ -1449,7 +1632,7 @@ def _added_lines(region: dict, arch: str) -> List[Tuple[bool, bool, str]]:
             text += f" (in front of the first instruction of the region, {before})"
         call = _call_to_write(asm, arch)
         front = rec.get("after_pos", -1) < 0 and not region.get("loop_block")
-        lines.append((front, False, f"{text}; write {call} to own it" if call else text))
+        lines.append((front, False, f"{text}; write {call} to own it" if call else text + _no_call(arch)))
     return lines
 
 
@@ -1474,7 +1657,12 @@ def _needed_lines(region: dict, arch: str, later: bool) -> List[Tuple[bool, bool
     where = "between the parts of the region" if later else "in front of the region, for the code before the region"
     if not front:
         where = "in front of the region (in a block that branches back to itself: paid on every iteration)"
-    lines = [(front, False, f"  the compiler {_COMPILER_DID['compiler']} '{asm}' {where}") for asm in entry]
+    lines = []
+    for asm in entry:
+        call = _call_to_write(asm, arch)
+        # Written as the first instruction of the region, the wait is the author's and nothing is added.
+        own = f"; write {call} first in the region to own it" if call else _no_call(arch)
+        lines.append((front, False, f"  the compiler {_COMPILER_DID['compiler']} '{asm}' {where}{own}"))
     needs, not_added = _COMPILER_DID_NOT
     for rec in region.get("findings") or []:
         cause = listing.get(rec.get("pos"))
@@ -1491,12 +1679,14 @@ def _needed_lines(region: dict, arch: str, later: bool) -> List[Tuple[bool, bool
             call = _call_to_write(merged, arch)
             if call:
                 text += f"; write {call} in {'their' if many else 'its'} place to own it"
+            else:
+                text += _no_call(arch)
             lines.append((False, True, text))
             continue
         for asm in _would_add(rec):
             text = f"  the compiler {needs} '{asm}' {where}, {not_added}"
             call = _call_to_write(asm, arch)
-            lines.append((False, True, f"{text}; write {call} to own it" if call else text))
+            lines.append((False, True, f"{text}; write {call} to own it" if call else text + _no_call(arch)))
     return lines
 
 
@@ -1524,7 +1714,10 @@ def _padding_findings(report: dict, regions: Mapping[int, RegionInfo]) -> Tuple[
                 found[becomes].append(text)
                 unbuilt = unbuilt or (needed and becomes == "warn")
     head = f'a compiler="check" region needs a wait or nop that is not written: {_kernel_line(report)}'
-    tail = "Write the wait or nop in the region, or change the order or the registers so that it is not needed."
+    tail = (
+        "fix: write the call each line names in the region, or change the order or the registers so that none is "
+        'needed; or accept: write hazards="fix" on the region, and the compiler adds them.'
+    )
     # The one place that decides what the findings become. Those of hazards="fix" are in the report, no more.
     texts = ["\n".join([head, *found[becomes], tail]) if found[becomes] else "" for becomes in ("warn", "error")]
     if unbuilt:
@@ -1773,6 +1966,55 @@ def _raw_lines(raw: Mapping[str, object], listing: bool) -> List[str]:
     return lines
 
 
+def _allowed_lines(report: dict, listing: bool) -> List[str]:
+    """The ``allowed, no action:`` block: what the compiler did to written code that the checks allow.
+
+    Kept apart from the findings so that a clean report does not read like a failed one; each line names its
+    region, and a region id in the compiler's text becomes the region's name.
+    """
+    names = {region["id"]: region["name"] for region in report["regions"] if region.get("name")}
+
+    def named(text):
+        return re.sub(
+            r"\bregion (\d+)\b",
+            lambda m: f'region "{names[int(m.group(1))]}"' if int(m.group(1)) in names else m.group(0),
+            text,
+        )
+
+    def moved(head, texts):
+        addresses, rows = _relocated_lines([named(text) for text in texts])
+        tail = f"; {addresses} of the {len(texts)} form an address:" if addresses else ":"
+        return [f"  {head}{tail}", *(f"  {row}" for row in rows)]
+
+    out = []
+    unplaced = [text for text in report.get("relocated") or [] if not _RELOCATED.search(text)]
+    if unplaced:
+        out.extend(moved("arithmetic emitted in another place than it was written", unplaced))
+    for region in report["regions"]:
+        order = region.get("order") or {}
+        # A register placement is a marker in the IR, not an instruction that was folded away.
+        removed = [item for item in order.get("removed") or [] if not str(item.get("ir") or "").startswith(_PLACEMENT)]
+        # What the hoist took out of the loop and was merged there is the hoist's: said apart from the rest.
+        hoisted = [item for item in removed if item.get("by") == _HOISTED]
+        folded = [item for item in removed if item.get("by") != _HOISTED]
+        for items, what in (
+            (folded, "folded or merged away"),
+            (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
+        ):
+            if not items:
+                continue
+            kinds: Dict[str, int] = {}
+            for item in items:
+                kinds[item.get("ir") or "?"] = kinds.get(item.get("ir") or "?", 0) + 1
+            text = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
+            out.append(f"  {_label(region)}: {len(items)} instructions {what}: {text}")
+            if listing:
+                out.extend(f"    {_where(item)}" for item in items)
+        if region.get("relocated"):
+            out.extend(moved(f"{_label(region)}: arithmetic written here and emitted outside it", region["relocated"]))
+    return ["", "allowed, no action:", *out] if out else []
+
+
 def format_report(report: dict, *, listing: bool = False, plan: bool = False) -> str:
     """The report as text tables: one summary row per part, then what was found in each.
 
@@ -1780,7 +2022,7 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
     the compiler; the ones a part needs and the compiler did not add are a line
     of that part below the table, and each run of written waits the compiler
     merged or tightened is another. ``copies`` are the compiler's copies between
-    unplanned registers; ``moved`` is the arithmetic written in the part and
+    unplanned registers; ``relocated`` is the arithmetic written in the part and
     emitted outside it, and a line below names each, an address as one.
     ``hoisted``, in a compile with the hoist switch, counts what ``hoist=True``
     took out of the loop: the ``hoisted`` items, and the ``removed`` items
@@ -1790,13 +2032,14 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
     (the ones that were not met, and the ones nothing verified, are always
     printed).
     """
-    lines = [_kernel_line(report)]
+    lines = [_kernel_line(report, explain=True)]
     occupancy = report.get("occupancy")
     if occupancy:
+        # The LDS a launch adds (dynamic LDS) is not in the code object: the count is of the static LDS only.
         limits = f"registers allow {occupancy['waves_by_registers']}, LDS allows {occupancy['waves_by_lds']}"
         lines.append(
             f"registers {occupancy['vgprs']} VGPRs, {occupancy['agprs']} AGPRs, {occupancy['sgprs']} SGPRs, LDS "
-            f"{occupancy['lds_bytes']} bytes: {occupancy['waves_per_simd']} waves per SIMD ({limits})"
+            f"{occupancy['lds_bytes']} bytes (static LDS only): {occupancy['waves_per_simd']} waves per SIMD ({limits})"
         )
     lines.append("")
     rows = []
@@ -1805,9 +2048,11 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
         counts = [region.get("instructions", "-"), _count(region, "wait"), _count(region, "nop"), _copies(region)]
         feet = [region.get(k, "-") for k in ("vgpr_footprint", "agpr_footprint")]
         order = (region.get("order") or {}).get("result", "-")
-        moved = len(region["relocated"]) if "relocated" in region else "-"
-        rows.append([_label(region), _level(region), region.get("block", "?"), status, *counts, *feet, moved, order])
-    headers = ["region", "mode", "block", "status", "insts", "waits", "nops", "copies", "vgprs", "agprs", "moved"]
+        relocated = len(region["relocated"]) if "relocated" in region else "-"
+        rows.append(
+            [_label(region), _level(region), region.get("block", "?"), status, *counts, *feet, relocated, order]
+        )
+    headers = ["region", "mode", "block", "status", "insts", "waits", "nops", "copies", "vgprs", "agprs", "relocated"]
     # Only a compile with the hoist switch has the key: any other report prints as before.
     if any(_HOISTED in (region.get("order") or {}) for region in report["regions"]):
         headers.append(_HOISTED)
@@ -1818,6 +2063,13 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
         lines.extend(_table([*headers, "order"], rows))
     if any(row[-1] != "-" for row in rows):
         lines.append(_ORDER_SCOPE)
+    hazards = [
+        f"{_label({'id': rid, 'name': entries[0].get('name')})}: hazards=\"{entries[0]['hazards']}\""
+        for rid, entries in region_parts(report).items()
+        if "hazards" in entries[0]
+    ]
+    if hazards:
+        lines.extend(["", *hazards])
     lines.extend(_raw_blocks(report, listing, after_table=bool(rows)))
 
     kernel_plan = report.get("plan") or []
@@ -1834,45 +2086,15 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
         shown = [item for item in kernel_plan if plan or item.get("result") not in _PLAN_OK or item.get("copy_of")]
         if shown:
             lines.extend(_table(["constraint", "want", "got", "result", "why"], _plan_rows(shown)))
-    unplaced = [text for text in report.get("relocated") or [] if not _RELOCATED.search(text)]
-    if unplaced:
-        addresses, texts = _relocated_lines(unplaced)
-        head = "arithmetic emitted in another place than it was written (allowed)"
-        lines.extend(["", head + (f"; {addresses} of the {len(unplaced)} form an address:" if addresses else ":")])
-        lines.extend(texts)
+    lines.extend(_allowed_lines(report, listing))
 
     for region in report["regions"]:
         order = region.get("order") or {}
         rows = [[key, _where(item)] for key in dict(_ORDER_KINDS) for item in order.get(key) or []]
         rows += [[_HOISTED, _hoisted_where(item)] for item in order.get(_HOISTED) or []]
-        # A register placement is a marker in the IR, not an instruction that was folded away.
-        removed = [item for item in order.get("removed") or [] if not str(item.get("ir") or "").startswith(_PLACEMENT)]
-        if listing:
-            rows = [["removed", _where(item)] for item in removed] + rows
         if rows:
             lines.extend(["", f"{_label(region)}: order"])
             lines.extend(_table(["finding", "instruction"], rows))
-        if removed and not listing:
-            # What the hoist took out of the loop and was merged there is the hoist's: said apart from the rest.
-            hoisted = [item for item in removed if item.get("by") == _HOISTED]
-            folded = [item for item in removed if item.get("by") != _HOISTED]
-            for items, what in (
-                (folded, "folded or merged away (allowed)"),
-                (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
-            ):
-                if not items:
-                    continue
-                kinds: Dict[str, int] = {}
-                for item in items:
-                    kinds[item.get("ir") or "?"] = kinds.get(item.get("ir") or "?", 0) + 1
-                text = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
-                lines.extend(["", f"{_label(region)}: {len(items)} instructions {what}: {text}"])
-        if region.get("relocated"):
-            addresses, texts = _relocated_lines(region["relocated"])
-            head = f"{_label(region)}: arithmetic written here and emitted outside it (allowed)"
-            count = len(region["relocated"])
-            lines.extend(["", head + (f"; {addresses} of the {count} form an address:" if addresses else ":")])
-            lines.extend(texts)
         if region.get("unplanned_registers"):
             lines.extend(["", f"{_label(region)}: registers nobody planned: {' '.join(region['unplanned_registers'])}"])
         if region.get("padding_changes"):
@@ -1903,11 +2125,15 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
             lines.extend(["", f"{_label(region)}: register plan (VGPR budget {report.get('vgpr_budget', '?')})"])
             lines.extend(_table(["constraint", "want", "got", "result", "why"], _plan_rows(region_plan)))
         if listing:
-            lines.extend(["", f"{_label(region)}: listing ('{_PADDING_MARK}' marks waits and nops the compiler added)"])
+            marks = f"'{_PADDING_MARK}' marks waits and nops the compiler added, '{_COPY_MARK}' a copy it added"
+            lines.extend(["", f"{_label(region)}: listing ({marks})"])
             rows = []
+            planned = _planned(report)
             for rec, asm, origin in _emitted(region):
                 if origin == "compiler":
                     rows.append([_PADDING_MARK, "", asm, "", ""])
+                elif rec is not None and _is_copy(rec, asm, planned) is not None:
+                    rows.append([_COPY_MARK, rec.get("k", ""), asm, rec.get("src", ""), rec.get("ir", "")])
                 elif rec is None:
                     rows.append(["", "", asm, "", "written wait or nop"])
                 else:

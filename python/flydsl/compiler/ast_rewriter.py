@@ -103,7 +103,20 @@ def _flatten_like(entry, out, path, ctx_label):
     """
 
     def bad(detail):
-        return TypeError(f"{ctx_label}: carried variable '{path}' does not match the region entry: {detail}")
+        # A Python ``for`` over ``range`` is a device loop here, so a value whose
+        # structure changes per iteration cannot be carried; the usual intent is a
+        # loop unrolled while the kernel is traced.
+        problem = f"{ctx_label}: carried variable '{path}' does not match the region entry: {detail}"
+        if ctx_label == "for-body":
+            return TypeError(
+                f"{problem}. fix: to run the loop while the kernel is traced, write "
+                "`for i in fx.range_constexpr(n):`; for a device loop, give the variable the same structure on "
+                "every iteration."
+            )
+        return TypeError(
+            f"{problem}. fix: give '{path}' the same keys, length and types on every path, or decide the "
+            "condition while the kernel is traced with `fx.const_expr(...)`."
+        )
 
     if isinstance(entry, dict):
         if not isinstance(out, dict) or set(out) != set(entry):

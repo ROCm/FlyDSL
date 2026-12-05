@@ -57,7 +57,10 @@ def _lock_findings(report, sections):
                 continue
             key = found[0]
         if key not in sections:
-            lines.append(f"[{key}] not in the lock file")
+            lines.append(
+                f"[{key}] not in the lock file. fix: give --lock the lock of the kernel this report is of, or write "
+                "the entry with a build under FLYDSL_REGION_LOCK=update."
+            )
             continue
         changes = rr.diff_section(sections[key], rr.section_lines(report, rid))
         if changes:
@@ -74,7 +77,11 @@ def main(argv=None) -> int:
     ap.add_argument("reports", nargs="+", help="report files, or directories holding *.regions.json")
     ap.add_argument("--listing", action="store_true", help="also print each part's instructions")
     ap.add_argument("--plan", action="store_true", help="also print every placement of the kernel's register plan")
-    ap.add_argument("--lock", help="a <kernel file>.regions.lock to compare the regions with")
+    ap.add_argument(
+        "--lock",
+        help="the lock file to compare the regions with: <source file>.regions.lock, beside the file that holds the "
+        "with fx.region(...)",
+    )
     args = ap.parse_args(argv)
 
     failed = False

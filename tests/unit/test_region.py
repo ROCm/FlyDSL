@@ -909,7 +909,7 @@ def test_check_rejects_arithmetic_and_registers_without_a_placement(compile_regi
     with pytest.raises(flydsl.RegionError) as failed:
         compile_region(region=dict(CHECK, hazards="fix"))  # the wait it needs is not this test's
     text = str(failed.value)
-    assert "exact: 'v_pk_add_f32" in text and "(fadd) is not an instruction-level op" in text
+    assert "check: 'v_pk_add_f32" in text and "(fadd) is not an instruction-level op" in text
     assert "unassigned: " in text and "GLOBAL_LOAD_DWORDX4" in text and "which has no placement" in text
     # The heading names the level that was written; LLVM's names of its findings stay.
     assert re.search(r'^region "body" \(check, bb\.\d+\):$', text, re.M) and "(exact," not in text
@@ -1225,7 +1225,7 @@ def test_check_region_is_what_is_written(monkeypatch, tmp_path):
     # Ordinary arithmetic is not an instruction-level op, and nothing places its result.
     with pytest.raises(flydsl.RegionError) as failed:
         _compile_check(arithmetic=True)
-    assert "exact: 'v_add_u32_e32" in str(failed.value) and "(add) is not an instruction-level op" in str(failed.value)
+    assert "check: 'v_add_u32_e32" in str(failed.value) and "(add) is not an instruction-level op" in str(failed.value)
     assert "unassigned: " in str(failed.value) and "which has no placement" in str(failed.value)
     # A value that is placed in the region and used again where it was made costs a copy at the placement.
     # The register plan accepts that and reports it; in a check region it is an instruction nobody wrote.
