@@ -11,7 +11,41 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
-## region-v0.4
+## region-v0.5
+
+M0 between regions and the written block order; `--check` accepts what the compiler lists at the edges.
+
+1. **A none region may read `m0` as the regions in front of it left it**: where they write M0 on every way to
+   it, per end and per exit of a region with exits; the region report lists `"m0"` under `read_first`. An
+   instruction of the compiler that writes M0 anywhere in the kernel refuses it, a call of a function and
+   inline assembly that names `m0` among them (the check of the emitted code, per kernel, not per path). New
+   extension `fly-mir-raw-region-m0-order.patch`.
+2. **A kernel with a region with exits keeps the written block order**, with no option to set: block
+   placement does not run for it and the branch folder moves no block in it, so a region that only an exit
+   reaches stays where it is written. The compiled code of such a kernel is laid out as written too (where it
+   has control flow, a branch more; on gfx950 a loop loses its alignment). The hidden `llc` switch
+   `-amdgpu-fly-mir-raw-region-m0-order` (on by default) turns this rule and item 1 off together, as in
+   `region-v0.4`: for A/B measurement only.
+3. **`tools/asm2raw.py --split --check` accepts the waits, nops and branches the compiler adds at the edges
+   of the regions** where each is listed under `edge` and nothing is lifted: exit status 0 and the file kept,
+   with `instruction identity: DIFFERENT` and a line that says the difference is those instructions.
+   Anything else still fails the check.
+4. **A value written on one way in only is taken over** (bound to the undefined value on a way that holds
+   none) and named in the report line `written on one way in only:`, no longer refused; a write of a region
+   that the tool's instruction list and LLVM's `written` do not agree on refuses the split. A region that
+   falls into a loop's first region and has another way on is cut once more behind its last branch, so that
+   such a split compiles.
+5. `tools/asm2region.py --func <kernel>` on a code object takes the kernel from its function symbol to its
+   end, the labels inside it included.
+6. Documents and skill: "M0 from region to region", "The written block order", "What the compiler adds at
+   the edges of the regions", and the cut rules of `--split`.
+7. Limits: the compiler still adds a wait, and in some kernels a nop, at an edge between regions (listed, not
+   stopped); the M0 check is per kernel; nothing checks the order of the emitted blocks; the price of the
+   written order for larger compiled control flow is not measured. Not in the form, as in `region-v0.4`:
+   `r.read` in a region with an exit, a `compiler="check"` region with exits, `--lift` beside exits.
+   Compiled on gfx942 and gfx950; the repository's tests run no kernel with exits on a device.
+
+## region-v0.4 (`2c2891bca99f`)
 
 A `compiler="none"` region with exits (experimental).
 
