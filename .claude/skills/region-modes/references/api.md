@@ -50,11 +50,18 @@ Kernel default and overrides, strongest first:
 An override sets the mode only, `"auto"` or `"manual"` (any other value is an error); `compiler` and `hazards`
 are written in the source only. A `compiler="check"` region overridden to `"auto"` is an auto region for that
 compile: the checks of its level are off and its instructions are not kept as written (order and encodings are the
-compiler's); placements, the register plan and a lock still apply. The compile gives one `flydsl.RegionWarning`;
+compiler's); placements and the register plan still apply. The compile gives one `flydsl.RegionWarning`;
 overridden to `"manual"` it stays a `compiler="check"` region. An override that names no region is an error in the hint and a
-`flydsl.RegionWarning` in `FLYDSL_REGION_MODE`. `*` (and the bare `manual`) sets the kernel default only: a
-region whose source writes `mode=` keeps it; name each such region to switch it (`qk=auto,v=auto`). A mode override does not switch a lock off. An `"auto"` region is
+`flydsl.RegionWarning` in `FLYDSL_REGION_MODE`. First match decides a region's mode: its name in an override;
+`*=auto` (or the bare `auto`), which also switches a region written `mode="manual"`; the mode written on the region;
+the kernel default (`*=manual`, the bare `manual`). `*` leaves a `compiler="none"` region as it is; naming one is an
+error. A locked region an override makes `"auto"` is not compared with its lock (one `flydsl.RegionWarning`), and
+`FLYDSL_REGION_LOCK=update` under that override is a `RegionError`. An `"auto"` region is
 not transparent: its two ends are scheduling boundaries.
+
+`flydsl.expr.region.drop_hints_in_manual()` (experimental), a context manager: inside it a scheduling hint traced
+in manual-mode code is dropped instead of refused, one traced in `"auto"` code is emitted, and `sched_barrier(0)` is
+emitted either way. For a helper shared with auto code; keep the block around the helper's call.
 
 **Instruction-level ops** (what a `manual` region orders and a `compiler="check"` region may hold): `fx.copy` of
 one atom; a load or store of a pointer or tensor (`A[i]`, `C[i] = x`, `view.load()` of one atom); `fx.gemm` on one
@@ -87,6 +94,7 @@ order the compiler laid the blocks out.
 | `flydsl.compiler.region_report.format_report(report, listing=True)` | the report as text |
 | `FLYDSL_REGION_REPORT=<dir>` | keeps every report as `<kernel>.<arch>.regions.json`, also of a failing compile and on a cache hit (in one process: on the calls whose stored report is checked, SKILL.md section 10); `run_arm.py` sets `<out>/regions` |
 | `python3 tools/region_report.py <dir or json> [--listing] [--plan] [--lock <file>]` | tables; `--plan` every placement, `--listing` the instructions, `--lock` compares with a lock file |
+| `python3 tools/region_compare.py -- <command> [args]`, or `tools/region_compare.py <manual report or dir> <auto report or dir>` | per manual region, one table of the manual build against the same region switched to `auto` (`FLYDSL_REGION_MODE=<region>=auto`, or `--switch SPEC`), by class; last column manual minus auto; then the mnemonics that differ and what the manual build moved out or removed. Own JIT cache per compile, never rewrites a lock (`--keep DIR` keeps the two report directories). Counts only what each report lists in the region: code between regions and arithmetic emitted outside a region are not compared; no table for `compiler="none"` |
 
 A kernel gets a report when it has manual-mode code, a region, a register group or a cap; a `manual` kernel
 without regions is reported block by block (`block bb.0`). JSON fields that scripts use: top level `status`,
@@ -136,7 +144,7 @@ global_store_dword v%1, v%2, s%[2:3]
 | `: <part>` | begins a part; parts are in the order of their names |
 | `v%3`, `s%[0:1]` | a register nobody planned: the value with that number, by first appearance in the part. Compared up to renaming, so "which value feeds which instruction" is locked, not the register number. The names are per part |
 | `v[64:67]`, `s44` | a planned register (`register_place`, `register_value`, `out=`), or any register of a section marked `= check` (a `compiler="check"` region) or `= literal`: compared as emitted |
-| `~ ...` | what the compiler added when the lock was written: waits, nops, copies between unplanned registers. A copy is compared without its register numbers. A change fails the lock check, whatever `hazards=` of the region says: the lock means "no change". The `~` lines of a region locked under `"fix"` are gone when it is compiled under `"warn"` / `"error"` on gfx942 / gfx950: that is such a change, and the lock check fails (under `"error"` a need inside the region is the error before it); needs that were not added are not written |
+| `~ ...` | what the compiler added when the lock was written: waits, nops, copies between unplanned registers. A copy is compared without its register numbers. A change is one `RegionWarning` and the compile goes on, whatever `hazards=` of the region says (part of the error when the check fails for another reason). The `~` lines of a region locked under `"fix"` are gone when it is compiled under `"warn"` / `"error"` on gfx942 / gfx950: that is such a change, and a warning (under `"error"` a need inside the region is the error before it); needs that were not added are not written |
 | `@ <name>` | the place of a nested region |
 | a wait or nop without `~` | one you wrote: a compared line. Where `hazards="fix"` merges or tightens waits you wrote, the lock holds the rewritten line, and the same source under `"warn"` / `"error"` (which emit them as written) does not match it, and the other way round: write the lock under the `hazards=` value the region is compiled with |
 

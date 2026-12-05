@@ -193,9 +193,14 @@ The switches (`FLYDSL_REGION_MODE`, the compile hint `region_mode`, one grammar)
 `auto` or `manual`, never the level or `hazards`: a `compiler="check"` region switched to
 `auto` is an auto region for that compile, with one `flydsl.RegionWarning`: the checks of
 its level are off and its instructions are not kept as written (order and encodings are
-the compiler's); placements, the register plan and a lock still apply. Switched to
+the compiler's); placements and the register plan still apply. Switched to
 `manual` it stays a `compiler="check"` region. A
-switch that names no region is an error in the hint, a warning in the variable.
+switch that names no region is an error in the hint, a warning in the variable. First
+match decides a region's mode: its name in a switch; `*=auto` (also over a region written
+`mode="manual"`: one switch gives the compiler's build of a migrated kernel); the mode
+written on the region; the kernel default (`*=manual` among them). A locked region a
+switch makes `auto` is not compared with its lock (one `RegionWarning`), and
+`FLYDSL_REGION_LOCK=update` under that switch is a `RegionError`.
 `compiler="none"` (the raw level) is the whole kernel written on registers, or a region on
 registers inside an `auto` kernel with values bound in and read out (§13a); a
 switch that names it, `hazards=` and `lock=` are errors. Kernels from earlier builds (each old spelling is an
@@ -261,7 +266,10 @@ as `fx.rocdl.mir`.
 The shipped order copied into a `manual` region is slower than the shipped kernel until this
 list is worked off. Read the loop's mnemonic
 histogram against the reference (`v_mul_lo`, `v_lshl_add`, `v_add_u32`, `s_mov_b32`,
-`v_mov`) and the wait and nop counts.
+`v_mov`) and the wait and nop counts. `tools/region_compare.py -- <command that compiles
+the kernel>` prints them per region, the manual build against the same region switched to
+`auto`, by class (wide reads, constants set up, address arithmetic, waits, nops; last
+column manual minus auto); `references/api.md` has its forms and limits.
 
 | The compiler no longer | You | What forgetting it looks like |
 |---|---|---|
@@ -286,14 +294,16 @@ stay. It is an arm of its own, with costs:
 - **Registers**: what left holds its register across the whole loop. Read the occupancy
   line (§8, §9) of both arms.
 - **The lock** fails once when something left the loop (`removed: position N ... is locked
-  but was not emitted`, and `operands changed` behind it): read the diff, then
+  but was not emitted`, and `operands changed` behind it; the error begins `hoist=True took
+  N instructions of the region out of its loop ...`): read the diff, then
   `FLYDSL_REGION_LOCK=update`. With nothing invariant, the listing and the lock stay.
-- **Anchor in front of the loop**: the producer of a value under `reg.anchor` in the loop
-  can leave while the anchor stays, which keeps one `v_mov` in every iteration. Anchored,
-  or placed, in front of the loop, the value is computed there and the loop has no copy
-  (compiled for gfx950, not run on a device); a placed value holds its register across the
-  loop. Of a placed value in the loop only the instruction that defines it stays, not what
-  it reads.
+- **Anchor in front of the loop**: the instruction that makes a placed value, or a value
+  that nothing but its `reg.anchor` reads, stays in the loop with it; what it reads can leave.
+  So an anchor in the loop keeps its producer in every iteration (example 09: 13 instructions
+  in the loop body against 12 with the anchor in front). The producer of an anchored value
+  with a second reader, or of one that reaches the anchor through a copy, can leave, and a
+  copy into the anchor's register stays. Anchored, or placed, in front of the loop, the value is
+  computed there; a placed value holds its register across the loop.
 - **The `hoisted` count is a lower bound** (§9): a constant the compiler made that no
   statement wrote (in the loop it was a `created ... [by compiler]` line) is in no list
   when it leaves. Count the loop's instructions in the listing, not the `hoisted` lines.
@@ -344,7 +354,10 @@ stay. It is an arm of its own, with costs:
    compiler merges) fails with `removed`: write the wide access yourself, or end the region
    around the call.
 9. **No scheduling hint in manual-mode code** (refused while tracing; `sched_barrier(0)`
-   is allowed). The API on one page: `references/api.md`.
+   is allowed). A helper shared with `auto` code that emits hints: call it inside
+   `with flydsl.expr.region.drop_hints_in_manual():` (hints dropped in manual code, emitted
+   in auto code); keep the block around that call only, so a stray hint elsewhere in the
+   region is still refused. The API on one page: `references/api.md`.
 
 ## 7. Migrating an existing kernel
 
@@ -452,6 +465,7 @@ printed before `now` when the compile has one) and, where it landed in manual-mo
 | `a compiler="check" region needs a wait or nop that is not written` (a `RegionWarning` under `hazards="warn"`, a `RegionError` under `"error"`) | the compiler needs a wait or nop in a `compiler="check"` region that you did not write (on gfx942 / gfx950 it is not added; elsewhere the line says what it added); the line names the instruction and, on gfx9, the call to write (`write fx.rocdl.s_waitcnt(vmcnt=0) to own it`) | write that call there, or reorder |
 | `added:` / `written-wait:` in a `compiler="check"` region | a pass added a wait or nop there, or changed or dropped one you wrote: a defect of the compiler, not of the source; or the wait of an `fx.memory_fence` written there, which is the compiler's | report it; for the fence, `hazards="fix"` or `compiler="assist"` |
 | `region lock check failed`: `operands changed`, `removed: ... is locked but was not emitted`, `added:`, `swapped`, `moved` | the region differs from its lock | undo, or if intended `FLYDSL_REGION_LOCK=update` |
+| `region lock: what the compiler added changed; the instructions, their order and the waves per SIMD are as locked` (a `RegionWarning`; the compile goes on) | the compiler's waits, nops or copies in a locked region (`~` lines) changed, for example after an edit in front of the region | a wait written in front of the loop or the region (§10), or if intended `FLYDSL_REGION_LOCK=update`; strict: the warning filter |
 | `... has no entry in ...lock`; `is a region lock of format 2` (or 1) | no section yet (new region, arch, **shape, table or factory parameter**; a copied kernel); an old file | `FLYDSL_REGION_LOCK=update` |
 | `removed: ... is in no emitted instruction` | a written op was merged, deleted or fused: the same access twice, neighbouring stores, library code | use its value; write the wide access |
 | `removed: 'load.as1': 2 written in region "body", 1 reached code generation` | an access the front end merged with another (two identical ones; two stores in the arms of an `if` / `else`), or deleted because nothing reads it, before code generation; counted per region and kind, no line | write the access once (behind the branch for the arms) and use its value |
@@ -459,7 +473,8 @@ printed before `now` when the compile has one) and, where it landed in manual-mo
 | `moved: ... was written in front of '...' and is selected behind it` | instruction selection built a read again at the instruction that uses its value, behind an op written after it | write the read at its first use, or another table (§6 item 5) |
 | `shape:` | control flow other than `if` / `else` and one-exit loops | end the region before it |
 
-"N instructions folded or merged away (allowed)" in a part with status `ok` is no error.
+"N instructions folded or merged away (allowed)" and "N instructions taken out of the loop by hoist=True, then
+merged with an identical one or deleted there" in a part with status `ok` are no error.
 A `compiler="check"` region reads `check` in the report table, in the region headings
 (`region "sum" (check, bb.0):`) and in the lock (`= check`). LLVM's findings keep their
 names: a line starting `exact:` (or `unassigned:`) is about a `compiler="check"` region.
@@ -473,8 +488,10 @@ Every message with its full text and cure: `references/messages.md`.
 
 `fx.region(..., lock=True)` stores the region's emitted instructions in
 `<file>.regions.lock`, beside the source file that contains the `with fx.region(...)`
-statement, and compares them on a compile, on a disk-cache hit and under a mode override
-(a locked region switched to `auto` is still compared). A later call in the same process
+statement, and compares them on a compile and on a disk-cache hit. A locked region that a
+switch makes `auto` is a trial: not compared, one `RegionWarning` (`region "qk": lock not
+compared: ...`), and `FLYDSL_REGION_LOCK=update` under the switch is a `RegionError` that
+leaves the file as it is. A later call in the same process
 is checked again, with its warnings and its `FLYDSL_REGION_REPORT` file, only when the
 lock file, `FLYDSL_REGION_LOCK`, `FLYDSL_REGION_REPORT`, the warning filters or what the
 kernel declares changed since its last check that passed; a failed check is repeated on
@@ -492,8 +509,9 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   rewritten.
 - It compares (*lock format 3*): order, opcodes, immediates, the waits and nops you wrote,
   and planned registers literally; unplanned registers as values, per part; what the
-  compiler added (`~` lines): a change fails the lock check, whatever `hazards=` of the
-  region says, since the lock means "no change". `lock="literal"` compares every
+  compiler added (`~` lines): a change is one `RegionWarning` and the compile goes on,
+  whatever `hazards=` of the region says (part of the error when the check fails for
+  another reason; for a strict check, the warning filter of §9). `lock="literal"` compares every
   register. A lock holds what the build that wrote it emitted: where `hazards="fix"`
   merges or tightens waits you wrote, the same source under `"warn"` / `"error"` does not
   match it (and the other way round), so write the lock under the `hazards=` value the
@@ -508,13 +526,20 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   proves nothing) must still pass, and a swap of two instructions inside it must fail with
   `region lock check failed` (`operands changed` at the positions that use the swapped
   results, or `removed` + `added`; `swapped: positions` only with planned registers). A
-  lock holds the region, not the code around it. **But its `~` lines depend on that code**:
-  an edit in front of the loop that leaves a load pending at the region's entry adds a
-  wait inside the region (`what the compiler added changed`, `+ s_waitcnt lgkmcnt(0) after
-  position 8`), and the lock fails. Then read the added line and, if the edit is intended,
-  `FLYDSL_REGION_LOCK=update`; no way round was verified. Test one edit in front of the
-  loop and one between two regions inside it. Writing or dropping `hoist=True` fails the
+  lock holds the region, not the code around it. **But its `~` lines can change with that
+  code**: an edit in front of the loop that leaves a load pending at the region's entry adds
+  a wait inside the region, and the compile warns (`region lock: what the compiler added
+  changed`, `+ s_waitcnt lgkmcnt(0) after position 8`). **Cure: a wait written in front of
+  the loop** (`fx.rocdl.s_waitcnt(lgkmcnt=0)` for that line), lock rewritten with it. On a
+  flash attention migrated to manual regions (gfx942, compile level), `fx.rocdl.s_nop(0)`
+  in front of the loop then gave no warning; the added wait stayed in the region in both
+  builds. Written in the loop in front of the region, the `~` lines were those of the
+  build without the edit, at one wait per iteration. If the edit is intended,
+  `FLYDSL_REGION_LOCK=update`. Test one edit in front of the loop and one between two
+  regions inside it. Writing or dropping `hoist=True` fails the
   lock once too when something left the loop, by `removed` and `operands changed` (§5).
+  So does a change of LLVM or of FlyDSL that changes the region's instructions: read the
+  diff, then `FLYDSL_REGION_LOCK=update`.
 - **Occupancy is recorded, the waves the registers allow are compared**: each section
   keeps the comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` of the whole
   kernel, and a compile whose registers allow another number of waves per SIMD fails the
@@ -688,7 +713,9 @@ with fx.region("shift", mode="manual", compiler="none") as r:
   of the descriptor (`descriptor_vgprs` / `_agprs` / `_sgprs`). A read of a register the
   launch does not load is a compile error that names the hint (`references/messages.md` §10).
   The work-item ids are packed into `v0`; no id is loaded into `v1` or `v2`, and a read of
-  either at launch is refused.
+  either at launch is refused. A `v_pk_*` instruction whose `op_sel` and `op_sel_hi` name
+  the same half of a 64-bit source reads only that half (`s[4:5]` with `op_sel_hi:[1,0]` on
+  it: `s4`); the mix and matrix forms read the whole register.
 - **Nothing is checked against hazards.** A wait or nop the compiler would have added is a
   finding of the report (`findings, what the compiler would have added and did not: N`),
   never a warning: read it for every kernel you write by hand. In a whole kernel EXEC and

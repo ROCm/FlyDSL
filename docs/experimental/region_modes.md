@@ -20,6 +20,7 @@ removed without a deprecation period.
 | compile hint `region_mode`; `FLYDSL_REGION_MODE` | the same module |
 | the region report, `flydsl.RegionError`, `flydsl.RegionWarning`, the region lock | `python/flydsl/compiler/region_report.py` |
 | `tools/region_report.py` | prints reports, compares them with a lock file |
+| `tools/region_compare.py` | compiles a kernel as written and with its manual regions switched to `"auto"`, and counts the instructions of each region of both builds side by side, by class |
 | `tools/asm2region.py` | writes the source of a `compiler="check"` region from a fragment of disassembly |
 | register placement, groups, caps | [`register_allocation.md`](register_allocation.md) |
 | `fx.rocdl.mir`: one named machine instruction | `python/flydsl/expr/rocdl/mir.py` |
@@ -87,13 +88,25 @@ The kernel's default mode is the compile hint `region_mode` (`"auto"` unless set
 for the code in the block. Without editing the kernel, the compile hint `region_mode` and the environment
 variable `FLYDSL_REGION_MODE` override both, in one grammar: `"manual"` sets the kernel default,
 `"*=auto,mma=manual"` the default and single regions by name. The environment wins over the hint, the hint
-over the source. `*` (and the bare `"manual"`) sets the kernel default only: a region whose source writes
-`mode=` keeps it. To switch such regions, name each (`FLYDSL_REGION_MODE=qk=auto,v=auto`). The switches set the mode only, `"auto"` or `"manual"`; any other value is an error. A
+over the source. The mode of a region is the first that applies of:
+
+1. its name in a switch (`FLYDSL_REGION_MODE=qk=manual`);
+2. `*=auto` (or the bare `"auto"`): every region is `"auto"`, also one written `mode="manual"`, so one switch
+   gives the compiler's build of a migrated kernel;
+3. the mode written on the region;
+4. the kernel default, `*=manual` (or the bare `"manual"`) among them, for a region written without `mode=`.
+
+A `compiler="none"` region is machine instructions: `*` leaves it as it is, and a switch that names it is an
+error. The switches set the mode only, `"auto"` or `"manual"`; any other value is an error. A
 switch that names no region is an error in the hint and a `flydsl.RegionWarning` in
 `FLYDSL_REGION_MODE`. A `compiler="check"` region that a switch sets to `"auto"` is an auto region for that
 compile: the checks of its level are off and its instructions are not kept as written (order and encodings are
-the compiler's); placements, the register plan and a lock still apply. The compile gives one
+the compiler's); placements and the register plan still apply. The compile gives one
 `flydsl.RegionWarning` that says so; set to `"manual"` it stays a `compiler="check"` region.
+A locked region that a switch sets to `"auto"` is not compared with its lock: the switch is a trial, and the
+lock holds the region as written. One `flydsl.RegionWarning` per such region says so (`region "qk": lock not
+compared: FLYDSL_REGION_MODE ("*=auto") makes the region auto`). `FLYDSL_REGION_LOCK=update` under such a switch
+is a `RegionError` and leaves the lock file as it is.
 
 Kernels written for earlier builds change their spelling (each old spelling is an error that gives the line to
 write): `mode="exact"` is `mode="manual", compiler="check"`; on such a region `padding="report"` is
@@ -134,6 +147,20 @@ for k in range(0, n, 2):
   outside a region.
 - The control flow has to be made of `if` / `else` and loops with one exit. Anything else is the violation
   `shape`, which names the block.
+- A scheduling hint (`fx.rocdl.sched_group_barrier`, `sched_barrier` with a mask, `sched_mfma` and the like) in
+  manual-mode code is a `ValueError` while tracing. A helper shared with `"auto"` code that emits hints is called
+  inside `flydsl.expr.region.drop_hints_in_manual()` (experimental): in the block a hint traced in manual-mode
+  code is dropped, one traced in `"auto"` code is emitted as without the block, and `sched_barrier(0)` is emitted
+  either way. Put the block around the call of the helper only: a hint written elsewhere in the region is still
+  refused.
+
+  ```python
+  from flydsl.expr.region import drop_hints_in_manual
+
+  with fx.region("hot", mode="manual"):
+      with drop_hints_in_manual():
+          shared_load_step(...)                  # its sched_group_barrier calls are dropped here
+  ```
 
 ## What the compiler still does in manual-mode code
 
@@ -161,14 +188,20 @@ for k in range(0, n, 2):
   | reorders arithmetic and loads for the wait counters | write the loads first, and producers apart from their readers |
 - **`hoist=True`** on a `mode="manual"` region of level `assist` lets the compiler move the region's
   loop-invariant arithmetic out of its loop: `with fx.region("pa", mode="manual", hoist=True):`. Memory
-  accesses, MMAs and the other instruction-level ops stay where they are written, and so does a `reg.anchor`;
-  invariant arithmetic in front of an anchor can still leave the loop, and the anchor then costs a copy in the
-  loop: anchor such a value in front of the loop. What left the loop is listed in the report (`hoisted`, below); it is never
+  accesses, MMAs and the other instruction-level ops stay where they are written, and so do a `reg.anchor`,
+  the instruction that makes a placed value, and the instruction that makes an anchored value that nothing but
+  the anchor reads; what that instruction reads can leave. An anchor written in the loop thus keeps its
+  producer in every iteration (example 09: 13 instructions in the loop body against 12 with the anchor in
+  front of the loop): anchor such a value in front of the loop. An anchored value with a second reader is
+  copied into the anchor's register in the loop, and its producer can leave. What left the loop is listed in
+  the report (`hoisted`, below); it is never
   an error. A nested region does not inherit it: write it on each region. `hoist=True` on an `"auto"` region
   (the compiler hoists there anyway), on a `compiler="check"` or a `compiler="none"` region (emitted as written)
   is an error at the `with` line. A switch that makes the region `"auto"` makes it auto code. The listing changes
   with it when something leaves the loop, so a locked region then fails its lock once (`removed` and
-  `operands changed`): rewrite it with `FLYDSL_REGION_LOCK=update`. There is no
+  `operands changed`): rewrite it with `FLYDSL_REGION_LOCK=update`. Such an error begins with `hoist=True took N
+  instructions of the region out of its loop (the hoisted column of the report); if the lock was written without
+  hoist=True, they are among the changes below`; a lock written with `hoist=True` matches that compile. There is no
   kernel-level spelling: put the loop into a region.
 - **What `hoist=True` moves, and what it costs.** What may leave the loop is the region's loop-invariant
   arithmetic and the constants instruction selection made for it. What stays: a memory access, an MMA, a wait, nop or barrier, an
@@ -253,11 +286,34 @@ python3 tools/region_report.py /tmp/regions                 # every report in th
 python3 tools/region_report.py report.json --listing --plan --lock my_kernel.py.regions.lock
 ```
 
+What the manual build of a region has more or fewer of than the compiler's own build of the same region is
+printed by `tools/region_compare.py`:
+
+```bash
+python3 tools/region_compare.py -- python3 my_kernel_test.py   # compiles twice: as written, then <region>=auto
+python3 tools/region_compare.py /tmp/manual /tmp/auto          # two kept FLYDSL_REGION_REPORT directories
+```
+
+The command is yours: it compiles the kernel and exits. The tool runs it once as written and once with
+`FLYDSL_REGION_MODE` set to `<region>=auto` for every region the first run reported as manual (`--switch SPEC`
+gives another switch), each with a JIT cache of its own and without `FLYDSL_REGION_LOCK=update`. For each manual
+region it prints one table: instructions, matrix multiplies, wide reads (12 or 16 bytes, or two accesses in one,
+`ds_read2*`), other reads, writes, paired math (`v_pk_*`), single multiplies and FMAs, constants set up, register
+copies, address arithmetic, other, the waits the compiler added and the ones written, nops (lines and cycles), the
+VGPR and AGPR footprint; the last column is manual minus auto. Under it, one line of the mnemonics that differ and
+one of what the manual build moved out of the region or removed. A region with `compiler="none"` has no table.
+The counts are of what each report lists for the region: arithmetic one build emitted outside the region is not
+counted, and code between the regions is not compared. Measured on a flash-attention kernel migrated to manual
+regions (gfx942, compile level): the tables gave +21 (two subtiles) and +17 (one subtile) instructions without
+waits and nops, and 4 and 2 `ds_read2_b64` split into two `ds_read_b64`, the numbers of a count by hand.
+
 One row per part: mode, status, instructions, waits and nops as `written+added` (added is 0 in a part the
 compiler adds nothing to), the compiler's copies
 between unplanned registers, the register footprint, how many arithmetic instructions written there were
 emitted elsewhere, and the result of the order check. Under it, per part: the order findings; the
-instructions folded away, as a count per kind; the arithmetic that moved; the registers nobody planned;
+instructions folded away, as a count per kind; the arithmetic that moved, one line each (a line whose
+instruction was selected from a `getelementptr` begins `address:`, and the head of the list ends
+`; 3 of the 11 form an address:`); the registers nobody planned;
 what the compiler added against the lock; the register plan. The kernel's placements are summed up in one
 line, and the ones that were not met are printed; `--plan` prints all, `--listing` the instructions.
 When a row has an order result, the line `order: of the instruction-level ops only; arithmetic between them is
@@ -273,9 +329,11 @@ lands in manual-mode code (the block in front of the loop is in a `manual` kerne
 under `created` with `by` `"hoisted"` (`[by hoisted]` in the text), also never a violation. The count of `hoisted` is a
 lower bound. A constant the compiler made that no statement wrote (in the loop it was a `created ...
 [by compiler]` line) is in no list when it leaves. One that is merged with an identical instruction in front of
-the loop or deleted later is in the line `N instructions folded or merged away (allowed)`, and so is arithmetic
-in the loop that constants which left made identical and the compiler then merged; that line is not the
-violation `removed` of an instruction-level op, and the status stays `ok`.
+the loop, or folded into its reader or deleted there later, is a `removed` item with `by` `"hoisted"`: the text report gives such items a line of
+their own, `N instructions taken out of the loop by hoist=True, then merged with an identical one or deleted
+there`, and the column `hoisted` counts them with the `hoisted` items. Arithmetic in the loop that constants which
+left made identical and the compiler then merged is in the line `N instructions folded or merged away
+(allowed)`. Neither line is the violation `removed` of an instruction-level op, and the status stays `ok`.
 
 For a part the compiler adds nothing to (gfx942 and gfx950, `hazards="warn"` or `"error"`) the text report has
 one line under the table, `region "mma": needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the
@@ -462,7 +520,9 @@ With the dispatch pointer and the dispatch id on, the dispatch pointer is in `s[
 in `s[2:3]` and the dispatch id in `s[4:5]`. A read at launch of a register that only an input that is off
 would load is an error that says where each input is (below). A read of `v1` or `v2` at launch is an error
 under every value of `"workitem"`: `reads v1 at launch: this target packs the work-item ids into v0 and loads
-no id into v1`. With y or z enabled `v0` holds more than the id x: take x with the mask `0x3ff`. The
+no id into v1`. A packed instruction (`v_pk_*`) whose `op_sel` and `op_sel_hi` bits name the same half of a
+64-bit source reads only that half: `v_pk_mul_f32 v[6:7], v[8:9], s[4:5] op_sel_hi:[1,0]` reads `s4` at launch,
+not `s5`. The mixed-precision and matrix forms read the whole register. With y or z enabled `v0` holds more than the id x: take x with the mask `0x3ff`. The
 floating-point mode the kernel starts in is that of the compile hints `float_denorm_mode_32`,
 `float_denorm_mode_16_64`, `ieee_mode` and `dx10_clamp`, as for any kernel.
 
@@ -1631,10 +1691,14 @@ filters, what the kernel declares. A later call with none of them changed is not
 `RegionWarning` again; a check that failed is repeated on every call. The file is `<source file>.regions.lock`,
 beside the source file that contains the `with fx.region(...)` statement: for a region written in a helper
 module that is the helper module, not the file of the kernel. `FLYDSL_REGION_LOCK=update` rewrites the file;
-a file that would not change is left untouched. Under `update` the locks are recorded, not checked, and the
+a file that would not change is left untouched, so a lock file that says at its head that a change of the `~` lines
+fails the check keeps that sentence until an update changes one of its sections; the check follows the table
+below, not the comment. Under `update` the locks are recorded, not checked, and the
 compile says so in one line on stderr: `FLYDSL_REGION_LOCK=update is set: the region locks of this compile
 were recorded in <kernel file>.regions.lock, not checked`. The line comes once per compile request that has a
-locked region, so once per call of the jitted function under `update`. Never edit a lock file by hand.
+locked region, so once per call of the jitted function under `update`. Never edit a lock file by hand. A
+change of LLVM or of FlyDSL that changes the instructions of a locked region fails its lock as an edit of the
+region does: read the diff, then rewrite the lock with `FLYDSL_REGION_LOCK=update`.
 
 What a lock compares:
 
@@ -1642,18 +1706,31 @@ What a lock compares:
 | --- | --- |
 | compared as emitted | the order, opcodes, immediates; the waits and nops the author wrote; the registers the author planned (`register_place`, `register_value`, `out=`); every register of a `compiler="check"` region |
 | compared as values | a register nobody planned. It is written `v%3`, `s%0`: the value with that number, by first appearance in the part. The lock holds which value feeds which instruction, not the register number, so an edit elsewhere that only renumbers registers does not fail it |
-| compared as added | what the compiler added: its waits and nops, and its copies between unplanned registers (`~` lines). A copy is compared without its register numbers. When they differ from the locked ones the lock check fails, one line per change, whatever `hazards=` of the region says: the lock means "no change". In a part whose instructions are not the locked ones they are compared without their places. The `~` lines of a region locked under `"fix"` are gone when it is compiled under `"warn"` or `"error"` on gfx942 and gfx950: that is such a difference, and the lock check fails (under `"error"` a need inside the region is the error before it). Needs that were not added are not written into the lock |
+| compared as added | what the compiler added: its waits and nops, and its copies between unplanned registers (`~` lines). A copy is compared without its register numbers. When they differ from the locked ones the compile goes on and one `flydsl.RegionWarning` names each change, whatever `hazards=` of the region says; when the lock check fails for another reason, the changes are part of its error. In a part whose instructions are not the locked ones they are compared without their places. The `~` lines of a region locked under `"fix"` are gone when it is compiled under `"warn"` or `"error"` on gfx942 and gfx950: that is such a difference, and a warning (under `"error"` a need inside the region is the error before it). Needs that were not added are not written into the lock |
 
 A lock holds what the build that wrote it emitted. Where `hazards="fix"` merges or tightens waits the author
 wrote, the lock holds the rewritten line, and the same source compiled under `"warn"` or `"error"` (which emit
 them as written) does not match it, and the other way round: write the lock under the `hazards=` value the
 region is compiled with.
 
-The `~` lines depend on the code in front of the region. A load that is still pending when the region
+The `~` lines can change with the code in front of the region. A load that is still pending when the region
 begins (a scalar load in front of the loop, say) is waited for inside the region, where its value is first
-read, so an edit outside the region that changes what is pending can fail the lock: `what the compiler added
-changed (N locked, N+1 now)`, then `+ s_waitcnt lgkmcnt(0) after position 8 (...)`. Read the changed line; if
-the edit is intended, rewrite the lock with `FLYDSL_REGION_LOCK=update`. No way round was verified.
+read, so an edit outside the region that changes what is pending changes them. The compile goes on with one
+`flydsl.RegionWarning`: `region lock: what the compiler added changed; the instructions, their order and the
+waves per SIMD are as locked`, then per section `[<section>] what the compiler added changed (41 locked, 42
+now):` and `+ s_waitcnt lgkmcnt(0) after position 8 (...)`. To make it an error, use the warning filter
+(section "Errors"). A wait written in front of the loop or in front of the region kept the `~` lines as
+locked on the kernel measured here, a flash-attention kernel migrated to two manual regions (gfx942, compile
+level):
+
+| written in front of the loop | `fx.rocdl.s_nop(0)` written in front of the loop too |
+| --- | --- |
+| nothing | the warning: one wait more in region `qk` (`+ s_waitcnt lgkmcnt(0) after position 8`) |
+| `fx.rocdl.s_waitcnt(lgkmcnt=0)`, lock rewritten with it | no warning; the added wait is in region `qk` with and without the `s_nop` |
+| `fx.rocdl.s_waitcnt(lgkmcnt=0)` in the loop, in front of the region, lock rewritten with it | no warning; the `~` lines of `qk` are those of the build without either edit |
+
+A wait written in the loop runs in every iteration. If the change is intended, rewrite the lock with
+`FLYDSL_REGION_LOCK=update`.
 
 `lock="literal"` compares every register and every copy as emitted.
 
@@ -1695,16 +1772,16 @@ s_barrier
   region) or `= literal` says that every register of the section is compared as emitted.
 - The value names are per part: that a value entering a part is the one another part defined is not locked.
 - A lock file of another format is a `RegionError` that says to rewrite it with `FLYDSL_REGION_LOCK=update`.
-- `lock=True` or `lock="literal"` on a region written `mode="auto"` is an error. A mode override does not switch a lock off: a locked
-  region that a switch sets to `"auto"` is still compared with its lock. Do not run `FLYDSL_REGION_LOCK=update`
-  under a mode switch (the `region_mode` hint or `FLYDSL_REGION_MODE`): the lock is then rewritten for the
-  switched region, and the compile without the switch fails its lock check.
+- `lock=True` or `lock="literal"` on a region written `mode="auto"` is an error. A locked region that a switch
+  (the `region_mode` hint or `FLYDSL_REGION_MODE`) sets to `"auto"` is not compared with its lock: one
+  `flydsl.RegionWarning` per region, `region "qk": lock not compared: FLYDSL_REGION_MODE ("*=auto") makes the
+  region auto`. `FLYDSL_REGION_LOCK=update` under such a switch is a `RegionError`; the lock file is left as it is.
 
 ## Environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `FLYDSL_REGION_MODE` | overrides the modes: `manual`, or `*=auto,mma=manual`; the values are `auto` and `manual` |
+| `FLYDSL_REGION_MODE` | overrides the modes: `manual`, or `*=auto,mma=manual`; the values are `auto` and `manual`; `*=auto` also switches regions written `mode="manual"` (section "Modes") |
 | `FLYDSL_REGION_LOCK` | `update` rewrites the region locks instead of checking them |
 | `FLYDSL_REGION_REPORT` | a directory that keeps the region report of every compile |
 
@@ -1718,10 +1795,13 @@ in a kernel with at least one `compiler="check"` region it is a finding of the `
 report lists it apart from the passed items. A finding that lets the compile pass is a
 `flydsl.RegionWarning` (a `RuntimeWarning`, exported next to `flydsl.RegionError`): a wait or nop under
 `hazards="warn"`, a `compiler="check"` region that a switch sets to `"auto"`, a name in `FLYDSL_REGION_MODE`
-that is no region, a note of a lock update. To make it an error:
+that is no region, a locked region that a switch sets to `"auto"` (its lock is not compared), a change of what
+the compiler added against a lock (the instructions as locked), a note of a lock update. To make it an error:
 `warnings.simplefilter("error", flydsl.RegionWarning)`, in pytest `-W error::flydsl.RegionWarning` or
-`filterwarnings`, or `hazards="error"` in the source. `python -W` and `PYTHONWARNINGS` cannot name the category:
-Python resolves it before the package can be imported. A compile that fails with a `RegionError` gives no wait or
+`filterwarnings`, or, for a wait or nop, `hazards="error"` in the source. `python -W` and `PYTHONWARNINGS` cannot name the category:
+Python resolves it before the package can be imported. There `PYTHONWARNINGS=error:region:RuntimeWarning` makes an
+error of every `RuntimeWarning` whose text begins with `region` (a `RegionWarning` is a `RuntimeWarning`), the lock
+warnings among them; a warning whose text begins `FLYDSL_REGION_MODE:` or `the region_mode hint:` does not match. A compile that fails with a `RegionError` gives no wait or
 nop warning, also across the kernels of one launch (the errors of all its kernels come before any warning): that
 warning comes only when the compile passes, so making the wait or nop warning an error cannot hide a `RegionError`. A
 `RegionWarning` given before code generation (a switch that sets a `compiler="check"` region to `"auto"`, a
@@ -1743,7 +1823,7 @@ switch name that is no region) comes before any check: made an error, it stops t
 | `unassigned` | a register defined in a `compiler="check"` region has no placement |
 | `plan: ...` | a placement, group or cap of the register plan was not met |
 | `a compiler="check" region needs a wait or nop that is not written` | under `hazards="error"`: the compiler needed a wait or nop in the region that the author did not write (on gfx942 and gfx950 none is added) |
-| `region lock check failed` | a locked region differs from its lock; the instructions are named and a diff follows |
+| `region lock check failed` | a locked region differs from its lock in what it compares as emitted or as values, or in the waves per SIMD; the instructions are named and a diff follows, and a change of what the compiler added is listed with them |
 | `fly.mir.raw: raw region <id>: ...` | LLVM refused an instruction of a `compiler="none"` region, what a whole kernel of that level reads at launch or declares, or a value bound to or read from a region inside other code (section `compiler="none"`) |
 | `fly.mir.raw: raw region <id>: the read of <register> stands in the block ... that is also reached from code that is no raw region, the block %loop.exit.guard` (or `%irr.guard`), with the note `two exit blocks: ...` (or `two entries: ...`) | a loop of `compiler="none"` regions with exits leaves for two places (`two exit blocks`) or is entered at two of its regions (`two entries`): the compiler leaves or enters such a loop through a block of its own, and a read at a place cannot stand behind it. Write the loop with one place it leaves for and one region it is entered at, or as one region ("A region with exits: places") |
 
@@ -1754,7 +1834,8 @@ without `mode="manual"`; a `hazards` other than `"warn"`, `"error"` or `"fix"`, 
 compiler="check"`; `None` for `mode`, `compiler` or `hazards`; a `lock` that is not `False`, `True` or `"literal"`, or `lock=True` / `lock="literal"`
 on a region written `mode="auto"`; a switch value other than `auto` or `manual`; an `"auto"` region inside manual-mode
 code; a region, branch, loop or inline asm inside a `compiler="check"` region; a scheduling hint (`fx.rocdl.sched_group_barrier`,
-`sched_barrier` with a mask, `sched_mfma` and the like) written in manual-mode code; a string as an operand of
+`sched_barrier` with a mask, `sched_mfma` and the like) written in manual-mode code outside
+`flydsl.expr.region.drop_hints_in_manual()` (section "Regions"); a string as an operand of
 `fx.rocdl.mir` outside a `compiler="none"` region, or `keep=False` on one inside a `compiler="check"` region;
 a `hoist` other than `True` or `False`, or `hoist=True` on a region that is not `mode="manual"` at level
 `"assist"`. A spelling of earlier builds
@@ -1799,8 +1880,10 @@ stands inside other code.
   with the region than without it.
 - A loop with a second exit cannot be inside a region.
 - `hoist=True`: experimental; compiled on gfx942 and gfx950, and the repository's tests do not run it on a
-  device. Only the instruction that defines a placed register is held in the loop: what it reads, and the
-  producer of an anchored value, can leave (anchor or place such a value in front of the loop). Manual-mode
+  device. Only the instruction that defines a placed value, or an anchored value that only the anchor reads,
+  is held in the loop, not what it reads. The producer of an anchored value with a second reader, or of one
+  that reaches the anchor through a copy, is not held: it can leave, and a copy into the anchor's register
+  stays in the loop. Anchor or place such a value in front of the loop. Manual-mode
   code outside a region (a `manual` kernel) cannot ask for it. Not every instruction that left is listed
   (section "The report").
 - The check that a placed value lives exactly as long as planned is not implemented.

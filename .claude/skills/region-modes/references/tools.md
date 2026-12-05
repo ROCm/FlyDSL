@@ -138,7 +138,8 @@ for each `s_barrier`, the wait directly in front of it.
 
 ## Region reports and the lifter
 
-`python3 $REPO/tools/region_report.py <dir or report.json> [--listing] [--plan] [--lock <file>]` and
+`python3 $REPO/tools/region_report.py <dir or report.json> [--listing] [--plan] [--lock <file>]`,
+`python3 $REPO/tools/region_compare.py -- <command>` (manual against auto, per region) and
 `python3 $REPO/tools/asm2region.py ...` are tools of the repository: `api.md` and `lifting.md`.
 
 The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes: 3
@@ -178,17 +179,23 @@ kernel (are the loads issued together, or is each one waited for?).
 - **Name the output `C`**, or keep it out of the dict: under another key it is hashed as an input after the
   first launch and `bitident.py` answers `NOT COMPARABLE` instead of `DIFFERENT`. `bitident.py` explains a
   difference only for element sizes 2, 4, 8.
-- **A kernel launched through a host wrapper**: do not retype the launcher's arguments. Call the shipped host
-  function with its launch replaced by a recorder and take `args` from the recorded call. Two cases:
-  - The host function launches through `_run_compiled` (`kernels/common/tensor_shim.py`, imported by many
-    kernel modules): replace it in the module that imported it, and assert that the compile keywords are the
-    ones the case compiles with.
-  - The `@flyc.jit` launcher is a free variable of the host function (`kernels/attention/flash_attn_generic.py`):
-    it is a cell of `host_fn.__closure__` (names in `host_fn.__code__.co_freevars`). Set its `cell_contents` to
-    a recorder that raises with its arguments and `CompilationContext.get_compile_hints()`
-    (`flydsl.compiler.kernel_function`), restore the cell, and enter `CompilationContext.compile_hints(hints)`
-    around the calls of the launcher. The host function can set `llvm_options` and fast math: without them the
-    case compiles another build.
+- **A kernel launched through a host wrapper**: do not retype the launcher's arguments. `scripts/record_launch.py`
+  calls the shipped host function once with its launch replaced by a recorder, and returns the call with the
+  compile hints it was made under (the host function can set `llvm_options` and fast math: without them the case
+  compiles another build):
+
+  ```python
+  from record_launch import record_launch   # beside run_arm.py
+
+  launch = record_launch(host_fn, "_run_compiled", *host_args).through()       # a dispatcher: launcher is arg 0
+  launch = record_launch(host_fn, "launch_flash_attn_generic", *host_args)     # the jit launcher, a free variable
+  JIT = launch.callee
+  return {"C": out, "args": launch.args, "hints": launch.hints}                # make_inputs
+  ```
+
+  The name is looked up where the host function reads it: a free variable of its closure, or a global of its
+  module (`_run_compiled` from `kernels/common/tensor_shim.py`); not an attribute. `run_arm.py` and
+  `trace_drive.py` compile under `make_inputs()["hints"]`, and `result.json` keeps them as `compile_hints`.
 - **Use the kernel's own test**: its inputs, seed, configuration and tolerance (`reference_ok`, behind an
   environment switch so that the A/B processes do not pay for it). Say when the test itself was not run.
 - **Compile-only without a device**: with host tensors and `fx.Stream(None)` in `make_inputs` (switch on
@@ -196,9 +203,10 @@ kernel (are the loads issued together, or is each one waited for?).
   kernel-argument offsets: compare listings, not sha256. The lock section is the same.
 - **Positive-control arms**: the kernel's own switch (its scheduler option off, its fences removed), not
   `example04:nohints`. Compare the code objects first: the hints can be inactive in the configuration. For a
-  migrated kernel, the arm with its regions `auto`: `FLYDSL_REGION_MODE='*=auto'` does not switch regions written
-  `mode="manual"` (it sets the kernel default only), and naming them (`qk=auto,v=auto`) needs a comma, which an
-  arm's `K=V` cannot hold: make it a copy of the source with the regions written `mode="auto"`.
+  migrated kernel, the arm with its regions `auto`: `FLYDSL_REGION_MODE='*=auto'`, which switches regions written
+  `mode="manual"` too; locked regions give one `lock not compared` warning each and compile. On the migrated
+  flash attention (N128, gfx942, four locked regions) that arm gave the code object of the copy with the regions
+  written `mode="auto"`.
 - **Freeze the sources** of an `ab.py` run: every process imports them again. An arm's `K=V` cannot hold a
   comma. For a kernel whose launch is so long that the default 2100 launches would take minutes per process:
   `--samples 20 --launches 5 --warmup 10`.
