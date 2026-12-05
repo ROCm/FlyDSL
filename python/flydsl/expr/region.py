@@ -747,8 +747,9 @@ class region:
     compared as a value, which instruction it feeds, not by its number, so an
     edit elsewhere that only renumbers registers does not fail the lock.
     ``lock="literal"`` compares every register as emitted. A change of the
-    waits, nops and register copies the compiler adds, or of the waves per
-    SIMD that the registers of the kernel allow, fails the lock too.
+    waves per SIMD that the registers of the kernel allow fails the lock too;
+    a change of the waits, nops and register copies the compiler adds is a
+    :class:`flydsl.RegionWarning`, since code in front of the region can change them.
     A region written ``mode="auto"`` has no lock: what a lock records is what
     such a region leaves to the compiler.
 

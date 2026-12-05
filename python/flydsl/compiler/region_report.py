@@ -94,9 +94,11 @@ planned. A register nobody planned stands for a value: it is written
 ``<class>%<n>``, numbered by first appearance in the part, so the lock holds
 which value feeds which instruction and not which register number the allocator
 chose. What the compiler added, its waits and nops and its copies between
-unplanned registers, is recorded on ``~`` lines: a change there fails the lock
-as well, with one line per change; which registers such a copy uses is not
-compared. ``lock="literal"`` compares every register and every copy.
+unplanned registers, is recorded on ``~`` lines: a change there is a
+:class:`RegionWarning` with one line per change, since code in front of the
+region can change it too; which registers such a copy uses is not compared. In a
+compile that fails the lock these lines are part of the error.
+``lock="literal"`` compares every register and every copy.
 
 ``accesses`` counts the loads and stores of the kernel that reached the code
 generator, per region and kind (``load.as1``). The front end counts what was
@@ -162,6 +164,7 @@ LOCK_SUFFIX = ".regions.lock"
 LOCK_FORMAT = 3
 _PADDING_MARK = "~"
 _PART_MARK = ":"
+_PART_HEAD = re.compile(r"^part [^:]*: ")  # what diff_section puts before a change of a region of several parts
 _KIND_MARK = "="
 _NESTED_MARK = "@"
 _LOCK_FIRST = f"# FlyDSL region lock, format {LOCK_FORMAT}"
@@ -176,9 +179,9 @@ _LOCK_HEADER = f"""\
 # registers, and every register of a section marked "= check" or "= literal",
 # are literal.
 # Lines starting with "~" are what the compiler added when the lock was written:
-# waits, nops and copies between unplanned registers. A change of them fails the
-# check too (a copy is compared without its register numbers), and so does a change
-# of the waves per SIMD that the registers of the kernel allow ("# occupancy:").
+# waits, nops and copies between unplanned registers. A change of them is a
+# RegionWarning (a copy is compared without its register numbers); a change of the
+# waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
 """
 _ORDER_KINDS = (
     ("moved_out", "moved out of the region"),
@@ -188,7 +191,11 @@ _ORDER_KINDS = (
 )
 # Arithmetic of a region written hoist=True that the compiler moved out of its loop: asked for, never a violation.
 # The key is in the report only when the compile had the switch; "by" says where it went ("now in bb.3").
+# A removed item with this "by" left the loop too and was merged with an identical instruction there, or deleted.
 _HOISTED = "hoisted"
+# Moved arithmetic that forms an address: the text of a "relocated" item names the IR opcode it was selected from,
+# behind the block and, when that block holds a region, the part it holds ("in bb.6, the block of region 2 (").
+_ADDRESS = re.compile(r"(?:' in bb\.\d+(?:, the block of [^(]*)?|^an instruction) \(getelementptr\b")
 # What the "order" column is a result of: printed under the summary table when a row has one.
 _ORDER_SCOPE = (
     "order: of the instruction-level ops only; arithmetic between them is not checked and can be merged or emitted "
@@ -236,11 +243,13 @@ class RegionWarning(RuntimeWarning):
     Also what a switch (the ``region_mode`` hint, ``FLYDSL_REGION_MODE``) did
     that the kernel source does not say: it made a ``compiler="check"`` region
     ``"auto"``, or it names a region the compile does not have. And the notes
-    of a region lock that ``FLYDSL_REGION_LOCK=update`` rewrote.
+    of a region lock that ``FLYDSL_REGION_LOCK=update`` rewrote, and a change
+    of only the waits, nops and copies the compiler added in a locked region.
 
     To make it an error: ``warnings.simplefilter("error", flydsl.RegionWarning)``
     in Python, ``-W error::flydsl.RegionWarning`` or a ``filterwarnings`` entry
-    for pytest, or ``hazards="error"`` on the region. ``python -W`` and
+    for pytest; for a need of a ``compiler="check"`` region, also
+    ``hazards="error"`` on the region. ``python -W`` and
     ``PYTHONWARNINGS`` cannot name the category.
     """
 
@@ -1169,6 +1178,24 @@ def _hoisted_where(item: dict) -> str:
     return f"{text} {item['by']}" if item.get("by") else text
 
 
+def _left_the_loop(region: Mapping[str, object]) -> int:
+    """Instructions of the part that ``hoist=True`` took out of its loop: listed, and merged or deleted there."""
+    order = region.get("order") or {}
+    # Placement markers are not listed under the table, so they are not counted either.
+    gone = [
+        item
+        for item in order.get("removed") or []
+        if item.get("by") == _HOISTED and not str(item.get("ir") or "").startswith(_PLACEMENT)
+    ]
+    return len(order.get(_HOISTED) or []) + len(gone)
+
+
+def _relocated_lines(texts: Sequence[str]) -> Tuple[int, List[str]]:
+    """``(number of addresses, one line per text)``: an address is named as one, where it was emitted is the text's."""
+    lines = [f"  address: {text}" if _ADDRESS.search(text) else f"  {text}" for text in texts]
+    return sum(1 for text in texts if _ADDRESS.search(text)), lines
+
+
 def _violation_lines(items: Sequence[object]) -> List[str]:
     out = []
     for item in items:
@@ -1754,7 +1781,11 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
     of that part below the table, and each run of written waits the compiler
     merged or tightened is another. ``copies`` are the compiler's copies between
     unplanned registers; ``moved`` is the arithmetic written in the part and
-    emitted outside it. ``listing`` adds the instructions and every removed
+    emitted outside it, and a line below names each, an address as one.
+    ``hoisted``, in a compile with the hoist switch, counts what ``hoist=True``
+    took out of the loop: the ``hoisted`` items, and the ``removed`` items
+    ``by`` ``"hoisted"`` (merged or deleted there), which get their own line.
+    ``listing`` adds the instructions and every removed
     instruction; ``plan`` adds every placement of the kernel's register plan
     (the ones that were not met, and the ones nothing verified, are always
     printed).
@@ -1782,7 +1813,7 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
         headers.append(_HOISTED)
         for row, region in zip(rows, report["regions"]):
             order = region.get("order") or {}
-            row.insert(-1, len(order[_HOISTED]) if _HOISTED in order else "-")
+            row.insert(-1, _left_the_loop(region) if _HOISTED in order else "-")
     if rows or not raw_regions(report):
         lines.extend(_table([*headers, "order"], rows))
     if any(row[-1] != "-" for row in rows):
@@ -1805,8 +1836,10 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
             lines.extend(_table(["constraint", "want", "got", "result", "why"], _plan_rows(shown)))
     unplaced = [text for text in report.get("relocated") or [] if not _RELOCATED.search(text)]
     if unplaced:
-        lines.extend(["", "arithmetic emitted in another place than it was written (allowed):"])
-        lines.extend(f"  {text}" for text in unplaced)
+        addresses, texts = _relocated_lines(unplaced)
+        head = "arithmetic emitted in another place than it was written (allowed)"
+        lines.extend(["", head + (f"; {addresses} of the {len(unplaced)} form an address:" if addresses else ":")])
+        lines.extend(texts)
 
     for region in report["regions"]:
         order = region.get("order") or {}
@@ -1820,14 +1853,26 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
             lines.extend(["", f"{_label(region)}: order"])
             lines.extend(_table(["finding", "instruction"], rows))
         if removed and not listing:
-            kinds: Dict[str, int] = {}
-            for item in removed:
-                kinds[item.get("ir") or "?"] = kinds.get(item.get("ir") or "?", 0) + 1
-            text = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
-            lines.extend(["", f"{_label(region)}: {len(removed)} instructions folded or merged away (allowed): {text}"])
+            # What the hoist took out of the loop and was merged there is the hoist's: said apart from the rest.
+            hoisted = [item for item in removed if item.get("by") == _HOISTED]
+            folded = [item for item in removed if item.get("by") != _HOISTED]
+            for items, what in (
+                (folded, "folded or merged away (allowed)"),
+                (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
+            ):
+                if not items:
+                    continue
+                kinds: Dict[str, int] = {}
+                for item in items:
+                    kinds[item.get("ir") or "?"] = kinds.get(item.get("ir") or "?", 0) + 1
+                text = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
+                lines.extend(["", f"{_label(region)}: {len(items)} instructions {what}: {text}"])
         if region.get("relocated"):
-            lines.extend(["", f"{_label(region)}: arithmetic written here and emitted outside it (allowed):"])
-            lines.extend(f"  {text}" for text in region["relocated"])
+            addresses, texts = _relocated_lines(region["relocated"])
+            head = f"{_label(region)}: arithmetic written here and emitted outside it (allowed)"
+            count = len(region["relocated"])
+            lines.extend(["", head + (f"; {addresses} of the {count} form an address:" if addresses else ":")])
+            lines.extend(texts)
         if region.get("unplanned_registers"):
             lines.extend(["", f"{_label(region)}: registers nobody planned: {' '.join(region['unplanned_registers'])}"])
         if region.get("padding_changes"):
@@ -2213,16 +2258,16 @@ def check_locks(
     """Compare every locked region of ``report`` with its lock file.
 
     A difference in what the lock compares raises :class:`RegionError` with the
-    instructions named and a diff. So does a change of what the compiler added
-    (waits, nops, copies between unplanned registers), one line per change and
-    also kept in the report (``padding_changes``, ``locked``), and a change of
-    the waves per SIMD that the registers of the kernel allow against the
-    locked occupancy: the lock means "no change", whatever ``hazards=`` of the
-    region says. With ``update``
+    instructions named and a diff. So does a change of the waves per SIMD that
+    the registers of the kernel allow against the locked occupancy. A change of
+    what the compiler added (waits, nops, copies between unplanned registers),
+    one line per change and also kept in the report (``padding_changes``,
+    ``locked``), is a :class:`RegionWarning`, whatever ``hazards=`` of the region
+    says; when the check fails it is part of the error. With ``update``
     (default: the ``FLYDSL_REGION_LOCK=update`` switch) nothing is compared and
     the lock files are rewritten instead; a file that would not change is left
     untouched. Returns the notes, which only an update has: each is a
-    :class:`RegionWarning`.
+    :class:`RegionWarning` too.
     """
     if update is None:
         update = env.region.lock == "update"
@@ -2263,6 +2308,8 @@ def check_locks(
 
     notes: List[str] = []
     errors: List[str] = []
+    # Each with its place among the errors: when the compile fails it is part of the one error, in order.
+    added: List[Tuple[int, str]] = []
     for path, current in wanted.items():
         if update:
             fmt, stored = _read_lock(path)
@@ -2322,6 +2369,15 @@ def check_locks(
                     f'{info.switched} switches the region to "auto" for this compile, and a lock is compared with '
                     "the region as it is compiled",
                 )
+            left = sum(_left_the_loop(part) for part in parts[region_of[key]])
+            if left and any(_PART_HEAD.sub("", change).startswith("removed: ") for change in changes):
+                # Only a locked instruction that is missing can be one that left the loop; the lock does not record
+                # whether it was written with hoist=True, so the line is a condition.
+                changes.insert(
+                    0,
+                    f"hoist=True took {left} instructions of the region out of its loop (the hoisted column of the "
+                    "report); if the lock was written without hoist=True, they are among the changes below",
+                )
             if changes:
                 was, now = _compared(stored[key]), _compared(lines)
                 diff = difflib.unified_diff(was, now, "locked", "compiled", lineterm="", n=2)
@@ -2338,7 +2394,7 @@ def check_locks(
                     f"[{key}] the registers of the kernel now allow {allowed} waves per SIMD, the lock was written "
                     f"at {was_occupancy['waves']} (locked: {was_text}; now: {now_text})"
                 )
-            # What the compiler added, against the lock: kept in the report, and a change fails the lock too.
+            # What the compiler added, against the lock: kept in the report, and a change is told.
             locked_added = _added_by_compiler(stored[key])
             changed = _padding_changes(stored[key], lines)
             for part in parts[region_of[key]]:
@@ -2352,14 +2408,31 @@ def check_locks(
                 lines_out = [(f"part {name}: " if many else "") + line for name in changed for line in changed[name]]
                 was_n = sum(len(items) for items in locked_added.values())
                 now_n = sum(len(items) for items in _added_by_compiler(lines).values())
-                errors.append(
-                    f"[{key}] what the compiler added changed ({was_n} locked, {now_n} now):\n"
-                    + "\n".join(f"  {line}" for line in lines_out)
+                added.append(
+                    (
+                        len(errors),
+                        f"[{key}] what the compiler added changed ({was_n} locked, {now_n} now):\n"
+                        + "\n".join(f"  {line}" for line in lines_out),
+                    )
                 )
     # Errors arise only without update and notes only with it: a compile has one kind or the other.
     if errors:
+        for at, text in reversed(added):
+            errors.insert(at, text)
         errors.append("If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update.")
         raise RegionError("region lock check failed\n" + "\n".join(errors), report=report)
+    if added:
+        # What the compiler adds follows from code the author did not write in the region too: a load left
+        # pending by code in front of it is waited for at its first use inside. The binary is the region as
+        # locked with those waits, so the change is told, and the compile goes on.
+        _warn(
+            "region lock: what the compiler added changed; the instructions, their order and the waves per SIMD "
+            "are as locked\n"
+            + "\n".join(text for _at, text in added)
+            + "\nCode in front of a region can change what the compiler adds inside it: for example, a load it "
+            "leaves pending is waited for at its first use in the region. A wait written in front of the region, or of its loop, keeps "
+            "that out of the region. If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update."
+        )
     for note in notes:
         _warn(f"region lock: {note}")
     return notes

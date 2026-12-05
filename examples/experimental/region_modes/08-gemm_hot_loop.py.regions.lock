@@ -7,9 +7,9 @@
 # registers, and every register of a section marked "= check" or "= literal",
 # are literal.
 # Lines starting with "~" are what the compiler added when the lock was written:
-# waits, nops and copies between unplanned registers. A change of them fails the
-# check too (a copy is compared without its register numbers), and so does a change
-# of the waves per SIMD that the registers of the kernel allow ("# occupancy:").
+# waits, nops and copies between unplanned registers. A change of them is a
+# RegionWarning (a copy is compared without its register numbers); a change of the
+# waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
 
 [gemm_kernel_0/hot@gfx942#339c3ec5]
 # occupancy: vgprs=191 agprs=0 sgprs=22 lds=0 waves=2

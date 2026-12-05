@@ -1372,9 +1372,10 @@ def _compile_locked_uses(hazards):
 
 
 @pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
-def test_a_lock_written_under_hazards_fix_fails_under_warn(monkeypatch, tmp_path):
+def test_a_lock_written_under_hazards_fix_warns_under_warn(monkeypatch, tmp_path):
     """A lock is for the ``hazards=`` it was written under: the wait the compiler added under ``"fix"`` is a
-    ``~`` line of the lock, and the same source under ``"warn"``, where the compiler adds none, fails it."""
+    ``~`` line of the lock, and the same source under ``"warn"``, where the compiler adds none, is told: the
+    instructions are the locked ones."""
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
@@ -1386,14 +1387,19 @@ def test_a_lock_written_under_hazards_fix_fails_under_warn(monkeypatch, tmp_path
     assert "\n~ s_waitcnt lgkmcnt(0)\n" in (tmp_path / "kernel.py.regions.lock").read_text()
     _compile_locked_uses("fix")
 
-    # The warning of "warn" made an error does not stand in front of the lock failure.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", flydsl.RegionWarning)
-        with pytest.raises(flydsl.RegionError, match="^region lock check failed\n") as failed:
-            _compile_locked_uses("warn")
-    text = str(failed.value)
+    # Two warnings: the lock's, and the one of "warn" for the wait the region needs.
+    with pytest.warns(flydsl.RegionWarning) as caught:
+        compiled = _compile_locked_uses("warn")
+    texts = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
+    (text,) = [t for t in texts if t.startswith("region lock: what the compiler added changed")]
     assert re.search(r"\n\[.*/uses@gfx942#.*\] what the compiler added changed \(1 locked, 0 now\):\n", text)
     assert re.search(r"\n  - s_waitcnt lgkmcnt\(0\) after position 0 \('ds_read_b32 v20, ", text)
+    assert len(texts) == 2 and compiled.binaries(), texts
+    # Made an error, the lock's warning is the first one given.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", flydsl.RegionWarning)
+        with pytest.raises(flydsl.RegionWarning, match="^region lock: what the compiler added changed"):
+            _compile_locked_uses("warn")
 
 
 def _two_loads(address, rsrc, tid, wait):

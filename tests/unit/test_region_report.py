@@ -248,6 +248,131 @@ def test_hoisted_instructions_are_listed_and_are_not_violations():
         rr.check_report(report)
 
 
+def test_an_address_emitted_away_from_where_it_was_written_is_named():
+    """Of the arithmetic emitted outside the part it was written in, what forms an address says so, with the
+    instruction and the block it was emitted in; the rest is listed as plain arithmetic."""
+    report = _report()
+    report["relocated"] = [
+        "'v_lshrrev_b32_e32 v0, 3, v3' in bb.0 (lshr) was written in region 3 and is outside it",
+        "'v_lshlrev_b32_e32 v68, 1, v0' in bb.0 (getelementptr) was written in region 3 and is outside it",
+        # A block that holds a region is named by it.
+        "'v_add_u32_e32 v9, 64, v68' in bb.6, the block of region 2 (getelementptr, k.py:12) was written in region 3 "
+        "and is outside it",
+        "an instruction (getelementptr, k.py:14) was written in region 3 and is outside it",
+        "'s_mul_i32 s4, s2, 3' in bb.4, the block of part 1 of region 3 (getelementptr) was written outside region 3 "
+        "and is inside it",
+        "'s_add_i32 s5, s2, 1' in bb.4, the block of part 1 of region 3 (add) was written outside region 3 and is "
+        "inside it",
+    ]
+    rr.name_report(report, {3: rr.RegionInfo("mma")})
+    lines = rr.format_report(report).splitlines()
+    at = lines.index(
+        'region "mma": arithmetic written here and emitted outside it (allowed); 3 of the 4 form an address:'
+    )
+    assert lines[at + 1 : at + 5] == [
+        f"  {report['relocated'][0]}",
+        *(f"  address: {text}" for text in report["relocated"][1:4]),
+    ]
+    at = lines.index("arithmetic emitted in another place than it was written (allowed); 1 of the 2 form an address:")
+    assert lines[at + 1 : at + 3] == [f"  address: {report['relocated'][4]}", f"  {report['relocated'][5]}"]
+    row = next(line for line in lines if line.startswith('region "mma"  manual'))
+    assert row.split()[-2:] == ["4", "ok"], "the moved column counts them all"
+    # Without an address no line is marked.
+    report["relocated"] = [report["relocated"][0]]
+    rr.name_report(report, {3: rr.RegionInfo("mma")})
+    text = rr.format_report(report)
+    assert 'region "mma": arithmetic written here and emitted outside it (allowed):\n  ' in text
+    assert "address" not in text
+
+
+def test_the_hoist_is_named_as_the_cause_of_what_it_took_out_and_was_merged():
+    """A removed item ``by`` ``"hoisted"`` left the loop under hoist=True and was merged or deleted there: it is
+    counted as hoisted and said apart from what was folded."""
+    report = _report()
+    order = report["regions"][0]["order"]
+    folded = [{"pos": -1, "k": k, "asm": "", "ir": ir} for k, ir in ((1, "bitcast"), (2, "bitcast"))]
+    merged = [
+        {"pos": -1, "k": k, "asm": "", "ir": ir, "by": "hoisted"} for k, ir in ((5, "mul"), (6, "mul"), (7, "add"))
+    ]
+    listed = {"pos": -1, "k": 9, "asm": "s_mov_b32 s12, 0x4000", "by": "now in bb.3", "ir": "mul"}
+    order.update(removed=folded + merged, hoisted=[listed])
+    rr.check_report(report)  # asked for, never a violation
+    lines = rr.format_report(report).splitlines()
+    assert 'region "mma": 2 instructions folded or merged away (allowed): bitcast 2' not in lines  # unnamed region
+    assert "region #3: 2 instructions folded or merged away (allowed): bitcast 2" in lines
+    assert (
+        "region #3: 3 instructions taken out of the loop by hoist=True, then merged with an identical one or deleted "
+        "there: mul 2, add 1"
+    ) in lines
+    header = next(line for line in lines if line.startswith("region "))
+    row = next(line for line in lines if line.startswith("region #3"))
+    assert header.split()[-2:] == ["hoisted", "order"]
+    assert row.split()[-2:] == ["4", "ok"], "what left the loop: 1 listed, 3 merged there"
+    # With the listing every removed instruction is a row, the hoisted ones with their cause.
+    text = rr.format_report(report, listing=True)
+    rows = [line.split() for line in text.splitlines() if line.startswith("removed ")]
+    assert ["removed", "pos", "-1", "(k", "5)", "[by", "hoisted]"] in rows and [
+        "removed",
+        "pos",
+        "-1",
+        "(k",
+        "1)",
+    ] in rows
+    # Another "by" a later LLVM may write is printed as written and counted with the folded ones.
+    order["removed"] = folded + [dict(merged[0], by="something else")]
+    assert "region #3: 3 instructions folded or merged away (allowed): bitcast 2, mul 1" in rr.format_report(report)
+    # A placement marker is not listed under the table, so the column does not count it either.
+    order.update(removed=[dict(merged[0], ir="llvm.amdgcn.sched.barrier")], hoisted=[])
+    row = next(line for line in rr.format_report(report).splitlines() if line.startswith("region #3"))
+    assert row.split()[-2:] == ["0", "ok"]
+
+
+def test_a_lock_error_names_the_hoist(kernel_file):
+    """A lock error on a region hoist=True took instructions out of says so first: a lock written without it fails on them."""
+    rr.check_locks(_report(), _regions(kernel_file), update=True)
+    hoisted = _report(listing=LISTING[:4])
+    hoisted["regions"][0]["order"].update(
+        removed=[{"pos": -1, "k": 12, "asm": "", "ir": "add", "by": "hoisted"}], hoisted=[]
+    )
+    with pytest.raises(rr.RegionError, match="is locked but was not emitted") as exc:
+        rr.check_locks(hoisted, _regions(kernel_file))
+    assert (
+        "\n  hoist=True took 1 instructions of the region out of its loop (the hoisted column of the report); if the "
+        "lock was written without hoist=True, they are among the changes below\n  removed: position 4 "
+    ) in str(exc.value)
+    # The same difference without the hoist: no such line.
+    del hoisted["regions"][0]["order"]["removed"][0]["by"]
+    with pytest.raises(rr.RegionError, match="is locked but was not emitted") as plain:
+        rr.check_locks(hoisted, _regions(kernel_file))
+    assert "hoist=True" not in str(plain.value)
+
+
+@pytest.mark.parametrize("left", ["hoisted", "removed"])
+def test_a_lock_written_with_the_hoist_passes_and_an_edit_is_not_blamed_on_it(kernel_file, left):
+    """A lock written from a compile in which hoist=True took instructions out of the loop matches that compile; an
+    operand edited later is an error that does not open with the hoist."""
+    item = {"pos": -1, "k": 12, "asm": "", "ir": "add"}
+
+    def report(listing=LISTING):
+        out = _report(listing=listing)
+        order = out["regions"][0]["order"]
+        if left == "hoisted":
+            order.update(hoisted=[dict(item, asm="s_add_i32 s5, s2, 1", by="now in bb.3")])
+        else:
+            order.update(removed=[dict(item, by="hoisted")], hoisted=[])
+        return out
+
+    rr.check_locks(report(), _regions(kernel_file), update=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rr.check_locks(report(), _regions(kernel_file))
+    assert not [w for w in caught if issubclass(w.category, rr.RegionWarning)]
+    edited = LISTING[:3] + [LISTING[3].replace("offset:2048", "offset:4096")] + LISTING[4:]
+    with pytest.raises(rr.RegionError, match="operands changed") as exc:
+        rr.check_locks(report(edited), _regions(kernel_file))
+    assert "hoist=True" not in str(exc.value)
+
+
 def test_removed_instructions_and_reported_copies_are_not_violations():
     report = _report()
     order = report["regions"][0]["order"]
@@ -418,7 +543,8 @@ def test_the_report_says_what_moved_what_was_added_and_what_nobody_planned():
     # Without the placed accumulators v64-v79.
     assert region["unplanned_registers"] == ["s4", "s8", "s20", "v2", "v12", "v20", "v30-v37", "v40-v41"]
     text = rr.format_report(report)
-    assert 'region "mma": arithmetic written here and emitted outside it (allowed):' in text
+    assert 'region "mma": arithmetic written here and emitted outside it (allowed); 1 of the 1 form an address:' in text
+    assert f"\n  address: {report['relocated'][0]}\n" in text
     assert 'region "mma": registers nobody planned: s4 s8 s20 v2 v12 v20 v30-v37 v40-v41' in text
     row = next(line for line in text.splitlines() if line.startswith('region "mma"  manual'))
     # insts, waits and nops as written+added, copies, footprints, moved, order.
@@ -617,47 +743,73 @@ def test_listing_differences_are_named_by_what_happened():
     assert rr.diff_listing(lines, list(lines)) == []
 
 
-def test_a_change_of_what_the_compiler_added_fails_the_lock_one_line_each(kernel_file, monkeypatch):
+def _lock_warning(report, regions):
+    """The one :class:`RegionWarning` of a lock check that passes, and nothing else."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert rr.check_locks(report, regions) == []
+    texts = [str(w.message) for w in caught]
+    assert len(texts) == 1 and all(issubclass(w.category, rr.RegionWarning) for w in caught), texts
+    return texts[0]
+
+
+_ADDED_HEAD = (
+    "region lock: what the compiler added changed; the instructions, their order and the waves per SIMD are as locked"
+)
+_ADDED_TAIL = (
+    "Code in front of a region can change what the compiler adds inside it: for example, a load it leaves pending "
+    "is waited for at its first use in the region. A wait written in front of the region, or of its loop, keeps that out of the "
+    "region. If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update."
+)
+
+
+def test_a_change_of_what_the_compiler_added_is_a_warning_one_line_each(kernel_file, monkeypatch):
     rr.check_locks(_report(), _regions(kernel_file), update=True)
+    before = rr.lock_file(kernel_file).read_text()
     moved = _report(padding=((1, "s_waitcnt lgkmcnt(0)"), (2, "s_nop 1"), (3, "s_nop 0")))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        with pytest.raises(rr.RegionError) as exc:
-            rr.check_locks(moved, _regions(kernel_file))
-    assert str(exc.value) == (
-        "region lock check failed\n"
-        "[gemm_kernel_0/mma@gfx942] what the compiler added changed (2 locked, 3 now):\n"
-        f"  - s_waitcnt lgkmcnt(0) after position 0 ('{VALUES[0]}')\n"
-        f"  + s_waitcnt lgkmcnt(0) after position 1 ('{VALUES[1]}')\n"
-        f"  + s_nop 0 after position 3 ('{VALUES[3]}')\n"
-        "If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update."
+    assert _lock_warning(moved, _regions(kernel_file)) == "\n".join(
+        [
+            _ADDED_HEAD,
+            "[gemm_kernel_0/mma@gfx942] what the compiler added changed (2 locked, 3 now):",
+            f"  - s_waitcnt lgkmcnt(0) after position 0 ('{VALUES[0]}')",
+            f"  + s_waitcnt lgkmcnt(0) after position 1 ('{VALUES[1]}')",
+            f"  + s_nop 0 after position 3 ('{VALUES[3]}')",
+            _ADDED_TAIL,
+        ]
     )
+    assert rr.lock_file(kernel_file).read_text() == before, "a warning must not touch the lock"
+    # Made an error by the author's filter, it is the same text.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rr.RegionWarning)
+        with pytest.raises(rr.RegionWarning, match=re.escape(_ADDED_HEAD)):
+            rr.check_locks(moved, _regions(kernel_file))
     # The report keeps it, with what the lock holds, and the table shows the counts against the lock.
     region = rr.name_report(moved, _regions(kernel_file))["regions"][0]
-    with pytest.raises(rr.RegionError):
-        rr.check_locks(moved, _regions(kernel_file))
+    _lock_warning(moved, _regions(kernel_file))
     assert region["locked"] == {"waits": 1, "nops": 1, "copies": 0}
     assert len(region["padding_changes"]) == 3
     row = next(line for line in rr.format_report(moved).splitlines() if line.startswith('region "mma"  manual'))
     assert "0+1" in row and "0+2 (lock 1)" in row
     # One of two equal lines in one place is a change too.
     doubled = _report(padding=((0, "s_waitcnt lgkmcnt(0)"), (2, "s_nop 1"), (2, "s_nop 1")))
-    with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(2 locked, 3 now\):") as twice:
-        rr.check_locks(doubled, _regions(kernel_file))
-    assert str(twice.value).count("\n  + s_nop 1 after position 2 ") == 1 and "\n  - " not in str(twice.value)
+    twice = _lock_warning(doubled, _regions(kernel_file))
+    assert "what the compiler added changed (2 locked, 3 now):" in twice
+    assert twice.count("\n  + s_nop 1 after position 2 ") == 1 and "\n  - " not in twice
     rr.check_locks(doubled, _regions(kernel_file), update=True)
-    with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(3 locked, 2 now\):") as once:
-        rr.check_locks(_report(), _regions(kernel_file))
-    assert str(once.value).count("\n  - s_nop 1 after position 2 ") == 1 and "\n  + " not in str(once.value)
+    once = _lock_warning(_report(), _regions(kernel_file))
+    assert "what the compiler added changed (3 locked, 2 now):" in once
+    assert once.count("\n  - s_nop 1 after position 2 ") == 1 and "\n  + " not in once
     rr.check_locks(_report(), _regions(kernel_file), update=True)
-    # Together with a difference of the instructions: both, in one error.
+    # Together with a difference of the instructions: both, in one error, and no warning.
     changed = copy.deepcopy(moved)
     changed["regions"][0]["listing"][3]["asm"] = "ds_read_b128 v[34:37], v2 offset:4096"
-    with pytest.raises(rr.RegionError, match="operands changed") as both:
-        rr.check_locks(changed, _regions(kernel_file))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(rr.RegionError, match="operands changed") as both:
+            rr.check_locks(changed, _regions(kernel_file))
     assert "\n[gemm_kernel_0/mma@gfx942] what the compiler added changed (2 locked, 3 now):\n" in str(both.value)
-    assert "note:" not in str(both.value)
-    # The lock means "no change", whatever hazards= of the region says about a wait the compiler needs.
+    assert "note:" not in str(both.value) and _ADDED_HEAD not in str(both.value)
+    # Whatever hazards= of the region says about a wait the compiler needs, the change is the warning.
     with pytest.warns(rr.RegionWarning, match="rewritten"):
         rr.check_locks(_report(), _regions(kernel_file, compiler="check"), update=True)
     for hazards in ("warn", "error", "fix"):
@@ -665,13 +817,39 @@ def test_a_change_of_what_the_compiler_added_fails_the_lock_one_line_each(kernel
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert rr.check_locks(_report(), check) == []
-            with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(2 locked, 3 now\):"):
-                rr.check_locks(moved, check)
+        assert "what the compiler added changed (2 locked, 3 now):" in _lock_warning(moved, check)
     # With the update switch nothing is compared: the lock is rewritten with what the compiler adds now.
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     rr.check_locks(moved, check)
     monkeypatch.delenv("FLYDSL_REGION_LOCK")
-    assert rr.check_locks(moved, check) == []
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert rr.check_locks(moved, check) == []
+
+
+def test_a_lock_error_carries_the_change_of_what_was_added_in_another_region(kernel_file):
+    """One compile, one error: a region whose instructions changed fails the lock, and the change of what was
+    added in another locked region is a line of that error, not a warning given beside it."""
+
+    def two(padding=((0, "s_waitcnt lgkmcnt(0)"), (2, "s_nop 1")), tail="v_add_u32_e32 v20, s4, v12"):
+        report = _report(padding=padding)
+        report["regions"].append(_entry(5, "0", "bb.6", [tail], first=10))
+        return report
+
+    regions = {**_regions(kernel_file), 5: rr.RegionInfo("tail", lock=True, kernel_file=str(kernel_file))}
+    rr.check_locks(two(), regions, update=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert rr.check_locks(two(), regions) == []
+        with pytest.raises(rr.RegionError, match="operands changed") as exc:
+            rr.check_locks(
+                two(padding=((1, "s_waitcnt lgkmcnt(0)"), (2, "s_nop 1")), tail="v_add_u32_e32 v20, 4, v12"), regions
+            )
+    text = str(exc.value)
+    assert "\n[gemm_kernel_0/mma@gfx942] what the compiler added changed (2 locked, 2 now):\n" in text
+    assert "[gemm_kernel_0/tail@gfx942] no longer matches" in text
+    assert text.index("/mma@") < text.index("/tail@"), "in the order of the regions"
+    assert text.endswith("If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update.")
 
 
 def test_what_the_compiler_added_is_compared_where_the_instructions_are_the_locked_ones(kernel_file):
@@ -764,11 +942,11 @@ def test_a_copy_between_unplanned_registers_is_the_allocators(kernel_file):
         "~ v_mov_b32_e32 v19, v12",
         VALUES[4],
     ]
-    # What the allocator added against the lock: the instructions are the locked ones, and the lock fails.
-    with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(2 locked, 3 now\):") as caught:
-        rr.check_locks(copied, _regions(kernel_file))
-    assert f"  + v_mov_b32_e32 v19, v12 after position 3 ('{VALUES[3]}')" in str(caught.value)
-    assert "no longer matches" not in str(caught.value)
+    # What the allocator added against the lock: the instructions are the locked ones, and it is told.
+    caught = _lock_warning(copied, _regions(kernel_file))
+    assert "what the compiler added changed (2 locked, 3 now):" in caught
+    assert f"  + v_mov_b32_e32 v19, v12 after position 3 ('{VALUES[3]}')" in caught
+    assert "no longer matches" not in caught
     # Locked with the copy: another register for it is the allocator's choice, as for the instructions.
     rr.check_locks(copied, _regions(kernel_file), update=True)
     renumbered = _report(listing=[*LISTING[:4], "v_mov_b32_e32 v23, v12", "v_add_u32_e32 v20, s4, v23"])
@@ -777,16 +955,15 @@ def test_a_copy_between_unplanned_registers_is_the_allocators(kernel_file):
         assert rr.check_locks(renumbered, _regions(kernel_file)) == []
     # A copy in another place, a second one and none are changes of what the compiler added.
     elsewhere = _report(listing=[*LISTING[:3], "v_mov_b32_e32 v19, v12", LISTING[3], "v_add_u32_e32 v20, s4, v19"])
-    with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(3 locked, 3 now\):") as moved:
-        rr.check_locks(elsewhere, _regions(kernel_file))
-    assert f"  - v_mov_b32_e32 v19, v12 after position 3 ('{VALUES[3]}')" in str(moved.value)
-    assert f"  + v_mov_b32_e32 v19, v12 after position 2 ('{VALUES[2]}')" in str(moved.value)
+    moved = _lock_warning(elsewhere, _regions(kernel_file))
+    assert "what the compiler added changed (3 locked, 3 now):" in moved
+    assert f"  - v_mov_b32_e32 v19, v12 after position 3 ('{VALUES[3]}')" in moved
+    assert f"  + v_mov_b32_e32 v19, v12 after position 2 ('{VALUES[2]}')" in moved
     twice = _report(listing=[*listing[:5], "v_mov_b32_e32 v21, v12", listing[5]])
-    with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(3 locked, 4 now\):") as second:
-        rr.check_locks(twice, _regions(kernel_file))
-    assert str(second.value).count("\n  + v_mov_b32_e32") == 1 and "\n  - " not in str(second.value)
-    with pytest.raises(rr.RegionError, match=r"what the compiler added changed \(3 locked, 2 now\):"):
-        rr.check_locks(_report(), _regions(kernel_file))
+    second = _lock_warning(twice, _regions(kernel_file))
+    assert "what the compiler added changed (3 locked, 4 now):" in second
+    assert second.count("\n  + v_mov_b32_e32") == 1 and "\n  - " not in second
+    assert "what the compiler added changed (3 locked, 2 now):" in _lock_warning(_report(), _regions(kernel_file))
     rr.check_locks(_report(), _regions(kernel_file), update=True)
     # With lock="literal" a copy is an instruction like any other.
     literal = _regions(kernel_file, lock="literal")
@@ -997,6 +1174,21 @@ def _branch_regions(kernel_file, lock=True):
         3: rr.RegionInfo("epi", lock=lock, kernel_file=str(kernel_file)),
         4: rr.RegionInfo("sum", lock=lock, kernel_file=str(kernel_file), compiler="check"),
     }
+
+
+def test_a_missing_instruction_of_a_region_of_several_parts_opens_with_the_hoist(kernel_file):
+    """The changes of a region of several parts carry the part in front; the hoist sentence still sees a removal."""
+    rr.check_locks(
+        rr.name_report(_branch_report(), _branch_regions(kernel_file)), _branch_regions(kernel_file), update=True
+    )
+    report = _branch_report(then=("v_add_u32_e32 v9, v4, v0",))
+    then = next(e for e in report["regions"] if e["id"] == 3 and e["part"] == "0.then.0")
+    then["order"]["removed"] = [{"pos": -1, "k": 4, "asm": "", "ir": "load", "by": "hoisted"}]
+    with pytest.raises(rr.RegionError) as exc:
+        rr.check_locks(rr.name_report(report, _branch_regions(kernel_file)), _branch_regions(kernel_file))
+    text = str(exc.value)
+    assert "part 0.then.0: removed: " in text
+    assert "hoist=True took 1 instructions of the region out of its loop" in text
 
 
 def test_a_region_with_a_branch_is_locked_part_by_part(kernel_file):

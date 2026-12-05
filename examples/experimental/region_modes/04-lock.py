@@ -2,7 +2,8 @@
 # Copyright (c) 2026 FlyDSL Project Contributors
 
 """A changed order or register is caught: ``lock=True`` keeps what a region emitted in the lock file beside the
-source, ``04-lock.py.regions.lock``, and a compile whose region differs from it is refused.
+source, ``04-lock.py.regions.lock``, and a compile whose region differs from it is refused. A change of only the
+waits, nops and copies the compiler added is told by a ``flydsl.RegionWarning``, and the compile goes on.
 
 Run: ``python3 examples/experimental/region_modes/04-lock.py``
 
@@ -15,12 +16,16 @@ Look at:
 - ``the buffers made in another order``: an edit outside the regions that only moves the buffers to other
   scalar registers. Region "tile" (``lock=True``) still matches its lock, region "store" (``lock="literal"``,
   every register kept as it is) is refused;
+- ``a nop written between the two regions``: an edit outside the regions that changes only what the compiler
+  adds inside region "store" (its nop is no longer needed). The instructions are the locked ones: the
+  ``flydsl.RegionWarning`` names the change, and the kernel is compiled;
 - the last two lines: the commands that write the lock again, after a change that is meant.
 """
 
 import os
 import re
 import sys
+import warnings
 
 import torch
 
@@ -42,7 +47,7 @@ C_AT = 16  # the accumulators are placed in v16 to v31: the planned registers of
 # What the kernel is traced with. A lock section is named by the kernel, the region, the target, the types of the
 # arguments and the constants the kernel function closes over. This table is none of them: it is read from the
 # module while the kernel is traced, so a variant is, to the lock, the region of the kernel as it stands.
-_traced = {"table": TABLE, "buffers": "ABC"}
+_traced = {"table": TABLE, "buffers": "ABC", "between": None}
 
 
 def buffer_tensors(order, **tensors):
@@ -96,6 +101,8 @@ def tile_kernel(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor):
 
     with fx.region("tile", mode="manual", lock=True):  # unplanned registers are compared as values
         emit(_traced["table"], view, mma_atom, copy_atom)
+    if _traced["between"] is not None:
+        fx.rocdl.s_nop(_traced["between"])  # outside both regions
     with fx.region("store", mode="manual", lock="literal"):  # every register is compared as emitted
         fx.copy(copy_atom, src_C, dst_C, pred=None)
 
@@ -173,6 +180,18 @@ def compile_demo() -> None:
     assert f"[{key['store']}]" in message and "operands changed" in message, message
     print('region "store", lock="literal": refused')
     print("\n".join(message.splitlines()[:3] + ["..."]))
+
+    print("\n== a nop written between the two regions: fx.rocdl.s_nop(1), outside both")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", flydsl.RegionWarning)
+        edited = _report(between=1)
+    assert isinstance(edited, dict), f"an edit that changes only what the compiler adds is refused:\n{edited}"
+    (told,) = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
+    print("flydsl.RegionWarning, and the kernel is compiled:")
+    lines = told.splitlines()
+    print("\n".join(lines[:4] + ["..."] * (len(lines) > 4)))
+    assert told.startswith("region lock: what the compiler added changed") and f"[{key['store']}]" in told, told
+    assert f"[{key['tile']}]" not in told and "- s_nop" in told, told
 
     print("\n== to write the lock again after a change that is meant: once per target it has a section for, no device")
     for arch in ("gfx942", "gfx950"):
