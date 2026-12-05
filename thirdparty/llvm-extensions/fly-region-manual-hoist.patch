@@ -1,8 +1,8 @@
 diff --git a/llvm/include/llvm/CodeGen/TargetInstrInfo.h b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
-index e1fb7ef33..3e2d29cf7 100644
+index e1fb7ef33..ce4e1ba2f 100644
 --- a/llvm/include/llvm/CodeGen/TargetInstrInfo.h
 +++ b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
-@@ -488,6 +488,13 @@ public:
+@@ -488,6 +488,19 @@ public:
      return true;
    }
  
@@ -13,17 +13,24 @@ index e1fb7ef33..3e2d29cf7 100644
 +    return DebugLoc();
 +  }
 +
++  /// MachineLICM calls this for an instruction that it takes out of its
++  /// loop, while \p MI is in its block: before it moves \p MI in front of
++  /// the loop, and before it deletes \p MI because an identical instruction
++  /// stands there.
++  virtual void noteHoisted(const MachineInstr &MI) const {}
++
    /// Re-issue the specified 'original' instruction at the
    /// specific location targeting a new destination register.
    /// The register in Orig->getOperand(0).getReg() will be substituted by
 diff --git a/llvm/lib/CodeGen/MachineLICM.cpp b/llvm/lib/CodeGen/MachineLICM.cpp
-index b7b29ba9f..b7f1409b2 100644
+index b7b29ba9f..5129c1d82 100644
 --- a/llvm/lib/CodeGen/MachineLICM.cpp
 +++ b/llvm/lib/CodeGen/MachineLICM.cpp
-@@ -749,13 +749,15 @@ void MachineLICMImpl::HoistPostRA(MachineInstr *MI, Register Def,
+@@ -749,13 +749,16 @@ void MachineLICMImpl::HoistPostRA(MachineInstr *MI, Register Def,
  
    // Splice the instruction to the preheader.
    MachineBasicBlock *MBB = MI->getParent();
++  TII->noteHoisted(*MI);
 +  DebugLoc HoistedDL = TII->getDebugLocWhenHoisted(*MI);
    Preheader->splice(Preheader->getFirstTerminator(), MBB, MI);
  
@@ -37,7 +44,16 @@ index b7b29ba9f..b7f1409b2 100644
  
    // Add register to livein list to all the BBs in the current loop since a
    // loop invariant must be kept live throughout the whole loop. This is
-@@ -1672,13 +1674,15 @@ unsigned MachineLICMImpl::Hoist(MachineInstr *MI, MachineBasicBlock *Preheader,
+@@ -1653,6 +1656,8 @@ unsigned MachineLICMImpl::Hoist(MachineInstr *MI, MachineBasicBlock *Preheader,
+     FirstInLoop = false;
+   }
+ 
++  TII->noteHoisted(*MI);
++
+   // Look for opportunity to CSE the hoisted instruction.
+   unsigned Opcode = MI->getOpcode();
+   bool HasCSEDone = false;
+@@ -1672,13 +1677,15 @@ unsigned MachineLICMImpl::Hoist(MachineInstr *MI, MachineBasicBlock *Preheader,
  
    if (!HasCSEDone) {
      // Otherwise, splice the instruction to the preheader.
@@ -55,7 +71,7 @@ index b7b29ba9f..b7f1409b2 100644
      // Update register pressure for BBs from header to this block.
      UpdateBackTraceRegPressure(MI);
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
-index 330f3b189..92cfcc5ed 100644
+index 330f3b189..51dc63fe7 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
 @@ -26,6 +26,7 @@
@@ -86,7 +102,7 @@ index 330f3b189..92cfcc5ed 100644
  static const char *const RegionsAttr = "amdgpu-fly-regions";
  static const char *const TagsMD = "amdgpu.fly.tags";
  // The file of the scope every tag is a location in.
-@@ -129,6 +142,112 @@ bool AMDGPU::isFlyManualOrder(const MachineInstr &MI, FlyFence Fence) {
+@@ -129,6 +142,145 @@ bool AMDGPU::isFlyManualOrder(const MachineInstr &MI, FlyFence Fence) {
    return Default;
  }
  
@@ -101,6 +117,22 @@ index 330f3b189..92cfcc5ed 100644
 +             .getInstrInfo()
 +             ->getName(MI.getOpcode())
 +             .contains("_SCHEDULE_");
++}
++
++/// Whether the value in \p Reg has its place in the code: a register
++/// placement reads it, or an inline assembly takes it in a register that it
++/// also writes (a value anchor: an output tied to the input) and nothing
++/// else reads it. With a second reader the value is copied into the
++/// register of the anchor wherever its producer stands.
++static bool isFlyPlacedValue(Register Reg, const MachineRegisterInfo &MRI) {
++  for (const MachineOperand &MO : MRI.use_nodbg_operands(Reg)) {
++    const MachineInstr &Use = *MO.getParent();
++    if (isFlyPlacement(Use))
++      return true;
++    if (Use.isInlineAsm() && MO.isTied() && MRI.hasOneNonDBGUse(Reg))
++      return true;
++  }
++  return false;
 +}
 +
 +bool AMDGPU::mayFlyManualHoist(const MachineInstr &MI) {
@@ -133,14 +165,12 @@ index 330f3b189..92cfcc5ed 100644
 +      MI.getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
 +      MI.getOpcode() == AMDGPU::FLY_REGION_END)
 +    return false;
-+  // The instruction that defines a placed register stays with the placement;
-+  // what that instruction reads may go.
++  // The instruction that produces a placed or anchored value stays where
++  // the value has its place; what that instruction reads may go.
 +  const MachineRegisterInfo &MRI = MF.getRegInfo();
 +  for (const MachineOperand &MO : MI.all_defs())
-+    if (MO.getReg().isVirtual())
-+      for (const MachineInstr &Use : MRI.use_nodbg_instructions(MO.getReg()))
-+        if (isFlyPlacement(Use))
-+          return false;
++    if (MO.getReg().isVirtual() && isFlyPlacedValue(MO.getReg(), MRI))
++      return false;
 +
 +  unsigned Tag = getFlyTag(MI);
 +  if (!Tag)
@@ -170,12 +200,22 @@ index 330f3b189..92cfcc5ed 100644
 +                                         Tags->getFile(), 1);
 +}
 +
++/// The tag of \p MI if MachineLICM, taking \p MI out of a loop, gives it
++/// the location of a hoisted instruction; 0 if not.
++static unsigned getFlyTagToHoist(const MachineInstr &MI) {
++  unsigned Tag = FlyManualHoist ? AMDGPU::getFlyTag(MI) : 0;
++  if (!Tag || !AMDGPU::isFlyManualTag(MI.getDebugLoc()) ||
++      !AMDGPU::mayFlyManualHoist(MI))
++    return 0;
++  return Tag;
++}
++
 +DebugLoc AMDGPU::getFlyHoistedLoc(const MachineInstr &MI) {
 +  // Hoisted once and taken out of one more loop: it stays what it is.
 +  if (getFlyHoistedTag(MI))
 +    return MI.getDebugLoc();
-+  unsigned Tag = FlyManualHoist ? getFlyTag(MI) : 0;
-+  if (!Tag || !isFlyManualTag(MI.getDebugLoc()) || !mayFlyManualHoist(MI))
++  unsigned Tag = getFlyTagToHoist(MI);
++  if (!Tag)
 +    return DebugLoc();
 +  const Function &F = MI.getMF()->getFunction();
 +  const DILexicalBlockFile *Scope = flyHoistedScope(getFlyTagTable(F), true);
@@ -183,6 +223,15 @@ index 330f3b189..92cfcc5ed 100644
 +    return DebugLoc();
 +  return DILocation::get(F.getContext(), Tag, MI.getDebugLoc().getCol(),
 +                         const_cast<DILexicalBlockFile *>(Scope));
++}
++
++void AMDGPU::noteFlyHoisted(const MachineInstr &MI) {
++  unsigned Tag = getFlyHoistedTag(MI);
++  if (!Tag)
++    Tag = getFlyTagToHoist(MI);
++  if (Tag)
++    MI.getMF()->getInfo<SIMachineFunctionInfo>()->getFlyHoistedTags().push_back(
++        Tag);
 +}
 +
 +unsigned AMDGPU::getFlyHoistedTag(const MachineInstr &MI) {
@@ -200,7 +249,7 @@ index 330f3b189..92cfcc5ed 100644
    return MF.getInfo<SIMachineFunctionInfo>()->hasFlyReportRegion() &&
           flyRegionReportRequested() && !FlyRegionReportPassesAdd;
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-index 89a68c324..0558d9187 100644
+index 89a68c324..1e4efe7b8 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 @@ -60,6 +60,10 @@ enum FlyRegionFlags : unsigned {
@@ -214,7 +263,7 @@ index 89a68c324..0558d9187 100644
  };
  
  /// True if a region with the flags \p Flags is emitted as written.
-@@ -82,6 +86,37 @@ bool isFlyManualOrder(const Function &F, FlyFence Fence);
+@@ -82,6 +86,51 @@ bool isFlyManualOrder(const Function &F, FlyFence Fence);
  /// \p MI in its block decides, and without one the function's default mode.
  bool isFlyManualOrder(const MachineInstr &MI, FlyFence Fence);
  
@@ -232,9 +281,15 @@ index 89a68c324..0558d9187 100644
 +/// no place of its own goes: an instruction that selection made for
 +/// arithmetic, or one without a tag (a constant that selection
 +/// materialized). Never a memory access, an instruction with a side effect,
-+/// a call, a region marker, a register placement or the instruction that
-+/// defines the register it places, nor anything selected for an
-+/// instruction-level op (a memory access or a target intrinsic as written).
++/// a call, a region marker, a register placement, nor anything selected for
++/// an instruction-level op (a memory access or a target intrinsic as
++/// written). Nor the instruction that produces a value which has its place
++/// in the loop: one that a register placement reads, or that only an inline
++/// assembly reads, in a register it also writes (a value anchor). Taken
++/// out, the value would be held across the loop and copied into that
++/// register in every iteration. What the instruction reads may go, and so
++/// may the producer of an anchored value that has a second reader: that
++/// value is copied in front of the anchor in either place.
 +bool mayFlyManualHoist(const MachineInstr &MI);
 +
 +/// The location MachineLICM gives \p MI when it takes it out of a loop: none,
@@ -249,11 +304,19 @@ index 89a68c324..0558d9187 100644
 +/// (getFlyHoistedLoc), 0 if it is no such instruction.
 +unsigned getFlyHoistedTag(const MachineInstr &MI);
 +
++/// MachineLICM takes \p MI out of a loop. If getFlyHoistedLoc gives it the
++/// location of a hoisted instruction, its tag is kept with the function
++/// (SIMachineFunctionInfo::getFlyHoistedTags): the instruction may be
++/// deleted in favour of an identical one in front of the loop, there and
++/// then or by a later pass, or be folded into its reader, and the region
++/// report then says that the hoist removed it.
++void noteFlyHoisted(const MachineInstr &MI);
++
  /// True if the region report is written (-amdgpu-fly-region-report=).
  bool flyRegionReportRequested();
  
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
-index fd7052637..ed4244766 100644
+index fd7052637..7ce6095f9 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 @@ -20,6 +20,9 @@
@@ -344,7 +407,7 @@ index fd7052637..ed4244766 100644
          auto Lost = LostByOpcode.find(familyOpcode(MI->getOpcode()));
          // A tag selected to several instructions is in several lists.
          if (Lost != LostByOpcode.end())
-@@ -1636,13 +1673,24 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+@@ -1636,14 +1673,31 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
        SelectedOf.push_back({Index, Selected});
    }
  
@@ -361,17 +424,25 @@ index fd7052637..ed4244766 100644
 +
    // What was selected in a unit and is gone: removed, unless it was found
 -  // again without its tag.
-+  // again without its tag or was hoisted.
++  // again without its tag or was hoisted. The hoist removed what MachineLICM
++  // took out of a loop and is in no instruction: an identical one in front
++  // of the loop took its place, then or in a later pass, or a later pass
++  // folded it into its reader or found it dead there.
++  const std::vector<unsigned> &TakenOut =
++      MF.getInfo<SIMachineFunctionInfo>()->getFlyHoistedTags();
    for (auto &[Index, Selected] : SelectedOf) {
      DenseSet<unsigned> Listed;
      for (unsigned Tag : *Selected)
        if (!SeenTags.count(Tag) && !Relocated.count(Tag) &&
 -          Listed.insert(Tag).second)
+-        Entries[Index].Removed.push_back({-1, Tag, "", ""});
 +          !HoistedTags.count(Tag) && Listed.insert(Tag).second)
-         Entries[Index].Removed.push_back({-1, Tag, "", ""});
++        Entries[Index].Removed.push_back(
++            {-1, Tag, "", is_contained(TakenOut, Tag) ? HoistedKey : ""});
    }
  
-@@ -1794,6 +1842,8 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+   // An instruction of a region that is now outside of it. A wait or a nop
+@@ -1794,6 +1848,8 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
                  writeItems(J, "reordered", E.Reordered, Table);
                  writeItems(J, "duplicated", E.Duplicated, Table);
                  writeItems(J, "created", E.Created, Table);
@@ -380,7 +451,7 @@ index fd7052637..ed4244766 100644
                });
                writeProblems(J, E.Violations);
                J.attributeArray("plan", [&] {
-@@ -1894,7 +1944,8 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+@@ -1894,7 +1950,8 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
    }
  
    // Put back what the tags replaced, so that emitted line tables are those of
@@ -390,7 +461,7 @@ index fd7052637..ed4244766 100644
    // A request for a wait that is still here stands in a region that is
    // emitted as written, where the insertion of waits leaves every wait as it
    // is. It is reported above, as added; it has no encoding, so it is taken
-@@ -1907,6 +1958,8 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+@@ -1907,6 +1964,8 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
          Changed = true;
        } else if (unsigned Tag = AMDGPU::getFlyTag(MI)) {
          MI.setDebugLoc(DebugLoc(tagOriginal(Table, Tag)));
@@ -400,10 +471,10 @@ index fd7052637..ed4244766 100644
      }
    return Changed;
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
-index 4ff7192d3..87f9e3c5c 100644
+index 4ff7192d3..c587ef1c4 100644
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
-@@ -4822,7 +4822,12 @@ bool SIInstrInfo::shouldPostRASink(const MachineInstr &MI) const {
+@@ -4822,7 +4822,16 @@ bool SIInstrInfo::shouldPostRASink(const MachineInstr &MI) const {
  
  bool SIInstrInfo::shouldHoist(const MachineInstr &MI,
                                const MachineLoop *FromLoop) const {
@@ -414,21 +485,52 @@ index 4ff7192d3..87f9e3c5c 100644
 +
 +DebugLoc SIInstrInfo::getDebugLocWhenHoisted(const MachineInstr &MI) const {
 +  return AMDGPU::getFlyHoistedLoc(MI);
++}
++
++void SIInstrInfo::noteHoisted(const MachineInstr &MI) const {
++  AMDGPU::noteFlyHoisted(MI);
  }
  
  bool SIInstrInfo::isAlwaysGDS(uint32_t Opcode) const {
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
-index 7ec04ae5b..a603e397d 100644
+index 7ec04ae5b..356cfa10b 100644
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
-@@ -495,6 +495,7 @@ public:
+@@ -495,6 +495,8 @@ public:
    bool shouldPostRASink(const MachineInstr &MI) const override;
    bool shouldHoist(const MachineInstr &MI,
                     const MachineLoop *FromLoop) const override;
 +  DebugLoc getDebugLocWhenHoisted(const MachineInstr &MI) const override;
++  void noteHoisted(const MachineInstr &MI) const override;
  
    static bool isSALU(const MachineInstr &MI) {
      return SIInstrFlags::isSALU(MI);
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+index c64b7e7a7..3bc15303c 100644
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+@@ -1052,6 +1052,7 @@ private:
+   mutable std::vector<FlyRegionFinding> FlyRegionFindings;
+   mutable std::vector<FlyRegionEntryAdded> FlyRegionEntryAddedList;
+   mutable std::vector<FlyRegionWrittenWait> FlyRegionWrittenWaits;
++  mutable std::vector<unsigned> FlyHoistedTags;
+   mutable std::vector<FlyMIRRawFinding> FlyMIRRawFindings;
+   mutable std::vector<std::string> FlyMIRRawNotApplied;
+   mutable bool FlyMIRRawReported = false;
+@@ -1130,6 +1131,13 @@ public:
+     return FlyRegionWrittenWaits;
+   }
+ 
++  /// FlyDSL extension: the tags of the instructions of manual-mode code that
++  /// MachineLICM took out of a loop (AMDGPU::noteFlyHoisted), also of those
++  /// it deleted there in favour of an identical instruction. The region
++  /// report names the hoist for one that is in no final instruction. Not
++  /// written to MIR.
++  std::vector<unsigned> &getFlyHoistedTags() const { return FlyHoistedTags; }
++
+   /// FlyDSL extension: the passes that left the instructions of a raw region
+   /// as they are and report nothing about them
+   /// (SIInstrInfo::fenceFlyMIRRaw), for the region report.
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-again.mir b/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-again.mir
 new file mode 100644
 index 000000000..ceb9cecb2
@@ -515,6 +617,315 @@ index 000000000..ceb9cecb2
 +  bb.2:
 +    S_ENDPGM 0
 +...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-anchor.ll b/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-anchor.ll
+new file mode 100644
+index 000000000..0e9420636
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-anchor.ll
+@@ -0,0 +1,303 @@
++; FlyDSL region modes: under -amdgpu-fly-manual-hoist the instruction that
++; produces an anchored value stays in the loop of a region that asks, and the
++; region report says which instruction the hoist removed.
++;
++; A value anchor is an inline assembly without text that takes a value in a
++; register and gives it back in the same register (an output tied to the
++; input). The value has its place there: taken out of the loop it would be
++; held in one more register across the loop and copied into the register of
++; the anchor in every iteration. What the instruction reads may go.
++;
++; The producer stays only where the anchor can take its register: the anchor
++; is the only reader of the value. With a second reader the value is copied
++; in front of the anchor wherever the producer stands, so the producer goes.
++; RUN: rm -rf %t && mkdir %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-report=%t/off. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,IN %s
++; RUN: FileCheck --check-prefixes=R-OFF %s < %t/off.arms.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-hoist=1 -amdgpu-fly-region-report=%t/one. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OUT %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-hoist=1 -enable-new-pm < %s | FileCheck --check-prefixes=ASM,OUT %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-hoist=1 -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OUT %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-hoist=2 -amdgpu-fly-region-report=%t/two. < %s | FileCheck --check-prefixes=ASM,OUT %s
++; RUN: FileCheck --check-prefixes=R-ANCHOR %s < %t/one.anchor.json
++; RUN: FileCheck --check-prefixes=R-SECOND %s < %t/one.second.json
++; RUN: FileCheck --check-prefixes=R-ARMS %s < %t/one.arms.json
++; RUN: FileCheck --check-prefixes=R-ARMS %s < %t/two.arms.json
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++
++; The add produces the anchored value and stays; the multiply it reads goes.
++; The loop has no copy into the register of the anchor.
++;
++; R-ANCHOR:       "removed": [],
++; R-ANCHOR:       "created": [],
++; R-ANCHOR-NEXT:  "hoisted": [
++; R-ANCHOR:         "asm": "v_mul_lo_u32
++; R-ANCHOR-NEXT:    "by": "now in bb.0",
++; R-ANCHOR-NEXT:    "ir": "mul"
++; R-ANCHOR:       "listing": [
++; R-ANCHOR:         "asm": "v_add_u32_e32 [[A:v[0-9]+]], 0x4321, v{{[0-9]+}}",
++; R-ANCHOR:         "asm": "inlineasm",
++; R-ANCHOR-NEXT:    "defs": [
++; R-ANCHOR-NEXT:     "[[A]]"
++; ASM-LABEL: anchor:
++; IN:           {{^}}.LBB0_1:
++; IN:           v_mul_lo_u32
++; IN:           v_add_u32_e32 [[A:v[0-9]+]], 0x4321,
++; IN:           v_xor_b32_e32 v{{[0-9]+}}, s{{[0-9]+}}, [[A]]
++; IN:           s_cbranch_scc1 .LBB0_1
++; OUT:          v_mul_lo_u32
++; OUT:          {{^}}.LBB0_1:
++; OUT-NOT:      v_mul
++; OUT-NOT:      v_mov
++; OUT:          v_add_u32_e32 [[A:v[0-9]+]], 0x4321,
++; OUT:          v_xor_b32_e32 v{{[0-9]+}}, s{{[0-9]+}}, [[A]]
++; OUT-NOT:      v_mov
++; OUT:          s_cbranch_scc1 .LBB0_1
++define amdgpu_kernel void @anchor(ptr addrspace(1) %p, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %m = mul i32 %tid, %n
++  %x = add i32 %m, 17185
++  %a = call i32 asm sideeffect "", "=v,0"(i32 %x)
++  %v = xor i32 %a, %i
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %v, ptr addrspace(1) %g
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++; One anchor of two values: both producers stay.
++; ASM-LABEL: two:
++; IN:           {{^}}.LBB1_1:
++; IN:           v_mul_lo_u32
++; IN:           s_cbranch_scc1 .LBB1_1
++; OUT:          v_mul_lo_u32
++; OUT:          {{^}}.LBB1_1:
++; OUT-NOT:      v_mul
++; OUT-NOT:      v_mov
++; OUT:          v_add_u32_e32 [[A:v[0-9]+]], 0x4321,
++; OUT:          v_xor_b32_e32 [[B:v[0-9]+]], 0x1234,
++; OUT:          v_xad_u32 v{{[0-9]+}}, [[A]], s{{[0-9]+}}, [[B]]
++; OUT-NOT:      v_mov
++; OUT:          s_cbranch_scc1 .LBB1_1
++define amdgpu_kernel void @two(ptr addrspace(1) %p, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %m = mul i32 %tid, %n
++  %x = add i32 %m, 17185
++  %y = xor i32 %m, 4660
++  %s = call { i32, i32 } asm sideeffect "", "=v,=v,0,1"(i32 %x, i32 %y)
++  %a = extractvalue { i32, i32 } %s, 0
++  %b = extractvalue { i32, i32 } %s, 1
++  %v0 = xor i32 %a, %i
++  %v = add i32 %v0, %b
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %v, ptr addrspace(1) %g
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++; The same multiply in both arms of a branch in the loop. MachineLICM takes
++; the first out and deletes the second for it: the report lists the first as
++; hoisted and says of the second, which is in no instruction, that the hoist
++; removed it. Without the switch a removed instruction has no cause.
++;
++; R-OFF-NOT:      "by": "hoisted"
++; R-ARMS:         "removed": [
++; R-ARMS-NEXT:     {
++; R-ARMS-NEXT:      "pos": -1,
++; R-ARMS-NEXT:      "k": {{[0-9]+}},
++; R-ARMS-NEXT:      "asm": "",
++; R-ARMS-NEXT:      "by": "hoisted",
++; R-ARMS-NEXT:      "ir": "mul"
++; R-ARMS-NEXT:     }
++; R-ARMS-NEXT:    ],
++; R-ARMS:         "hoisted": [
++; R-ARMS:           "asm": "v_mul_lo_u32
++; R-ARMS-NEXT:      "by": "now in bb.0",
++; R-ARMS-NEXT:      "ir": "mul"
++; ASM-LABEL: arms:
++; OUT:          v_mul_lo_u32
++; OUT:          {{^}}.LBB2_1:
++; OUT-NOT:      v_mul
++; OUT:          s_endpgm
++define amdgpu_kernel void @arms(ptr addrspace(1) %p, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %odd = and i32 %i, 1
++  %c0 = icmp eq i32 %odd, 0
++  br i1 %c0, label %even, label %other
++
++even:
++  %m0 = mul i32 %tid, %n
++  %v0 = xor i32 %m0, %i
++  store volatile i32 %v0, ptr addrspace(1) %g
++  br label %latch
++
++other:
++  %m1 = mul i32 %tid, %n
++  %v1 = add i32 %m1, %i
++  store volatile i32 %v1, ptr addrspace(1) %g
++  br label %latch
++
++latch:
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++; The anchored value has a second reader, behind the loop: its copy into the
++; register of the anchor stays in the loop with the producer in either place,
++; so the add goes with the multiply.
++;
++; R-SECOND:       "removed": [],
++; R-SECOND:       "hoisted": [
++; R-SECOND:         "asm": "v_mul_lo_u32
++; R-SECOND-NEXT:    "by": "now in bb.0",
++; R-SECOND-NEXT:    "ir": "mul"
++; R-SECOND:         "asm": "v_add_u32_e32
++; R-SECOND-NEXT:    "by": "now in bb.0",
++; R-SECOND-NEXT:    "ir": "add"
++; R-SECOND:       "listing": [
++; ASM-LABEL: second:
++; IN:           {{^}}.LBB3_1:
++; IN:           v_add_u32_e32 v{{[0-9]+}}, 0x4321,
++; IN:           s_cbranch_scc1 .LBB3_1
++; OUT:          v_mul_lo_u32
++; OUT:          v_add_u32_e32 [[X:v[0-9]+]], 0x4321,
++; OUT:          {{^}}.LBB3_1:
++; OUT-NOT:      v_add_u32
++; OUT:          v_mov_b32_e32 [[A:v[0-9]+]], [[X]]
++; OUT-NOT:      v_add_u32
++; OUT:          v_xor_b32_e32 v{{[0-9]+}}, s{{[0-9]+}}, [[A]]
++; OUT:          s_cbranch_scc1 .LBB3_1
++define amdgpu_kernel void @second(ptr addrspace(1) %p, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %m = mul i32 %tid, %n
++  %x = add i32 %m, 17185
++  %a = call i32 asm sideeffect "", "=v,0"(i32 %x)
++  %v = xor i32 %a, %i
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %v, ptr addrspace(1) %g
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  %g2 = getelementptr i32, ptr addrspace(1) %p, i32 %n
++  store volatile i32 %x, ptr addrspace(1) %g2
++  ret void
++}
++
++; An inline assembly that reads the value and writes no register is no
++; anchor: the add goes.
++;
++; ASM-LABEL: reads:
++; IN:           {{^}}.LBB4_1:
++; IN:           v_add_u32_e32 v{{[0-9]+}}, 0x4321,
++; IN:           s_cbranch_scc1 .LBB4_1
++; OUT:          v_mul_lo_u32
++; OUT:          v_add_u32_e32 v{{[0-9]+}}, 0x4321,
++; OUT:          {{^}}.LBB4_1:
++; OUT-NOT:      v_add_u32
++; OUT:          s_cbranch_scc1 .LBB4_1
++define amdgpu_kernel void @reads(ptr addrspace(1) %p, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %m = mul i32 %tid, %n
++  %x = add i32 %m, 17185
++  call void asm sideeffect "", "v"(i32 %x)
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %i, ptr addrspace(1) %g
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++; The value reaches the anchor through a copy from a scalar register. Only
++; the copy produces the anchored value and stays, as the one move into the
++; register of the anchor; the shift it reads goes.
++;
++; ASM-LABEL: copy:
++; IN:           {{^}}.LBB5_1:
++; IN:           s_lshr_b64
++; IN:           s_cbranch_scc1 .LBB5_1
++; OUT:          s_lshr_b64 s{{\[}}[[X:[0-9]+]]:{{[0-9]+}}],
++; OUT:          {{^}}.LBB5_1:
++; OUT-NOT:      s_lshr_b64
++; OUT:          v_mov_b32_e32 [[A:v[0-9]+]], s[[X]]
++; OUT-NOT:      v_mov_b32_e32 v{{[0-9]+}}, v
++; OUT:          v_xor_b32_e32 v{{[0-9]+}}, s{{[0-9]+}}, [[A]]
++; OUT:          s_cbranch_scc1 .LBB5_1
++define amdgpu_kernel void @copy(ptr addrspace(1) %p, i32 %n, i64 %q) #0 {
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %sh = zext i32 %n to i64
++  %s = lshr i64 %q, %sh
++  %x = trunc i64 %s to i32
++  %a = call i32 asm sideeffect "", "=v,0"(i32 %x)
++  %v = xor i32 %a, %i
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %v, ptr addrspace(1) %g
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-debug.ll b/llvm/test/CodeGen/AMDGPU/fly-region-manual-hoist-debug.ll
 new file mode 100644
 index 000000000..6a8cdb695

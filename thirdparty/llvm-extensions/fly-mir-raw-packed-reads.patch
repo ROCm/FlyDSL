@@ -1,0 +1,215 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+index 77bec55e9..d02432a33 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+@@ -447,6 +447,13 @@ static cl::opt<bool> FlyMIRRawRegionExits(
+              "llvm.amdgcn.fly.mir.raw.region (off for testing: such a raw "
+              "region is refused)"));
+ 
++// Off, a packed instruction reads every 64-bit source whole.
++static cl::opt<bool> FlyMIRRawPackedReads(
++    "amdgpu-fly-mir-raw-packed-reads", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: a packed instruction of a raw region reads only the "
++             "half of a 64-bit source that its op_sel and op_sel_hi bits "
++             "name (off: the whole register)"));
++
+ namespace llvm {
+ // Defined in CodeGen/BranchFolding.cpp, where it switches the block moves of
+ // a function that has a raw region with exits. Here: off, M0 stands nowhere
+@@ -1388,6 +1395,49 @@ static bool keepsDestination(unsigned Opc) {
+   }
+ }
+ 
++/// What the instruction \p It reads of the register that is its source
++/// operand \p OpIdx: the register, or one half of a 64-bit one. A packed
++/// instruction computes the low half of its result from the half of the
++/// source that bit 2 of the source modifiers names (op_sel) and the high
++/// half from the one that bit 3 names (op_sel_hi). With both bits equal it
++/// reads that half only: s[4:5] with both clear is a read of s4. The
++/// mixed-precision instructions and the matrix ones give the bits another
++/// meaning and read the whole register here.
++static MCRegister getSourceRead(const Item &It, unsigned OpIdx,
++                                const SIInstrInfo &TII) {
++  MCRegister Reg = It.Ops[OpIdx].Reg;
++  if (!FlyMIRRawPackedReads || !TII.isVOP3P(It.Opc) || TII.isVOP3PMix(It.Opc) ||
++      TII.isWMMA(It.Opc) || TII.isSWMMAC(It.Opc))
++    return Reg;
++  AMDGPU::OpName Mods;
++  switch (AMDGPU::getOperandIdxName(It.Opc, OpIdx)) {
++  case AMDGPU::OpName::src0:
++    Mods = AMDGPU::OpName::src0_modifiers;
++    break;
++  case AMDGPU::OpName::src1:
++    Mods = AMDGPU::OpName::src1_modifiers;
++    break;
++  case AMDGPU::OpName::src2:
++    Mods = AMDGPU::OpName::src2_modifiers;
++    break;
++  default:
++    return Reg;
++  }
++  int ModsIdx = AMDGPU::getNamedOperandIdx(It.Opc, Mods);
++  if (ModsIdx < 0 || unsigned(ModsIdx) >= It.Ops.size() ||
++      It.Ops[ModsIdx].Kind != Operand::IsImm)
++    return Reg;
++  bool HighForLow = It.Ops[ModsIdx].Imm & SISrcMods::OP_SEL_0;
++  bool HighForHigh = It.Ops[ModsIdx].Imm & SISrcMods::OP_SEL_1;
++  const SIRegisterInfo &TRI = TII.getRegisterInfo();
++  const TargetRegisterClass *RC = TRI.getPhysRegBaseClass(Reg);
++  if (HighForLow != HighForHigh || !RC || TRI.getRegSizeInBits(*RC) != 64)
++    return Reg;
++  MCRegister Half =
++      TRI.getSubReg(Reg, HighForLow ? AMDGPU::sub1 : AMDGPU::sub0);
++  return Half ? Half : Reg;
++}
++
+ /// The registers the instruction \p It reads and writes as it is emitted: its
+ /// explicit operands and the implicit ones of its description. A destination
+ /// that the instruction may keep is read as well as written.
+@@ -1398,7 +1448,10 @@ static void getReadsAndWrites(const Item &It, const SIInstrInfo &TII,
+   for (unsigned OpIdx = 0, E = It.Ops.size(); OpIdx != E; ++OpIdx)
+     if (It.Ops[OpIdx].Kind == Operand::IsReg) {
+       bool IsDef = OpIdx < Desc.getNumDefs();
+-      (IsDef ? Writes : Reads).push_back(It.Ops[OpIdx].Reg);
++      if (IsDef)
++        Writes.push_back(It.Ops[OpIdx].Reg);
++      else
++        Reads.push_back(getSourceRead(It, OpIdx, TII));
+       if (IsDef && keepsDestination(It.Opc))
+         Reads.push_back(It.Ops[OpIdx].Reg);
+     }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-packed-reads-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-packed-reads-errors.ll
+new file mode 100644
+index 000000000..3e88ee986
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-packed-reads-errors.ll
+@@ -0,0 +1,68 @@
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null < %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null < %s 2>&1 | FileCheck -implicit-check-not=error: %s
++
++; A packed instruction in a raw region that reads a half of a 64-bit source
++; which nothing loaded or wrote (fly-mir-raw-packed-reads.ll has the reads of
++; one half that are accepted). These kernels load s[0:1] and the work-group
++; ids into s2, s3, s4.
++
++; The low half of the result from the low half of the source and the high
++; half from the high half (bit 3 of the source modifiers): both are read.
++; CHECK: error: {{.*}}in function both {{.*}}: fly.mir.raw: raw region 1: pos 2 ('V_PK_MUL_F32'): reads s5 at launch: the hardware loads the kernel argument pointer in s[0:1], the work-group id x in s2, the work-group id y in s3, the work-group id z in s4, and a register behind them only with another input enabled;
++define amdgpu_kernel void @both(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 1, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_MOV_B32_e32", !"v9", !"s3"},
++    !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 8, !"s[4:5]", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The halves crossed (bit 2): both are read.
++; CHECK: error: {{.*}}in function crossed {{.*}}: fly.mir.raw: raw region 2: pos 2 ('V_PK_MUL_F32'): reads s5 at launch:
++define amdgpu_kernel void @crossed(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 2, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_MOV_B32_e32", !"v9", !"s3"},
++    !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 4, !"s[4:5]", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The high half for both halves of the result (bits 2 and 3): s5 is the one
++; register that is read.
++; CHECK: error: {{.*}}in function high {{.*}}: fly.mir.raw: raw region 3: pos 2 ('V_PK_MUL_F32'): reads s5 at launch:
++define amdgpu_kernel void @high(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 3, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_MOV_B32_e32", !"v9", !"s3"},
++    !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 12, !"s[4:5]", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; The low half for both, of a source whose low half nothing loaded: s6 is
++; named, s7 is not.
++; CHECK: error: {{.*}}in function low {{.*}}: fly.mir.raw: raw region 4: pos 2 ('V_PK_MUL_F32'): reads s6 at launch:
++define amdgpu_kernel void @low(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 4, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_MOV_B32_e32", !"v9", !"s3"},
++    !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 0, !"s[6:7]", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; A packed instruction on 16-bit halves reads its 32-bit source whole.
++; CHECK: error: {{.*}}in function halves {{.*}}: fly.mir.raw: raw region 5: pos 1 ('V_PK_ADD_U16'): reads s5 at launch:
++define amdgpu_kernel void @halves(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 5, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_PK_ADD_U16", !"v6", i64 8, !"v8", i64 0, !"s5", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw(metadata)
++
++attributes #0 = { nounwind "amdgpu-no-dispatch-ptr" "amdgpu-no-queue-ptr" "amdgpu-no-dispatch-id" "amdgpu-no-implicitarg-ptr" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-packed-reads.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-packed-reads.ll
+new file mode 100644
+index 000000000..7e8d2d0ff
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-packed-reads.ll
+@@ -0,0 +1,55 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -stop-after=finalize-isel < %s | FileCheck -check-prefix=ISEL %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs < %s | FileCheck -check-prefix=GCN %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs < %s | FileCheck -check-prefix=GCN %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-raw-packed-reads=false -filetype=null < %s 2>&1 | FileCheck -check-prefix=WHOLE %s
++
++; What a raw region reads of a 64-bit source of a packed instruction. Bit 2
++; of the source modifiers (op_sel) names the half of the source that the low
++; half of the result is computed from, bit 3 (op_sel_hi) the half for the
++; high half. With both bits equal the instruction reads one half, and only
++; that half is a launch register, or needs a write in front. These kernels
++; load s[0:1] and the work-group ids into s2, s3, s4; nothing loads s5 to s7
++; (fly-mir-raw-packed-reads-errors.ll has the reads of both halves).
++;
++; With -amdgpu-fly-mir-raw-packed-reads=false every such source is read
++; whole, and both kernels read a register that nothing loaded or wrote.
++; WHOLE: error: {{.*}}in function low {{.*}}: fly.mir.raw: raw region 1: pos 2 ('V_PK_MUL_F32'): reads s5 at launch:
++; WHOLE: error: {{.*}}in function high {{.*}}: fly.mir.raw: raw region 2: pos 3 ('V_PK_MUL_F32'): reads s6 at launch:
++
++; Both bits clear: the low half, s4, for both halves of the result. s5 is
++; not read.
++; ISEL-LABEL: name: low
++; ISEL: liveins: $sgpr2, $sgpr3, $sgpr4{{$}}
++; ISEL: FLY_MIR_RAW 1, implicit $sgpr2, implicit $sgpr3, implicit $sgpr4, implicit-def $vgpr8, implicit-def $vgpr9, implicit-def $vgpr6_vgpr7{{$}}
++; GCN-LABEL: low:
++; GCN: v_pk_mul_f32 v[6:7], v[8:9], s[4:5] op_sel_hi:[1,0]
++define amdgpu_kernel void @low(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 1, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_MOV_B32_e32", !"v9", !"s3"},
++    !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 0, !"s[4:5]", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++; Both bits set: the high half, s7, which the raw region wrote. s6 is not
++; read.
++; ISEL-LABEL: name: high
++; ISEL: liveins: $sgpr2, $sgpr3{{$}}
++; ISEL: FLY_MIR_RAW 2, implicit $sgpr2, implicit $sgpr3, implicit-def $vgpr8, implicit-def $vgpr9, implicit-def $sgpr7, implicit-def $vgpr6_vgpr7{{$}}
++; GCN-LABEL: high:
++; GCN: s_mov_b32 s7, 0
++; GCN-NEXT: v_pk_mul_f32 v[6:7], v[8:9], s[6:7] op_sel:[0,1]
++define amdgpu_kernel void @high(i64 %a, ptr addrspace(1) %p) #0 {
++  call void @llvm.amdgcn.fly.mir.raw(metadata !{i32 2, !{
++    !{!"V_MOV_B32_e32", !"v8", !"s2"},
++    !{!"V_MOV_B32_e32", !"v9", !"s3"},
++    !{!"S_MOV_B32", !"s7", i64 0},
++    !{!"V_PK_MUL_F32", !"v[6:7]", i64 8, !"v[8:9]", i64 12, !"s[6:7]", i64 0, i64 0, i64 0, i64 0, i64 0},
++    !{!"S_ENDPGM", i64 0}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw(metadata)
++
++attributes #0 = { nounwind "amdgpu-no-dispatch-ptr" "amdgpu-no-queue-ptr" "amdgpu-no-dispatch-id" "amdgpu-no-implicitarg-ptr" }
