@@ -229,12 +229,16 @@ With `--func`, more flags cut the lifted kernel into several none regions, the h
   lifter can write` or `not lifted: <reason>`).
 - `--split A:B[,C:D...] --emit py` writes `<kernel>.split.py` (regions `part0`, `range1`, `part1`, ...,
   values passed with `r.bind` / `r.read`); without `--check` it is neither compiled as it stands nor
-  compared. With `--check` it compiles and compares it and fails on a differing instruction, a differing
-  launch state (register counts aside) or an `edge` record; a failed check removes the `.split.py` and its
-  code object (provisional). A refusal is one line, `NOT SPLIT: ...`. Where a branch crosses a cut, the
+  compared. With `--check` it compiles and compares it and fails on a differing instruction or a differing
+  launch state (register counts aside); a failed check removes the `.split.py` and its code object
+  (provisional). Waits, nops and branches the compiler added at region edges, each listed under `edge`,
+  pass (exit 0, file kept; nothing lifted) with `instruction identity: DIFFERENT` still in the report and
+  a line `the instructions differ only by the N instructions the compiler added at the edges of the
+  regions`. A refusal is one line, `NOT SPLIT: ...`. Where a branch crosses a cut, the
   regions get exits and the file is written with `fx.place`, `place.read` and `r.exit` (experimental); a
-  loop of regions with `two entries` or `two exit blocks` and `a value written on one way in only` are
-  refused, and `--lift` does not go with exits.
+  loop of regions with `two entries` or `two exit blocks` is refused, a value written on one way in only is
+  taken over (`written on one way in only:`; guarded against LLVM's `written`), and `--lift` does not go
+  with exits.
 - `--lift range1[,...]` with `--split` writes those ranges as loops of compiled code around one
   `compiler="check"` region each (the range without its back branch, as `tools/asm2region.py` writes it, on
   the original's registers). Only a counted loop is lifted: a compare of SCC and a conditional branch on SCC

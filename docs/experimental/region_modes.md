@@ -609,7 +609,8 @@ last statement of the region it is `this statement is none of them`, with the li
 LLVM refuses what depends on the registers the region writes and on the values: a value per lane bound to an
 `s` register (`value 0 is a value per lane and cannot be passed in the scalar register s80`), a value or a read type whose size is not that of its register, a read of a register the region
 does not write on every path and no bind gives, a register the code reads before it writes it and no bind
-gives, a flag (`scc`, `vcc`, `m0`) the code reads before it writes it, an instruction that ends the program or
+gives, a flag (`scc`, `vcc`, `m0`) the code reads before it writes it (for `m0`: unless the regions in front
+leave it, below), an instruction that ends the program or
 branches through a register, the indexed-register mode (`S_SET_GPR_IDX_ON`, and a write of a field of the
 mode register in which LLVM places the bit that enables the indexed-register mode), a write of the mode
 register that the compiler cannot save, and a write of, or a bind to, a register the kernel keeps for itself
@@ -650,6 +651,25 @@ refusal of its `S_ENDPGM` has one more note: `note: region "k" is a region insid
 written with preserves=("exec",). If the region is meant to be the whole kernel, leave preserves= out and write
 nothing outside it; otherwise end the region in front of S_ENDPGM`.
 
+**M0 from region to region.** M0 is a register the kernel reserves: the compiler holds no value of its own in
+it and no value is bound to it, so what stands in it is what raw code wrote. A `compiler="none"` region may
+read `m0` before it writes it where the regions in front of it write `m0` on every way to it: it reads M0 as
+they left it. Over a region with exits this holds per way: over the end of a region or one of its exits,
+`m0` stands where the region writes it on every path to that end or to the branches that name that exit. A
+call of a function or inline assembly between them ends it. The region report lists `"m0"` under
+`read_first` of such a region. Any other read of `m0` before a write is refused with the text of a flag
+above (`reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into
+a raw region`). An instruction of the compiler that writes M0 (instruction selection lowers some
+operations, a message or a load into LDS among them, to a write of M0) is not seen by that analysis; a call
+of a function anywhere in the kernel, and inline assembly that names `m0` among what it writes (`~{m0}`),
+count as such a write (the text then names `'SI_CALL'` / `'INLINEASM'`). The check of the emitted code
+refuses the kernel instead, wherever that instruction stands in the kernel, per kernel and not per path:
+`raw region 10: reads m0 as the raw regions in front of it left it, and 'S_MOV_B32' in this function,
+outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names
+m0): write m0 in the raw region that reads it, or take that code out of the kernel`. So a kernel whose
+compiled code writes M0 anywhere cannot pass M0 between its regions, even where that write stands on no way
+between them.
+
 **EXEC and the mode register.** A region inside other code may write EXEC and the fields of the mode register
 that `S_SETREG` writes. The compiler then saves each in front of the region and restores it behind, so that
 the code behind the region runs with the lanes and the mode it had in front: EXEC with `s_mov_b64`, a field of
@@ -688,8 +708,8 @@ object per region in the order written, and no `"raw"`. An object has the keys o
 `launch_registers`, `undefined_reads`, `descriptor` and `occupancy`, and `bound` and `read`: one record per
 `r.bind` and `r.read` in the order written, with `reg`, `value` (the number of the bind or the read, from 0) and
 `src`. `read_first` lists the registers the region reads before it writes them, on some path from its start,
-named as `written` names them: of the bound registers the ones whose value the region takes, and `exec` when it
-reads EXEC as the code in front left it. The printed report of the example, with `--listing`
+named as `written` names them: of the bound registers the ones whose value the region takes, `exec` when it
+reads EXEC as the code in front left it, and `m0` when it reads M0 as the regions in front left it. The printed report of the example, with `--listing`
 (`format_report(report, listing=True)`):
 
 ```
@@ -725,7 +745,7 @@ and `asm`. The kinds:
 | `wait` | a wait in front of the region, or directly in front of a save, a restore or the copy of a bound value | `si-insert-waitcnts` |
 | `nop` | the same for nops | `gcn-hazard-recognizer` |
 | `fixup` | an instruction the hazard recognizer puts in front of the region's first instruction | `gcn-hazard-recognizer` |
-| `branch` | a branch behind a region with exits that the compiler moved ("A region with exits: places", below) | `amdgpu-fly-mir-raw` |
+| `branch` | a branch behind a region whose end leads to a block that is not written behind it ("A region with exits: places", below) | `amdgpu-fly-mir-raw` |
 
 What the compiler cannot place outside the region stays a finding of the region (above): the author's to
 write. `saved` names what was saved in front and restored behind (`"exec"`, `"mode"`); it is empty for a region
@@ -757,7 +777,8 @@ The limits of this form:
   Leave the kernel "auto" and write mode="manual" on the regions that keep their order`). A region of its own
   beside it may be `"manual"`.
 - gfx942 and gfx950 only, as the whole-kernel form; gfx1250 is refused in Python.
-- No instruction that ends the program or branches through a register, no flag passed in, no indexed-register
+- No instruction that ends the program or branches through a register, no flag passed in (M0 that the
+  regions in front leave aside, above), no indexed-register
   mode (`S_SET_GPR_IDX_ON`, or a write of a field of the mode register in which LLVM places the bit that
   enables the indexed-register mode), no write of the mode register that the compiler cannot save in the
   region (above). `S_ROUND_MODE` and `S_DENORM_MODE` are refused on gfx942 and gfx950 in either form, as
@@ -966,6 +987,32 @@ The block in the parentheses is the one LLVM's text ends in (a second such block
 behind its name). Write the loop so that it leaves for one place and is entered at one region, or keep it in
 one region. `tools/asm2raw.py --split` refuses the same two shapes under the same class names.
 
+**The written block order.** For a kernel that has a region with one exit or more (an `r.exit` in it) the
+compiler's block placement does not run and the branch folder moves no block (the rest of it runs): the blocks
+stay in the order in which the code generator is given them; there is no option to set. That is the written
+order unless a pass in front changes it: the optimizer and the code generator's own preparation merge a block
+into the one that alone leads to it, and the passes that build the branches of a branch taken per lane order
+the blocks themselves. Without the rule, block placement would move a region that only an exit reaches to the
+end of the kernel, and the branch folder would move a block behind another that jumps to it. A kernel whose
+regions name no exit is laid out as before. What else still changes blocks of such a kernel: the rest of the
+branch folder (a block merged into the one in front of it, an empty block taken out, equal tails merged), tail
+duplication, the splitting of a block or an edge, and branch relaxation. Nothing checks the order of the emitted blocks: a pass that moves a
+block and is neither of the two is not held back; the comparison of `tools/asm2raw.py --check` sees it. Where
+the end of a region leads to a block that is not written behind it, the compiler puts an `s_branch` behind
+the region and lists it under `edge`.
+
+The price is paid by the compiled code of such a kernel, which is laid out as written too. Where that code
+has control flow of its own, a block the compiler would have made a fall-through stands where it is written,
+and a branch to it and one back can be added (one more block and one more `s_branch`, inside a loop); on
+gfx950 a loop of compiled code loses its alignment. No vector or memory instruction changed in the one kernel
+measured (a scalar move came, two branches changed their condition); larger compiled control flow is not
+measured. A kernel without a region with exits is not affected (the repository's examples compile as before).
+
+For a developer, the hidden switch of `llc` `-amdgpu-fly-mir-raw-region-m0-order` (on by default) turns this
+rule and the one of M0 from region to region ("A region inside other code") off together: with `=false` such
+a kernel is laid out by both passes and every read of `m0` before a write is refused, as in `region-v0.4`.
+It is for A/B measurement; FlyDSL has no option for it.
+
 The limits of this form:
 
 - The loops of regions above, with two entries or two exit blocks.
@@ -977,10 +1024,8 @@ The limits of this form:
   "front", the first region that reads `s60` is "test": the wait `s_waitcnt lgkmcnt(0)` is then emitted in
   front of "test", inside the loop, once per trip, and listed under `edge` of "test". Read the register in
   the region in front of the loop, or write the wait there.
-- A region that only an exit reaches and that stands behind a region ending in a branch to another place
-  (the `else` of an `if` / `else`, each a region) can be moved by the compiler behind the code both reach,
-  with one `s_branch` added behind it: the region's instructions are as written, their place in the kernel
-  is not, and the branch is listed under `edge` with the `kind` `branch`, `where` `behind`.
+- At an edge between two regions the compiler can still add a wait, and in some kernels a nop: each is
+  listed under `edge`. Nothing stops it from adding one there.
 
 ## Lifting assembly into a region
 
@@ -1001,7 +1046,10 @@ python3 tools/asm2region.py <listing> --out <dir> --name <name> --arch <arch> --
 ```
 
 `<listing>` is `llvm-objdump -d` text, a code object, or a listing with one instruction per line and `~` in
-front of waits and nops. `<list>` is the table of instruction names and operand classes of the LLVM in use;
+front of waits and nops. `--func <kernel>` picks a function of objdump text (default: the largest) and
+`--addr A:B` a range of addresses. Of a code object, `--func <kernel>` is the kernel from its function
+symbol to its end, the labels inside it included; a label is no function there (`no function`): name the
+kernel, and the fragment by `--addr`. `<list>` is the table of instruction names and operand classes of the LLVM in use;
 a compile with the hint `llvm_options={"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": <file>}`
 writes it for the arch it compiles for.
 
@@ -1178,9 +1226,9 @@ my_kernel: 28 instructions, 128 bytes at 0x1500
 0x1538:0x1544  4 instructions  can be cut  a counted loop the lifter can write
 ```
 
-`can be cut` is the verdict of the tool's own cut rules (below) but two: a value written on one way in only
-("exits", below) and `the instruction list and the compiler do not agree on what <region> writes` show in the
-compile of `--split`, which can still refuse the range for them. LLVM can still
+`can be cut` is the verdict of the tool's own cut rules (below) but one: `the instruction list and the
+compiler do not agree on what <region> writes` shows in the compile of `--split`, which can still refuse the
+range for it. LLVM can still
 refuse the split too, a flag read across the cut for one.
 
 `--split A:B[,C:D...]` with `--emit py` writes `<kernel>.split.py`: the kernel cut in front of and behind each
@@ -1212,17 +1260,18 @@ undefined reads: part1: s92 v104 a60
 ```
 
 `edge: N` counts the `edge` records of the region report, instructions the compiler added in front of or
-behind a region (a wait in front of the copy of a bound value is one); `undefined reads:`, there only when a
-register is bound to the undefined value (rule 4), names those registers per region. The check fails, with
-`SPLIT FAILED: <why>` and exit status 1, if an instruction differs (but for what the compiler added in a
-lifted region under `--hazards fix`, below), if the
-launch state differs (the register counts aside: `SPLIT FAILED: the launch state
-differs (<fields>)`) or if `edge` is not 0. A failed check removes `<kernel>.split.py` and
+behind a region (a wait in front of the copy of a bound value is one), and lists each under it;
+`undefined reads:`, there only when a register is bound to the undefined value (rule 4), names those
+registers per region; `written on one way in only:` names the registers a region takes over that only some
+ways into it write ("exits", below). The check fails, with `SPLIT FAILED: <why>` and exit status 1, if an
+instruction differs (but for what the compiler added at the edges of the regions, or in a lifted region under
+`--hazards fix`, below), or if the launch state differs (the register counts aside: `SPLIT FAILED: the launch
+state differs (<fields>)`). A failed check removes `<kernel>.split.py` and
 `<kernel>.split.hsaco` (a provisional rule) and keeps the report and, where the compile wrote one, the region
 report; the line
 ends with `; <kernel>.split.py and its code object are not kept`. The generated file states the four rules it
 is written by, meant to keep the compiler from adding an instruction in a region or in front of or behind
-one. They are needed and prove nothing: only `--check` shows that the compiler added nothing.
+one. They are needed and prove nothing: only `--check` shows what the compiler added.
 
 1. What the hardware loads at launch is bound in the region that reads it first, else in the first region,
    so that the compiled kernel has the hardware load what the original has it load (an id that is enabled
@@ -1230,6 +1279,31 @@ one. They are needed and prove nothing: only `--check` shows that the compiler a
 2. The kernel's last `s_endpgm` is not written: the compiler ends the kernel.
 3. Every region is written with `preserves=("exec", "mode")`: the compiler saves neither around it.
 4. A register the code reads that nothing wrote is bound to an undefined value, `_unwritten()`.
+
+**What the compiler adds at the edges of the regions.** Where nothing is lifted, a split whose only
+differences from the original are waits, nops and branches the compiler added in front of or behind a region,
+each listed under `edge`, passes the check: exit status 0, the file and its code object are kept. The line
+`instruction identity:` still says `DIFFERENT`, beside exit status 0; a line `the instructions differ only by
+the N instructions the compiler added at the edges of the regions` says that the difference is those
+instructions alone: read the exit status and that line. On a kernel whose loop reads a scalar its load in
+front of it writes, with no wait between them:
+
+```
+instruction identity: DIFFERENT (22 bytes of 32; 8 instructions for 7)
+...
+edge: 1 instructions of the compiler in front of or behind a region
+  edge: range1: front wait [si-insert-waitcnts]: s_waitcnt lgkmcnt(0)
+the instructions differ only by the 1 instructions the compiler added at the edges of the regions
+```
+
+The comparison is strict: the rebuilt kernel must be, in the kernel's order, per region the instructions the
+report lists in front of it, the region's own instructions and those listed behind it, then what stands in
+no region. Each listed instruction must be of its kind (a wait an `s_waitcnt`, a nop an `s_nop`, a branch an
+`s_branch`), and an added branch may only skip such additions. An instruction of the original must be the
+same but for unused bits, its branch landing on its target's place. An addition that is not listed, a
+listed one that is missing, one inside a region, a region moved, or another instruction fails the check with
+the texts above (`the instructions differ`; `the compiler added N instructions at the edges of the regions`).
+With `--lift` any `edge` record still fails it.
 
 Which registers a region reads before it writes them, and which it writes, LLVM says: the region report of
 one compile with a placeholder bound to every register the region's instructions name lists both,
@@ -1320,36 +1394,50 @@ the hardware loads at launch is bound in every region that reads it or passes it
 it, else in the first one. Rule 4 binds the undefined value to a register that nothing wrote on any way to
 the region. A kernel whose cut has no exit is written without places, with `r.read`, as above.
 
+A register that one way into a region leaves written and another does not (a value written on one way in
+only) is taken over all the same: the region reads it at its place, and on a way that holds no value it is
+bound to the undefined value, also where a region only passes it on. Only such registers are written so;
+every other kernel is written as before. The report names them, `written on one way in only: range1: s85;
+part2: s85`. That is right only if no write of a region is missed, so the tool checks it: in the compile
+that asks LLVM what the regions read and write, the registers the instructions of a region write by the
+instruction list and the ones LLVM lists under `written` must be the same, else the split is refused (`NOT
+SPLIT: the instruction list and the compiler do not agree on what range1 writes: ...`).
+
+A region that falls into the first region of a loop, where that is the only way into the loop from outside
+and the region has another way on, is cut once more behind its last branch (the piece behind is `part1_2`,
+...), so that the way into the loop has a region of its own: the compiler can otherwise put a block of its
+own on that way, in front of the place, and the split does not compile. Not covered: a region in front whose
+exit is its last instruction, and a loop entered from outside at its first region by two ways.
+
 Refused in one line behind `NOT SPLIT:`, with nothing written:
 
 | Refusal | The cut | Example |
 | --- | --- | --- |
 | `two entries` | a loop of regions is entered at two of them | `0x1508: 's_cbranch_scc1 L_1514' cannot be an exit: two entries: the loop range1, range2 is entered at range1 and at range2` |
 | `two exit blocks` | a loop of regions leaves for two places | `0x1514: 's_cbranch_scc1 L_1520' cannot be an exit: two exit blocks: the loop range1, range2 leaves for part2 and for part2_2` |
-| `a value written on one way in only` | a region would take a register over that one way into it leaves there and another does not | `range1 (0x1504) takes s85 over at its start: a value written on one way in only: range2 leaves it there and part0 does not` |
 
 and an exit to the kernel's first instruction, a region that no way reaches, a region with no way out
 (`0x1018: 's_branch L_1018' ends part1, which has no way out: where the kernel has exits, every region needs a way on`), and `--lift` beside a cut with exits (`range1 0x1510:0x1520 cannot be lifted: the kernel is
 cut with exits (a lifted range and exits do not go together yet)`). The first two are the loops of regions
-that the compiler refuses ("A region with exits: places"); the third is found in the compile of `--split`,
-so a range that `--ranges` lists as `can be cut with exits` can still end in it.
+that the compiler refuses ("A region with exits: places").
 
-What `--check` finds beside a clean split:
+What `--check` finds beside a clean split: the compiler adds a wait at the edge of a region with exits, in
+some kernels a nop or a branch. Each is listed under `edge`, and the check passes with `instruction identity:
+DIFFERENT` beside exit status 0 ("What the compiler adds at the edges of the regions", above). A piece that
+only an exit reaches stays where it is written (the written block order of a kernel with exits, "A region
+with exits: places").
 
-- The compiler moves a piece that only an exit reaches and that stands behind a piece ending in a branch to
-  another place (the `else` of an `if` / `else`): the check fails with `instruction identity: DIFFERENT (18
-  bytes of 40; 10 instructions for 9)`, `edge: 1 instructions of the compiler in front of or behind a
-  region` and `edge: part1: behind branch [amdgpu-fly-mir-raw]: s_branch`.
-- The compiler adds a wait at the edge of a region with exits, in some kernels a branch or a nop: `edge` is
-  not 0 and the check fails.
-
-What the cut with exits gives, stated plainly: a small loop comes back instruction for instruction (a
-loop tested at its top, cut as its test and its body, on gfx942 and gfx950). Cut at its hot loop, a larger
-kernel is in most cases still refused or fails the check. Three stops are known beside the two loops of
-regions above: a region reads `m0` before it writes it, where the cut leaves the write in the piece in front
-(LLVM's refusal: `reads m0 before the raw region writes it (...): a flag cannot be passed into a raw
-region`); a value written on one way in only; and an instruction that the compiler adds at the edge of a
-region with exits.
+What the cut with exits gives, stated plainly: a small loop comes back instruction for instruction (a loop
+tested at its top, cut as its test and its body, on gfx942 and gfx950). Cut at its hot loop, a larger kernel
+now passes where the stops of the previous version were all it met: a region may read `m0` that the piece in
+front writes on every way to it (unless compiled code of the kernel writes M0, "M0 from region to region"), a
+value written on one way in only is taken over, a piece that only an exit reaches keeps its place, and what
+the compiler adds at an edge is listed and accepted. What stays: the two loops of regions above and the
+ranges that `--ranges` gives a reason for. Besides, a split still fails its check with `SPLIT FAILED: the
+instructions differ` where the compiler adds an `s_dcache_wb` at the end of the program, which the region
+report does not list, and a kernel the lifter reports as `NOT LIFTED: ...` (its descriptor has the hardware
+preload arguments into scalar registers, `kernarg_preload_length`; an instruction branches to an address in a
+register or out of the kernel) is not cut at all.
 
 **A loop lifted to the check level: `--lift`.** `--lift range1[,range2...]` beside `--split` writes the named
 ranges one level up: each becomes a loop of compiled code (`range1_goes_on = fx.Boolean(True)`, `while
@@ -1402,7 +1490,8 @@ the instructions differ only by the 1 instructions the compiler added in the lif
 ```
 
 Where the instructions differ only by what the compiler added in the lifted regions (nothing removed, and the
-added instructions exactly those the `added:` lines name), the check says so in the last line, passes (exit
+added instructions exactly those the `added:` lines name), the check says so in a line `the instructions
+differ only by the N instructions the compiler added in the lifted regions`, passes (exit
 status 0) and keeps `<kernel>.split.py` and the code object; any other difference, a launch state that
 differs or an `edge` record fails it. `--lift` or `--hazards` without `--split`, and `--hazards` without
 `--lift`, is a usage error, exit status 2. Limits:
@@ -1673,9 +1762,11 @@ stands inside other code.
   --split` writes, compiled on gfx942 and gfx950 and not run on a device by the repository's tests. No loop
   of regions with two entries or two exit blocks, no `compiler="check"` region with exits, no `--lift` beside
   exits, no save of EXEC or the mode register around the region, not under a branch taken per lane. The
-  compiler can still add a wait, a branch or a nop at the edge of such a region, and `m0` does not pass into
-  a region: cut at its hot loop, a larger lifted kernel is in most cases still refused or fails `--check`
-  ("A lifted kernel cut at its loops").
+  compiler can still add a wait, a branch or a nop at the edge of such a region (listed under `edge`). The
+  kernel keeps the written block order, also for its compiled code (a branch more where that code has
+  control flow, the loop alignment on gfx950), and nothing checks the emitted order.
+- M0 passes from region to region only in a kernel whose compiled code writes no M0 anywhere: the check is
+  per kernel, not per path ("M0 from region to region").
 - `compiler="none"`: the code is not checked against the hazards and waits the hardware needs: what the
   compiler would have added is in the report, and nothing makes it an error. Nothing checks the code against
   the launch either (the work-group size, the arguments it loads).

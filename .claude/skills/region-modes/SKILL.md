@@ -648,9 +648,11 @@ with fx.region("shift", mode="manual", compiler="none") as r:
   `--ranges` lists the loops and `--split A:B --emit py` cuts the kernel into none regions, the
   loop one of its own with `r.bind` / `r.read` as its interface; only `--check` compiles the
   written file and compares it. Where a branch crosses a cut the regions get exits (`--ranges`:
-  `can be cut with exits`; the written file uses `fx.place` / `r.exit`, experimental, below):
-  a small loop comes back identical, a larger kernel cut at its hot loop is in most cases
-  still refused or fails the check (`references/lifting.md`). `--lift range1` writes a counted
+  `can be cut with exits`; the written file uses `fx.place` / `r.exit`, experimental, below).
+  Waits, nops and branches the compiler adds at region edges, each listed under `edge`, pass
+  `--check` (exit 0, file kept) while `instruction identity:` still says `DIFFERENT`; read the
+  exit status and the line `the instructions differ only by the N instructions the compiler
+  added at the edges of the regions` (`references/lifting.md`). `--lift range1` writes a counted
   loop (compare of SCC, branch on SCC back to its top, no other branch) as a loop around one
   `compiler="check"` region;
   `--hazards warn` (default) adds nothing and reports what it needs, `--hazards fix` adds it
@@ -702,9 +704,18 @@ C[i] = y
   writes on them is not read.
 - **Refused**: inside another region, in a kernel that a switch makes `manual`;
   in the region an instruction that ends the program or branches through a register
-  (`S_ENDPGM`, `S_SETPC_B64`), a flag (`scc`, `vcc`, `m0`) read before the region writes
-  it, the indexed-register mode; a value of SCC of kept code across a region that writes
+  (`S_ENDPGM`, `S_SETPC_B64`), a flag (`scc`, `vcc`) read before the region writes it, `m0`
+  read so where the regions in front do not write it (next bullet), the indexed-register mode; a value of SCC of kept code across a region that writes
   SCC; the compile hints of the whole-kernel form (`launch_ids`, `descriptor_*`).
+- **M0 from region to region**: a none region may read `m0` before it writes it where the
+  none regions in front write `m0` on every way to it (per exit and end of a region with
+  exits; a call or inline asm between them ends it); `read_first` lists `"m0"`. The check of
+  the emitted code refuses it when any instruction of the compiler in the kernel writes M0,
+  per kernel, not per path; a call of a function anywhere in the kernel and inline asm that
+  names `m0` count as such a write (`'SI_CALL'` / `'INLINEASM'` in the text): `raw region N:
+  reads m0 as the raw regions in front of it left it, and '<OPC>' in this function, outside
+  the raw regions, writes m0 (...): write m0 in the raw region that reads it, or take that
+  code out of the kernel`.
 - The report has each such region under `raw_regions` with `bound`, `read`, `saved` and
   `edge`: what the compiler added at the region's edge, kind `save`, `restore`, `copy`,
   `wait`, `nop` or `fixup`, printed as `added by the compiler in front of the region:
@@ -765,9 +776,12 @@ C[i] = total                                          # compiled code
   region under a branch taken per lane; a `compiler="check"` region with exits. Messages:
   `references/messages.md` §10b; the full rules: `docs/experimental/region_modes.md`, "A
   region with exits: places".
-- **Moved, not refused**: a region that only an exit reaches, behind a region ending in a
-  branch to another place (an `else`), can be moved by the compiler with one `s_branch`
-  added behind it (`edge`, kind `branch`): it compiles, and a `--check` of the tool fails.
+- **Written block order**: a kernel with a region that names an exit keeps its blocks in
+  the written order, automatically (block placement does not run, the branch folder moves
+  no block). Its compiled code is laid out as written too: where it has control flow, a
+  branch more can come; on gfx950 a compiled loop loses its alignment. Nothing checks the
+  emitted order. Developer switch only: hidden `llc` `-amdgpu-fly-mir-raw-region-m0-order`
+  (`=false` = region-v0.4 for this rule and M0 from region to region).
 
 ## 14. `fx.rocdl.mir`: one named machine instruction
 

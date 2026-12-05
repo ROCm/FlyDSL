@@ -73,7 +73,7 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 |---|---|
 | `--arch`, `--oplist FILE` | the target and its instruction list. Give `--oplist` always: there is no list beside the tool |
 | `--slice A:B` | instructions A..B of the listing, waits and nops not counted |
-| `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function |
+| `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function. Of a code object `--func` is the kernel from its function symbol to its end, labels inside included; a label is `no function` there (name the kernel, the fragment by `--addr`) |
 | `--keep REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
 | `--loop` | the fragment is a loop body that ends with its branch |
 | `--compiler check\|assist`, `--hazards warn\|error\|fix` | the level and `hazards=` written into the region (above) |
@@ -261,8 +261,8 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   instructions  can be cut  not lifted: 0x152c: 's_cbranch_scc1 L_1538' leaves the loop: ...`, where a
   branch crosses the cut `0x1510:0x1520  5 instructions  can be cut with exits: 4 regions, 1 exits`
   (below; nothing about a lift), or the reason. `can be cut` is the verdict of
-  the tool's own cut rules but two (a value written on one way in only and `the instruction list and the
-  compiler do not agree on what <region> writes` are found in the compile of `--split`); LLVM can still refuse the split (a flag read across the cut). A range that can be
+  the tool's own cut rules but one (`the instruction list and the compiler do not agree on what <region>
+  writes` is found in the compile of `--split`); LLVM can still refuse the split (a flag read across the cut). A range that can be
   cut also says `a counted loop the lifter can write` or `not lifted: <reason>` (`--lift`, below). For a
   range that can be cut, `--ranges` checks two things: that it is a counted loop and that the lifter can
   write every instruction of its body. Whether the lifted kernel compiles to the original's instructions is
@@ -271,17 +271,27 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   none region inside other code. Without `--check` the file is neither compiled as it stands nor compared
   (exit 0). `--check` adds `<kernel>.split.hsaco`, `<kernel>.split.region.json` and compares as for the whole
   kernel; `<kernel>.split.report.txt` adds `regions: ...`, `register counts (reference): ...`, `edge: N` and,
-  where a register is bound to the undefined value, `undefined reads: <region>: <registers>`. It fails
+  where a register is bound to the undefined value, `undefined reads: <region>: <registers>`, and for a
+  register taken over on one way in only `written on one way in only: <region>: <registers>; ...`. It fails
   (`SPLIT FAILED: ...`, exit 1) if an instruction differs (but for what `--hazards fix` added in a lifted
-  range, below), the launch state differs (register counts aside)
-  or `edge` is not 0; it then removes `<kernel>.split.py` and `<kernel>.split.hsaco` (provisional), keeps
+  range, below, or what the compiler added at the edges) or the launch state differs (register counts
+  aside); it then removes `<kernel>.split.py` and `<kernel>.split.hsaco` (provisional), keeps
   the report (and
   the region report if the compile wrote one), and the line ends `; <kernel>.split.py and its code object
   are not kept`.
+- **Edge additions pass.** With nothing lifted, a split whose only differences are waits, nops and branches
+  the compiler added in front of or behind a region, each listed under `edge` (`  edge: range1: front wait
+  [si-insert-waitcnts]: s_waitcnt lgkmcnt(0)`), passes: exit 0, file and code object kept, a line
+  `the instructions differ only by the N instructions the compiler added at the edges of the regions`.
+  `instruction identity: DIFFERENT (...)` stays in the report beside exit 0: read the exit status and that
+  line. Strict: per region [listed front][its own instructions][listed behind], then the rest, in
+  order; each listed instruction of its kind (`s_waitcnt`, `s_nop`, `s_branch`); an added branch skips only
+  additions; originals equal but for unused bits. Unlisted, missing, inside a region, a moved region,
+  another kind: fails (`the instructions differ`). With `--lift`, any `edge` record still fails.
 - The generated file states the four rules it is written by: launch values bound in the region that reads
   them first, else in the first region (so the hardware loads what the original has it load); the last
   `s_endpgm` not written; every region `preserves=("exec", "mode")`; a register nothing wrote bound to
-  `_unwritten()`. They are needed, not a proof: only `--check` shows that the compiler added nothing.
+  `_unwritten()`. They are needed, not a proof: only `--check` shows what the compiler added.
 - The bind / read lists are LLVM's: one compile with a placeholder bound to every register a region's
   instructions name; its region report's `read_first` and `written` per region. In a none region the tool
   follows no value through the code; for a lifted range the lifter's value flow says what its body takes. A
@@ -297,20 +307,30 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   has an `r.read`. What the hardware loads at launch is bound in every region that reads it or passes it on
   before anything wrote it. `--lift` does not go with exits. The form and its rules: SKILL.md, "A region
   with exits: places"; a kernel whose cut has no exit is written without places, with `r.read` (above).
+- **One way in only**: a register one way into a region leaves written and another not is taken over all
+  the same (read at the place; bound undefined on a way that holds none, also where a region only passes it
+  on), named in `written on one way in only:`. Guard: per region the instruction list's writes and LLVM's
+  `written` of the trial compile must be the same set, else `NOT SPLIT: the instruction list and the
+  compiler do not agree on what <region> writes: ...`.
+- **Way into a loop**: a region that falls into a loop's first region (the only way in from outside) and has
+  another way on is cut again behind its last branch (pieces numbered on, `_2`, ...); else the compiler can
+  put a block of its own there and the split does not compile. Not covered: the region in front's exit is
+  its last instruction; a loop head with two ways in from outside.
 - **What the cut with exits gives.** A small loop comes back instruction for instruction (a loop
-  tested at its top, cut as its test and its body, gfx942 and gfx950). Cut at its hot loop, a larger kernel
-  is in most cases still refused or fails the check. The known stops: a loop of regions with `two entries`
-  or `two exit blocks`; a region that reads `m0` before it writes it, where the cut leaves the write in the
-  piece in front (`reads m0 before the raw region writes it (...): a flag cannot be passed into a raw
-  region`); `a value written on one way in only`; an instruction the compiler adds at the edge of a region
-  with exits (a wait, in some kernels a branch or a nop: `edge` is not 0); a piece that only an exit
-  reaches behind a piece ending in a branch elsewhere (an `else`), which the compiler moves (`instruction
-  identity: DIFFERENT`, `edge: part1: behind branch [amdgpu-fly-mir-raw]: s_branch`). Try another cut, or
-  keep the kernel whole at the none level.
+  tested at its top, cut as its test and its body, gfx942 and gfx950). With the LLVM extensions of
+  `region-v0.5`: a region may read `m0` that the piece in front writes on every way to it (unless the
+  kernel's compiled code writes M0 anywhere); a piece only an exit reaches stays where it is written (the
+  written block order of a kernel with exits). With the tool of `region-v0.5`: edge additions are listed
+  and pass. What stays: loops of
+  regions with `two entries` or `two exit blocks`, and the ranges `--ranges` gives a reason for. Besides,
+  `SPLIT FAILED: the instructions differ` where the compiler adds an unlisted `s_dcache_wb` at the
+  program's end, and `NOT LIFTED: ...` (arguments preloaded into scalar registers,
+  `kernarg_preload_length`; a branch to an address in a register or out of the kernel): no cut. Try
+  another cut, or keep the kernel whole at the none level.
 - `NOT SPLIT: ...` (exit 1), nothing written: a cut with exits that the compiler cannot take (`0x1508:
   's_cbranch_scc1 L_1514' cannot be an exit: two entries: the loop range1, range2 is entered at range1 and
   at range2`; `... cannot be an exit: two exit blocks: the loop range1, range2 leaves for part2 and for
-  part2_2`; a value written on one way in only, found in the compile of `--split`; an exit to the kernel's
+  part2_2`; an exit to the kernel's
   first instruction; a region that no way reaches; a region with no way out; `--lift` beside exits); an end
   of the program in front of the kernel's last instruction; the indexed-register mode; a
   launch state with anything loaded besides the argument pointer in `s[0:1]`, the work-group ids x / x, y /
