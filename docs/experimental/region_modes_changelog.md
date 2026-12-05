@@ -11,7 +11,53 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
-## region-v0.5
+## region-v0.6
+
+Loop-invariant arithmetic may leave the loop of a manual region; a value is held in a register class without a
+register chosen.
+
+1. **`hoist=True` on a manual region lets its loop-invariant arithmetic leave the loop** (experimental):
+   `fx.region(name, mode="manual", hoist=True)`, at the assist level only. Arithmetic that is the same in every
+   iteration and constants that the compiler made may leave; memory accesses, MMAs, waits, nops, barriers,
+   `fx.rocdl.mir`, calls, the region markers, register placements and the instruction that defines a placed
+   register stay (what that instruction reads may leave). A nested region does not inherit it, and there is no
+   spelling for a whole kernel. On an auto, check or none region it is a `ValueError` at the `with` line that
+   says why; a value that is not a bool is a `TypeError`. The default, `False`, compiles as in `region-v0.5`.
+   New extension `fly-region-manual-hoist.patch` with the hidden LLVM option `-amdgpu-fly-manual-hoist`: 0 (the
+   default) gives the output of `region-v0.5`, 1 honours the regions that ask, 2 treats all manual-mode code
+   outside check and none regions as asking, for tests and A/B measurement only. An LLVM without the extension
+   gives a `RuntimeError` that names the option.
+2. **The region report lists what left the loop**: the key `order.hoisted` with the block each instruction is in
+   now, a `hoisted` column in the summary, one `hoisted` line per instruction, and `[by hoisted]` under `created`
+   where a hoisted instruction lands in manual-mode code. An ask that reaches LLVM on a region that is not a
+   manual region at the assist level is the violation `hoist` and is ignored. The list is a lower bound: a
+   constant the compiler made that no statement wrote, and an instruction merged or deleted after it left, are not
+   listed (the second is counted in `N instructions folded or merged away (allowed)`). The lock of a region fails
+   once when something left the loop, by `removed` and `operands changed`; rewrite it with
+   `FLYDSL_REGION_LOCK=update`.
+3. **`reg.anchor(v, reg.rocdl.VGPR32)` holds a value in a register of the class** without choosing the
+   register; a list or a tuple gives the same shape back, and the class is VGPR32 only. In auto code and in a
+   manual region at the assist level it is the empty inline assembly with a tied operand that kernels wrote by
+   hand; in a check region, where inline assembly is refused, it is no instruction but a placement by class per
+   32-bit word. Two errors at the end of the `with`: a value that an `fx.rocdl.mir` without `out=` made in the
+   region ("an anchor is not a placement"), and the value read again behind the anchor without it.
+4. **The report says what its order check covers**: the order of the instruction-level ops only; arithmetic
+   between them is not checked and can be merged or emitted behind an op written after it. The summary prints
+   this as one line under its table when a row has an order.
+5. Documents and skill: `reg.anchor` and its errors; `hoist=True` with what leaves and what stays, what it costs
+   (registers held across the loop, the lock written once more, a copy per iteration for a value anchored in
+   the loop) and how to anchor or place such a value in front of the loop; `order.hoisted` and what it does not
+   list; the scope of the order check. Five gaps that a migration of a kernel from hints to a manual region
+   showed are closed: the host wrapper of a kernel built in a closure, a subclass that defers to its base under
+   `"auto"`, hoisting a pointer by hand, lock lines that depend on the code in front of the region, and the scope
+   of the kernel default. The tuning reference gains a row for `hoist=True`: on a paged-attention decode loop on
+   gfx942, one measurement, 2.9 % faster than the same manual-mode code without it, output bit-identical.
+6. Limits: `hoist=True` is measured on one kernel; hoisting holds registers across the loop; hoisted constants
+   can make arithmetic that stays in the loop identical, and it is then merged; the `hoisted` list is a lower
+   bound; the anchor takes VGPR32 only. No kernel of the repository uses `hoist=True` or `reg.anchor`. Compiled
+   on gfx942 and gfx950; the repository's tests of both compile only.
+
+## region-v0.5 (`bb7681f7f6c8`)
 
 M0 between regions and the written block order; `--check` accepts what the compiler lists at the edges.
 
