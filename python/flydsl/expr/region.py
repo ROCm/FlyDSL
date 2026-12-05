@@ -188,10 +188,11 @@ import warnings
 from typing import Literal, Sequence, Union
 
 from .._mlir import ir
+from .._mlir.dialects import cf
 from ..utils import env
 from .meta import _frame_position, _is_framework_file, _source_path_and_positions, capture_user_location, file_location
 
-__all__ = ["region"]
+__all__ = ["region", "place"]
 
 MODES = ("auto", "manual")
 #: What the compiler still does in a ``"manual"`` region: the values of ``compiler=``.
@@ -229,6 +230,10 @@ _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 #: The op a ``compiler="none"`` region becomes, and the two ops a kernel that is one such region holds.
 RAW_OP = "rocdl.fly.mir.raw"
 _RETURN_OP = "gpu.return"
+#: The op of a ``compiler="none"`` region inside other code.
+_RAW_REGION_OP = "rocdl.fly.mir.raw.region"
+#: Attribute of a kernel's ``gpu.func`` that has a place (``fx.place``): its places as JSON.
+PLACES_ATTR = "fly.places"
 #: What a ``compiler="none"`` region can promise to leave as it found it: the values of ``preserves=``.
 PRESERVES = ("exec", "mode")
 #: The registers ``r.bind`` and ``r.read`` take: one register or a range of the vector, scalar or accumulation
@@ -418,12 +423,26 @@ def kernel_regions(func_op) -> list:
     the numbers of the entries that are labels; and ``region``, the same pair
     for the ``with`` statement. Only where the region has them: ``bound`` and
     ``read``, a ``{"reg": register, "line": [file index, line]}`` per
-    ``r.bind`` and ``r.read`` in the order written, and ``preserves``, the
-    names it promises.
+    ``r.bind`` and ``r.read`` in the order written, ``preserves``, the
+    names it promises, and ``exits``, a ``{"place": name, "branches": [[file
+    index, line], ...]}`` per exit in the order of its number.
     """
     if REGIONS_ATTR not in func_op.attributes:
         return []
     return json.loads(ir.StringAttr(func_op.attributes[REGIONS_ATTR]).value)
+
+
+def kernel_places(func_op):
+    """The places of a kernel's ``gpu.func`` (``fx.place``), or ``None`` for a kernel without one.
+
+    ``files``, and ``places``, per place in the order written: ``name``;
+    ``line``, ``[file index, line]``; ``reads``, a ``{"reg": register,
+    "line": [file index, line]}`` per read; ``reached``, the numbers of the
+    regions whose end or exit goes to it.
+    """
+    if PLACES_ATTR not in func_op.attributes:
+        return None
+    return json.loads(ir.StringAttr(func_op.attributes[PLACES_ATTR]).value)
 
 
 def is_register(text) -> bool:
@@ -457,8 +476,10 @@ def _preserves(name: str, value) -> tuple:
     return tuple(known for known in PRESERVES if known in value)
 
 
-def _value_register(what: str, name: str, register) -> None:
+def _value_register(what: str, name: str, register, kind: str = "region") -> None:
     """Refuse a register that ``r.bind`` / ``r.read`` (``what``) of region ``name`` does not take.
+
+    ``kind`` is what ``name`` names: ``"place"`` for a read at a place.
 
     The one place that says which registers a value passes through: the
     vector, scalar and accumulation files. A register that has a name is
@@ -468,12 +489,12 @@ def _value_register(what: str, name: str, register) -> None:
         return
     if is_register(register):
         raise ValueError(
-            f'{what}: {register!r} is not a register a value passes through, in region "{name}": r.bind and r.read '
+            f'{what}: {register!r} is not a register a value passes through, in {kind} "{name}": r.bind and r.read '
             'take a vector, scalar or accumulation register or range ("v100", "s[80:81]", "a60"). '
             f"{_THROUGH_A_REGISTER.get(f'{what} {register}', _THROUGH_A_REGISTER[what])}"
         )
     raise _refused(register, str)(
-        f'{what}: the register is a name such as "v100", "s[80:81]" or "a60", got {register!r}, in region "{name}"'
+        f'{what}: the register is a name such as "v100", "s[80:81]" or "a60", got {register!r}, in {kind} "{name}"'
     )
 
 
@@ -518,7 +539,7 @@ def _bound_value(call: str, name: str, register: str, value):
     return result
 
 
-def _read_type(call: str, name: str, type_) -> tuple:
+def _read_type(call: str, name: str, type_, kind: str = "region") -> tuple:
     """``(ir type, DSL type or None)`` of the value ``r.read`` gives: what ``type=`` of ``fx.rocdl.mir`` takes."""
     from .rocdl.mir import _result_type  # one rule for the type of a value that comes out of a register
 
@@ -526,7 +547,7 @@ def _read_type(call: str, name: str, type_) -> tuple:
         return _result_type(type_)
     except TypeError:
         raise TypeError(
-            f'{call} of region "{name}": the second argument is the type of the value, a DSL type such as fx.Int32 '
+            f'{call} of {kind} "{name}": the second argument is the type of the value, a DSL type such as fx.Int32 '
             f"or an ir.Type, as type= of fx.rocdl.mir takes it, got {type_!r}"
         ) from None
 
@@ -890,6 +911,7 @@ class region:
             self._labels = set()
             self._bound = []  # (register, value, place), in the order written
             self._read = []  # (register, place), in the order written; not empty: the op is made
+            self._exits = {}  # place name: [place of each branch that names it], in the order of first use
             self._traced = len(self._block.operations)
             stack.append(self)
             return self
@@ -974,6 +996,20 @@ class region:
             entry["config"] = list(config)
         table.append(entry)
         self._func.attributes[REGIONS_ATTR] = ir.StringAttr.get(json.dumps(table, sort_keys=True))
+        if self.compiler == COMPILER_NONE and self._exits:
+            # The region ends its block; the code behind it goes on in a new one, which a place behind it takes.
+            state = _kernel_places(self._func)
+            names = list(self._exits)
+            last = self._items[-1][0]
+            end = None
+            if not isinstance(last, str) and last[0] == "S_BRANCH":
+                # A region whose last entry is S_BRANCH ends where it goes: an exit's place, for a label of its body
+                # exit 0's. With a label behind the branch the region reaches its end.
+                operand = last[1] if len(last) > 1 else None
+                end = names[int(operand[5:])] if isinstance(operand, str) and operand.startswith("@exit") else names[0]
+            state.regions[self.id] = (names, end)
+            state.fresh = self._block.create_after()
+            state.begin(state.fresh)
         return False
 
     # -- a compiler="none" region: machine instructions on registers ------
@@ -1022,7 +1058,44 @@ class region:
         self._none(f"mir: {opcode}")
         self._order(f"mir: {opcode}")
         self._nothing_else()
-        self._items.append(((opcode, *operands), _user_position()))
+        place = _user_position()
+        # An exit is the operand "@exit<k>", k its number: the order of first use.
+        for operand in operands:
+            if isinstance(operand, _Exit):
+                if operand.region is not self:
+                    raise ValueError(
+                        f'mir: {opcode}: this exit to "{operand}" is an exit of region "{operand.region.name}": write '
+                        f'the exit with the region it leaves, region "{self.name}"'
+                    )
+                self._exits.setdefault(str(operand), []).append(place)
+        exits = list(self._exits)
+        operands = [f"@exit{exits.index(o)}" if isinstance(o, _Exit) else o for o in operands]
+        self._items.append(((opcode, *operands), place))
+
+    def exit(self, name: str) -> str:
+        """The operand of a branch of a ``compiler="none"`` region that leaves the region to the place ``name``.
+
+        Written as an operand of ``fx.rocdl.mir`` in the region, where a label
+        may stand; the place (``fx.place``) is written in front of the region
+        or behind it. The exits of a region are numbered in the order of their
+        first use. A region with an exit is a statement at the top level of
+        the kernel, and its values leave it at its places, not with ``r.read``.
+
+        Experimental, as ``fx.place``.
+        """
+        self._none("exit")
+        if not isinstance(name, str) or not _LABEL.match(name):
+            raise _refused(name, str)(
+                f"exit: an exit names a place, a name that matches {_LABEL.pattern}, got {name!r}"
+            )
+        if self._block.owner.operation.name != "gpu.func":
+            raise ValueError(
+                f'r.exit("{name}"): region "{self.name}" stands under an if or in a loop: a region with an exit is a '
+                "statement at the top level of the kernel"
+            )
+        made = _Exit(name)
+        made.region = self
+        return made
 
     def bind(self, register: str, value) -> None:
         """Put ``value`` into ``register`` when a ``compiler="none"`` region starts.
@@ -1063,6 +1136,11 @@ class region:
         self._none("read")
         _value_register("read", self.name, register)
         call = f'r.read("{register}", ...)'
+        if self._exits:
+            raise ValueError(
+                f'{call}: region "{self.name}" has an exit, and the values of such a region leave it at its places: '
+                f'read the register at the place: p.read("{register}", ...)'
+            )
         if any(register == read for read, _place in self._read):
             raise ValueError(
                 f'{call}: {register} is read twice in region "{self.name}": a register is read once: use the value '
@@ -1126,11 +1204,12 @@ class region:
 
         self._nothing_else(last=not read)
         findings = []
+        exits = {f"@exit{number}" for number in range(len(self._exits))}
         for item, place in self._items:
             if isinstance(item, str):
                 continue
             for number, operand in enumerate(item[1:], 1):
-                if isinstance(operand, str) and not is_register(operand) and operand not in self._labels:
+                if isinstance(operand, str) and not is_register(operand) and operand not in self._labels | exits:
                     labels = ", ".join(sorted(self._labels)) or "none"
                     findings.append(
                         (
@@ -1185,4 +1264,240 @@ class region:
                 raw[key] = [{"reg": register, "line": at(place)} for register, place in registers]
         if self.preserves:
             raw["preserves"] = list(self.preserves)
+        if self._exits:
+            raw["exits"] = [{"place": name, "branches": [at(p) for p in where]} for name, where in self._exits.items()]
         return raw
+
+
+class _Exit(str):
+    """What ``r.exit(name)`` gives: an operand that names the place ``name``; ``region`` is the region ``r``."""
+
+
+class _Places:
+    """The places of the kernel being traced, and what its blocks need where the kernel is complete."""
+
+    def __init__(self, func):
+        self.func = func
+        self.entered = []  # the insertion points of the blocks begun here, the current one last
+        self.places = {}  # name: place, in the order written
+        self.fresh = None  # the block begun behind the last region with an exit
+        self.regions = {}  # id of a region with an exit: (the places of its exits by number, the place its end is)
+
+    def begin(self, block) -> None:
+        point = ir.InsertionPoint(block)
+        point.__enter__()
+        self.entered.append(point)
+
+
+def _kernel_places(func) -> _Places:
+    if getattr(_active, "places", None) is None:
+        _active.places = _Places(func)
+    return _active.places
+
+
+class place:
+    """``fx.place(name)``: a block of the kernel begins here; exits of ``compiler="none"`` regions go to it.
+
+    A statement at the top level of the kernel, outside every region. The code
+    in front of it falls into it, and a ``compiler="none"`` region that stands
+    directly in front of it ends in it. ``name`` is spelled as a label and is
+    used once in a kernel. :meth:`read` gives the value a register holds when
+    the code arrives.
+
+    Experimental: ``fx.place``, ``place.read`` and ``r.exit`` are the form in
+    which ``tools/asm2raw.py --split`` writes a kernel whose regions branch to
+    one another.
+    """
+
+    def __init__(self, name: str):
+        if not isinstance(name, str) or not _LABEL.match(name):
+            raise _refused(name, str)(
+                f"fx.place: a place is named as a label, a name that matches {_LABEL.pattern}, got {name!r}"
+            )
+        stack = _open_regions()
+        if stack:
+            raise ValueError(
+                f'fx.place("{name}") is a statement at the top level of the kernel: it stands inside the region '
+                f'"{stack[-1].name}". End the region in front of it'
+            )
+        func = _enclosing_kernel()
+        block = ir.InsertionPoint.current.block
+        if block.owner.operation.name != "gpu.func":
+            raise ValueError(
+                f'fx.place("{name}") is a statement at the top level of the kernel: it stands under an if or in a loop'
+            )
+        state = _kernel_places(func)
+        if name in state.places:
+            raise ValueError(
+                f'fx.place("{name}"): the kernel has a place "{name}" already: a place name is used once in a kernel'
+            )
+        self.name = name
+        self._position = _user_position()
+        self._reads = []  # (register, place, op), in the order written
+        if state.fresh is not None and block == state.fresh and not len(block.operations):
+            self._block, state.fresh = block, None
+        else:
+            self._block = block.create_after()
+            ops = list(block.operations)
+            # A none region that ends the block ends in the place; any other code falls into it.
+            if not ops or ops[-1].operation.name not in (RAW_OP, _RAW_REGION_OP):
+                cf.br([], self._block)
+            state.begin(self._block)
+        state.places[name] = self
+
+    def read(self, register: str, type):
+        """The value ``register`` holds when the code arrives at the place, as a value of ``type``.
+
+        ``register`` and ``type`` are those of ``r.read``. The reads are the
+        first statements at the place, and a register is read once at a place.
+
+        Experimental, as ``fx.place``.
+        """
+        from .rocdl.mir import _ods  # the op is a target op; keep this module importable without it
+
+        _value_register("read", self.name, register, "place")
+        call = f'read("{register}", ...)'
+        if any(register == read for read, _place, _op in self._reads):
+            raise ValueError(
+                f'{call}: {register} is read twice at place "{self.name}": a register is read once at a place: use '
+                "the value of the first read"
+            )
+        if ir.InsertionPoint.current.block != self._block or len(self._block.operations) != len(self._reads):
+            raise ValueError(
+                f'{call} of place "{self.name}" stands behind another statement: the reads are the first statements '
+                f'at the place. Write it directly behind fx.place("{self.name}")'
+            )
+        ir_type, dsl_type = _read_type(call, self.name, type, "place")
+        file, line, col = position = _user_position()
+        value = _ods("fly_mir_raw_region_read")(
+            ir_type, 0, register, loc=file_location(file, line, col) if file else None
+        )
+        self._reads.append((register, position, value.owner))
+        return value if dsl_type is None else dsl_type(value)
+
+
+def complete_places() -> None:
+    """Complete the blocks of the kernel just traced, if it has a place or an exit.
+
+    A ``compiler="none"`` region that ends a block other than the last is
+    ``rocdl.fly.mir.raw.region.br``: its exits go to their places and its end
+    to the next block, or, if it ends in ``S_BRANCH``, to the place that
+    branch goes to (exit 0's for a label of its body), and then the block
+    behind it holds nothing but the return. A read at a place gets the number
+    of the first region that reaches the place. The places are recorded on the
+    ``gpu.func`` (:func:`kernel_places`).
+    """
+    state = getattr(_active, "places", None)
+    if state is None:
+        return
+    from ..compiler.region_report import RegionError
+    from .rocdl.mir import _ods  # the op is a target op; keep this module importable without it
+
+    func = state.func
+    entries = {entry["id"]: entry for entry in kernel_regions(func)}
+    known = ", ".join(sorted(state.places)) or "none"
+    findings = []
+    for number in state.regions:
+        entry = entries[number]
+        for exit_ in entry["raw"]["exits"]:
+            if exit_["place"] not in state.places:
+                findings += [
+                    (
+                        f'region "{entry["name"]}" branches to the place "{exit_["place"]}", and the kernel has no such '
+                        f'place (its places: {known}). Write fx.place("{exit_["place"]}") where the branch goes',
+                        [(entry["raw"]["files"][file], line, 0)],
+                    )
+                    for file, line in exit_["branches"]
+                ]
+    if findings:
+        raise _source_error(findings)
+
+    blocks = list(func.regions[0].blocks)
+    begins = [next((p for p in state.places.values() if p._block == block), None) for block in blocks]
+    reached = [set() for _block in blocks]
+    for n, block in enumerate(blocks[:-1]):
+        op = list(block.operations)[-1]
+        if op.operation.name not in (RAW_OP, _RAW_REGION_OP):
+            continue
+        number = ir.IntegerAttr(op.attributes["id"]).value
+        names, end = state.regions.get(number, ([], None))
+        exits = [state.places[name]._block for name in names]
+        target = blocks[n + 1] if end is None else state.places[end]._block
+        stray = [o for o in blocks[n + 1].operations if o.operation.name != _RETURN_OP]
+        if end is not None and begins[n + 1] is None and stray:
+            findings.append(
+                (
+                    f'this statement is never reached: region "{entries[number]["name"]}" ends in S_BRANCH and never '
+                    "reaches its end, and no place begins behind it. Write the statement at a place (fx.place), or in "
+                    "front of the region",
+                    _op_places(stray[0]),
+                )
+            )
+        for successor in [target, *exits]:
+            reached[blocks.index(successor)].add(number)
+        keywords = {key: op.attributes[key] for key in ("regs", "preserves") if key in op.attributes}
+        with ir.InsertionPoint(op):
+            _ods("fly_mir_raw_region_br")(
+                op.attributes["id"],
+                op.attributes["body"],
+                list(op.operands),
+                target,
+                exits,
+                loc=op.location,
+                **keywords,
+            )
+        op.operation.erase()
+    if findings:
+        raise _source_error(findings)
+
+    for n, begun in enumerate(begins):
+        if begun is None or not begun._reads:
+            continue
+        register, position, _op = begun._reads[0]
+        call = f'read("{register}", ...) of place "{begun.name}"'
+        front = list(blocks[n - 1].operations)
+        if front[-1].operation.name == "cf.br":
+            findings.append(
+                (
+                    f"{call}: compiled code falls into the place, and it leaves no value in a register: the code that "
+                    f'arrives at a place with reads is the end or an exit of a compiler="{COMPILER_NONE}" region. End '
+                    "the code in front of the place with such a region",
+                    [position],
+                )
+            )
+            if len(front) > 1:
+                findings.append((f'this statement falls into place "{begun.name}"', _op_places(front[-2])))
+        elif not reached[n]:
+            findings.append(
+                (
+                    f"{call}: no region reaches the place: the code that arrives at a place with reads is the end or "
+                    f'an exit of a compiler="{COMPILER_NONE}" region. Branch to it: r.exit("{begun.name}")',
+                    [position],
+                )
+            )
+    if findings:
+        raise _source_error(findings, RegionError)
+
+    i32 = ir.IntegerType.get_signless(32)
+    places = list(state.places.values())
+    files = sorted({p._position[0] for p in places} | {read[1][0] for p in places for read in p._reads})
+
+    def at(position):
+        return [files.index(position[0]), position[1]]
+
+    recorded = []
+    for begun in places:
+        edges = sorted(reached[blocks.index(begun._block)])
+        for _register, _position, op in begun._reads:
+            op.attributes["id"] = ir.IntegerAttr.get(i32, edges[0])
+        reads = [{"reg": register, "line": at(position)} for register, position, _op in begun._reads]
+        recorded.append({"name": begun.name, "line": at(begun._position), "reads": reads, "reached": edges})
+    func.attributes[PLACES_ATTR] = ir.StringAttr.get(json.dumps({"files": files, "places": recorded}, sort_keys=True))
+
+
+def leave_places() -> None:
+    """The trace of the kernel is over: leave the blocks that it began for its places, behind its return."""
+    state = getattr(_active, "places", None)
+    _active.places = None
+    for point in reversed(state.entered if state is not None else []):
+        point.__exit__(None, None, None)

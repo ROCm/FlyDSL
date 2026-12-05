@@ -486,6 +486,8 @@ _RAW_PLACE = re.compile(r"\b(item|pos) (\d+)\b")
 _RAW_VALUE = re.compile(r"\bvalue (\d+)\b")
 _RAW_REGISTER = r"[vsa](?:\d+|\[\d+:\d+\])"
 _RAW_READ_OF = re.compile(rf"\b(?:the read of|read from) ({_RAW_REGISTER})|\b({_RAW_REGISTER}) is read twice")
+# The exit of a region over which the code reaches a read at a place.
+_RAW_EXIT = re.compile(r"\bexit (\d+)\b")
 # A region as a text names it by its number: the one the text is about, or another region of the kernel.
 _RAW_NUMBERED = re.compile(r"\b((?:raw )?region) (\d+)\b")
 #: The mark of a text of LLVM about an instruction written on values that it rejected: such a text may name
@@ -496,6 +498,25 @@ _RAW_VALUE_BASE = 0
 #: The text of LLVM for a region inside other code that ends the program, and the note for the only region of a
 #: kernel that is written with ``preserves=``: that, or code outside the region, makes it a region inside other code.
 _RAW_ENDS_PROGRAM = "('S_ENDPGM'): a raw region inside other code cannot end the program"
+#: The note of a text about a read at a place that fits several reads: every one of them, none taken for the one.
+_RAW_READS_NOTE = "the text does not say which read of {register} it is about: the one at {reads}"
+#: The two shapes of a loop of regions that the compiler takes only through a block of its own, named as
+#: ``tools/asm2raw_split.py`` names them where it refuses to cut a kernel so.
+RAW_TWO_EXIT_BLOCKS, RAW_TWO_ENTRIES = "two exit blocks", "two entries"
+# The end of a text about a read behind such a block. LLVM gives the block its name: the first one of a shape has
+# the name alone, another one something behind it.
+_RAW_OWN_BLOCK = re.compile(r", the block (%(loop\.exit\.guard|irr\.guard)\S*)$")
+#: The note of such a text, by the name of the block: the shape of the loop the block stands for.
+_RAW_OWN_BLOCK_NOTES = {
+    "loop.exit.guard": (
+        RAW_TWO_EXIT_BLOCKS + ": a loop of regions leaves for two places; the compiler leaves such a loop through "
+        "a block of its own ({block}), and a read cannot stand behind it"
+    ),
+    "irr.guard": (
+        RAW_TWO_ENTRIES + ": a loop of regions is entered at two of them; the compiler enters such a loop through "
+        "a block of its own ({block}), and a read cannot stand behind it"
+    ),
+}
 _RAW_PRESERVES_NOTE = (
     'region "{name}" is a region inside other code because it is written with preserves=({written}). If the '
     "region is meant to be the whole kernel, leave preserves= out and write nothing outside it; otherwise end the "
@@ -530,8 +551,9 @@ def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict
     The one place that does it, for :func:`raw_refusal` and for the error of
     any other text: one about other code (:data:`_RAW_OUTSIDE_MARK`) that says
     ``raw region N`` gets the name and, if it came without a place, the line
-    of the ``with`` statement of that region. Every other record is left as
-    it came.
+    of the ``with`` statement of that region. A text about a read behind a
+    block the compiler makes for a loop (:data:`_RAW_OWN_BLOCK`) gets a note
+    that names the shape of the loop. Every other record is left as it came.
     """
     for record in records:
         mark = next((mark for mark in (RAW_REJECTION_MARK, _RAW_OUTSIDE_MARK) if mark in record.message), None)
@@ -542,6 +564,7 @@ def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict
         entries = _raw_entries(kernels or {}, function and function.group(1))
         tables = {rid: entry["raw"] for rid, entry in entries.items() if entry.get("raw")}
         region = _RAW_REGION.search(text)
+        reads = []
         if mark != RAW_REJECTION_MARK:
             table = tables.get(int(region.group(1))) if region else None
             if table is None:
@@ -550,10 +573,25 @@ def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict
         else:
             # Without a number the text is about the kernel: its region, if it has one such region.
             table = tables.get(int(region.group(1))) if region else next(iter(tables.values()), None)
-            if table is not None and (region or len(tables) == 1):
+            kernel = _raw_kernel(kernels or {}, function and function.group(1))
+            reads = _place_reads(kernel or {}, int(region.group(1)) if region else None, text)
+            if len(reads) == 1:
+                record.chain = [SourceFrame(*reads[0][1:])]
+            elif table is not None and (region or len(tables) == 1):
+                # Also for a text that fits several reads at places: the region that leads to them.
                 record.chain = [SourceFrame(*_raw_refusal_line(table, text))]
         # The names first: the other notes are about the regions they name.
         record.notes[:0] = [name for name in _name_regions(text, entries) if name not in record.notes]
+        own = _RAW_OWN_BLOCK.search(text) if mark == RAW_REJECTION_MARK else None
+        if own:
+            shape = _RAW_OWN_BLOCK_NOTES[own.group(2)].format(block=own.group(1))
+            if shape not in record.notes:
+                record.notes.append(shape)
+        if len(reads) > 1:
+            listed = " or the one at ".join(f'place "{place}" ({file}:{line})' for place, file, line in reads)
+            which = _RAW_READS_NOTE.format(register=_raw_read_register(text), reads=listed)
+            if which not in record.notes:
+                record.notes.append(which)
         # The only region of the kernel, without a bind or a read: its preserves= alone may be what keeps it
         # from being the whole kernel (the table does not say whether the kernel has other statements: the note
         # names both).
@@ -594,6 +632,45 @@ def _raw_refusal_line(table: Mapping[str, object], text: str) -> Tuple[str, int]
     return line or raw_line(table)
 
 
+def _raw_read_register(text: str) -> Optional[str]:
+    """The register of the read a text is about (``the read of R``, ``read from R``, ``R is read twice``)."""
+    read = _RAW_READ_OF.search(text)
+    return (read.group(1) or read.group(2)) if read else None
+
+
+def _place_reads(kernel: Mapping[str, object], number: Optional[int], text: str) -> List[Tuple[str, str, int]]:
+    """``(place, file, line)`` of each read at a place (``fx.place``) that a refusal may be about.
+
+    The text names the register and, as ``number``, the region whose number
+    the read carries: the first of the regions that reach its place. Where
+    the text says ``exit K``, it is an exit of the region named last in front
+    of it: if that exit leads to a place with such a read, the read is the
+    one there. What is left is every read the text fits, in the order
+    written: nothing in the text says which of them it is. A kernel without a
+    place has none.
+    """
+    register, places = _raw_read_register(text), kernel.get("places")
+    if not register or not places:
+        return []
+    found = places["places"]
+    if number is not None:
+        found = [place for place in found if place["reached"][:1] == [number]]
+    found = [place for place in found if any(entry["reg"] == register for entry in place["reads"])]
+    exit_ = _RAW_EXIT.search(text)
+    of = _RAW_REGION.findall(text[: exit_.start()]) if exit_ else ()
+    if of:
+        raw = next((entry.get("raw") for entry in kernel["regions"] if entry["id"] == int(of[-1])), None) or {}
+        exits = raw.get("exits") or ()
+        if int(exit_.group(1)) < len(exits):
+            found = [place for place in found if place["name"] == exits[int(exit_.group(1))]["place"]] or found
+    return [
+        (place["name"], places["files"][entry["line"][0]], entry["line"][1])
+        for place in found
+        for entry in place["reads"]
+        if entry["reg"] == register
+    ]
+
+
 def _name_regions(text: str, entries: Mapping[int, Mapping[str, object]]) -> List[str]:
     """``raw region 3 is the region "tail"`` for each region a text of LLVM names by a number, each number once.
 
@@ -618,13 +695,16 @@ def _raw_entries(kernels: Mapping[str, dict], function: Optional[str]) -> Dict[i
     region; with several of them nothing says which, and there is no line.
     """
 
-    def entries(kernel):
-        return {entry["id"]: entry for entry in kernel["regions"]}
+    kernel = _raw_kernel(kernels, function)
+    return {entry["id"]: entry for entry in kernel["regions"]} if kernel else {}
 
+
+def _raw_kernel(kernels: Mapping[str, dict], function: Optional[str]) -> Optional[dict]:
+    """The kernel a refusal is about, as :func:`_raw_entries` says which, or ``None``."""
     if function in kernels:
-        return entries(kernels[function])
+        return kernels[function]
     found = [kernel for kernel in kernels.values() if any(entry.get("raw") for entry in kernel["regions"])]
-    return entries(found[0]) if len(found) == 1 else {}
+    return found[0] if len(found) == 1 else None
 
 
 # --------------------------------------------------------------------------- #

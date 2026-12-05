@@ -631,10 +631,11 @@ class RocmBackend(BaseBackend):
         specialisation in region lock keys, so it survives edits of the body: a
         digest of the kernel's signature, and one of the constants the kernel
         function was built with (two kernels of one factory have the same
-        signature). ``config`` is that second half as text.
+        signature). ``config`` is that second half as text. A kernel with a
+        place also has ``places`` (:func:`flydsl.expr.region.kernel_places`).
         """
         from ..._mlir import ir as _ir
-        from ...expr.region import kernel_regions
+        from ...expr.region import kernel_places, kernel_regions
 
         mode = kernel_region_mode(compile_hints)
         kernels = {}
@@ -647,12 +648,15 @@ class RocmBackend(BaseBackend):
                 spec = hashlib.sha256(signature.encode()).hexdigest()[:8]
                 # Every region of a kernel records the same configuration.
                 config = next((entry["config"] for entry in regions if entry.get("config")), None)
-                kernels[_ir.StringAttr(func_op.attributes["sym_name"]).value] = {
+                kernel = kernels[_ir.StringAttr(func_op.attributes["sym_name"]).value] = {
                     "mode": mode,
                     "spec": f"{spec}-{config[0]}" if config else spec,
                     "config": config[1] if config else "",
                     "regions": regions,
                 }
+                places = kernel_places(func_op)
+                if places is not None:
+                    kernel["places"] = places
         return kernels
 
     def region_accesses(self, module) -> dict:
