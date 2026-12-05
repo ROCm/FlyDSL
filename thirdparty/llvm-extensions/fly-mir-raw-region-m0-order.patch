@@ -1,0 +1,1337 @@
+diff --git a/llvm/lib/CodeGen/BranchFolding.cpp b/llvm/lib/CodeGen/BranchFolding.cpp
+index aef63f6bd..857b3c397 100644
+--- a/llvm/lib/CodeGen/BranchFolding.cpp
++++ b/llvm/lib/CodeGen/BranchFolding.cpp
+@@ -48,6 +48,9 @@
+ #include "llvm/IR/DebugInfoMetadata.h"
+ #include "llvm/IR/DebugLoc.h"
+ #include "llvm/IR/Function.h"
++#include "llvm/IR/Instructions.h"
++#include "llvm/IR/Intrinsics.h"
++#include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/InitializePasses.h"
+ #include "llvm/MC/LaneBitmask.h"
+ #include "llvm/MC/MCRegisterInfo.h"
+@@ -144,6 +147,30 @@ char &llvm::BranchFolderPassID = BranchFolderLegacy::ID;
+ INITIALIZE_PASS(BranchFolderLegacy, DEBUG_TYPE, "Control Flow Optimizer", false,
+                 false)
+ 
++namespace llvm {
++// FlyDSL extension, on by default: the switch of two rules of a raw region
++// inside a kernel. Off, branch folding and block placement run for a
++// function that has a raw region with exits as for every other function,
++// and a raw region that reads M0 before it writes it is refused wherever it
++// stands (AMDGPUFlyMIRRaw.cpp).
++cl::opt<bool> FlyMIRRawRegionM0Order(
++    "amdgpu-fly-mir-raw-region-m0-order", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: move no block of a function that has a raw region "
++             "with exits, and let a raw region inside a kernel read M0 as "
++             "the raw regions in front of it left it (off: such a function "
++             "is laid out as every other, and such a read is refused)"));
++} // end namespace llvm
++
++bool llvm::isFlyRawRegionBlockMoveOff(const Function &F) {
++  if (!FlyMIRRawRegionM0Order)
++    return false;
++  return any_of(F, [](const BasicBlock &BB) {
++    const auto *CBI = dyn_cast<CallBrInst>(BB.getTerminator());
++    return CBI && CBI->getNumIndirectDests() != 0 &&
++           CBI->getIntrinsicID() == Intrinsic::amdgcn_fly_mir_raw_region;
++  });
++}
++
+ PreservedAnalyses BranchFolderPass::run(MachineFunction &MF,
+                                         MachineFunctionAnalysisManager &MFAM) {
+   MFPropsModifier _(*this, MF);
+@@ -162,7 +189,12 @@ PreservedAnalyses BranchFolderPass::run(MachineFunction &MF,
+   MBFIWrapper MBBFreqInfo(MBFI);
+   BranchFolder Folder(EnableTailMerge, /*CommonHoist=*/true, MBBFreqInfo, MBPI,
+                       PSI);
+-  Folder.setBasicBlockReordering(true);
++  // FlyDSL extension: no block of a function that has a raw region with
++  // exits is moved (isFlyRawRegionBlockMoveOff). The rest of the pass runs:
++  // it merges a block into the one in front of it, takes out empty blocks
++  // and branches, merges equal tails and hoists common code. None of that
++  // moves a block past another.
++  Folder.setBasicBlockReordering(!isFlyRawRegionBlockMoveOff(MF.getFunction()));
+   if (Folder.OptimizeFunction(MF, MF.getSubtarget().getInstrInfo(),
+                               MF.getSubtarget().getRegisterInfo()))
+     return getMachineFunctionPassPreservedAnalyses();
+@@ -185,7 +217,13 @@ bool BranchFolderLegacy::runOnMachineFunction(MachineFunction &MF) {
+       EnableTailMerge, EnableCommonHoist, MBBFreqInfo,
+       getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI(),
+       &getAnalysis<ProfileSummaryInfoWrapperPass>().getPSI());
+-  Folder.setBasicBlockReordering(EnableBasicBlockReordering);
++  // FlyDSL extension: no block of a function that has a raw region with
++  // exits is moved (isFlyRawRegionBlockMoveOff). The rest of the pass runs:
++  // it merges a block into the one in front of it, takes out empty blocks
++  // and branches, merges equal tails and hoists common code. None of that
++  // moves a block past another.
++  Folder.setBasicBlockReordering(EnableBasicBlockReordering &&
++                                 !isFlyRawRegionBlockMoveOff(MF.getFunction()));
+   return Folder.OptimizeFunction(MF, MF.getSubtarget().getInstrInfo(),
+                                  MF.getSubtarget().getRegisterInfo());
+ }
+diff --git a/llvm/lib/CodeGen/BranchFolding.h b/llvm/lib/CodeGen/BranchFolding.h
+index f57211a34..1873082e1 100644
+--- a/llvm/lib/CodeGen/BranchFolding.h
++++ b/llvm/lib/CodeGen/BranchFolding.h
+@@ -19,6 +19,7 @@
+ namespace llvm {
+ 
+ class BasicBlock;
++class Function;
+ class MachineBranchProbabilityInfo;
+ class MachineFunction;
+ class MachineLoopInfo;
+@@ -28,6 +29,15 @@ class ProfileSummaryInfo;
+ class TargetInstrInfo;
+ class TargetRegisterInfo;
+ 
++/// FlyDSL extension: whether branch folding and block placement move no
++/// block of \p F. That is so where \p F has a raw region with exits, a
++/// callbr of llvm.amdgcn.fly.mir.raw.region with one exit or more, and
++/// -amdgpu-fly-mir-raw-region-m0-order is on (the default): the block moves
++/// of branch folding are off, the rest of it runs, and block placement does
++/// not run. What still changes the blocks stands at the use in
++/// MachineBlockPlacement::run.
++LLVM_LIBRARY_VISIBILITY bool isFlyRawRegionBlockMoveOff(const Function &F);
++
+   class LLVM_LIBRARY_VISIBILITY BranchFolder {
+   public:
+     explicit BranchFolder(bool DefaultEnableTailMerge, bool CommonHoist,
+diff --git a/llvm/lib/CodeGen/MachineBlockPlacement.cpp b/llvm/lib/CodeGen/MachineBlockPlacement.cpp
+index 9c9c48227..2806df4b9 100644
+--- a/llvm/lib/CodeGen/MachineBlockPlacement.cpp
++++ b/llvm/lib/CodeGen/MachineBlockPlacement.cpp
+@@ -3573,6 +3573,29 @@ bool MachineBlockPlacement::run(MachineFunction &MF) {
+   if (std::next(MF.begin()) == MF.end())
+     return false;
+ 
++  // FlyDSL extension: block placement does not run for a function that has
++  // a raw region with exits (isFlyRawRegionBlockMoveOff, which
++  // -amdgpu-fly-mir-raw-region-m0-order=false turns off). The blocks of such
++  // a raw region and the blocks that its exits lead to stand where their
++  // author put them, and the edge to an exit has the probability zero
++  // (SelectionDAGBuilder::visitCallBr), by which the code behind an exit
++  // would go to the end of the function.
++  // Nothing of the placement runs: no block is moved, duplicated or merged
++  // into another, no tail is merged behind the layout and no loop is
++  // aligned. The branch folder moves no block of such a function either
++  // (BranchFolderPass). The blocks that selection makes stand in the order
++  // of the IR blocks that it is given, and behind it these still change
++  // them: the rest of branch folding (merges a block into the one in front
++  // of it, takes out an empty block, merges equal tails, hoists common
++  // code), tail duplication (copies a block into the one in front of it),
++  // the passes that split a block or an edge, early if-conversion where it
++  // is switched on (merges the blocks of an if into its head) and branch
++  // relaxation (adds a block for a branch that is out of reach). Nothing
++  // checks the order of the emitted blocks: a pass that moves a block and
++  // is not one of the two is not held back.
++  if (isFlyRawRegionBlockMoveOff(MF.getFunction()))
++    return false;
++
+   F = &MF;
+   OptLevel = F->getTarget().getOptLevel();
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+index e9dcfd437..77bec55e9 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+@@ -268,10 +268,15 @@
+ ///   raw kernel has all of them;
+ ///   is entered at its start and left at its end, or, where the call is a
+ ///   callbr, by a branch to one of the destinations of the callbr, which the
+-///   body names "@exit<k>" (checkExits): SCC, VCC or M0 read before the raw
++///   body names "@exit<k>" (checkExits): SCC or VCC read before the raw
+ ///   region writes it is an error (a flag cannot be passed into it), and so
+ ///   is an instruction that ends the program, returns or branches to an
+ ///   address in a register (checkNoWayOut);
++///   reads M0 before it writes it only where the raw regions in front of it
++///   write M0 on every way to it (checkM0In), in a function in which no
++///   instruction of the compiler writes M0 (checkFlyMIRRawEmitted): M0 is a
++///   register that the function reserves, so what stands in it is what raw
++///   code wrote;
+ ///   writes no register that the function keeps for itself and binds no
+ ///   value to one (checkVectorLimit, checkScalarLimit, checkReservedWrites);
+ ///   says what it writes from selection on: FLY_MIR_RAW_REGION, and
+@@ -442,6 +447,13 @@ static cl::opt<bool> FlyMIRRawRegionExits(
+              "llvm.amdgcn.fly.mir.raw.region (off for testing: such a raw "
+              "region is refused)"));
+ 
++namespace llvm {
++// Defined in CodeGen/BranchFolding.cpp, where it switches the block moves of
++// a function that has a raw region with exits. Here: off, M0 stands nowhere
++// for a raw region to read before it writes it.
++extern cl::opt<bool> FlyMIRRawRegionM0Order;
++} // end namespace llvm
++
+ /// A llvm.amdgcn.fly.mir.raw or llvm.amdgcn.fly.mir.raw.region call as it was
+ /// read and accepted (AMDGPU::validateFlyMIRRaw). The function keeps it
+ /// (SIMachineFunctionInfo::getFlyMIRRawRegions): it is read once.
+@@ -491,6 +503,10 @@ struct llvm::AMDGPU::FlyMIRRawRegion {
+   /// names the k-th one by the label "@exit<k>".
+   bool IsBr = false;
+   unsigned NumExits = 0;
++  /// Of a raw region inside a kernel: it reads M0 before it writes it, which
++  /// stands because the raw regions in front of it write M0 on every way to
++  /// it (checkM0In).
++  bool TakesM0 = false;
+ };
+ 
+ /// Whether \p Label has the form of the name of an exit: "@exit" and digits.
+@@ -3581,7 +3597,8 @@ static std::string checkReservedWrites(const MachineFunction &MF,
+ /// bound to, but for EXEC, which is as the code in front left it; so every
+ /// other launch register (analyzeFlow, which follows neither the mode
+ /// register nor src_shared_base and sgpr_null) is a bound register. A flag
+-/// has no value bound to it: SCC, VCC or M0 read so is reported as that. A
++/// has no value bound to it: SCC or VCC read so is reported as that, and M0
++/// read so stands only as what the raw regions in front wrote (checkM0In). A
+ /// bound register that the raw region does not read is its author's.
+ /// \p Flow gets what it does to the registers.
+ static std::string
+@@ -3622,13 +3639,13 @@ checkRegionInFunction(const CallBase &II, const RawRegion &R, unsigned NumCalls,
+   if (std::string Err = checkExits(II, R, Flow); !Err.empty())
+     return Err;
+   // A flag that is read before the raw region writes it: the first one read,
+-  // SCC before VCC before M0 at one instruction.
++  // SCC before VCC at one instruction. M0 that is read so is judged over
++  // the raw regions of the function together (checkM0In).
+   unsigned FlagAt = ~0u;
+   const char *FlagName = nullptr;
+   for (const auto &[Flag, Name] :
+        {std::pair<MCRegister, const char *>(AMDGPU::SCC, "scc"),
+-        std::pair<MCRegister, const char *>(AMDGPU::VCC, "vcc"),
+-        std::pair<MCRegister, const char *>(AMDGPU::M0, "m0")})
++        std::pair<MCRegister, const char *>(AMDGPU::VCC, "vcc")})
+     for (MCRegUnit Unit : TRI.regunits(Flag))
+       if (Flow.Launch.test(static_cast<unsigned>(Unit)) &&
+           Flow.LaunchAt[static_cast<unsigned>(Unit)] < FlagAt) {
+@@ -3658,12 +3675,124 @@ checkRegionInFunction(const CallBase &II, const RawRegion &R, unsigned NumCalls,
+   BitVector Unbound = Flow.Launch;
+   for (MCRegUnit Unit : TRI.regunits(AMDGPU::EXEC))
+     Unbound.reset(static_cast<unsigned>(Unit));
++  for (MCRegUnit Unit : TRI.regunits(AMDGPU::M0))
++    Unbound.reset(static_cast<unsigned>(Unit));
+   Unbound.reset(Bound);
+   if (Unbound.any())
+     return "reads " + Describe(Unbound, Flow.LaunchAt);
+   return {};
+ }
+ 
++/// The first item of a raw region with the flow \p Flow that reads M0 on a
++/// path from the start of the raw region without a write of M0, or ~0u if
++/// the raw region has none.
++static unsigned getM0ReadAt(const RegionFlow &Flow, const SIRegisterInfo &TRI) {
++  unsigned At = ~0u;
++  for (MCRegUnit Unit : TRI.regunits(AMDGPU::M0))
++    if (Flow.Launch.test(static_cast<unsigned>(Unit)))
++      At = std::min(At, Flow.LaunchAt[static_cast<unsigned>(Unit)]);
++  return At;
++}
++
++/// The raw regions \p Calls of \p F (flows \p Flows) that read M0 before
++/// they write it where M0 does not stand, by their index.
++///
++/// M0 is a register that the function reserves: the compiler does not hold a
++/// value in it, and no value is bound to it. What a raw region reads in it is
++/// what raw code wrote, so M0 stands at a place if on every way to that place
++/// a raw region wrote it and nothing that may write it follows that write.
++/// This is a forward analysis over the blocks of the function in which a
++/// block takes the meet of the edges into it and the entry of the function
++/// has no M0:
++///   behind a raw region that is a call, M0 stands if the raw region writes
++///   it on every path to its end, or if it stood in front of it;
++///   over the end or an exit of a raw region with exits, the same for the
++///   paths to that end or to the branches that name that exit;
++///   behind a call of a function or of inline assembly it does not stand:
++///   what the callee writes is not known here.
++/// An instruction that the compiler selects for anything else is taken not
++/// to write M0. That is not known before the machine code is: an
++/// instruction of the compiler that writes M0 in a function with a raw
++/// region that takes M0 so is an error of checkFlyMIRRawEmitted.
++static SmallVector<unsigned, 2> checkM0In(const Function &F,
++                                          ArrayRef<CallBase *> Calls,
++                                          ArrayRef<RegionFlow> Flows,
++                                          const SIRegisterInfo &TRI) {
++  unsigned M0 = static_cast<unsigned>(*TRI.regunits(AMDGPU::M0).begin());
++  SmallDenseMap<const Instruction *, unsigned, 8> Index;
++  for (unsigned I = 0, E = Calls.size(); I != E; ++I)
++    Index[Calls[I]] = I;
++
++  // M0 in front of the terminator of \p BB if it stands or not (\p There) at
++  // the start of the block; \p Short gets the raw regions of the block that
++  // read M0 where it does not stand.
++  auto Walk = [&](const BasicBlock &BB, bool There,
++                  SmallVectorImpl<unsigned> *Short) {
++    for (const Instruction &I : BB) {
++      auto It = Index.find(&I);
++      if (It != Index.end()) {
++        const RegionFlow &Flow = Flows[It->second];
++        if (Short && !There && getM0ReadAt(Flow, TRI) != ~0u)
++          Short->push_back(It->second);
++        // A raw region with exits ends its block: its edges are judged one
++        // by one (OnEdge).
++        if (I.isTerminator())
++          break;
++        There = Flow.ReachesEnd && (There || !Flow.UnwrittenAtEnd.test(M0));
++        continue;
++      }
++      const auto *Call = dyn_cast<CallBase>(&I);
++      if (Call && !isa<IntrinsicInst>(Call))
++        There = false;
++    }
++    return There;
++  };
++
++  // The greatest solution: M0 stands at the start of every block but the
++  // entry until an edge into the block says that it does not.
++  SmallDenseMap<const BasicBlock *, bool, 16> In;
++  for (const BasicBlock &BB : F)
++    In[&BB] = &BB != &F.getEntryBlock() && !pred_empty(&BB);
++  // Whether M0 stands on every edge from \p Pred to \p BB.
++  auto OnEdge = [&](const BasicBlock &Pred, const BasicBlock &BB) {
++    bool There = Walk(Pred, In.lookup(&Pred), nullptr);
++    const auto *CBI = dyn_cast<CallBrInst>(Pred.getTerminator());
++    auto It = CBI ? Index.find(CBI) : Index.end();
++    if (It == Index.end())
++      return There;
++    const RegionFlow &Flow = Flows[It->second];
++    bool All = true;
++    for (unsigned S = 0, E = CBI->getNumSuccessors(); S != E; ++S) {
++      // The successor 0 is the default destination, the end of the raw
++      // region; the successor K + 1 is its exit K.
++      if (CBI->getSuccessor(S) != &BB || (!S && !Flow.ReachesEnd))
++        continue;
++      const BitVector &Unwritten =
++          S ? Flow.UnwrittenAtExit[S - 1] : Flow.UnwrittenAtEnd;
++      All &= There || !Unwritten.test(M0);
++    }
++    return All;
++  };
++  for (bool Changed = true; Changed;) {
++    Changed = false;
++    for (const BasicBlock &BB : F) {
++      if (!In.lookup(&BB))
++        continue;
++      if (all_of(predecessors(&BB), [&](const BasicBlock *Pred) {
++            return OnEdge(*Pred, BB);
++          }))
++        continue;
++      In[&BB] = false;
++      Changed = true;
++    }
++  }
++
++  SmallVector<unsigned, 2> Short;
++  for (const BasicBlock &BB : F)
++    Walk(BB, In.lookup(&BB), &Short);
++  return Short;
++}
++
+ /// The mark of a function whose raw regions inside other code were refused
+ /// and removed (validateRegionCalls), a function attribute.
+ static const char RefusedAttr[] = "amdgpu-fly-mir-raw-refused";
+@@ -3911,6 +4040,33 @@ static void validateRegionCalls(MachineFunction &MF, ArrayRef<CallBase *> Calls,
+     RemoveCalls();
+     return;
+   }
++  // M0 that a raw region reads before it writes it: the raw regions in front
++  // of it wrote it on every way to it, or it is a flag that nothing passes
++  // into the raw region.
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  SmallVector<unsigned, 2> NoM0;
++  if (FlyMIRRawRegionM0Order) {
++    NoM0 = checkM0In(F, Calls, Flows, TRI);
++  } else {
++    // -amdgpu-fly-mir-raw-region-m0-order=false: every read of M0 before a
++    // write is refused.
++    for (unsigned I = 0, E = Flows.size(); I != E; ++I)
++      if (getM0ReadAt(Flows[I], TRI) != ~0u)
++        NoM0.push_back(I);
++  }
++  for (unsigned I : NoM0)
++    AMDGPU::reportFlyMIRRaw(
++        F, Calls[I]->getDebugLoc(),
++        describeCall(*Calls[I]) +
++            "reads m0 before the raw region writes it (first at " +
++            describeItem(*Regions[I], getM0ReadAt(Flows[I], TRI)) +
++            "): a flag cannot be passed into a raw region");
++  if (!NoM0.empty()) {
++    RemoveCalls();
++    return;
++  }
++  for (unsigned I = 0, E = Regions.size(); I != E; ++I)
++    Regions[I]->TakesM0 = getM0ReadAt(Flows[I], TRI) != ~0u;
+ 
+   // The reads, in the order of the calls: each of a raw region that stands.
+   bool ReadsFit = true;
+@@ -4248,9 +4404,11 @@ void AMDGPU::reportFlyMIRRawInst(const MachineInstr &MI, const Twine &Why) {
+   MF.getInfo<SIMachineFunctionInfo>()->setFlyMIRRawReported();
+ }
+ 
+-/// The first instruction on a path from the start of one of the blocks
+-/// \p Starts that reads \p Reg with no write of it in front on that path, or
+-/// null.
++/// The first instruction of the compiler on a path from the start of one of
++/// the blocks \p Starts that reads \p Reg with no write of it in front on
++/// that path, or null. An instruction of a raw region that reads \p Reg so
++/// is not one: what a raw region reads before it writes it is judged where
++/// the raw region is accepted (checkRegionInFunction, checkM0In).
+ static const MachineInstr *
+ findReadBeforeWrite(ArrayRef<const MachineBasicBlock *> Starts, MCRegister Reg,
+                     const SIRegisterInfo &TRI) {
+@@ -4265,7 +4423,7 @@ findReadBeforeWrite(ArrayRef<const MachineBasicBlock *> Starts, MCRegister Reg,
+     for (const MachineInstr &MI : MBB->instrs()) {
+       if (MI.isDebugInstr())
+         continue;
+-      if (MI.readsRegister(Reg, &TRI))
++      if (MI.readsRegister(Reg, &TRI) && !SIInstrInfo::isFlyMIRRaw(MI))
+         return &MI;
+       if (MI.modifiesRegister(Reg, &TRI)) {
+         Written = true;
+@@ -4507,6 +4665,41 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+     return;
+   for (const std::shared_ptr<const RawRegion> &R : getRegions(MF))
+     checkEmitted(MF, *R);
++
++  // A raw region that reads M0 as the raw regions in front of it left it
++  // (checkM0In) was accepted on the word that nothing outside the raw
++  // regions writes M0. Selection writes M0 for some of what it lowers, and
++  // that is not seen before the machine code is; here it is. The check is by
++  // function, not by the paths between the raw regions: an instruction
++  // outside the raw regions that writes M0 anywhere in the function is the
++  // error. A call of a function counts as one wherever it stands (its
++  // register mask does not keep M0), and so does inline assembly that names
++  // M0 among what it writes; inline assembly that does not name it does not.
++  auto Taker =
++      find_if(getRegions(MF), [](const std::shared_ptr<const RawRegion> &R) {
++        return R->TakesM0;
++      });
++  if (Taker == getRegions(MF).end())
++    return;
++  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  for (const MachineBasicBlock &MBB : MF)
++    for (const MachineInstr &MI : MBB.instrs()) {
++      if (MI.isMetaInstruction() || SIInstrInfo::isFlyMIRRaw(MI) ||
++          SIInstrInfo::isFlyMIRRawPseudo(MI.getOpcode()) ||
++          !MI.modifiesRegister(AMDGPU::M0, &TRI))
++        continue;
++      AMDGPU::reportFlyMIRRaw(
++          MF.getFunction(), MI.getDebugLoc(),
++          "raw region " + Twine((*Taker)->Id) +
++              ": reads m0 as the raw regions in front of it left it, and '" +
++              ST.getInstrInfo()->getName(MI.getOpcode()) +
++              "' in this function, outside the raw regions, writes m0 (an "
++              "instruction selection made, a call, or inline assembly that "
++              "names m0): write m0 in the raw region that reads it, or take "
++              "that code out of the kernel");
++      return;
++    }
+ }
+ 
+ /// The code of the compiler that the raw region \p R of \p MF runs into, as
+@@ -4666,7 +4859,8 @@ public:
+   /// "read_first" of a raw region inside a kernel: the registers it reads
+   /// before it writes them on some path from its start (RegionFlow::Launch),
+   /// named as under "written": of the bound registers the ones whose value it
+-  /// takes, and "exec" if it reads EXEC as the code in front left it.
++  /// takes, "exec" if it reads EXEC as the code in front left it, and "m0" if
++  /// it reads M0 as the raw regions in front of it left it.
+   void writeReadFirst() { writeRegisters("read_first", Flow.Launch); }
+ 
+   /// "written" of a raw region inside a kernel: the registers it writes and,
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
+index 143355173..b86946d03 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
+@@ -164,9 +164,11 @@ void reportFlyMIRRawInst(const MachineInstr &MI, const Twine &Why);
+ /// raw kernel is the whole function, and there is nothing in front of its
+ /// instructions either; the code in front of and behind a raw region inside
+ /// a kernel is the compiler's and is not compared, but code behind it must
+-/// not read SCC, VCC or M0 as the raw region left it, and the instructions
+-/// that save and restore EXEC and the mode register around it
+-/// (markFlyMIRRawEdge) must be there, as many as the raw region needs. A
++/// not read SCC, VCC or M0 as the raw region left it, no instruction of the
++/// compiler writes M0 in a function with a raw region that reads M0 as the
++/// raw regions in front of it left it, and the instructions that save and
++/// restore EXEC and the mode register around it (markFlyMIRRawEdge) must be
++/// there, as many as the raw region needs. A
+ /// difference is an error that names the first instruction that differs, one
+ /// for a raw region: no pass changes a raw region without a message.
+ void checkFlyMIRRawEmitted(const MachineFunction &MF);
+@@ -216,10 +218,11 @@ void writeFlyMIRRawReport(
+ ///   the mode register only as a field that can be saved; it does not end
+ ///   the program, return or branch through a register; it writes no vector
+ ///   register above the number of "amdgpu-num-vgpr", if the function has
+-///   that attribute; it reads no flag (SCC, VCC, M0) before it writes it,
+-///   and no other register before it writes it but EXEC, the mode register,
+-///   src_shared_base, sgpr_null and one that a value of the call is bound
+-///   to;
++///   that attribute; it reads no flag (SCC, VCC) before it writes it, and
++///   no other register before it writes it but EXEC, the mode register,
++///   src_shared_base, sgpr_null, one that a value of the call is bound to,
++///   and M0 where the raw regions in front of it write M0 on every way to
++///   it;
+ ///   each read: its node names a raw region of the function and a register
+ ///   that a value can be in, of the size of its type; it stands behind that
+ ///   raw region; the register is read once, and the raw region writes it on
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll
+index bcef545ef..153c4e945 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-exits.ll
+@@ -36,8 +36,18 @@
+ ; EDGE: "kernel": "top_test"
+ ; EDGE-COUNT-3: "edge": [],
+ ; EDGE-NOT: "edge": [{{$}}
++; The end of the raw region of check_dest leads to a block that is not
++; written behind it: the report lists the branch of the compiler that stands
++; behind the raw region.
+ ; EDGE: "kernel": "check_dest"
+-; EDGE-COUNT-1: "edge": [],
++; EDGE: "edge": [
++; EDGE-NEXT: {
++; EDGE-NEXT: "pass": "amdgpu-fly-mir-raw",
++; EDGE-NEXT: "kind": "branch",
++; EDGE-NEXT: "where": "behind",
++; EDGE-NEXT: "asm": "s_branch"
++; EDGE-NEXT: }
++; EDGE-NEXT: ],
+ ; EDGE-NOT: "edge": [{{$}}
+ 
+ ; Machine code with a raw region with exits is not read back.
+@@ -94,20 +104,23 @@ next:
+ }
+ 
+ ; Two exits to two blocks, each with a read. The end of the raw region is not
+-; reached: the default destination is the one of the exit 1. The branch to
+-; the exit 1 stays as it is written, a branch to the instruction behind it.
++; reached: the default destination is the one of the exit 1. The blocks stand
++; in the order in which they are written (fly-mir-raw-region-order.ll): the
++; block of the exit 0 behind the raw region, and the branch to the exit 1
++; goes over it.
+ ; CHECK-LABEL: <two_exits>:
+ ; CHECK: s_add_u32 s61, s60, 3
+ ; CHECK-NEXT: s_cmp_eq_u32 s60, 0
+-; CHECK-NEXT: s_cbranch_scc1 7
++; CHECK-NEXT: s_cbranch_scc1 2
+ ; CHECK-NEXT: s_add_u32 s61, s61, 5
+-; CHECK-NEXT: s_branch 0
++; CHECK-NEXT: s_branch 5
+ ; CHECK-NEXT: v_mov_b32_e32 v0, 0
+ ; CHECK-NEXT: v_mov_b32_e32 v1, s61
+-; CHECK-NEXT: global_store_dword v0, v1, s[{{[0-9:]+}}] offset:4
++; CHECK-NEXT: global_store_dword v0, v1, s[{{[0-9:]+}}]{{ +}}//
+ ; CHECK-NEXT: s_endpgm
+ ; CHECK-NEXT: v_mov_b32_e32 v0, 0
+ ; CHECK-NEXT: v_mov_b32_e32 v1, s61
++; CHECK-NEXT: global_store_dword v0, v1, s[{{[0-9:]+}}] offset:4
+ define amdgpu_kernel void @two_exits(ptr addrspace(1) %out, i32 %a) #0 {
+ entry:
+   callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
+@@ -313,14 +326,17 @@ done:
+ }
+ 
+ ; An exit that leads to a block with a region of the compiler's code: the
+-; read stands in front of its marker.
++; read stands in front of its marker. The block of the exit is written
++; behind the raw region and stands there; the end of the raw region leads to
++; the block behind that one, over a branch of the compiler.
+ ; CHECK-LABEL: <check_dest>:
+ ; CHECK-NEXT: s_load_dwordx2
+ ; CHECK-NEXT: s_mov_b32 s60, 9
+ ; CHECK-NEXT: s_mov_b32 s61, 1
+ ; CHECK-NEXT: s_cmp_eq_u32 s60, 4
+-; CHECK-NEXT: s_cbranch_scc1 8
++; CHECK-NEXT: s_cbranch_scc1 2
+ ; CHECK-NEXT: s_add_u32 s61, s61, 3
++; CHECK-NEXT: s_branch 7
+ ; CHECK-NEXT: v_mov_b32_e32 v0, 0
+ ; CHECK-NEXT: v_mov_b32_e32 v1, s61
+ ; CHECK: s_endpgm
+@@ -417,9 +433,8 @@ tail:
+ ; CHECK: s_mov_b32 s70, 15
+ ; CHECK-NEXT: s_mov_b32 s71, 9
+ ; CHECK-NEXT: s_cmp_eq_u32 s70, 3
+-; CHECK-NEXT: s_cbranch_scc1 7
++; CHECK-NEXT: s_cbranch_scc1 {{[24] }}
+ ; CHECK-NEXT: s_xor_b32 s71, s71, 7
+-; CHECK-NEXT: v_mov_b32_e32 v0, 0
+ ; CHECK: s_endpgm
+ define amdgpu_kernel void @lane_if(ptr addrspace(1) %out) #0 {
+ entry:
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll
+new file mode 100644
+index 000000000..339d0bd6d
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll
+@@ -0,0 +1,169 @@
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -O0 -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: rm -f %t.o
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -filetype=obj -o %t.o %s 2>/dev/null
++; RUN: not ls %t.o
++; RUN: sed -e '/OFFENDING/d' %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs | FileCheck -check-prefix=CTL %s
++
++; M0 that a raw region inside a kernel (llvm.amdgcn.fly.mir.raw.region) reads
++; before it writes it, where it does not stand: on some way to the raw region
++; no raw region wrote it, or something that may write it follows the write.
++; The accepted shapes are in fly-mir-raw-region-m0.ll. Each function is the
++; control of its error as well: without the line marked OFFENDING the same
++; function compiles, which the last RUN line checks.
++
++; The raw region in front does not write M0.
++; CHECK: error: {{.*}} in function no_write {{.*}}: fly.mir.raw: raw region 2: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CTL-LABEL: {{^}}no_write:
++; CTL: ; fly_mir_raw id(2)
++define amdgpu_kernel void @no_write() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++    !{!"S_MOV_B32", !"s61", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  ret void
++}
++
++; M0 is written on one way only: the first raw region writes it behind the
++; branch to its exit, and the raw region behind the exit is reached without
++; that write. The raw region at the end of the other way reads it and stands.
++; CHECK: error: {{.*}} in function one_way {{.*}}: fly.mir.raw: raw region 5: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CTL-LABEL: {{^}}one_way:
++; CTL: ; fly_mir_raw id(5)
++define amdgpu_kernel void @one_way() #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_MOV_B32", !"m0", i64 4}}})
++      to label %mid [label %done]
++
++mid:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  br label %done
++
++done:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  ret void
++}
++
++; The first raw region of the function: at the entry of a function M0 is
++; nobody's. The way back of the loop, on which the raw region wrote M0
++; itself, does not make up for the way in.
++; CHECK: error: {{.*}} in function way_in {{.*}}: fly.mir.raw: raw region 6: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CTL-LABEL: {{^}}way_in:
++; CTL: ; fly_mir_raw id(6)
++define amdgpu_kernel void @way_in() #0 {
++entry:
++  br label %loop
++
++loop:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 6, !{
++      !{!"S_ADD_U32", !"s61", !"m0", i64 3}, ; OFFENDING
++      !{!"S_MOV_B32", !"m0", i64 4},
++      !{!"S_MOV_B32", !"s60", i64 1},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC0", !"@exit0"}}})
++      to label %done [label %loop]
++
++done:
++  ret void
++}
++
++; Inline assembly between the writer and the reader: what it writes is not
++; known.
++; CHECK: error: {{.*}} in function asm_between {{.*}}: fly.mir.raw: raw region 8: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CTL-LABEL: {{^}}asm_between:
++; CTL: ; fly_mir_raw id(8)
++define amdgpu_kernel void @asm_between() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 7, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void asm "s_nop 0", ""()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 8, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  ret void
++}
++
++; A call of a function between the writer and the reader: what the callee
++; writes is not known either.
++; CHECK: error: {{.*}} in function call_between {{.*}}: fly.mir.raw: raw region 12: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CTL-LABEL: {{^}}call_between:
++; CTL: ; fly_mir_raw id(12)
++define amdgpu_kernel void @call_between() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 11, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void @callee()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 12, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  ret void
++}
++
++; An instruction outside the raw regions that writes M0. The raw regions
++; pass the checks of the IR, where selection has not run; the message of a
++; wave is lowered to a copy into M0, which the last check before the
++; function is emitted finds. The function is refused wherever the
++; instruction stands: here behind both raw regions.
++; CHECK: error: {{.*}} in function selected_write {{.*}}: fly.mir.raw: raw region 10: reads m0 as the raw regions in front of it left it, and '{{[A-Z_0-9a-z]+}}' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the kernel
++; CTL-LABEL: {{^}}selected_write:
++; CTL: ; fly_mir_raw id(10)
++define amdgpu_kernel void @selected_write(i32 %a) #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 9, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 10, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  ret void
++}
++
++; A call of a function behind both raw regions. The IR check accepts the
++; read: nothing stands between the writer and the reader. The check of the
++; emitted code counts the call as a write of M0 wherever it stands in the
++; function.
++; CHECK: error: {{.*}} in function call_behind {{.*}}: fly.mir.raw: raw region 14: reads m0 as the raw regions in front of it left it, and 'SI_CALL' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the kernel
++; CTL-LABEL: {{^}}call_behind:
++; CTL: ; fly_mir_raw id(14)
++define amdgpu_kernel void @call_behind() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 13, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 14, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  call void @callee()
++  ret void
++}
++
++; Inline assembly behind both raw regions that names M0 among what it
++; writes counts as a write of M0 too.
++; CHECK: error: {{.*}} in function asm_behind {{.*}}: fly.mir.raw: raw region 16: reads m0 as the raw regions in front of it left it, and 'INLINEASM' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the kernel
++; CTL-LABEL: {{^}}asm_behind:
++; CTL: ; fly_mir_raw id(16)
++define amdgpu_kernel void @asm_behind() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 15, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 16, !{
++    !{!"S_MOV_B32", !"s62", i64 1},
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
++    !{!"S_MOV_B32", !"s63", i64 1}}})
++  call void asm sideeffect "s_nop 0", "~{m0}"()
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++declare void @llvm.amdgcn.s.sendmsg(i32, i32)
++declare void @callee()
++attributes #0 = { nounwind }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll
+new file mode 100644
+index 000000000..8ec82fa31
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll
+@@ -0,0 +1,145 @@
++; RUN: rm -rf %t && mkdir -p %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -amdgpu-fly-region-report=%t/gfx942. -filetype=obj -o %t/gfx942.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx942.o | FileCheck %s
++; RUN: cat %t/gfx942.plain.json | FileCheck -check-prefix=REPORT %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=obj -o %t/gfx950.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx950.o | FileCheck %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -S %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=obj -o %t/gfx942.O2.o
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx942.O2.o | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -O0 -filetype=obj -o %t/gfx942.O0.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t/gfx942.O0.o | FileCheck -check-prefix=O0 %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-raw-region-m0-order=false -filetype=null %s 2>&1 | FileCheck -check-prefix=OFF -implicit-check-not=error: %s
++
++; M0 that a raw region inside a kernel (llvm.amdgcn.fly.mir.raw.region) reads
++; before it writes it. M0 is a register that the function reserves: the
++; compiler holds no value in it and no value is bound to it, so what stands
++; in it is what raw code wrote. A raw region reads it so where the raw
++; regions in front of it write M0 on every way to it; every other read of M0
++; before a write is refused (fly-mir-raw-region-m0-errors.ll). The code that
++; is emitted is the instructions as they are written.
++
++; With -amdgpu-fly-mir-raw-region-m0-order=false M0 stands nowhere: each raw
++; region of this file that reads M0 before it writes it is refused.
++; OFF: error: {{.*}} in function plain {{.*}}: fly.mir.raw: raw region 2: reads m0 before the raw region writes it (first at pos 0 ('S_MOV_B32')): a flag cannot be passed into a raw region
++; OFF: error: {{.*}} in function kept {{.*}}: fly.mir.raw: raw region 5: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; OFF: error: {{.*}} in function exits {{.*}}: fly.mir.raw: raw region 8: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; OFF: error: {{.*}} in function exits {{.*}}: fly.mir.raw: raw region 9: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; OFF: error: {{.*}} in function two_writers {{.*}}: fly.mir.raw: raw region 12: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++
++; Two raw regions one behind the other: the first writes M0, the second reads
++; it. The second writes no flag, so the instruction that stands for it says
++; nothing about M0 either.
++; CHECK-LABEL: <plain>:
++; CHECK:      s_mov_b32 m0, 4
++; CHECK-NEXT: s_mov_b32 s62, m0
++; CHECK-NEXT: s_endpgm
++; O0-LABEL: <plain>:
++; O0:      s_mov_b32 m0, 4
++; O0-NEXT: s_mov_b32 s62, m0
++; O0-NEXT: s_endpgm
++
++; The report of the second raw region names M0 among what it reads before it
++; writes it.
++; REPORT: "id": 2,
++; REPORT-NEXT: "instructions": 1,
++; REPORT: "read_first": [
++; REPORT-NEXT: "m0"
++; REPORT-NEXT: ],
++define amdgpu_kernel void @plain() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s62", !"m0"}}})
++  ret void
++}
++
++; A raw region between the writer and the reader that does not name M0, and
++; code of the compiler between them that does not write it.
++; CHECK-LABEL: <kept>:
++; CHECK:      s_mov_b32 m0, 4
++; CHECK:      s_mov_b32 s61, 7
++; CHECK:      s_add_u32 s62, m0, 1
++; CHECK:      s_endpgm
++define amdgpu_kernel void @kept(ptr addrspace(1) %out, i32 %a) #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  %b = add i32 %a, 5
++  store i32 %b, ptr addrspace(1) %out
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_MOV_B32", !"s61", i64 7}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  ret void
++}
++
++; Raw regions with exits: M0 is written in front of both ways out of the
++; first one; the loop reads it on the way in and on its own way back, where
++; it stands as the loop found it; the raw region behind the loop reads it on
++; the way over the exit of the first one and on the way from the loop.
++; CHECK-LABEL: <exits>:
++; CHECK:      s_mov_b32 m0, 4
++; CHECK-NEXT: s_mov_b32 s60, 9
++; CHECK-NEXT: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1 4
++; CHECK-NEXT: s_add_u32 s61, m0, 3
++; CHECK-NEXT: s_mov_b32 s60, 1
++; CHECK-NEXT: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc0 65532
++; CHECK-NEXT: s_add_u32 s62, m0, 1
++; CHECK-NEXT: s_endpgm
++define amdgpu_kernel void @exits() #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 7, !{
++      !{!"S_MOV_B32", !"m0", i64 4},
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %loop [label %done]
++
++loop:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 8, !{
++      !{!"S_ADD_U32", !"s61", !"m0", i64 3},
++      !{!"S_MOV_B32", !"s60", i64 1},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC0", !"@exit0"}}})
++      to label %done [label %loop]
++
++done:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 9, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  ret void
++}
++
++; Two ways with a writer each: the first raw region writes M0 behind the
++; branch to its exit, on the way to its end, and the raw region behind the
++; exit writes it on the other way. The branch over "side" is the compiler's:
++; the end of the first raw region leads to "done".
++; CHECK-LABEL: <two_writers>:
++; CHECK:      s_cbranch_scc1 2
++; CHECK-NEXT: s_mov_b32 m0, 4
++; CHECK-NEXT: s_branch 1
++; CHECK-NEXT: s_mov_b32 m0, 5
++; CHECK-NEXT: s_add_u32 s62, m0, 1
++; CHECK-NEXT: s_endpgm
++define amdgpu_kernel void @two_writers() #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 10, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"},
++      !{!"S_MOV_B32", !"m0", i64 4}}})
++      to label %done [label %side]
++
++side:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 11, !{
++    !{!"S_MOV_B32", !"m0", i64 5}}})
++  br label %done
++
++done:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 12, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++attributes #0 = { nounwind }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-order.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-order.ll
+new file mode 100644
+index 000000000..8d6479174
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-order.ll
+@@ -0,0 +1,442 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=obj -o %t.gfx942.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t.gfx942.o | FileCheck -check-prefixes=CHECK,LLC %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=obj -o %t.gfx950.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t.gfx950.o | FileCheck -check-prefixes=CHECK,LLC %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -S %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=obj -o %t.O2.o
++; RUN: llvm-objdump -d --no-show-raw-insn %t.O2.o | FileCheck -check-prefixes=CHECK,OPT %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-raw-region-m0-order=false -verify-machineinstrs -filetype=obj -o %t.off.o %s
++; RUN: llvm-objdump -d --no-show-raw-insn %t.off.o | FileCheck -check-prefix=OFF %s
++
++; The order of the blocks of a function that has a raw region with exits (a
++; callbr of llvm.amdgcn.fly.mir.raw.region with one exit or more). Two
++; passes behind selection move blocks, and neither moves one of such a
++; function:
++;   block placement does not run for it. It would lay the blocks out by the
++;   probabilities of the edges, and the edge to an exit has the probability
++;   zero: the code behind an exit would go to the end of the function,
++;   behind the end of the program, with a branch back;
++;   branch folding, which runs in front of it, moves no block of it. It
++;   would move a block that nothing falls into behind a block that branches
++;   to it, or in front of the block that it branches to.
++; So the blocks that selection makes stay in the order of the IR blocks that
++; selection is given. What is not held back: the passes in front of
++; selection that build the control flow of a branch taken per lane order the
++; IR blocks themselves; branch folding merges a block into the one in front
++; of it, takes out a block that is empty, merges equal tails and hoists
++; equal heads; tail duplication copies a block into the one in front of it;
++; the passes that split a block or an edge add one; branch relaxation adds a
++; block for a branch whose target is out of reach. None of them moves one of
++; the blocks that stay past another. Nothing checks the order of the emitted
++; blocks: a pass that moves a block and is not one of the two is not held
++; back. In front of llc, opt merges and orders IR blocks (back_branch).
++; A function without such a raw region is laid out by the two passes, and
++; so is every function with -amdgpu-fly-mir-raw-region-m0-order=false, the
++; hidden switch of llc that the last RUN line sets (OFF).
++
++; An if / else of raw regions as its author wrote it: "else" is reached over
++; the exit of the first raw region only. It stands where it is written,
++; between "then" and "done", and nothing of the compiler stands between the
++; four raw regions.
++; CHECK-LABEL: <behind_exit>:
++; CHECK:      s_mov_b32 s60, 9
++; CHECK-NEXT: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1 2
++; CHECK-NEXT: s_mov_b32 s61, 5
++; CHECK-NEXT: s_branch 1
++; CHECK-NEXT: s_mov_b32 s61, 6
++; CHECK-NEXT: s_mov_b32 s62, 7
++; CHECK-NEXT: s_endpgm
++; With the switch off block placement puts "else" behind the end of the
++; program, with a branch back.
++; OFF-LABEL: <behind_exit>:
++; OFF:      s_mov_b32 s60, 9
++; OFF-NEXT: s_cmp_eq_u32 s60, 0
++; OFF-NEXT: s_cbranch_scc1 4
++; OFF-NEXT: s_mov_b32 s61, 5
++; OFF-NEXT: s_branch 0
++; OFF-NEXT: s_mov_b32 s62, 7
++; OFF-NEXT: s_endpgm
++; OFF-NEXT: s_mov_b32 s61, 6
++; OFF-NEXT: s_branch 65532
++define amdgpu_kernel void @behind_exit() #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %then [label %else]
++
++then:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++      !{!"S_MOV_B32", !"s61", i64 5},
++      !{!"S_BRANCH", !"@exit0"}}})
++      to label %done [label %done]
++
++else:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"s61", i64 6}}})
++  br label %done
++
++done:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_MOV_B32", !"s62", i64 7}}})
++  ret void
++}
++
++; A function with code of the compiler: its blocks are not moved either.
++; "side" stays behind the first raw region, whose end leads to "test": the
++; branch over "side" is the compiler's. The branch weights say that "cold"
++; is almost never taken; block placement would move it behind "hot". It
++; stays in front of it: the store of 32 bits is "cold", the one of 64 bits
++; is "hot".
++; CHECK-LABEL: <mixed>:
++; CHECK:      s_mov_b32 s60, 9
++; CHECK-NEXT: s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1 1
++; CHECK-NEXT: s_branch 1
++; CHECK-NEXT: s_mov_b32 s61, 5
++; CHECK:      global_store_dword v
++; CHECK:      global_store_dwordx2 v
++; CHECK:      s_endpgm
++; With the switch off "hot" is laid out in front of "cold", and "side"
++; behind the end of the program.
++; OFF-LABEL: <mixed>:
++; OFF:      global_store_dwordx2 v
++; OFF:      s_endpgm
++; OFF:      global_store_dword v
++; OFF:      s_endpgm
++; OFF-NEXT: s_mov_b32 s61, 5
++; OFF-NEXT: s_branch
++define amdgpu_kernel void @mixed(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 14, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %test [label %side]
++
++side:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++    !{!"S_MOV_B32", !"s61", i64 5}}})
++  br label %test
++
++test:
++  %c = icmp eq i32 %a, 0
++  br i1 %c, label %cold, label %hot, !prof !0
++
++cold:
++  store volatile i32 123, ptr addrspace(1) %out
++  br label %end
++
++hot:
++  store volatile i64 456, ptr addrspace(1) %out
++  br label %end
++
++end:
++  ret void
++}
++
++; The control: the same code of the compiler in a function whose raw region
++; has no exit. Block placement runs and moves "cold" behind "hot".
++; CHECK-LABEL: <placed>:
++; CHECK:      s_mov_b32 s60, 9
++; CHECK:      global_store_dwordx2 v
++; CHECK:      s_endpgm
++; CHECK:      global_store_dword v
++define amdgpu_kernel void @placed(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 6, !{
++    !{!"S_MOV_B32", !"s60", i64 9}}})
++  %c = icmp eq i32 %a, 0
++  br i1 %c, label %cold, label %hot, !prof !0
++
++cold:
++  store volatile i32 123, ptr addrspace(1) %out
++  br label %end
++
++hot:
++  store volatile i64 456, ptr addrspace(1) %out
++  br label %end
++
++end:
++  ret void
++}
++
++; The control of the test for a raw region with exits: a callbr of the raw
++; region that has no exit is a raw region without exits. Block placement
++; runs and moves "cold" behind "hot".
++; CHECK-LABEL: <placed_no_exits>:
++; CHECK:      s_mov_b32 s60, 9
++; CHECK:      global_store_dwordx2 v
++; CHECK:      s_endpgm
++; CHECK:      global_store_dword v
++define amdgpu_kernel void @placed_no_exits(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 6, !{
++      !{!"S_MOV_B32", !"s60", i64 9}}})
++      to label %test []
++
++test:
++  %c = icmp eq i32 %a, 0
++  br i1 %c, label %cold, label %hot, !prof !0
++
++cold:
++  store volatile i32 123, ptr addrspace(1) %out
++  br label %end
++
++hot:
++  store volatile i64 456, ptr addrspace(1) %out
++  br label %end
++
++end:
++  ret void
++}
++
++; The functions below hold code of the compiler in several blocks around raw
++; regions with exits, in shapes in which branch folding moves a block of a
++; function without such a raw region. A raw region in a block writes the
++; place of the block in the written order into s61.
++
++; A loop of the compiler between two raw regions with exits, and a block
++; behind an exit that holds code of the compiler in front of a raw region.
++; CHECK-LABEL: <loop_between>:
++; CHECK:      s_cbranch_scc1
++; CHECK:      s_mov_b32 s61, 1
++; CHECK:      s_mov_b32 s61, 2
++; CHECK-NEXT: s_cmp_eq_u32 s61, 0
++; CHECK-NEXT: s_cbranch_scc1
++; CHECK:      s_mov_b32 s61, 3
++; CHECK:      s_mov_b32 s61, 4
++; CHECK-NOT:  s_branch
++; CHECK:      s_endpgm
++; CHECK-NOT:  s_mov_b32 s61
++define amdgpu_kernel void @loop_between(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %pre [label %skip]
++
++pre:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s61", i64 1}}})
++  store volatile i32 1, ptr addrspace(1) %out
++  br label %lp
++
++lp:
++  %i = phi i32 [ 0, %pre ], [ %i1, %lp ]
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %i
++  store volatile i32 %i, ptr addrspace(1) %p
++  %i1 = add i32 %i, 1
++  %c = icmp ult i32 %i1, %a
++  br i1 %c, label %lp, label %aft
++
++aft:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++      !{!"S_MOV_B32", !"s61", i64 2},
++      !{!"S_CMP_EQ_U32", !"s61", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %skip [label %far]
++
++skip:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_MOV_B32", !"s61", i64 3}}})
++  store volatile i32 2, ptr addrspace(1) %out
++  br label %dn
++
++far:
++  store volatile i32 3, ptr addrspace(1) %out
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}})
++      to label %dn []
++
++dn:
++  ret void
++}
++
++; Blocks of the compiler that are reached over an exit only and have a
++; branch of their own, under a branch that is taken per lane.
++; CHECK-LABEL: <behind_exit_compiled>:
++; CHECK:      s_cbranch_scc1
++; CHECK:      s_mov_b32 s61, 1
++; CHECK:      s_mov_b32 s61, 2
++; CHECK:      s_mov_b32 s61, 3
++; CHECK:      s_mov_b32 s61, 4
++; CHECK:      s_endpgm
++; CHECK-NOT:  s_mov_b32 s61
++define amdgpu_kernel void @behind_exit_compiled(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  %t = call i32 @llvm.amdgcn.workitem.id.x()
++  %c = icmp eq i32 %t, 5
++  br i1 %c, label %go, label %dn
++
++go:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %one [label %two]
++
++one:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s61", i64 1}}})
++  store volatile i32 1, ptr addrspace(1) %out
++  br label %mrg
++
++two:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"s61", i64 2}}})
++  store volatile i32 2, ptr addrspace(1) %out
++  %c2 = icmp eq i32 %a, 1
++  br i1 %c2, label %two_a, label %mrg
++
++two_a:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_MOV_B32", !"s61", i64 3}}})
++  store volatile i32 3, ptr addrspace(1) %out
++  br label %mrg
++
++mrg:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++    !{!"S_MOV_B32", !"s61", i64 4}}})
++  store volatile i32 4, ptr addrspace(1) %out
++  br label %dn
++
++dn:
++  ret void
++}
++
++; A small block of the compiler that joins two ways and branches again, and
++; a raw region at the end of one of its ways.
++; CHECK-LABEL: <join_branch>:
++; CHECK:      s_cbranch_scc1
++; CHECK:      s_mov_b32 s61, 1
++; CHECK:      s_mov_b32 s61, 2
++; CHECK:      s_mov_b32 s61, 3
++; CHECK:      s_mov_b32 s61, 4
++; CHECK-NOT:  s_branch
++; CHECK:      s_endpgm
++; CHECK-NOT:  s_mov_b32 s61
++define amdgpu_kernel void @join_branch(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %one [label %two]
++
++one:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s61", i64 1}}})
++  store volatile i32 1, ptr addrspace(1) %out
++  br label %sm
++
++two:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"s61", i64 2}}})
++  store volatile i32 2, ptr addrspace(1) %out
++  br label %sm
++
++sm:
++  %c = icmp eq i32 %a, 4
++  br i1 %c, label %ya, label %yb
++
++ya:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_MOV_B32", !"s61", i64 3}}})
++  store volatile i32 5, ptr addrspace(1) %out
++  br label %end
++
++yb:
++  store volatile i32 6, ptr addrspace(1) %out
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++      !{!"S_MOV_B32", !"s61", i64 4}}})
++      to label %end []
++
++end:
++  ret void
++}
++
++; A block of the compiler behind an exit that is written behind the raw
++; region at the end of the first one and leads back to it: the second raw
++; region stands right behind the first.
++; CHECK-LABEL: <exit_back>:
++; CHECK:      s_cmp_eq_u32 s60, 0
++; CHECK-NEXT: s_cbranch_scc1
++; CHECK-NEXT: s_mov_b32 s61, 1
++; CHECK-NEXT: s_endpgm
++; CHECK:      s_mov_b32 s61, 2
++; CHECK:      s_branch
++; CHECK-NOT:  s_mov_b32 s61
++define amdgpu_kernel void @exit_back(ptr addrspace(1) %out, i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %rd [label %side]
++
++rd:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s61", i64 1}}})
++  br label %dn
++
++side:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"s61", i64 2}}})
++  store volatile i32 7, ptr addrspace(1) %out
++  br label %rd
++
++dn:
++  ret void
++}
++
++; Blocks that each hold a raw region without exits and end in a branch of
++; the compiler, written out of the order in which they run: "y", behind the
++; exit, is written last and leads back to "z", which nothing falls into.
++; In the RUN line with opt, opt has made one block of "y" and "z", in the
++; place of "y", before selection.
++; CHECK-LABEL: <back_branch>:
++; CHECK:      s_cbranch_scc1
++; CHECK-NEXT: s_mov_b32 s61, 1
++; LLC:        s_mov_b32 s61, 2
++; LLC:        s_mov_b32 s61, 3
++; OPT:        s_mov_b32 s61, 3
++; OPT-NEXT:   s_mov_b32 s61, 2
++; CHECK:      s_mov_b32 s61, 4
++; CHECK-NEXT: s_endpgm
++; CHECK-NOT:  s_mov_b32 s61
++define amdgpu_kernel void @back_branch() #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %x [label %y]
++
++x:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_MOV_B32", !"s61", i64 1}}})
++  br label %end
++
++z:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"s61", i64 2}}})
++  br label %end
++
++y:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_MOV_B32", !"s61", i64 3}}})
++  br label %z
++
++end:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++    !{!"S_MOV_B32", !"s61", i64 4}}})
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++declare i32 @llvm.amdgcn.workitem.id.x()
++attributes #0 = { nounwind }
++!0 = !{!"branch_weights", i32 1, i32 2000}
