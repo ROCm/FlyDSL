@@ -904,6 +904,8 @@ class region:
         self._file = _user_file()
         self._block = ir.InsertionPoint.current.block
         self._begin = self._kept = None
+        # reg.anchor in a check region: (the value it was given, the anchor's last op, where it is written).
+        self._anchored = []
         if self.compiler == COMPILER_NONE:
             # No markers: the region becomes one op when it ends. Until then it is this list.
             self._written = _user_position()
@@ -967,6 +969,26 @@ class region:
                         "look into its text, so its instructions, registers and waits would not be checked "
                         f"({quoted}). Write each instruction as fx.rocdl.mir(..., out=...), or write the inline asm "
                         "in front of or behind the region"
+                    )
+            ops = list(block.operations)
+            first = next(i for i, op in enumerate(ops) if op.operation == self._begin.operation) + 1
+            # The values come back as DSL values, whose == is traced arithmetic: compare the IR values.
+            same = ir.Value.__eq__
+            for value, last, (_file, line, _col) in self._anchored:
+                behind = next(i for i, op in enumerate(ops) if op.operation == last) + 1
+                # An instruction written here without out=; a placed one is read through fly.register_value.
+                made = next((op for op in ops[first:behind] if any(same(r, value) for r in op.operation.results)), None)
+                if made is not None and made.operation.name.startswith("rocdl.fly.mir"):
+                    raise ValueError(
+                        f'region "{self.name}" is compiler="check": the value anchored at line {line} is made in the '
+                        "region and has no register: an anchor is not a placement. Write out= on the instruction "
+                        "that makes it"
+                    )
+                if any(same(operand, value) for op in ops[behind:] for operand in op.operation.operands):
+                    raise ValueError(
+                        f'region "{self.name}" is compiler="check": the value anchored at line {line} is read again '
+                        "without the anchor, which costs a copy nobody wrote. Read the anchored value from there on, "
+                        "or anchor in front of the region"
                     )
 
         from . import rocdl

@@ -186,6 +186,11 @@ _ORDER_KINDS = (
     ("duplicated", "duplicated"),
     ("created", "created"),
 )
+# What the "order" column is a result of: printed under the summary table when a row has one.
+_ORDER_SCOPE = (
+    "order: of the instruction-level ops only; arithmetic between them is not checked and can be merged or emitted "
+    "behind an op written after it"
+)
 # "s_wait_*" instructions that are the author's, not wait counters LLVM recomputes.
 _AUTHORED_WAITS = ("s_wait_event", "s_wait_idle")
 # A register token of the assembly text: v3, s[4:5], a[0:15].
@@ -1759,6 +1764,8 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
     headers = ["region", "mode", "block", "status", "insts", "waits", "nops", "copies", "vgprs", "agprs", "moved"]
     if rows or not raw_regions(report):
         lines.extend(_table([*headers, "order"], rows))
+    if any(row[-1] != "-" for row in rows):
+        lines.append(_ORDER_SCOPE)
     lines.extend(_raw_blocks(report, listing, after_table=bool(rows)))
 
     kernel_plan = report.get("plan") or []

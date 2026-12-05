@@ -26,6 +26,7 @@ from flydsl.experimental import register_allocation as reg
 | `reg.register_place(storage, register_class, *, start_idx)` | Places register memory created elsewhere, such as MMA fragments                                    |
 | `reg.register_value(value, register_class, *, start_idx)`   | Returns an SSA value (a `Numeric`, a `Vector`) or a buffer resource, placed in `register_class`    |
 | `register_class[n](value)`, `register_class[a:b](value)`    | `register_value` at `a`, for a value of at most `b - a` registers; `[n]` is `[n:n+1]`              |
+| `reg.anchor(values, register_class)`                        | Keeps a value, or a list of them, in a VGPR at this point, at no number; not a placement           |
 | `reg.RegisterRange`                                         | What `register_class[a:b]` is: read-only `register_class`, `start`, `count`, `stop`; callable      |
 | `reg.rocdl.SGPR32`, `.VGPR32`, `.AGPR32`                    | The AMDGPU register classes; numbers are the ISA `sN`, `vN`, `aN`                                  |
 | `reg.RegisterClass(target, name, register_bits)`            | Any LLVM register class by name and member width, such as `RegisterClass("amdgcn", "VGPR_32", 32)` |
@@ -212,6 +213,28 @@ partitions), loads and stores with the placed registers; the registers no longer
 order in which the resources are created or on other code in front of a loop. The tensor passed in
 still refers to the unplaced resource. A resource takes four SGPRs that start at a multiple of 4
 (`SGPR32[36:40]`, not `[37:41]`); another class or start is a compile error.
+
+## `reg.anchor` — keeping a value in a register at a point, at no number
+
+```python
+p = reg.anchor(p, reg.rocdl.VGPR32)              # one value
+o0, o1 = reg.anchor([o0, o1], reg.rocdl.VGPR32)  # a list or tuple: the same shape back
+```
+
+The code in front of the call computes the value; the code behind it reads it from a VGPR. The compiler
+neither moves the computation across the call nor folds it into what reads it, and it chooses the register.
+It is not a placement: the register plan does not list it, and in a `compiler="check"` region it does not
+count as one. Use the returned value from there on. `reg.rocdl.VGPR32` is the only class it takes.
+
+- In `auto` and `assist` code it is an empty inline asm whose outputs are tied to its inputs (one asm for a
+  list), the form kernels wrote by hand.
+- In a `compiler="check"` region, where inline asm is refused, it adds no instruction: a register class hint on
+  each 32-bit word of the value. The value must already have its register: it enters the region, or the
+  instruction that makes it has `out=`. Two cases are errors at the end of the `with` block: the value is made
+  in the region by an `fx.rocdl.mir` without `out=` ("an anchor is not a placement"), and the value without
+  the anchor is read behind it ("read again without the anchor", which would cost a copy nobody wrote).
+  Read behind the region instead, the value without the anchor is refused by the check after code generation,
+  as a copy the register plan added (`unassigned: ... COPY`), a message that does not name the anchor.
 
 ## Register groups and caps
 

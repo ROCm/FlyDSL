@@ -18,6 +18,7 @@ __all__ = [
     "RegisterAllocator",
     "register_place",
     "register_value",
+    "anchor",
     "RegisterGroup",
     "RegisterCap",
     "RegisterPlan",
@@ -329,6 +330,80 @@ def register_value(
     if is_tensor:
         result = fly.make_view(result, fly.get_layout(ir_value))
     return result if isinstance(value, ir.Value) else as_dsl_value(result, value)
+
+
+@dsl_loc_tracing
+def anchor(values, register_class: RegisterClass):
+    """Keeps a value in a register of ``register_class`` at this point of the source, at no number.
+
+    Returns the value, of its type, or a list of the values for a list or a
+    tuple. Keep using what it returns: the code in front of this point
+    computes the value, the code behind reads it from the register, and the
+    compiler neither moves the computation across this point nor folds it
+    into what reads it. No register number is chosen: it is not a placement,
+    and the register plan does not list it.
+
+    In ``auto`` and ``assist`` code it is an empty inline asm whose output is
+    tied to its input (all values of a list in one). In a ``compiler="check"``
+    region, where inline asm is refused, it is a register class hint on each
+    32-bit word, which adds no instruction; there the value must already have
+    its register (it enters the region, or is made with ``out=``), and the
+    value without the anchor must not be read behind it.
+
+    Args:
+        values: A value, such as a ``Numeric`` or a ``Vector``, or a list or tuple of them.
+        register_class: ``rocdl.VGPR32``.
+    """
+    from ..._mlir import ir
+    from ..._mlir.dialects import llvm
+    from ...expr.region import _open_regions, _user_position
+    from ...expr.typing import as_dsl_value, as_ir_value
+    from . import rocdl as classes
+
+    if register_class is not classes.VGPR32:
+        raise ValueError(f"anchor takes rocdl.VGPR32, got {register_class!r}")
+    many = isinstance(values, (list, tuple))
+    given = list(values) if many else [values]
+    if not given:
+        raise ValueError("anchor of an empty list")
+    irs = [as_ir_value(v) for v in given]
+    stack = _open_regions()
+    if stack and stack[-1].compiler == "check":
+        out = [_pin_words(v) for v in irs]
+        # The region refuses a read of a value without its anchor behind the anchor's last op when it ends.
+        last = out[-1].owner.operation
+        stack[-1]._anchored.extend((v, last, _user_position()) for v in irs)
+    elif len(irs) == 1:
+        out = [llvm.inline_asm(irs[0].type, irs, "", "=v,0", has_side_effects=True)]
+    else:
+        struct = llvm.StructType.get_literal([v.type for v in irs])
+        constraints = ",".join(["=v"] * len(irs) + [str(i) for i in range(len(irs))])
+        ret = llvm.inline_asm(struct, irs, "", constraints, has_side_effects=True)
+        out = [llvm.extractvalue(v.type, ret, [i]) for i, v in enumerate(irs)]
+    out = [o if isinstance(v, ir.Value) else as_dsl_value(o, v) for o, v in zip(out, given)]
+    return out if many else out[0]
+
+
+def _pin_words(value):
+    """``value`` with a VGPR class hint on each of its 32-bit words: no number, no instruction."""
+    from ..._mlir import ir
+    from ..._mlir.dialects import llvm, vector
+    from ..._mlir.dialects import rocdl as rocdl_ops
+
+    i32 = ir.IntegerType.get_signless(32)
+    try:
+        vt = ir.VectorType(value.type)
+    except ValueError:
+        vt = None
+    bits = vt.element_type.width * vt.shape[0] if vt is not None else getattr(value.type, "width", None)
+    if bits is None or bits % 32:
+        raise ValueError(f'an anchor in a compiler="check" region takes whole 32-bit words, got {value.type}')
+    if bits == 32 and vt is None:
+        return rocdl_ops.sched_vgpr(value.type, value)
+    words = ir.VectorType.get([bits // 32], i32)
+    whole = llvm.bitcast(words, value)
+    pinned = [rocdl_ops.sched_vgpr(i32, vector.extract(whole, [], [i])) for i in range(bits // 32)]
+    return llvm.bitcast(value.type, vector.from_elements(words, pinned))
 
 
 # Register groups and caps

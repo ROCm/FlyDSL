@@ -232,6 +232,8 @@ emitted elsewhere, and the result of the order check. Under it, per part: the or
 instructions folded away, as a count per kind; the arithmetic that moved; the registers nobody planned;
 what the compiler added against the lock; the register plan. The kernel's placements are summed up in one
 line, and the ones that were not met are printed; `--plan` prints all, `--listing` the instructions.
+When a row has an order result, the line `order: of the instruction-level ops only; arithmetic between them is
+not checked and can be merged or emitted behind an op written after it` stands under the table.
 
 For a part the compiler adds nothing to (gfx942 and gfx950, `hazards="warn"` or `"error"`) the text report has
 one line under the table, `region "mma": needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the

@@ -206,6 +206,16 @@ def test_order_violation_names_the_instruction(kind, verb):
         rr.check_report(report)
 
 
+def test_the_order_column_says_what_it_is_a_result_of():
+    """An "order ok" row covers the instruction-level ops, not the arithmetic between them."""
+    report = _report()
+    assert report["regions"][0]["order"]["result"] == "ok"
+    scope = "order: of the instruction-level ops only; arithmetic between them is not checked"
+    assert scope in rr.format_report(report)
+    del report["regions"][0]["order"]
+    assert scope not in rr.format_report(report)
+
+
 def test_removed_instructions_and_reported_copies_are_not_violations():
     report = _report()
     order = report["regions"][0]["order"]
