@@ -15,8 +15,7 @@
 # occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
 = literal
 : 0
-v_lshlrev_b32_e32 v0, 2, v0
-~ s_nop 1
+~ s_nop 2
 buffer_store_dword v16, v0, s[0:3], 0 offen
 buffer_store_dword v17, v0, s[0:3], 0 offen offset:256
 buffer_store_dword v18, v0, s[0:3], 0 offen offset:512
@@ -39,8 +38,7 @@ buffer_store_dword v31, v1, s[0:3], 0 offen offset:896
 # occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
 = literal
 : 0
-v_lshlrev_b32_e32 v0, 2, v0
-~ s_nop 1
+~ s_nop 2
 buffer_store_dword v16, v0, s[0:3], 0 offen
 buffer_store_dword v17, v0, s[0:3], 0 offen offset:256
 buffer_store_dword v18, v0, s[0:3], 0 offen offset:512
@@ -62,33 +60,29 @@ buffer_store_dword v31, v1, s[0:3], 0 offen offset:896
 [tile_kernel_0/tile@gfx942#c860a676]
 # occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
 : 0
-v_lshlrev_b32_e32 v%1, 2, v%0
-buffer_load_dword v%2, v%1, s%[0:3], 0 offen
-v_lshlrev_b32_e32 v%4, 2, v%3
-buffer_load_dword v%5, v%4, s%[4:7], 0 offen
+buffer_load_dword v%1, v%0, s%[0:3], 0 offen
+buffer_load_dword v%3, v%2, s%[4:7], 0 offen
 ~ s_waitcnt vmcnt(0)
-v_mfma_f32_16x16x4_f32 v[16:19], v%2, v%5, v[16:19]
-buffer_load_dword v%6, v%1, s%[0:3], 0 offen offset:512
+v_mfma_f32_16x16x4_f32 v[16:19], v%1, v%3, v[16:19]
+buffer_load_dword v%4, v%0, s%[0:3], 0 offen offset:512
 ~ s_waitcnt vmcnt(0)
-v_mfma_f32_16x16x4_f32 v[24:27], v%6, v%5, v[24:27]
-buffer_load_dword v%7, v%4, s%[4:7], 0 offen offset:512
+v_mfma_f32_16x16x4_f32 v[24:27], v%4, v%3, v[24:27]
+buffer_load_dword v%5, v%2, s%[4:7], 0 offen offset:512
 ~ s_waitcnt vmcnt(0)
-v_mfma_f32_16x16x4_f32 v[20:23], v%2, v%7, v[20:23]
-v_mfma_f32_16x16x4_f32 v[28:31], v%6, v%7, v[28:31]
+v_mfma_f32_16x16x4_f32 v[20:23], v%1, v%5, v[20:23]
+v_mfma_f32_16x16x4_f32 v[28:31], v%4, v%5, v[28:31]
 
 [tile_kernel_0/tile@gfx950#c860a676]
 # occupancy: vgprs=32 agprs=0 sgprs=16 lds=0 waves=8
 : 0
-v_lshlrev_b32_e32 v%1, 2, v%0
-buffer_load_dword v%2, v%1, s%[0:3], 0 offen
-v_lshlrev_b32_e32 v%4, 2, v%3
-buffer_load_dword v%5, v%4, s%[4:7], 0 offen
+buffer_load_dword v%1, v%0, s%[0:3], 0 offen
+buffer_load_dword v%3, v%2, s%[4:7], 0 offen
 ~ s_waitcnt vmcnt(0)
-v_mfma_f32_16x16x4_f32 v[16:19], v%2, v%5, v[16:19]
-buffer_load_dword v%6, v%1, s%[0:3], 0 offen offset:512
+v_mfma_f32_16x16x4_f32 v[16:19], v%1, v%3, v[16:19]
+buffer_load_dword v%4, v%0, s%[0:3], 0 offen offset:512
 ~ s_waitcnt vmcnt(0)
-v_mfma_f32_16x16x4_f32 v[24:27], v%6, v%5, v[24:27]
-buffer_load_dword v%7, v%4, s%[4:7], 0 offen offset:512
+v_mfma_f32_16x16x4_f32 v[24:27], v%4, v%3, v[24:27]
+buffer_load_dword v%5, v%2, s%[4:7], 0 offen offset:512
 ~ s_waitcnt vmcnt(0)
-v_mfma_f32_16x16x4_f32 v[20:23], v%2, v%7, v[20:23]
-v_mfma_f32_16x16x4_f32 v[28:31], v%6, v%7, v[28:31]
+v_mfma_f32_16x16x4_f32 v[20:23], v%1, v%5, v[20:23]
+v_mfma_f32_16x16x4_f32 v[28:31], v%4, v%5, v[28:31]

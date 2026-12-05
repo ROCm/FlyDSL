@@ -53,18 +53,20 @@ public:
     return LLVM::ExtractValueOp::create(b, loc, fatPtr, ArrayRef<int64_t>{1});
   }
 
-  // The carrier holds an element offset; it becomes a byte offset at the access.
-  // i1 is stored in a whole byte, so its byte offset is its element offset.
+  // Bits of one unit of the offset a pointer of type `ty` carries. Whole-byte elements carry a byte
+  // offset: a step is scaled once where it is added, so an address formed in a loop is not scaled
+  // again at each access. Sub-byte elements carry an element offset, since (a + b) * bits / 8 does
+  // not distribute. i1 is stored in a whole byte, so its byte offset is its element offset.
+  static int64_t offsetUnitBits(fly::PointerType ty) {
+    int64_t bits = ty.getRef().storageElementBitWidth();
+    return (bits > 8 && bits % 8 == 0) ? 8 : bits;
+  }
+
   Value byteOffset(OpBuilder &b, Location loc) const {
-    int64_t bits = ptrTy.getRef().storageElementBitWidth();
+    int64_t bits = offsetUnitBits(ptrTy);
     Value off = valOffset(b, loc);
     if (bits == 8)
       return off;
-    if (bits > 8 && bits % 8 == 0) {
-      int64_t elemBytes = bits / 8;
-      Value scale = arith::ConstantIntOp::create(b, loc, elemBytes, kOffsetBitWidth);
-      return arith::MulIOp::create(b, loc, off, scale);
-    }
     Value scale = arith::ConstantIntOp::create(b, loc, bits, kOffsetBitWidth);
     off = arith::MulIOp::create(b, loc, off, scale);
     Value const8 = arith::ConstantIntOp::create(b, loc, 8, kOffsetBitWidth);
@@ -97,6 +99,11 @@ public:
         delta = arith::ExtSIOp::create(b, loc, offTy, delta);
       else
         delta = arith::TruncIOp::create(b, loc, offTy, delta);
+    }
+    int64_t bits = ptrTy.getRef().storageElementBitWidth();
+    if (offsetUnitBits(ptrTy) != bits) {
+      Value scale = arith::ConstantIntOp::create(b, loc, bits / 8, kOffsetBitWidth);
+      delta = arith::MulIOp::create(b, loc, delta, scale);
     }
     Value newOff = arith::AddIOp::create(b, loc, valOffset(b, loc), delta);
     return pack(b, loc, bufferRsrc(b, loc), newOff);
