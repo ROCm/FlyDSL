@@ -51,7 +51,8 @@ Kernel default and overrides, strongest first:
 An override sets the mode only, `"auto"` or `"manual"` (any other value is an error); `compiler` and `hazards`
 are written in the source only. A `compiler="check"` region overridden to `"auto"` is an auto region for that
 compile: the checks of its level are off and its instructions are not kept as written (order and encodings are the
-compiler's); placements and the register plan still apply. The compile gives one `flydsl.RegionWarning`;
+compiler's); placements and the register plan still apply. The compile says so in one line, on stderr for
+`FLYDSL_REGION_MODE` and as a `flydsl.RegionWarning` for the hint;
 overridden to `"manual"` it stays a `compiler="check"` region. An override that names no region is an error in the hint and a
 `flydsl.RegionWarning` in `FLYDSL_REGION_MODE`. First match decides a region's mode: its name in an override;
 `*=auto` (or the bare `auto`), which also switches a region written `mode="manual"`; the mode written on the region;

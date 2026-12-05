@@ -594,13 +594,30 @@ def _region_infos(kernel: dict) -> dict:
 
 
 def _say_locks_skipped(kernels: dict) -> None:
-    """One ``RegionWarning`` per locked region a switch makes auto: its lock is not compared on this compile."""
+    """One line per locked region a switch makes auto: its lock is not compared on this compile.
+
+    The variable is a setting of the build, not of the code: a build that turns
+    warnings into errors to compare the locks must still run a trial in "auto",
+    so its line goes to stderr. The hint is written in the code, so its line is
+    a ``RegionWarning``.
+    """
+    from ..expr.region import _VARIABLE
     from .region_report import _warn
 
     for kernel in kernels.values():
         for entry in kernel["regions"]:
-            if entry.get("lock_skipped"):
-                _warn(f'region "{entry["name"]}": lock not compared: {entry["switched"]} makes the region auto')
+            if not entry.get("lock_skipped"):
+                continue
+            switched = entry["switched"]
+            source = switched.partition(" (")[0]
+            text = (
+                f'region "{entry["name"]}": lock not compared: {switched} makes the region auto. fix: compare the '
+                f"lock on a build without {source}."
+            )
+            if source == _VARIABLE:
+                print(text, file=sys.stderr)
+            else:
+                _warn(text)
 
 
 def _say_locks_recorded(kernels: dict) -> None:

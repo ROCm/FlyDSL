@@ -102,8 +102,10 @@ error. The switches set the mode only, `"auto"` or `"manual"`; any other value i
 switch that names no region is an error in the hint and a `flydsl.RegionWarning` in
 `FLYDSL_REGION_MODE`. A `compiler="check"` region that a switch sets to `"auto"` is an auto region for that
 compile: the checks of its level are off and its instructions are not kept as written (order and encodings are
-the compiler's); placements and the register plan still apply. The compile gives one
-`flydsl.RegionWarning` that says so; set to `"manual"` it stays a `compiler="check"` region.
+the compiler's); placements and the register plan still apply. The compile says so in one line that ends `fix:
+run the checks of the region on a build without FLYDSL_REGION_MODE.`: on stderr for the variable, not a warning,
+so a build that makes warnings errors still runs the experiment, and a `flydsl.RegionWarning` for the hint. Set
+to `"manual"` it stays a `compiler="check"` region.
 A locked region that a switch sets to `"auto"` is not compared with its lock: the switch is an experiment, and the
 lock holds the region as written. `FLYDSL_REGION_MODE` says so in one line on stderr per such region, not a
 warning, so a build that makes warnings errors still runs the experiment: `region "qk": lock not compared:
@@ -1878,7 +1880,7 @@ register-plan item with the result `unchecked` (nothing verified the placement a
 in a kernel with at least one `compiler="check"` region it is a finding of the `RegionError`; otherwise the
 report lists it apart from the passed items. A finding that lets the compile pass is a
 `flydsl.RegionWarning` (a `RuntimeWarning`, exported next to `flydsl.RegionError`): a wait or nop under
-`hazards="warn"`, a `compiler="check"` region that a switch sets to `"auto"`, a name in `FLYDSL_REGION_MODE`
+`hazards="warn"`, a `compiler="check"` region that the `region_mode` hint sets to `"auto"`, a name in `FLYDSL_REGION_MODE`
 that is no region, a locked region that the `region_mode` hint sets to `"auto"` (its lock is not compared), a change of what
 the compiler added against a lock (the instructions as locked), a note of a lock update. To make it an error:
 `warnings.simplefilter("error", flydsl.RegionWarning)`, in pytest `-W error::flydsl.RegionWarning` or
@@ -1887,7 +1889,8 @@ Python resolves it before the package can be imported, prints `Invalid -W option
 'flydsl'` and goes on. There `-W error::RuntimeWarning` makes an error of every `RuntimeWarning`, a `RegionWarning`
 among them, and `PYTHONWARNINGS=error:region:RuntimeWarning` makes an
 error of every `RuntimeWarning` whose text begins with `region` (a `RegionWarning` is a `RuntimeWarning`), the lock
-warnings among them; a warning whose text begins `FLYDSL_REGION_MODE:` or `the region_mode hint:` does not match. A compile that fails with a `RegionError` gives no wait or
+warnings among them; a warning whose text begins `the region_mode hint:` does not match (`FLYDSL_REGION_MODE`
+gives no warning for a region it switches: its lines go to stderr). A compile that fails with a `RegionError` gives no wait or
 nop warning, also across the kernels of one launch (the errors of all its kernels come before any warning): that
 warning comes only when the compile passes, so making the wait or nop warning an error cannot hide a `RegionError`. A
 `RegionWarning` given before code generation (a switch that sets a `compiler="check"` region to `"auto"`, a

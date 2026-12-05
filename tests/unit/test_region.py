@@ -775,13 +775,14 @@ def test_hazards_reaches_llvm_as_a_flag_of_the_begin_marker(compile_region, monk
         assert _begin_flags(compile_region.counter["ir"]) == [flags], region
 
 
-def test_a_switch_sets_the_mode_of_a_check_region_and_not_its_level(compile_region, monkeypatch):
+def test_a_switch_sets_the_mode_of_a_check_region_and_not_its_level(compile_region, monkeypatch, capsys):
     auto = compile_region().binaries()
     assert compile_region.counter["n"] == 1
 
     # Set to "auto", a check region is an auto region: none of its checks, no error, the binary of the cache.
     # What its hazards= says is for the check region it is not then: any value is the same auto region.
-    # The source does not say so, so each such compile warns once, and names the switch that did it.
+    # The source does not say so, so each such compile says it once, and names the switch that did it: the hint,
+    # written in the code, by a warning; the variable, a setting of the build, on stderr.
     hint, variable = "the region_mode hint", "FLYDSL_REGION_MODE"
     for switch, source in (
         ({"env": "body=auto"}, variable),
@@ -793,14 +794,18 @@ def test_a_switch_sets_the_mode_of_a_check_region_and_not_its_level(compile_regi
         if "env" in switch:
             monkeypatch.setenv("FLYDSL_REGION_MODE", switch["env"])
         region = dict(CHECK, hazards=switch["hazards"]) if "hazards" in switch else CHECK
-        with pytest.warns(flydsl.RegionWarning) as caught:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             switched = compile_region(region=region, hints=switch.get("hints"))
         monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
-        (warning,) = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
-        assert warning.startswith(f'{source}: region "body" is compiled as "auto" for this compile'), warning
-        assert warning.endswith(
-            "for this compile: the checks of its level are off and its instructions are not kept as written "
-            "(order and encodings are the compiler's); placements and the register plan still apply"
+        said = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
+        err = [line for line in capsys.readouterr().err.splitlines() if "compiled as" in line]
+        (warning,) = said if source == hint else err
+        assert not (err if source == hint else said), (said, err)
+        assert warning == (
+            f'{source}: region "body" is compiled as "auto" for this compile: the checks of its level are off and '
+            "its instructions are not kept as written (order and encodings are the compiler's); placements and the "
+            f"register plan still apply. fix: run the checks of the region on a build without {source}."
         ), warning
         assert switched.binaries() == auto and compile_region.counter["n"] == 1
         (body,) = _only_report(switched)["regions"]
@@ -2577,9 +2582,10 @@ def test_the_update_switch_says_on_stderr_that_the_locks_were_recorded(compile_r
 
 
 @pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
-def test_the_lock_of_a_check_region_that_a_switch_makes_auto_is_not_compared(monkeypatch, tmp_path):
-    """A switch is a trial of the region in "auto": its lock holds the region as written, so one warning says
-    the lock was not compared, and the update switch refuses to record the trial."""
+def test_the_lock_of_a_check_region_that_a_switch_makes_auto_is_not_compared(monkeypatch, tmp_path, capsys):
+    """A switch is a trial of the region in "auto": its lock holds the region as written, so one line says the
+    lock was not compared (on stderr for the variable, a warning for the hint), and the update switch refuses to
+    record the trial."""
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
@@ -2599,6 +2605,10 @@ def test_the_lock_of_a_check_region_that_a_switch_makes_auto_is_not_compared(mon
         (None, {"region_mode": "sum=auto"}, "the region_mode hint"),
     )
     for switch, hints, source in cases:
+        line = (
+            f'region "sum": lock not compared: {source} makes the region auto. fix: compare the lock on a build '
+            f'without {source.partition(" (")[0]}.'
+        )
         if switch:
             monkeypatch.setenv("FLYDSL_REGION_MODE", switch)
         else:
@@ -2607,10 +2617,13 @@ def test_the_lock_of_a_check_region_that_a_switch_makes_auto_is_not_compared(mon
             warnings.simplefilter("always")
             _compile_check(lock=True)
         texts = [str(w.message) for w in said if issubclass(w.category, flydsl.RegionWarning)]
-        assert [t for t in texts if "lock not compared" in t] == [
-            f'region "sum": lock not compared: {source} makes the region auto'
-        ], texts
-        assert any('compiled as "auto"' in t for t in texts), texts
+        err = capsys.readouterr().err
+        if switch:
+            assert [t for t in texts if "lock not compared" in t] == [] and line in err.splitlines(), (texts, err)
+            assert not texts and 'compiled as "auto"' in err, (texts, err)
+        else:
+            assert [t for t in texts if "lock not compared" in t] == [line] and line not in err, (texts, err)
+            assert any('compiled as "auto"' in t for t in texts), texts
 
         # Recording the trial would replace the region as written: refused, and the file is left as it is.
         monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")

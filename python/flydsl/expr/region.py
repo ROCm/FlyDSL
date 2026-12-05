@@ -1063,14 +1063,19 @@ class region:
             from ..compiler.region_report import RegionWarning
 
             # A check region is written mode="manual": only a switch does this.
-            warnings.warn(
-                RegionWarning(
-                    f'{switched}: region "{self.name}" is compiled as "auto" for this compile: the checks of its '
-                    "level are off and its instructions are not kept as written (order and encodings are the "
-                    "compiler's); placements and the register plan still apply"
-                ),
-                stacklevel=2,
+            source = switched.partition(" (")[0]
+            text = (
+                f'{switched}: region "{self.name}" is compiled as "auto" for this compile: the checks of its '
+                "level are off and its instructions are not kept as written (order and encodings are the "
+                "compiler's); placements and the register plan still apply. fix: run the checks of the region on a "
+                f"build without {source}."
             )
+            # The variable is a setting of the build, so a build with warnings as errors still runs the trial;
+            # the hint is written in the code, so it is a warning.
+            if source == _VARIABLE:
+                print(text, file=sys.stderr)
+            else:
+                warnings.warn(RegionWarning(text), stacklevel=2)
         self.id = len(table) + len(opened) + 1
         symbol = ir.StringAttr(self._func.attributes["sym_name"]).value
         noted = _switched_regions()

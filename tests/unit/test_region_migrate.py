@@ -156,16 +156,38 @@ def test_4_star_manual_is_the_default_of_a_region_without_a_written_mode(monkeyp
 # ──────────────────────────────────────────────────────────────
 
 
-def test_star_auto_makes_a_check_region_auto_with_one_warning_that_names_it(monkeypatch):
-    def body(a, n):
-        with fx.region("exact", **CHECK):
-            fx.rocdl.s_waitcnt(vmcnt=0)
+def test_a_check_region_the_variable_makes_auto_passes_a_build_of_warnings_as_errors(monkeypatch, capsys):
+    """A build that runs the checks with warnings as errors also runs the trial with the variable set."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _prepare(monkeypatch, _exact, env="*=auto")
+    err = [line for line in capsys.readouterr().err.splitlines() if "compiled as" in line]
+    assert len(err) == 1 and err[0].startswith(f'{_VARIABLE} ("*=auto"): region "exact" is compiled as "auto"'), err
+    assert err[0].endswith(f"fix: run the checks of the region on a build without {_VARIABLE}.")
+    # The hint is written in the code: the same build fails on it.
+    with warnings.catch_warnings(), pytest.raises(flydsl.RegionWarning, match="without the region_mode hint"):
+        warnings.simplefilter("error", flydsl.RegionWarning)
+        _prepare(monkeypatch, _exact, hints={"region_mode": "*=auto"})
 
+
+def _exact(a, n):
+    with fx.region("exact", **CHECK):
+        fx.rocdl.s_waitcnt(vmcnt=0)
+
+
+def test_star_auto_makes_a_check_region_auto_with_one_line_that_names_it(monkeypatch, capsys):
+    body = _exact
     for hints, env, source in (({"region_mode": "*=auto"}, None, _HINT), (None, "*=auto", _VARIABLE)):
-        with pytest.warns(flydsl.RegionWarning) as caught:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             _asm, regions = _prepare(monkeypatch, body, hints=hints, env=env)
-        (warning,) = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
+        said = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
+        err = [line for line in capsys.readouterr().err.splitlines() if "compiled as" in line]
+        # The hint is written in the code: a warning. The variable is a setting of the build: a line on stderr.
+        (warning,) = said if source == _HINT else err
+        assert not (err if source == _HINT else said), (said, err)
         assert warning.startswith(f'{source} ("*=auto"): region "exact" is compiled as "auto" for this compile')
+        assert warning.endswith(f". fix: run the checks of the region on a build without {source}.")
         (entry,) = regions
         assert (entry["mode"], entry["compiler"], entry["switched"]) == ("auto", "assist", f'{source} ("*=auto")')
 
@@ -225,7 +247,7 @@ def _compile_locked(hints, **written):
         return flyc.compile(_launcher(body), 0, 5, compile_only=True)
 
 
-def test_a_region_manual_by_the_kernel_default_of_the_hint_is_switched_by_star_auto(monkeypatch, tmp_path):
+def test_a_region_manual_by_the_kernel_default_of_the_hint_is_switched_by_star_auto(monkeypatch, tmp_path, capsys):
     _environment(monkeypatch, tmp_path)
     lock = tmp_path / "kernel.py.regions.lock"
     hints = {"region_mode": "manual"}
@@ -239,7 +261,11 @@ def test_a_region_manual_by_the_kernel_default_of_the_hint_is_switched_by_star_a
         warnings.simplefilter("always")
         _compile_locked(hints)
     texts = [str(w.message) for w in said if issubclass(w.category, flydsl.RegionWarning)]
-    assert texts == [f'region "sum": lock not compared: {_VARIABLE} ("*=auto") makes the region auto']
+    assert texts == []
+    assert (
+        f'region "sum": lock not compared: {_VARIABLE} ("*=auto") makes the region auto. fix: compare the lock on '
+        f"a build without {_VARIABLE}."
+    ) in capsys.readouterr().err.splitlines()
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     with pytest.raises(flydsl.RegionError, match="FLYDSL_REGION_LOCK=update with a switch"):
         _compile_locked(hints)
@@ -253,6 +279,30 @@ def test_a_region_manual_by_the_kernel_default_of_the_hint_is_switched_by_star_a
         _compile_locked(hints)
 
 
+def test_a_lock_the_variable_skips_does_not_fail_a_build_that_makes_warnings_errors(monkeypatch, tmp_path, capsys):
+    """A build that compares the locks with warnings as errors also runs the trial with the variable set."""
+    _environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
+    _compile_locked({}, mode="manual")
+    monkeypatch.delenv("FLYDSL_REGION_LOCK")
+    capsys.readouterr()
+
+    monkeypatch.setenv(_VARIABLE, "*=auto")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _compile_locked({}, mode="manual")
+    line = (
+        f'region "sum": lock not compared: {_VARIABLE} ("*=auto") makes the region auto. fix: compare the lock on '
+        f"a build without {_VARIABLE}."
+    )
+    assert capsys.readouterr().err.splitlines().count(line) == 1
+    # The hint is written in the code: the same build fails on it.
+    monkeypatch.delenv(_VARIABLE)
+    with warnings.catch_warnings(), pytest.raises(flydsl.RegionWarning, match="without the region_mode hint"):
+        warnings.simplefilter("error", flydsl.RegionWarning)
+        _compile_locked({"region_mode": "*=auto"}, mode="manual")
+
+
 # (hint, variable, the switch named): a name beats "*", then the variable beats the hint.
 BOTH_AUTO = [
     ("*=auto", "*=auto", f'{_VARIABLE} ("*=auto")'),
@@ -264,7 +314,7 @@ BOTH_AUTO = [
 
 
 @pytest.mark.parametrize("hint, variable, name", BOTH_AUTO)
-def test_a_region_both_switches_make_auto_is_switched(monkeypatch, tmp_path, hint, variable, name):
+def test_a_region_both_switches_make_auto_is_switched(monkeypatch, tmp_path, capsys, hint, variable, name):
     """The other switch's "auto" does not make the region one written "auto"."""
     _environment(monkeypatch, tmp_path)
     monkeypatch.setenv(_VARIABLE, variable)
@@ -281,7 +331,15 @@ def test_a_region_both_switches_make_auto_is_switched(monkeypatch, tmp_path, hin
         warnings.simplefilter("always")
         _compile_locked({"region_mode": hint}, mode="manual")
     texts = [str(w.message) for w in said if issubclass(w.category, flydsl.RegionWarning)]
-    assert texts == [f'region "sum": lock not compared: {name} makes the region auto']
+    line = (
+        f'region "sum": lock not compared: {name} makes the region auto. fix: compare the lock on a build without '
+        f'{name.partition(" (")[0]}.'
+    )
+    # The variable is a setting of the build: its line is on stderr. The hint is written in the code: a warning.
+    if name == _HINT:
+        assert texts == [line]
+    else:
+        assert texts == [] and line in capsys.readouterr().err.splitlines()
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     with pytest.raises(flydsl.RegionError, match="FLYDSL_REGION_LOCK=update with a switch"):
         _compile_locked({"region_mode": hint}, mode="manual")
