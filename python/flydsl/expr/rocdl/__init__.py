@@ -181,31 +181,39 @@ def _mask_to_attr(mask):
     return _ir.Attribute.parse(f"#rocdl.sched_group_mask<{'|'.join(parts)}>")
 
 
-def _reject_in_manual_kernel(hint):
-    """A scheduling hint asks the compiler to move instructions; manual-mode code keeps the written order."""
-    from ..region import current_mode
+def _hint_emitted(hint) -> bool:
+    """Whether a scheduling hint is emitted here: in auto code. In manual code it is dropped or refused.
+
+    A hint asks the compiler to move instructions; manual-mode code keeps the written order.
+    """
+    from ..region import current_mode, hints_dropped
 
     mode = current_mode()
-    if mode != "auto":
-        raise ValueError(
-            f'{hint} is a scheduling hint, and it is written in "{mode}" code (the kernel\'s region_mode, or '
-            "the enclosing fx.region), where the written instruction order is final. Write the instructions "
-            "in the order you want, or drop the hint."
-        )
+    if mode == "auto":
+        return True
+    if hints_dropped():
+        return False
+    raise ValueError(
+        f'{hint} is a scheduling hint, and it is written in "{mode}" code (the kernel\'s region_mode, or '
+        "the enclosing fx.region), where the written instruction order is final. Write the instructions "
+        "in the order you want, or drop the hint; for a helper shared with auto code, call it inside "
+        "flydsl.expr.region.drop_hints_in_manual()."
+    )
 
 
 @dsl_loc_tracing
 def sched_barrier(mask, **kw):
     mask = _mask_to_attr(mask)
     # Mask 0 is a plain scheduling boundary; any other mask lets instruction classes cross it.
-    if mask != _mask_to_attr(0):
-        _reject_in_manual_kernel("sched_barrier with a mask")
+    if mask != _mask_to_attr(0) and not _hint_emitted("sched_barrier with a mask"):
+        return None
     return _ods_sched_barrier(mask, **kw)
 
 
 @dsl_loc_tracing
 def sched_group_barrier(mask, size, group_id, **kw):
-    _reject_in_manual_kernel("sched_group_barrier")
+    if not _hint_emitted("sched_group_barrier"):
+        return None
     return _ods_sched_group_barrier(_mask_to_attr(mask), size, group_id, **kw)
 
 

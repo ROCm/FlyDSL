@@ -20,6 +20,9 @@ Writes into --out (which must not exist yet):
 
 --compile-only sets COMPILE_ONLY=1: nothing is launched, the code object and its
 listing are still taken from the compile, and --expect-arch checks its target.
+
+A case's make_inputs may return "hints", the compile hints of the host wrapper
+(record_launch.py): the compile is made under them, and result.json keeps them.
 """
 
 import argparse
@@ -78,6 +81,7 @@ def main(argv=None) -> int:
 
     import flydsl.compiler as flyc
     from flydsl.compiler import jit_function as jf
+    from flydsl.compiler.kernel_function import CompilationContext
 
     info = whoami.describe()
     info["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none (compile only)"
@@ -112,14 +116,17 @@ def main(argv=None) -> int:
 
     inputs = case.make_inputs(a.seed)
     args = inputs["args"]
+    # The compile hints a host wrapper compiles under (record_launch.py); without them it is another build.
+    hints = inputs.get("hints") or {}
     t0 = time.perf_counter()
-    if a.compile_only:
-        if case.JIT(*args) is not None:  # COMPILE_ONLY=1: the launcher returns None
-            raise SystemExit("run_arm: COMPILE_ONLY=1 but the launcher returned a result")
-        compiled = case.JIT._last_compiled[1]  # the artifact of this call
-    else:
-        compiled = flyc.compile(case.JIT, *args)  # real tensors: compiles and launches once
-        torch.cuda.synchronize()
+    with CompilationContext.compile_hints(hints):
+        if a.compile_only:
+            if case.JIT(*args) is not None:  # COMPILE_ONLY=1: the launcher returns None
+                raise SystemExit("run_arm: COMPILE_ONLY=1 but the launcher returned a result")
+            compiled = case.JIT._last_compiled[1]  # the artifact of this call
+        else:
+            compiled = flyc.compile(case.JIT, *args)  # real tensors: compiles and launches once
+            torch.cuda.synchronize()
     compile_s = time.perf_counter() - t0
     if len(compiles) != 1:
         raise SystemExit(f"run_arm: expected exactly one compile in this process, saw {len(compiles)}")
@@ -132,6 +139,7 @@ def main(argv=None) -> int:
         "compiles": len(compiles),
         "compile_only": a.compile_only,
         "compile_and_first_launch_s": round(compile_s, 3),
+        "compile_hints": json.loads(json.dumps(hints, sort_keys=True, default=repr)),
         "cache_entries": sorted(p.name for p in cache.rglob("*.pkl")),
         "input_sha256": {k: tensor_sha256(v) for k, v in inputs.items() if isinstance(v, torch.Tensor) and k != "C"},
     }

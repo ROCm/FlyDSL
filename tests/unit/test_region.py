@@ -30,6 +30,7 @@ from flydsl.compiler.backends.rocm import (
     REGION_SPANS_LLVM_SWITCH,
     RocmBackend,
 )
+from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.experimental import register_allocation as reg
 
 torch = pytest.importorskip("torch")
@@ -756,7 +757,7 @@ def test_a_switch_sets_the_mode_of_a_check_region_and_not_its_level(compile_regi
         assert warning.startswith(f'{source}: region "body" is compiled as "auto" for this compile'), warning
         assert warning.endswith(
             "for this compile: the checks of its level are off and its instructions are not kept as written "
-            "(order and encodings are the compiler's); placements, the register plan and a lock still apply"
+            "(order and encodings are the compiler's); placements and the register plan still apply"
         ), warning
         assert switched.binaries() == auto and compile_region.counter["n"] == 1
         (body,) = _only_report(switched)["regions"]
@@ -2533,28 +2534,56 @@ def test_the_update_switch_says_on_stderr_that_the_locks_were_recorded(compile_r
 
 
 @pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
-def test_the_lock_of_a_check_region_that_a_switch_makes_auto_says_so(monkeypatch, tmp_path):
-    """The lock is compared with the region as it is compiled: the difference names the switch, in the words
-    the author writes."""
+def test_the_lock_of_a_check_region_that_a_switch_makes_auto_is_not_compared(monkeypatch, tmp_path):
+    """A switch is a trial of the region in "auto": its lock holds the region as written, so one warning says
+    the lock was not compared, and the update switch refuses to record the trial."""
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(region_mod, "_user_file", lambda: str(tmp_path / "kernel.py"))
+    lock = tmp_path / "kernel.py.regions.lock"
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     _compile_check(lock=True)
     monkeypatch.delenv("FLYDSL_REGION_LOCK")
-    assert "\n= check\n" in (tmp_path / "kernel.py.regions.lock").read_text()
+    written = lock.read_bytes()
+    assert b"\n= check\n" in written
     _compile_check(lock=True)
 
-    monkeypatch.setenv("FLYDSL_REGION_MODE", "sum=auto")
-    with pytest.warns(flydsl.RegionWarning, match='compiled as "auto"'), pytest.raises(flydsl.RegionError) as failed:
+    cases = (
+        ("sum=auto", {}, "FLYDSL_REGION_MODE"),
+        ("*=auto", {}, 'FLYDSL_REGION_MODE ("*=auto")'),
+        (None, {"region_mode": "sum=auto"}, "the region_mode hint"),
+    )
+    for switch, hints, source in cases:
+        if switch:
+            monkeypatch.setenv("FLYDSL_REGION_MODE", switch)
+        else:
+            monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
+        with warnings.catch_warnings(record=True) as said, CompilationContext.compile_hints(hints):
+            warnings.simplefilter("always")
+            _compile_check(lock=True)
+        texts = [str(w.message) for w in said if issubclass(w.category, flydsl.RegionWarning)]
+        assert [t for t in texts if "lock not compared" in t] == [
+            f'region "sum": lock not compared: {source} makes the region auto'
+        ], texts
+        assert any('compiled as "auto"' in t for t in texts), texts
+
+        # Recording the trial would replace the region as written: refused, and the file is left as it is.
+        monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
+        # The check region's switch warning comes at the trace, before the refusal: let it pass under -W error.
+        with warnings.catch_warnings(), CompilationContext.compile_hints(hints):
+            warnings.simplefilter("always", flydsl.RegionWarning)
+            with pytest.raises(flydsl.RegionError, match='FLYDSL_REGION_LOCK=update with a switch.*region "sum"'):
+                _compile_check(lock=True)
+        monkeypatch.delenv("FLYDSL_REGION_LOCK")
+        assert lock.read_bytes() == written
+
+    # Without the switch the lock is compared again, and still matches.
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", flydsl.RegionWarning)
         _compile_check(lock=True)
-    text = str(failed.value)
-    assert "no longer matches" in text
-    assert '  the lock was written for a compiler="check" region, the region is now an "auto" region\n' in text
-    assert '  FLYDSL_REGION_MODE switches the region to "auto" for this compile, and a lock is compared with' in text
-    assert "'values'" not in text and "compared as" not in text
 
 
 def _body_listing(compiled) -> list:

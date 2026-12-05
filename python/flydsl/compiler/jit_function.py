@@ -524,17 +524,30 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_refusal_hint=getattr(backend, "region_refusal_hint", None),
     )
     if regions["region_kernels"] is not None:
-        from ..expr.region import check_switch_names, switched_to_auto
+        from ..expr.region import check_switch_names, region_switch
 
         # Behind the trace: every region of every kernel of the compile is known here.
         kernels = regions["region_kernels"].values()
         check_switch_names(compile_hints, [entry["base"] for kernel in kernels for entry in kernel["regions"]])
-        # Not in the kernel's region table, which is part of what is compiled: a lock check that fails names
-        # the switch that made its region "auto" for this compile.
-        for kernel in kernels:
+        # Not in the kernel's region table, which is part of what is compiled.
+        unlocked = []
+        for symbol, kernel in regions["region_kernels"].items():
             for entry in kernel["regions"]:
                 if entry["mode"] == "auto":
-                    entry["switched"] = switched_to_auto(compile_hints, entry["base"])
+                    entry["switched"] = region_switch(symbol, entry["id"])
+                if entry.get("switched") and entry["lock"]:
+                    # A switch is a one-compile trial of the region written there: its lock holds the written
+                    # region, so the trial is neither compared with it nor recorded in it.
+                    entry["lock"] = False
+                    entry["lock_skipped"] = True
+                    unlocked.append(f'region "{entry["name"]}" by {entry["switched"]}')
+        if unlocked and env.region.lock == "update":
+            from .region_report import RegionError
+
+            raise RegionError(
+                "FLYDSL_REGION_LOCK=update with a switch that makes a locked region auto: the lock would record "
+                f"the switched region, not the one written. {', '.join(unlocked)}. Record it without the switch."
+            )
     if _use_external_binary_codegen():
         pre_binary_fragments, binary_fragment = backend.external_binary_pipeline_fragments(compile_hints=compile_hints)
         return PipelineConfig(
@@ -580,6 +593,16 @@ def _region_infos(kernel: dict) -> dict:
     }
 
 
+def _say_locks_skipped(kernels: dict) -> None:
+    """One ``RegionWarning`` per locked region a switch makes auto: its lock is not compared on this compile."""
+    from .region_report import _warn
+
+    for kernel in kernels.values():
+        for entry in kernel["regions"]:
+            if entry.get("lock_skipped"):
+                _warn(f'region "{entry["name"]}": lock not compared: {entry["switched"]} makes the region auto')
+
+
 def _say_locks_recorded(kernels: dict) -> None:
     """One line on stderr for a compile request whose region locks ``FLYDSL_REGION_LOCK=update`` recorded."""
     from .region_report import lock_file
@@ -620,6 +643,7 @@ def _enforce_region_reports(report_dir: str, kernels: dict, written: Optional[di
                 kernel_mode=kernel["mode"],
                 written=(written or {}).get(symbol),
             )
+        _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     return reports
 
@@ -669,6 +693,7 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
                 if env.region.report:
                     rr.save_report(report, os.path.expanduser(env.region.report))
             rr.check_padding(report, infos)
+        _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     # Every kernel passed: region_reports() gives what was checked, with what the lock check added.
     for symbol, (report, _infos) in zip(kernels, named):

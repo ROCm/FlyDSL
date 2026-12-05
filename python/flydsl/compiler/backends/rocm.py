@@ -468,7 +468,8 @@ class RocmBackend(BaseBackend):
         ``amdgpu-fly-region-mode=manual``: the instruction order written in the
         kernel is then the emitted order within each basic block.  The default,
         ``"auto"``, adds nothing.  ``"*=auto,mma=manual"`` sets the default and
-        single regions by name, as ``FLYDSL_REGION_MODE`` does.
+        single regions by name, as ``FLYDSL_REGION_MODE`` does; ``"*=auto"``
+        also sets regions written ``mode="manual"`` (:mod:`flydsl.expr.region`).
 
         Two provisional hints for a kernel that reads its argument segment and
         LDS by offset, like one lifted from assembly:

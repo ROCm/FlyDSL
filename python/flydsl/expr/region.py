@@ -170,14 +170,32 @@ another place. The region report counts and lists these (``relocated``).
 Without editing the kernel, ``FLYDSL_REGION_MODE`` and the compile hint
 ``region_mode`` override the modes, in one grammar: ``"manual"`` sets the kernel
 default, ``"*=auto,mma=manual"`` the default and single regions by name. The
-environment variable wins over the hint, the hint over the kernel source. These
-switches set the mode only, ``"auto"`` or ``"manual"``: a ``compiler="check"`` region set
-to ``"auto"`` is an auto region, without the checks of its level, and set to
-``"manual"`` it stays a check region. The first is a
-:class:`flydsl.RegionWarning` for each such region. A name in a switch that no
-region of the compile has is a ``ValueError`` for the hint and a
-:class:`flydsl.RegionWarning` for the variable, which every kernel of the
-process sees.
+environment variable wins over the hint, the hint over the kernel source. The
+mode of a region, first match:
+
+1. its name in a switch;
+2. ``"*=auto"`` (or ``"auto"``): every region except a ``compiler="none"``
+   one is ``"auto"``, also one written ``mode="manual"``, so one switch gives
+   the compiler's build of a migrated kernel;
+3. the mode written on the region;
+4. the kernel default (``"manual"`` or ``"*=manual"`` sets it; else ``"auto"``).
+
+These switches set the mode only, ``"auto"`` or ``"manual"``: a
+``compiler="check"`` region set to ``"auto"`` is an auto region, without the
+checks of its level, and set to ``"manual"`` it stays a check region. The first
+is a :class:`flydsl.RegionWarning` for each such region. A
+``compiler="none"`` region is machine instructions: ``"*"`` leaves it as it is,
+and naming it is an error. A name in a switch that no region of the compile
+has is a ``ValueError`` for the hint and a :class:`flydsl.RegionWarning` for
+the variable, which every kernel of the process sees. A locked region that a
+switch makes ``"auto"`` is a trial, not what the lock holds: its lock is not
+compared, a :class:`flydsl.RegionWarning` says so, and
+``FLYDSL_REGION_LOCK=update`` under such a switch is a ``RegionError``.
+
+A scheduling hint in ``"manual"`` code is an error. A helper shared with
+``"auto"`` code that emits hints is called inside :func:`drop_hints_in_manual`:
+there its hints are dropped in ``"manual"`` code and emitted in ``"auto"`` code,
+so the helper is used as it is, not copied.
 """
 
 import json
@@ -185,6 +203,7 @@ import re
 import sys
 import threading
 import warnings
+from contextlib import contextmanager
 from typing import Literal, Sequence, Union
 
 from .._mlir import ir
@@ -369,12 +388,70 @@ def check_switch_names(compile_hints: dict, bases) -> None:
         warnings.warn(RegionWarning(text), stacklevel=2)
 
 
-def switched_to_auto(compile_hints: dict, base: str) -> str:
-    """The switch, as a message names it, that sets the region written as ``base`` to ``"auto"``; empty if none does."""
-    for source, named in reversed(_switches(compile_hints)):  # the variable wins over the hint
-        if base in named:
-            return source if named[base] == "auto" else ""
-    return ""
+def _mode_from(switches: list, base: str, written) -> str:
+    """The mode under ``switches`` (as :func:`_switches` gives them) of the region written as ``base``."""
+    modes = {}
+    for _source, named in switches:
+        modes.update(named)
+    if base in modes:
+        return modes[base]
+    if modes.get("*") == "auto" or not written:
+        return modes.get("*", "auto")
+    return written
+
+
+def region_mode(compile_hints: dict, base: str, written) -> str:
+    """The mode of the region written as ``base`` with ``mode=written`` (``None``: not written).
+
+    The order is the module's: a name, ``"*=auto"``, the written mode, the kernel default.
+    """
+    return _mode_from(_switches(compile_hints), base, written)
+
+
+def switched_to_auto(compile_hints: dict, base: str, written=None) -> str:
+    """The switch, as a message names it, that sets the region written as ``base`` to ``"auto"``; empty if none does.
+
+    A switch does so when it decides the mode and the region would be
+    ``"manual"`` without the ``"auto"`` the switches give it, by the mode
+    written on the region or by a kernel default a switch sets.
+    """
+    switches = _switches(compile_hints)
+    if _mode_from(switches, base, written) != "auto":
+        return ""
+    key = base if any(base in named for _source, named in switches) else "*"
+    deciding = [i for i, (_source, named) in enumerate(switches) if key in named]
+    if not deciding:
+        return ""  # the written mode or the default decided
+    i = deciding[-1]  # the variable wins over the hint
+    source, named = switches[i]
+    if named[key] != "auto":
+        return ""  # a "*" that is not "auto" leaves the written mode to decide
+    # Both switches may say "auto": taking only the deciding one away would leave the other.
+    without = [
+        (src, {k: v for k, v in modes.items() if k not in (base, "*") or v != "auto"}) for src, modes in switches
+    ]
+    if _mode_from(without, base, written) != "manual":
+        return ""
+    if key != "*":
+        return source
+    spec = compile_hints.get("region_mode") if source == _HINT else env.region.mode
+    return f'{source} ("{spec}")'
+
+
+def _switched_regions() -> dict:
+    """``{(kernel symbol, region id): switch}`` of the regions of the last trace a switch makes auto.
+
+    Kept beside the region table, not in it: the table is part of what is
+    compiled, and a switched region compiles as one written ``"auto"``.
+    """
+    if not hasattr(_active, "switched_regions"):
+        _active.switched_regions = {}
+    return _active.switched_regions
+
+
+def region_switch(symbol: str, region_id: int) -> str:
+    """The switch that makes the region ``region_id`` of the last trace of ``symbol`` auto; empty if none does."""
+    return _switched_regions().get((symbol, region_id), "")
 
 
 def kernel_mode(compile_hints: dict) -> str:
@@ -397,6 +474,29 @@ def current_mode() -> str:
     from ..compiler.kernel_function import CompilationContext
 
     return kernel_mode(CompilationContext.get_compile_hints())
+
+
+@contextmanager
+def drop_hints_in_manual():
+    """Inside the block, a scheduling hint traced in ``"manual"`` code is dropped instead of refused.
+
+    For a helper shared with ``"auto"`` code whose fences or group barriers are
+    meaningless where the written order is final: ``sched_group_barrier`` and
+    ``sched_barrier`` with a mask, and the ``sched_*`` helpers built on them.
+    In ``"auto"`` code they are emitted as without the block, so the helper's
+    other callers get the same code. ``sched_barrier(0)``, which
+    ``"manual"`` code takes, is emitted either way.
+    """
+    _active.drop_hints = getattr(_active, "drop_hints", 0) + 1
+    try:
+        yield
+    finally:
+        _active.drop_hints -= 1
+
+
+def hints_dropped() -> bool:
+    """Whether a scheduling hint traced in ``"manual"`` code now is dropped (:func:`drop_hints_in_manual`)."""
+    return getattr(_active, "drop_hints", 0) > 0
 
 
 def current_compiler() -> str:
@@ -875,7 +975,7 @@ class region:
                 )
             self.mode = "manual"
         else:
-            self.mode = resolve_modes(hints).get(self.base_name, self.declared or default)
+            self.mode = region_mode(hints, self.base_name, self.declared)
         # A switch sets the mode only: a check region it makes "auto" is an auto region.
         self.compiler = self.declared_compiler if self.mode == "manual" else "assist"
         # Outside a check region there is nothing to choose: the compiler adds what it needs.
@@ -915,20 +1015,27 @@ class region:
         seen = sum(1 for entry in table if entry["base"] == self.base_name)
         seen += sum(1 for r in opened if r.base_name == self.base_name)
         self.name = self.base_name if not seen else f"{self.base_name}.{seen + 1}"
+        switched = switched_to_auto(hints, self.base_name, self.declared) if self.mode == "auto" else ""
         if self.declared_compiler == "check" and self.mode == "auto":
             from ..compiler.region_report import RegionWarning
 
-            # Only a switch that names the region does this.
-            source = switched_to_auto(hints, self.base_name)
+            # A check region is written mode="manual": only a switch does this.
             warnings.warn(
                 RegionWarning(
-                    f'{source}: region "{self.name}" is compiled as "auto" for this compile: the checks of its '
+                    f'{switched}: region "{self.name}" is compiled as "auto" for this compile: the checks of its '
                     "level are off and its instructions are not kept as written (order and encodings are the "
-                    "compiler's); placements, the register plan and a lock still apply"
+                    "compiler's); placements and the register plan still apply"
                 ),
                 stacklevel=2,
             )
         self.id = len(table) + len(opened) + 1
+        symbol = ir.StringAttr(self._func.attributes["sym_name"]).value
+        noted = _switched_regions()
+        if self.id == 1:
+            for key in [key for key in noted if key[0] == symbol]:  # a new trace of the kernel
+                del noted[key]
+        if switched:
+            noted[(symbol, self.id)] = switched
         self._file = _user_file()
         self._block = ir.InsertionPoint.current.block
         self._begin = self._kept = None

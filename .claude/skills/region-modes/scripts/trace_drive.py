@@ -19,6 +19,7 @@ import torch
 
 import flydsl
 import flydsl.compiler as flyc
+from flydsl.compiler.kernel_function import CompilationContext
 
 print("trace_drive: flydsl", flydsl.__file__)
 print("trace_drive: FLY_BUILD_DIR", os.environ.get("FLY_BUILD_DIR"))
@@ -41,7 +42,8 @@ spec.loader.exec_module(case)
 
 inputs = case.make_inputs(0)
 args = inputs["args"]
-compiled = flyc.compile(case.JIT, *args)  # compiles and launches once
+with CompilationContext.compile_hints(inputs.get("hints") or {}):  # as run_arm.py compiles it
+    compiled = flyc.compile(case.JIT, *args)  # compiles and launches once
 torch.cuda.synchronize()
 for name, blob in compiled.binaries().items():
     print("trace_drive: code object", name, hashlib.sha256(blob).hexdigest())
