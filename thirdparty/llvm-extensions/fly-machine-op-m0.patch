@@ -1,0 +1,958 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+index 7ce6095f9..c23247a8b 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
+@@ -368,6 +368,11 @@ struct Entry {
+   bool Checked = false;
+   std::vector<Item> Listing, Removed, MovedOut, Reordered, Duplicated, Created;
+   std::vector<Item> Hoisted;
++  /// The instructions of the unit whose result was to be in M0: how many
++  /// write it where they were written, and how many loads into LDS kept a
++  /// copy into M0 in front of them instead.
++  bool HasM0 = false;
++  unsigned M0Written = 0, M0Recopied = 0;
+   std::vector<Pad> Padding;
+   std::vector<Problem> Violations;
+   unsigned Waits = 0, Nops = 0, VGPRs = 0, AGPRs = 0;
+@@ -1684,6 +1689,31 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+       }
+   }
+ 
++  // The M0 writes of each unit. Both counts are read from the code as it is
++  // now, by tag: where selection left the one copy in front of a load, the
++  // coalescer can still merge it into the instruction it copies from, a copy
++  // that repeats what M0 holds is removed after selection, and the counts
++  // have to say what the code does. A copy has the tag of its load, and the
++  // load does not write M0 itself.
++  DenseMap<unsigned, unsigned> WritesM0;
++  for (const MachineBasicBlock &MBB : MF)
++    for (const MachineInstr &MI : MBB)
++      if (unsigned Tag = AMDGPU::getFlyTag(MI))
++        if (MI.modifiesRegister(AMDGPU::M0, /*TRI=*/nullptr))
++          ++WritesM0[Tag];
++  for (const SIMachineFunctionInfo::FlyM0Write &W :
++       MF.getInfo<SIMachineFunctionInfo>()->getFlyM0Writes())
++    for (auto &[Index, Selected] : SelectedOf)
++      if (W.Tag && is_contained(*Selected, W.Tag)) {
++        Entries[Index].HasM0 = true;
++        Entries[Index].M0Written += WritesM0.count(W.Tag);
++        // The copy of a load outside manual-mode code has no tag to be
++        // found by: it is counted as selection left it.
++        for (unsigned Copy : W.Copies)
++          Entries[Index].M0Recopied += Copy ? WritesM0.lookup(Copy) : 1;
++        break;
++      }
++
+   // What was selected in a unit and is gone: removed, unless it was found
+   // again without its tag or was hoisted. The hoist removed what MachineLICM
+   // took out of a loop and is in no instruction: an identical one in front
+@@ -1851,6 +1881,11 @@ bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
+                 if (AMDGPU::flyManualHoistEnabled())
+                   writeItems(J, HoistedKey, E.Hoisted, Table);
+               });
++              if (E.HasM0)
++                J.attributeObject("m0", [&] {
++                  J.attribute("written", E.M0Written);
++                  J.attribute("recopied", E.M0Recopied);
++                });
+               writeProblems(J, E.Violations);
+               J.attributeArray("plan", [&] {
+                 if (!E.HasCap)
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+index 4f24e76d9..032b093dc 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+@@ -46,6 +46,15 @@
+ /// A buffer resource is passed as the ptr addrspace(8) it is where the
+ /// instruction takes the four scalar registers of one.
+ ///
++/// A result in M0. The property "def<k>=m0" on an instruction whose result
++/// can be M0 (S_MOV_B32) asks for the write of M0 where the call stands, in
++/// front of the load into LDS that reads it instead of right in front of it;
++/// a load takes the result as the value for M0, a named one as its "m0"
++/// argument, the buffer intrinsics as their LDS pointer. finishFlyMachineOps()
++/// makes M0 the destination where M0 holds the value up to every reader.
++/// Where it does not, the value has a register of its own and the readers
++/// keep the copy selection put in front of them.
++///
+ /// An unused result. The property "def<k>=<file><n>" names the register that
+ /// result k is written to when nothing uses it, as an assembly line names a
+ /// destination that is not read (the carry mask of V_MAD_U64_U32).
+@@ -108,6 +117,7 @@
+ #include "llvm/MC/MCContext.h"
+ #include "llvm/Support/AMDGPUAddrSpace.h"
+ #include "llvm/Support/CommandLine.h"
++#include "llvm/Support/Debug.h"
+ #include "llvm/Support/FileSystem.h"
+ #include "llvm/Support/raw_ostream.h"
+ 
+@@ -115,6 +125,8 @@
+ 
+ using namespace llvm;
+ 
++#define DEBUG_TYPE "amdgpu-fly-machine-op"
++
+ // The generated check of an opcode against the subtarget features that its
+ // predicates require; nothing else in the target instantiates it.
+ namespace llvm::AMDGPU_MC {
+@@ -160,6 +172,13 @@ static cl::opt<bool> FlyMachineOpAuthorScopes(
+              "kernel-argument lowering puts on it (off: every scope on the "
+              "call is judged)"));
+ 
++static cl::opt<bool> FlyMachineOpM0(
++    "amdgpu-fly-machine-op-m0", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: a named instruction with \"def<k>=m0\" writes M0 where "
++             "it stands, and a load into LDS that takes its result reads M0 "
++             "there (off: the result keeps a register of its own and each "
++             "load copies it into M0)"));
++
+ namespace {
+ 
+ /// Result count and chaining of one of the intrinsics.
+@@ -1221,13 +1240,16 @@ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+ 
+   // "def<k>=<file><n>": result k, an explicit definition, and a register.
+   // "def<k>=vcc": result k is written to VCC, used or not.
++  // "def<k>=m0": result k is written to M0 where the readers can take it
++  // from there (connectRegisters()).
+   for (StringRef Prop : NameAndKeep.Dead) {
+     auto [Result, Reg] = Prop.drop_front(3).split('=');
+     unsigned ResultNo = 0, RegNo = 0;
+     bool IsVCC = EnableFlyMIRFixes && Reg == "vcc";
++    bool IsM0 = Reg == "m0";
+     if (Result.getAsInteger(10, ResultNo) || !ResultNo ||
+         ResultNo > Desc.getNumDefs() ||
+-        (!IsVCC &&
++        (!IsVCC && !IsM0 &&
+          (Reg.size() < 2 || !StringRef("sva").contains(Reg[0]) ||
+           Reg.drop_front().getAsInteger(10, RegNo))))
+       return ("property '" + Prop + "' of '" + Name +
+@@ -1246,6 +1268,28 @@ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+                                                      : "(none)") +
+                                    " does not have it"))
+           .str();
++    if (IsM0) {
++      // One instruction only: the move, which has no other result and no
++      // operand that its result is tied to. The set is closed on purpose,
++      // every further instruction is one more shape the fold has to be right
++      // for.
++      if (Inst.Opc != AMDGPU::S_MOV_B32)
++        return ("'" + Name + "' cannot take \"" + Prop +
++                "\": only S_MOV_B32 writes M0 this way. fix: name S_MOV_B32 "
++                "in the call")
++            .str();
++      // The call is a write of M0 at a place: two calls on one value are two
++      // writes, and one in a loop is a write per iteration. Only an
++      // instruction that is kept as written is not merged with an equal one,
++      // moved out of its loop or removed, before selection and after it.
++      if (!NameAndKeep.Keep)
++        return ("'" + Name + "' with \"" + Prop +
++                "\" writes M0 where the call stands. fix: give the call "
++                "\"keep\"")
++            .str();
++      // The function needs connectRegisters() and the marks it reads.
++      Connects = true;
++    }
+   }
+ 
+   // Alias scopes are for an access of LDS. A load into LDS is tracked by the
+@@ -1751,6 +1795,8 @@ MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+       parseNameArg(cast<MDNodeSDNode>(N->getOperand(IDIdx + 1))->getMD());
+   StringRef Name = NameAndKeep.Name;
+   bool Keep = NameAndKeep.Keep;
++  bool WritesM0 = any_of(NameAndKeep.Dead,
++                         [](StringRef Prop) { return Prop.ends_with("=m0"); });
+   NamedInst Inst;
+   [[maybe_unused]] std::string Err = resolveInst(Name, ST, Inst);
+   assert(Err.empty() && "validateFlyMachineOps lets no unresolved name pass");
+@@ -1829,6 +1875,20 @@ MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+     // the instruction with its vector form or by reading the first lane:
+     // neither is the instruction that was named. A lane mask is exempt, it
+     // lives in scalar registers by construction.
++    //
++    // An instruction whose result is put in M0 ("def<k>=m0") takes the value
++    // the M0 copy of a load into LDS takes: of a value computed per lane, the
++    // first lane. The address of such a load is the same in every lane of a
++    // wave and is still computed per lane wherever it comes from a work-item
++    // id, and the copy in front of the load reads its first lane; a write
++    // that stands in for the copy has to take the same values.
++    if (WritesM0 && SIRegisterInfo::isSGPRClass(RC) &&
++        Arg.getValueType() == MVT::i32 && Arg->isDivergent()) {
++      Ops.push_back(SDValue(
++          DAG.getMachineNode(AMDGPU::V_READFIRSTLANE_B32, DL, MVT::i32, Arg),
++          0));
++      continue;
++    }
+     if (SIRegisterInfo::isSGPRClass(RC) && Arg.getValueType() != MVT::i1 &&
+         Arg->isDivergent()) {
+       reportRejected(F, DL.getDebugLoc(),
+@@ -2017,6 +2077,18 @@ static MachineInstr *findCopyInto(MachineInstr &MI, MCRegister Reg,
+   return nullptr;
+ }
+ 
++/// Whether \p MI copies \p Value into \p Reg and does nothing else: a copy,
++/// or for M0 the pseudo that the lowering of a load into LDS emits for its
++/// address, which is a copy once selection is finalized.
++static bool isCopyOfValueInto(const MachineInstr &MI, Register Value,
++                              MCRegister Reg) {
++  if (MI.isCopy())
++    return MI.getOperand(0).getReg() == Reg &&
++           MI.getOperand(1).getReg() == Value;
++  return Reg == AMDGPU::M0 && MI.getOpcode() == AMDGPU::SI_INIT_M0 &&
++         MI.getOperand(0).isReg() && MI.getOperand(0).getReg() == Value;
++}
++
+ static std::string writeResultTo(MachineInstr &DefMI, Register Value,
+                                  MCRegister Reg, const GCNSubtarget &ST);
+ 
+@@ -2112,8 +2184,7 @@ static std::string writeResultTo(MachineInstr &DefMI, Register Value,
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+   StringRef RegName = TRI.getName(Reg);
+   auto IsCopyOfValue = [&](const MachineInstr &MI) {
+-    return MI.isCopy() && MI.getOperand(0).getReg() == Reg &&
+-           MI.getOperand(1).getReg() == Value;
++    return isCopyOfValueInto(MI, Value, Reg);
+   };
+   auto Between = [&](const MachineInstr &MI, const char *What) {
+     std::string Who = describeInstBetween(MI, What, RegName, TII);
+@@ -2259,6 +2330,50 @@ static void connectRegisters(MachineFunction &MF, const GCNSubtarget &ST) {
+     }
+   }
+ 
++  // A used result the call asks to be in M0 ("def<k>=m0"): the instruction
++  // writes M0 where it stands and the loads into LDS behind it read it there,
++  // so the write is as far in front of its load as it was written. The
++  // reader may be a named instruction or one selected from an intrinsic;
++  // both get the copy into M0 that goes here. Where M0 cannot carry the value
++  // to every reader (one is in another block, or something writes M0 on the
++  // way) the value stays in a register of its own and each reader keeps its
++  // copy: the code is the same as without the property, so this is counted
++  // for the region report and not reported as an error.
++  for (MachineInstr *MI : Named) {
++    for (const auto &[Prefix, Suffix] : getTags(MI->getMMRAMetadata())) {
++      auto [Result, RegStr] = Suffix.split('=');
++      unsigned ResultNo = 0;
++      if (Prefix != DefTag || RegStr != "m0" ||
++          Result.getAsInteger(10, ResultNo) || !ResultNo ||
++          ResultNo > MI->getNumExplicitDefs())
++        continue;
++      Register Value = MI->getOperand(ResultNo - 1).getReg();
++      if (!Value.isVirtual() || MRI.use_nodbg_empty(Value))
++        continue;
++      // A copy has the tag of its load. The report counts the copies by
++      // these tags in the code as it is emitted: a later pass still removes
++      // a copy that repeats what M0 holds.
++      SmallVector<unsigned, 4> Copies;
++      for (const MachineInstr &User : MRI.use_nodbg_instructions(Value))
++        if (isCopyOfValueInto(User, Value, AMDGPU::M0))
++          Copies.push_back(AMDGPU::getFlyTag(User));
++      SIMachineFunctionInfo::FlyM0Write Note;
++      Note.Tag = AMDGPU::getFlyTag(*MI);
++      Note.Block = MI->getParent()->getNumber();
++      std::string Why = FlyMachineOpM0
++                            ? writeResultTo(*MI, Value, AMDGPU::M0, ST)
++                            : std::string("switched off");
++      if (Why.empty())
++        Note.Written = true;
++      else
++        Note.Copies = std::move(Copies);
++      LLVM_DEBUG(dbgs() << "fly.mir: M0 "
++                        << (Why.empty() ? "written" : "copied again: ") << Why
++                        << ": " << *MI);
++      MF.getInfo<SIMachineFunctionInfo>()->getFlyM0Writes().push_back(Note);
++    }
++  }
++
+   // A lane mask an earlier named instruction wrote to VCC implicitly, taken
+   // as a result (V_CMP_LT_I32_e32), read by a named instruction as an
+   // explicit operand whose class has VCC (S_AND_B64, V_CNDMASK_B32_e64): the
+@@ -2369,6 +2484,13 @@ static void placeUnusedResults(MachineFunction &MF, const GCNSubtarget &ST) {
+           Def.setIsDead();
+           continue;
+         }
++        // The write of M0 that no load reads is still the write the call
++        // asked for.
++        if (RegStr == "m0") {
++          Def.setReg(AMDGPU::M0);
++          Def.setIsDead();
++          continue;
++        }
+         RegStr.drop_front().getAsInteger(10, RegNo);
+ 
+         const TargetRegisterClass &File =
+diff --git a/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp b/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp
+index ca7256d94..9e15ec02e 100644
+--- a/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp
++++ b/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp
+@@ -479,7 +479,10 @@ static bool hoistAndMergeSGPRInits(unsigned Reg,
+       if (MO.isImm())
+         Imm = &MO;
+     }
+-    if (Imm)
++    // An initialization that is kept as written (a named instruction that
++    // writes the register where its author put it) stays where it is and is
++    // no candidate; to the others it is one more write of the register.
++    if (Imm && !SIInstrInfo::isKeptAsWritten(MI))
+       Inits[Imm->getImm()].push_front(&MI);
+     else
+       Clobbers.push_back(&MI);
+diff --git a/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp b/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
+index 626788c21..39b2b51c5 100644
+--- a/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
++++ b/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
+@@ -3205,10 +3205,14 @@ bool SIFoldOperandsImpl::run(MachineFunction &MF, const MachineLoopInfo *MLI) {
+   for (MachineBasicBlock *MBB : depth_first(&MF)) {
+     MachineOperand *CurrentKnownM0Val = nullptr;
+     for (auto &MI : make_early_inc_range(*MBB)) {
+-      // FlyDSL: it is neither rewritten nor folded into its users. It cannot
+-      // write m0.
+-      if (SIInstrInfo::isKeptAsWritten(MI))
++      // FlyDSL: it is neither rewritten nor folded into its users. Where it
++      // writes m0, a copy into m0 behind it is not a repeat of the one in
++      // front of it.
++      if (SIInstrInfo::isKeptAsWritten(MI)) {
++        if (CurrentKnownM0Val && MI.modifiesRegister(AMDGPU::M0, TRI))
++          CurrentKnownM0Val = nullptr;
+         continue;
++      }
+ 
+       Changed |= tryFoldCndMask(MI);
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+index 3bc15303c..6c68cce44 100644
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+@@ -1021,6 +1021,21 @@ public:
+     }
+   };
+ 
++  /// FlyDSL extension: a named instruction whose result is to be in M0
++  /// ("def<k>=m0"), as AMDGPU::finishFlyMachineOps left it, for the region
++  /// report: it writes M0 where it was written, or the value has a register
++  /// of its own and the loads into LDS that read it kept the copy into M0 in
++  /// front of them: Copies has the tag of each such load, by which the report
++  /// finds the copies that are still in the emitted code (0 for a load
++  /// outside manual-mode code). Tag is 0 outside manual-mode code. Not
++  /// written to MIR.
++  struct FlyM0Write {
++    unsigned Tag = 0;
++    int Block = -1;
++    bool Written = false;
++    SmallVector<unsigned, 4> Copies;
++  };
++
+   /// FlyDSL extension: what a pass put in front of the begin marker of a
+   /// region that is emitted as written (AMDGPU::addFlyRegionEntryAdded).
+   struct FlyRegionEntryAdded {
+@@ -1053,6 +1068,7 @@ private:
+   mutable std::vector<FlyRegionEntryAdded> FlyRegionEntryAddedList;
+   mutable std::vector<FlyRegionWrittenWait> FlyRegionWrittenWaits;
+   mutable std::vector<unsigned> FlyHoistedTags;
++  mutable std::vector<FlyM0Write> FlyM0Writes;
+   mutable std::vector<FlyMIRRawFinding> FlyMIRRawFindings;
+   mutable std::vector<std::string> FlyMIRRawNotApplied;
+   mutable bool FlyMIRRawReported = false;
+@@ -1138,6 +1154,9 @@ public:
+   /// written to MIR.
+   std::vector<unsigned> &getFlyHoistedTags() const { return FlyHoistedTags; }
+ 
++  /// FlyDSL extension: see FlyM0Write.
++  std::vector<FlyM0Write> &getFlyM0Writes() const { return FlyM0Writes; }
++
+   /// FlyDSL extension: the passes that left the instructions of a raw region
+   /// as they are and report nothing about them
+   /// (SIInstrInfo::fenceFlyMIRRaw), for the region report.
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0-errors.ll
+new file mode 100644
+index 000000000..c009723bd
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0-errors.ll
+@@ -0,0 +1,57 @@
++; FlyDSL region modes: what a named instruction with a result in M0 ("def<k>=m0")
++; is refused for. Only S_MOV_B32 writes M0 this way, and it has to be kept as
++; written: its place is what the property is for.
++;
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -filetype=null %s 2>&1 | FileCheck %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -filetype=null %s 2>&1 | FileCheck %s
++
++declare i32 @llvm.amdgcn.fly.mir.i32(metadata, ...)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8), ptr addrspace(3), i32, i32, i32, i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++
++; CHECK: in function other_instruction {{.*}}: fly.mir: 'S_ADD_I32' cannot take "def1=m0": only S_MOV_B32 writes M0 this way. fix: name S_MOV_B32 in the call
++define amdgpu_kernel void @other_instruction(ptr addrspace(8) %rsrc, i32 %a, i32 %b) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %a, i32 %b)
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; CHECK: in function not_kept {{.*}}: fly.mir: 'S_MOV_B32' with "def1=m0" writes M0 where the call stands. fix: give the call "keep"
++define amdgpu_kernel void @not_kept(ptr addrspace(8) %rsrc, i32 %a) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !2, i32 %a)
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; The plain flavour may be merged with an identical call: it cannot be kept.
++; CHECK: in function plain {{.*}}: fly.mir: 'S_MOV_B32' with "def1=m0" writes M0 where the call stands. fix: give the call "keep"
++define amdgpu_kernel void @plain(ptr addrspace(8) %rsrc, i32 %a) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !2, i32 %a)
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; A write nothing reads would be a dead write of M0.
++; CHECK: in function unused {{.*}}: fly.mir: 'S_MOV_B32' is kept as written, but no result of it is used and the instruction would be removed
++define amdgpu_kernel void @unused(ptr addrspace(8) %rsrc, i32 %a) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
++!0 = !{!"S_MOV_B32", !"keep", !"def1=m0"}
++!1 = !{!"S_ADD_I32", !"keep", !"def1=m0"}
++!2 = !{!"S_MOV_B32", !"def1=m0"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0-index.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0-index.ll
+new file mode 100644
+index 000000000..8eeaf49d4
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0-index.ll
+@@ -0,0 +1,56 @@
++; FlyDSL region modes: an element of a register array read at a variable index
++; between a write of M0 ("def1=m0") and its load into LDS. gfx1030 reads the
++; index from M0 (v_movrels) between the write and the load, so the load copies
++; the value again; gfx942 and gfx950 write no M0 for this access and the write
++; stays in M0.
++;
++; RUN: rm -rf %t && mkdir -p %t/gfx1030 %t/gfx950
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1030 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx1030/ -verify-machineinstrs < %s \
++; RUN:   | FileCheck -check-prefix=MOVREL --implicit-check-not='s_mov_b32 m0' %s
++; RUN: FileCheck -check-prefix=MOVREL-REP %s < %t/gfx1030/movrel.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx950/ -verify-machineinstrs < %s \
++; RUN:   | FileCheck -check-prefix=IDX --implicit-check-not='s_mov_b32 m0' %s
++; RUN: FileCheck -check-prefix=IDX-REP %s < %t/gfx950/movrel.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs < %s \
++; RUN:   | FileCheck -check-prefix=IDX --implicit-check-not='s_mov_b32 m0' %s
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32, i32)
++declare void @llvm.amdgcn.fly.region.end(i32)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8), ptr addrspace(3), i32, i32, i32, i32, i32)
++
++; MOVREL-LABEL: {{^}}movrel:
++; MOVREL:       s_mov_b32 [[T:s[0-9]+]], s{{[0-9]+}}
++; MOVREL:       s_mov_b32 m0, s{{[0-9]+}}
++; MOVREL-NEXT:  v_movrels_b32_e32
++; MOVREL-NEXT:  s_mov_b32 m0, [[T]]
++; MOVREL-NEXT:  buffer_load_dword {{.*}} lds
++; MOVREL-REP:      "m0": {
++; MOVREL-REP-NEXT: "written": 0,
++; MOVREL-REP-NEXT: "recopied": 1
++; MOVREL-REP:      "violations": []
++; IDX-LABEL:    {{^}}movrel:
++; IDX:          s_mov_b32 m0, s{{[0-9]+}}
++; IDX-NOT:      v_movrel
++; IDX:          buffer_load_dword {{.*}} lds
++; IDX-REP:      "m0": {
++; IDX-REP-NEXT: "written": 1,
++; IDX-REP-NEXT: "recopied": 0
++; IDX-REP:      "violations": []
++define amdgpu_kernel void @movrel(ptr addrspace(8) %rsrc, ptr addrspace(1) %out, <8 x i32> %x, <8 x i32> %y, i32 %idx, i32 %a, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %lane = insertelement <8 x i32> poison, i32 %tid, i32 0
++  %lanes = shufflevector <8 x i32> %lane, <8 x i32> poison, <8 x i32> zeroinitializer
++  %vec = mul <8 x i32> %x, %lanes
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %a)
++  %e = extractelement <8 x i32> %vec, i32 %idx
++  %p1 = inttoptr i32 %t1 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p1, i32 4, i32 %tid, i32 %soff, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  store i32 %e, ptr addrspace(1) %out
++  ret void
++}
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
++!1 = !{!"S_MOV_B32", !"keep", !"def1=m0"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0.ll
+new file mode 100644
+index 000000000..d88aa8862
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-m0.ll
+@@ -0,0 +1,417 @@
++; FlyDSL region modes: a named S_MOV_B32 whose result is to be in M0 ("def1=m0"),
++; read by loads into LDS. The instruction writes M0 where it was written and the
++; load reads it there, with no copy of its own in front of it; where M0 cannot
++; hold the value up to the load, the instruction keeps an ordinary result and the
++; load copies it into M0 as it does without the property. The report counts both
++; per region ("m0": "written", "recopied").
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -amdgpu-fly-region-report=%t/ -verify-machineinstrs < %s \
++; RUN:   | FileCheck -check-prefix=GCN --implicit-check-not='s_mov_b32 m0' --implicit-check-not=s_nop %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-accesses -verify-machineinstrs < %s \
++; RUN:   | FileCheck -check-prefix=GCN --implicit-check-not='s_mov_b32 m0' --implicit-check-not=s_nop %s
++; RUN: FileCheck -check-prefix=KEEP %s < %t/keep.json
++; RUN: FileCheck -check-prefix=TWICE %s < %t/twice.json
++; RUN: FileCheck -check-prefix=ABA %s < %t/aba.json
++; RUN: FileCheck -check-prefix=AA %s < %t/aa.json
++; RUN: FileCheck -check-prefix=IMM %s < %t/imm.json
++; RUN: FileCheck -check-prefix=LOOP %s < %t/loop.json
++; RUN: FileCheck -check-prefix=LANE %s < %t/lane.json
++; RUN: FileCheck -check-prefix=BETWEEN %s < %t/between.json
++; RUN: FileCheck -check-prefix=OTHER %s < %t/other.json
++; RUN: FileCheck -check-prefix=OTHER3 %s < %t/other3.json
++; RUN: FileCheck -check-prefix=BACK %s < %t/back.json
++; RUN: FileCheck -check-prefix=BLOCKS %s < %t/blocks.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -stop-after=amdgpu-isel -o - < %s \
++; RUN:   | FileCheck -check-prefix=ISEL %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs -stop-after=finalize-isel -o - < %s \
++; RUN:   | FileCheck -check-prefix=ISEL %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -amdgpu-fly-machine-op-m0=false -verify-machineinstrs -stop-after=amdgpu-isel -o - < %s \
++; RUN:   | FileCheck -check-prefix=COPIED %s
++
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8), ptr addrspace(3), i32, i32, i32, i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.s.barrier()
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; One write, a barrier, the load: the write stands where it was written and the
++; load has no copy of its own.
++; ISEL-LABEL: name: keep
++; ISEL-NOT:   SI_INIT_M0
++; ISEL-NOT:   $m0 = COPY
++; ISEL:       $m0 = S_MOV_B32 %{{[0-9]+}}
++; ISEL-NOT:   SI_INIT_M0
++; ISEL-NOT:   $m0 = COPY
++; ISEL:       BUFFER_LOAD_DWORD_LDS_{{.*}} implicit $m0
++; ISEL-LABEL: name: twice
++; Switched off (-amdgpu-fly-machine-op-m0=false) the instruction keeps a
++; register of its own and the load its copy into M0.
++; COPIED-LABEL: name: keep
++; COPIED:       %[[T:[0-9]+]]:sreg_32 = S_MOV_B32 %{{[0-9]+}}
++; COPIED:       SI_INIT_M0 %[[T]], implicit-def $m0
++; COPIED:       BUFFER_LOAD_DWORD_LDS_{{.*}} implicit $m0
++; COPIED-LABEL: name: twice
++; GCN-LABEL: {{^}}keep:
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; KEEP:      "status": "ok"
++; KEEP:      "m0": {
++; KEEP-NEXT: "written": 1,
++; KEEP-NEXT: "recopied": 0
++; KEEP:      "violations": []
++define amdgpu_kernel void @keep(ptr addrspace(8) %rsrc, i32 %base, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %base)
++  call void @llvm.amdgcn.s.barrier()
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; One write, two loads of it.
++; GCN-LABEL: {{^}}twice:
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; TWICE:      "status": "ok"
++; TWICE:      "m0": {
++; TWICE-NEXT: "written": 1,
++; TWICE-NEXT: "recopied": 0
++; TWICE:      "violations": []
++define amdgpu_kernel void @twice(ptr addrspace(8) %rsrc, i32 %base, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %base)
++  call void @llvm.amdgcn.s.barrier()
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %off, i32 64, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; w(A) load w(B) load w(A) load in one block: three writes, in the order written.
++; GCN-LABEL: {{^}}aba:
++; GCN:       s_mov_b32 m0, [[A:s[0-9]+]]
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[B:s[0-9]+]]
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[A]]
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; ABA:      "status": "ok"
++; ABA:      "m0": {
++; ABA-NEXT: "written": 3,
++; ABA-NEXT: "recopied": 0
++; ABA:      "violations": []
++define amdgpu_kernel void @aba(ptr addrspace(8) %rsrc, i32 %a, i32 %b, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %t1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %b)
++  %p1 = inttoptr i32 %t1 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p1, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %t2 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %p2 = inttoptr i32 %t2 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p2, i32 4, i32 %off, i32 64, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; w(A) load w(A) load: the second write is an identical instruction, and stays.
++; GCN-LABEL: {{^}}aa:
++; GCN:       s_mov_b32 m0, [[A:s[0-9]+]]
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[A]]
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; AA:      "status": "ok"
++; AA:      "m0": {
++; AA-NEXT: "written": 2,
++; AA-NEXT: "recopied": 0
++; AA:      "violations": []
++define amdgpu_kernel void @aa(ptr addrspace(8) %rsrc, i32 %a, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %t1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %p1 = inttoptr i32 %t1 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p1, i32 4, i32 %off, i32 64, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; A constant address in a loop after the same write in front of the loop: the
++; write of the loop is not merged into the one in front of it.
++; GCN-LABEL: {{^}}imm:
++; GCN:       s_mov_b32 m0, 0x100
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       {{^}}.LBB{{[0-9_]+}}:
++; GCN:       s_mov_b32 m0, 0x100
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_cbranch_scc1
++; GCN:       s_endpgm
++; IMM:      "status": "ok"
++; IMM:      "m0": {
++; IMM-NEXT: "written": 1,
++; IMM-NEXT: "recopied": 0
++; IMM:      "violations": []
++; IMM:      "status": "ok"
++; IMM:      "m0": {
++; IMM-NEXT: "written": 1,
++; IMM-NEXT: "recopied": 0
++; IMM:      "violations": []
++define amdgpu_kernel void @imm(ptr addrspace(8) %rsrc, i32 %n) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 256)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  br label %body
++body:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
++  call void @llvm.amdgcn.fly.region.begin(i32 2, i32 1)
++  %t1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 256)
++  %p1 = inttoptr i32 %t1 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p1, i32 4, i32 %i, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 2)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %body, label %exit
++exit:
++  ret void
++}
++
++; In a loop: a write per iteration.
++; GCN-LABEL: {{^}}loop:
++; GCN:       {{^}}.LBB{{[0-9_]+}}:
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_cbranch_scc1
++; GCN:       s_endpgm
++; LOOP:      "status": "ok"
++; LOOP:      "m0": {
++; LOOP-NEXT: "written": 1,
++; LOOP-NEXT: "recopied": 0
++; LOOP:      "violations": []
++define amdgpu_kernel void @loop(ptr addrspace(8) %rsrc, i32 %base, i32 %n) #0 {
++entry:
++  br label %body
++body:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %base)
++  call void @llvm.amdgcn.s.barrier()
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %i, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %body, label %exit
++exit:
++  ret void
++}
++
++; A per-lane address: its first lane, as the copy of a load takes it.
++; The read stands where the write was written, here directly behind the
++; instruction that makes the address: the nop is the wait state of that pair.
++; GCN-LABEL: {{^}}lane:
++; GCN:       s_nop 0
++; GCN:       v_readfirstlane_b32 [[A:s[0-9]+]], v{{[0-9]+}}
++; GCN:       s_mov_b32 m0, [[A]]
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; LANE:      "status": "ok"
++; LANE:      "m0": {
++; LANE-NEXT: "written": 1,
++; LANE-NEXT: "recopied": 0
++; LANE:      "violations": []
++define amdgpu_kernel void @lane(ptr addrspace(8) %rsrc, i32 %a) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %w = lshr i32 %tid, 6
++  %addr = shl i32 %w, 10
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %addr)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; Two writes in front of their two loads. The second write stands between the
++; first and its load, so only one of them can be in M0: the other keeps an
++; ordinary result and its load copies it again.
++; GCN-LABEL: {{^}}between:
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       s_mov_b32 [[T:s[0-9]+]], s{{[0-9]+}}
++; GCN:       s_barrier
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       s_nop 0
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; BETWEEN:      "status": "ok"
++; BETWEEN:      "m0": {
++; BETWEEN-NEXT: "written": 1,
++; BETWEEN-NEXT: "recopied": 1
++; BETWEEN:      "violations": []
++define amdgpu_kernel void @between(ptr addrspace(8) %rsrc, i32 %a, i32 %b, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %t1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %b)
++  call void @llvm.amdgcn.s.barrier()
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %p1 = inttoptr i32 %t1 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p1, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; A load of another address between the write and its load: that load writes M0.
++; GCN-LABEL: {{^}}other:
++; GCN:       s_mov_b32 [[T:s[0-9]+]], s{{[0-9]+}}
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       s_nop 0
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; OTHER:      "status": "ok"
++; OTHER:      "m0": {
++; OTHER-NEXT: "written": 0,
++; OTHER-NEXT: "recopied": 1
++; OTHER:      "violations": []
++define amdgpu_kernel void @other(ptr addrspace(8) %rsrc, i32 %a, ptr addrspace(3) %q, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %q, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; The same with three loads of the value behind the other load: the copy
++; stands in front of the first of them, the two behind it read M0 as that
++; copy left it, and the report counts the one copy that is in the code.
++; GCN-LABEL: {{^}}other3:
++; GCN:       s_mov_b32 [[T:s[0-9]+]], s{{[0-9]+}}
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       s_nop 0
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       buffer_load_dword {{.*}} offset:4 lds
++; GCN:       buffer_load_dword {{.*}} offset:8 lds
++; GCN:       s_endpgm
++; OTHER3:      "status": "ok"
++; OTHER3:      "m0": {
++; OTHER3-NEXT: "written": 0,
++; OTHER3-NEXT: "recopied": 1
++; OTHER3:      "violations": []
++define amdgpu_kernel void @other3(ptr addrspace(8) %rsrc, i32 %a, ptr addrspace(3) %q, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %q, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 4, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 8, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; The first address is loaded to again behind a write of the second one. The
++; first write keeps an ordinary result and each of its loads copies it, also
++; the last: M0 holds the second address there, not what the first copy left.
++; GCN-LABEL: {{^}}back:
++; GCN:       s_mov_b32 [[T:s[0-9]+]], s{{[0-9]+}}
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, s{{[0-9]+}}
++; GCN:       s_nop 0
++; GCN:       buffer_load_dword {{.*}} offset:4 lds
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       s_nop 0
++; GCN:       buffer_load_dword {{.*}} offset:8 lds
++; GCN:       s_endpgm
++; BACK:      "status": "ok"
++; BACK:      "m0": {
++; BACK-NEXT: "written": 1,
++; BACK-NEXT: "recopied": 2
++; BACK:      "violations": []
++define amdgpu_kernel void @back(ptr addrspace(8) %rsrc, i32 %a, i32 %b, i32 %off) #0 {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t0 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %p0 = inttoptr i32 %t0 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  %t1 = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %b)
++  %p1 = inttoptr i32 %t1 to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p1, i32 4, i32 %off, i32 0, i32 4, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p0, i32 4, i32 %off, i32 0, i32 8, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; One write, loads in two blocks: a result is in M0 only for readers of its block.
++; GCN-LABEL: {{^}}blocks:
++; GCN:       s_mov_b32 [[T:s[0-9]+]], s{{[0-9]+}}
++; GCN:       s_barrier
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_mov_b32 m0, [[T]]
++; GCN:       buffer_load_dword {{.*}} lds
++; GCN:       s_endpgm
++; BLOCKS:      "status": "ok"
++; BLOCKS:      "m0": {
++; BLOCKS-NEXT: "written": 0,
++; BLOCKS-NEXT: "recopied": 2
++; BLOCKS:      "violations": []
++define amdgpu_kernel void @blocks(ptr addrspace(8) %rsrc, i32 %base, i32 %off, i32 %c) #0 {
++entry:
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %base)
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  %z = icmp eq i32 %c, 0
++  br i1 %z, label %a, label %b
++a:
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %off, i32 0, i32 0, i32 0)
++  br label %done
++b:
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %off, i32 64, i32 0, i32 0)
++  br label %done
++done:
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
++!0 = !{!"S_MOV_B32", !"keep", !"def1=m0"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll
+index 0c24351cb..e8d4c8bee 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll
+@@ -19,6 +19,9 @@
+ declare i32 @llvm.amdgcn.workitem.id.x()
+ declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
+ declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++declare void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8), ptr addrspace(3), i32, i32, i32, i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
+ 
+ ; An instruction that touches no memory, kept as written.
+ ; CHECK-LABEL: {{^}}kept:
+@@ -33,6 +36,23 @@ define amdgpu_kernel void @kept(ptr addrspace(1) noalias %out, ptr addrspace(1)
+   ret void
+ }
+ 
++; A write of M0 for a load into LDS, in a manual region: the load is never left
++; without its write.
++; CHECK-LABEL: {{^}}token:
++; CHECK:       s_mov_b32 m0, s{{[0-9]+}}
++; CHECK:       buffer_load_dword {{.*}} lds
++define amdgpu_kernel void @token(ptr addrspace(8) %rsrc, ptr addrspace(1) noalias %out, ptr addrspace(1) noalias %in, i32 %a) #1 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = load i32, ptr addrspace(1) %in
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %t = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !1, i32 %a)
++  %p = inttoptr i32 %t to ptr addrspace(3)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8) %rsrc, ptr addrspace(3) %p, i32 4, i32 %tid, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  store i32 %x, ptr addrspace(1) %out
++  ret void
++}
++
+ ; A named load into LDS without a scope of its author.
+ ; CHECK-LABEL: {{^}}into_lds:
+ ; CHECK:       s_mov_b32 m0, s{{[0-9]+}}
+@@ -45,5 +65,7 @@ define amdgpu_kernel void @into_lds(ptr addrspace(1) noalias %out, ptr addrspace
+ }
+ 
+ attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
+ !0 = !{!"S_MOV_B32", !"keep"}
++!1 = !{!"S_MOV_B32", !"keep", !"def1=m0"}
+ !2 = !{!"BUFFER_LOAD_DWORD_LDS_OFFEN", !"m0"}

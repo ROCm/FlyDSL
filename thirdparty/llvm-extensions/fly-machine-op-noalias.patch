@@ -1,0 +1,311 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+index 6fdf4a079..4f24e76d9 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+@@ -153,6 +153,13 @@ static cl::opt<std::string> FlyMachineOpList(
+              "subtarget of the first function compiled, to this file"),
+     cl::Hidden);
+ 
++static cl::opt<bool> FlyMachineOpAuthorScopes(
++    "amdgpu-fly-machine-op-author-scopes", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: on a llvm.amdgcn.fly.mir.* call, judge only the alias "
++             "scopes that the author of the function gave, not the ones "
++             "kernel-argument lowering puts on it (off: every scope on the "
++             "call is judged)"));
++
+ namespace {
+ 
+ /// Result count and chaining of one of the intrinsics.
+@@ -1066,15 +1073,42 @@ static std::string checkKeptConstant(const NamedInst &Inst, unsigned OpIdx,
+       .str();
+ }
+ 
++/// Whether \p MD, a list of alias scopes on an instruction of \p F, has a
++/// scope that the author of the function gave. The others are the scopes
++/// kernel-argument lowering makes for the noalias pointer arguments: it puts
++/// them on every instruction that may access memory, which a call of a
++/// side-effect flavour is whatever its instruction does. They are in the one
++/// domain that lowering creates, which it names after the function.
++static bool hasAuthorScope(const MDNode *MD, const Function &F) {
++  if (!MD)
++    return false;
++  if (!FlyMachineOpAuthorScopes)
++    return true;
++  return any_of(MD->operands(), [&](const MDOperand &Op) {
++    const auto *Scope = dyn_cast<MDNode>(Op);
++    const auto *Domain = Scope && Scope->getNumOperands() > 1
++                             ? dyn_cast<MDNode>(Scope->getOperand(1))
++                             : nullptr;
++    // A domain is {itself, whether its scopes are disjoint, description}.
++    const auto *Name = Domain && Domain->getNumOperands() > 2
++                           ? dyn_cast<MDString>(Domain->getOperand(2))
++                           : nullptr;
++    return !Name || Name->getString() != F.getName();
++  });
++}
++
+ /// Check one call against the instruction it names. Returns the error text,
+ /// or an empty string if the call can be selected; \p Connects then says
+ /// whether the call passes the value of a register its instruction reads
+-/// implicitly, and \p TakesVCC whether it takes the VCC its instruction
+-/// writes implicitly as a result.
++/// implicitly, \p TakesVCC whether it takes the VCC its instruction writes
++/// implicitly as a result, and \p TakesScopes whether its instruction is one
++/// that alias scopes are for.
+ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+-                             bool &Connects, bool &TakesVCC) {
++                             bool &Connects, bool &TakesVCC,
++                             bool &TakesScopes) {
+   Connects = false;
+   TakesVCC = false;
++  TakesScopes = false;
+   if (!EnableFlyMachineOp)
+     return "machine-instruction ops are disabled; enable them with "
+            "-amdgpu-fly-machine-op";
+@@ -1217,10 +1251,18 @@ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+   // Alias scopes are for an access of LDS. A load into LDS is tracked by the
+   // scope it writes; without one it would not be seen by a read that has
+   // alias information.
++  //
++  // Only what the author gave is judged. The scopes of kernel-argument
++  // lowering say nothing about LDS: on an instruction that takes no scopes
++  // they are left out (validateFlyMachineOps()), and on a load into LDS they
++  // do not stand for the scope it writes.
+   bool IntoLds = Desc.mayLoad() && Desc.mayStore() && TII.isLDSDMA(Inst.Opc);
+-  bool HasScope = II.hasMetadata(LLVMContext::MD_alias_scope);
+-  if (HasScope || II.hasMetadata(LLVMContext::MD_noalias)) {
+-    if (!IntoLds && !SIInstrFlags::isDS(Desc))
++  TakesScopes = IntoLds || SIInstrFlags::isDS(Desc);
++  const Function &Fn = *II.getFunction();
++  bool HasScope =
++      hasAuthorScope(II.getMetadata(LLVMContext::MD_alias_scope), Fn);
++  if (HasScope || hasAuthorScope(II.getMetadata(LLVMContext::MD_noalias), Fn)) {
++    if (!TakesScopes)
+       return ("'" + Name +
+               "' takes no alias scopes: they are for an instruction that "
+               "reads or writes LDS")
+@@ -1455,8 +1497,8 @@ bool AMDGPU::validateFlyMachineOps(Function &F, const GCNSubtarget &ST) {
+     if (!II || !getFlavour(II->getIntrinsicID()))
+       continue;
+ 
+-    bool Connects = false, TakesVCC = false;
+-    std::string Err = checkCall(*II, ST, Connects, TakesVCC);
++    bool Connects = false, TakesVCC = false, TakesScopes = false;
++    std::string Err = checkCall(*II, ST, Connects, TakesVCC, TakesScopes);
+     if (!Err.empty()) {
+       auto *Same = find_if(Rejections, [&](const Rejection &R) {
+         return R.Loc == II->getDebugLoc() && R.Why == Err;
+@@ -1481,9 +1523,18 @@ bool AMDGPU::validateFlyMachineOps(Function &F, const GCNSubtarget &ST) {
+ 
+     // Selection sees the call as a node without its metadata: the alias
+     // scopes go into the name node, for the memory operand.
++    // An instruction that takes none has only the ones kernel-argument
++    // lowering put there (checkCall()), and its memory operand, if it has
++    // one, is not built from scopes.
++    // One that takes them gets them only where its author gave one. With
++    // the scopes of lowering alone, the write of a load into LDS would have
++    // no scope of its own, and wait insertion follows a load into LDS by
++    // the scope of its write: a later read of LDS would not wait for it.
++    // Such a call is selected as in a function without noalias arguments.
+     MDNode *Scope = II->getMetadata(LLVMContext::MD_alias_scope);
+     MDNode *NoAlias = II->getMetadata(LLVMContext::MD_noalias);
+-    if (Scope || NoAlias) {
++    if (TakesScopes &&
++        (hasAuthorScope(Scope, F) || hasAuthorScope(NoAlias, F))) {
+       const auto *Node = cast<MDNode>(
+           cast<MetadataAsValue>(II->getArgOperand(0))->getMetadata());
+       SmallVector<Metadata *, 4> Ops(Node->op_begin(), Node->op_end());
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias-errors.ll
+new file mode 100644
+index 000000000..2e7479fdc
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias-errors.ll
+@@ -0,0 +1,45 @@
++; FlyDSL region modes: in a kernel with noalias pointer arguments, an alias
++; scope that the author of a named instruction gave is still judged: the
++; scopes of kernel-argument lowering beside it change nothing.
++;
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null %s 2>&1 | FileCheck %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -filetype=null %s 2>&1 | FileCheck %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -amdgpu-fly-machine-op-author-scopes=false -filetype=null %s 2>&1 | FileCheck -check-prefix=EVERY %s
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++
++; The scopes of kernel-argument lowering alone: no error, unless every scope
++; is judged (-amdgpu-fly-machine-op-author-scopes=false).
++; CHECK-NOT: in function lowered
++; EVERY: in function lowered {{.*}}: fly.mir: 'S_MOV_B32' takes no alias scopes: they are for an instruction that reads or writes LDS
++define amdgpu_kernel void @lowered(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias %in, i32 %a) #0 {
++  %x = load i32, ptr addrspace(1) %in
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %s = add i32 %r, %x
++  store i32 %s, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK: in function scope_elsewhere {{.*}}: fly.mir: 'S_MOV_B32' takes no alias scopes: they are for an instruction that reads or writes LDS
++define amdgpu_kernel void @scope_elsewhere(ptr addrspace(1) noalias %out, i32 %a) #0 {
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !"S_MOV_B32", i32 %a), !alias.scope !40
++  store i32 %r, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK: in function scope_missing {{.*}}: fly.mir: 'BUFFER_LOAD_DWORD_LDS_OFFEN' needs the alias scope of the LDS it writes
++define amdgpu_kernel void @scope_missing(ptr addrspace(1) noalias %out, ptr addrspace(8) %rsrc, i32 %base, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !2, i32 %tid, ptr addrspace(8) %rsrc, i32 %soff, i32 0, i32 0, i1 false, i1 false, i32 %base), !noalias !40
++  store i32 %tid, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++!0 = !{!"S_MOV_B32", !"keep"}
++!2 = !{!"BUFFER_LOAD_DWORD_LDS_OFFEN", !"m0"}
++!40 = !{!41}
++!41 = distinct !{!41, !42, !"lds"}
++!42 = distinct !{!42, i1 false, !"a domain of the author"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias-lds.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias-lds.ll
+new file mode 100644
+index 000000000..c26eb41c8
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias-lds.ll
+@@ -0,0 +1,82 @@
++; FlyDSL region modes: a named load into LDS whose author gave no alias scope,
++; in a kernel with a noalias pointer argument, and a read of LDS behind it.
++; Kernel-argument lowering puts the scopes of that argument on the call. They
++; are not the scope of the LDS the load writes: the load is selected as in a
++; kernel without such an argument, its write has the scope wait insertion
++; follows a load into LDS by, and each of the three reads waits for the load.
++; The second pair of RUN lines is the same input without the argument's
++; noalias: the same lines hold.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -verify-machineinstrs < %s 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -verify-machineinstrs < %s 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; RUN: sed 's/ noalias / /' %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -verify-machineinstrs 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; RUN: sed 's/ noalias / /' %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -verify-machineinstrs 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -stop-after=amdgpu-isel -o - < %s \
++; RUN:   | FileCheck -check-prefix=MIR %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -stop-after=amdgpu-isel -o - < %s \
++; RUN:   | FileCheck -check-prefix=MIR %s
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++@lds = internal addrspace(3) global [64 x i32] poison, align 4
++
++; The read of an LDS object.
++; CHECK-LABEL: {{^}}rd_global:
++; CHECK:       buffer_load_dword {{.*}} lds
++; CHECK-NOT:   ds_read
++; CHECK:       s_waitcnt vmcnt(0)
++; CHECK-NEXT:  ds_read_b32
++; MIR-LABEL: name: rd_global
++; MIR: BUFFER_LOAD_DWORD_LDS_OFFEN {{.*}} :: (load {{.*}}), (store (s32), align 1, !alias.scope !{{[0-9]+}}, addrspace 3)
++define amdgpu_kernel void @rd_global(ptr addrspace(1) noalias %out, ptr addrspace(8) %rsrc, i32 %base, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !2, i32 %tid, ptr addrspace(8) %rsrc, i32 %soff, i32 0, i32 0, i1 false, i1 false, i32 %base)
++  %v = load i32, ptr addrspace(3) @lds
++  store i32 %v, ptr addrspace(1) %out
++  ret void
++}
++
++; A read with a scope of its author and an address from a register.
++; CHECK-LABEL: {{^}}rd_scoped:
++; CHECK:       buffer_load_dword {{.*}} lds
++; CHECK-NOT:   ds_read
++; CHECK:       s_waitcnt vmcnt(0)
++; CHECK-NEXT:  ds_read_b32
++; MIR-LABEL: name: rd_scoped
++; MIR: BUFFER_LOAD_DWORD_LDS_OFFEN {{.*}} :: (load {{.*}}), (store (s32), align 1, !alias.scope !{{[0-9]+}}, addrspace 3)
++define amdgpu_kernel void @rd_scoped(ptr addrspace(1) noalias %out, ptr addrspace(8) %rsrc, i32 %base, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !2, i32 %tid, ptr addrspace(8) %rsrc, i32 %soff, i32 0, i32 0, i1 false, i1 false, i32 %base)
++  %p = inttoptr i32 %base to ptr addrspace(3)
++  %v = load i32, ptr addrspace(3) %p, !alias.scope !40
++  store i32 %v, ptr addrspace(1) %out
++  ret void
++}
++
++; A named read of LDS, without a scope of its author either.
++; CHECK-LABEL: {{^}}rd_named:
++; CHECK:       buffer_load_dword {{.*}} lds
++; CHECK-NOT:   ds_read
++; CHECK:       s_waitcnt vmcnt(0)
++; CHECK-NEXT:  ds_read_b32
++; MIR-LABEL: name: rd_named
++; MIR: BUFFER_LOAD_DWORD_LDS_OFFEN {{.*}} :: (load {{.*}}), (store (s32), align 1, !alias.scope !{{[0-9]+}}, addrspace 3)
++define amdgpu_kernel void @rd_named(ptr addrspace(1) noalias %out, ptr addrspace(8) %rsrc, i32 %base, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !2, i32 %tid, ptr addrspace(8) %rsrc, i32 %soff, i32 0, i32 0, i1 false, i1 false, i32 %base)
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !3, i32 %tid, i32 0, i1 false)
++  store i32 %v, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++!2 = !{!"BUFFER_LOAD_DWORD_LDS_OFFEN", !"m0"}
++!3 = !{!"DS_READ_B32_gfx9"}
++!40 = !{!41}
++!41 = distinct !{!41, !42, !"lds"}
++!42 = distinct !{!42, i1 false, !"a domain of the author"}
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll
+new file mode 100644
+index 000000000..0c24351cb
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-noalias.ll
+@@ -0,0 +1,49 @@
++; FlyDSL region modes: a named instruction in a kernel with noalias pointer
++; arguments. Kernel-argument lowering puts the alias scopes of those arguments
++; on every instruction that may access memory, which a call of a side-effect
++; flavour is whatever its instruction does. They are not scopes its author
++; gave: an instruction that takes none is selected without them, with no
++; diagnostic, and a load into LDS is selected as it is without such arguments.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs < %s 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes -verify-machineinstrs < %s 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; The switch of a host that reads a refusal from a warning: no warning either.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-machine-op-warn -amdgpu-fly-mir-fixes -amdgpu-fly-region-modes < %s 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -passes='default<O2>' -amdgpu-fly-machine-op -amdgpu-fly-region-modes -S < %s \
++; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -amdgpu-fly-region-modes 2>&1 \
++; RUN:   | FileCheck --implicit-check-not=fly.mir --implicit-check-not=error: %s
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare i32 @llvm.amdgcn.fly.mir.se.i32(metadata, ...)
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++
++; An instruction that touches no memory, kept as written.
++; CHECK-LABEL: {{^}}kept:
++; CHECK:       s_mov_b32 [[R:s[0-9]+]], s{{[0-9]+}}
++; CHECK:       s_add_i32 s{{[0-9]+}}, [[R]], s{{[0-9]+}}
++; CHECK:       global_store_dword
++define amdgpu_kernel void @kept(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias %in, i32 %a) #0 {
++  %x = load i32, ptr addrspace(1) %in
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !0, i32 %a)
++  %s = add i32 %r, %x
++  store i32 %s, ptr addrspace(1) %out
++  ret void
++}
++
++; A named load into LDS without a scope of its author.
++; CHECK-LABEL: {{^}}into_lds:
++; CHECK:       s_mov_b32 m0, s{{[0-9]+}}
++; CHECK:       buffer_load_dword {{.*}} lds
++define amdgpu_kernel void @into_lds(ptr addrspace(1) noalias %out, ptr addrspace(8) %rsrc, i32 %base, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !2, i32 %tid, ptr addrspace(8) %rsrc, i32 %soff, i32 0, i32 0, i1 false, i1 false, i32 %base)
++  store i32 %tid, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++!0 = !{!"S_MOV_B32", !"keep"}
++!2 = !{!"BUFFER_LOAD_DWORD_LDS_OFFEN", !"m0"}

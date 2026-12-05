@@ -38,7 +38,9 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   merges or tightens waits you wrote, the same source under `"warn"` / `"error"` does not
   match it (and the other way round), so write the lock under the `hazards=` value the
   region is compiled with. In a region that is mostly arithmetic it locks every arithmetic instruction
-  the compiler chose.
+  the compiler chose. In a lock, an `s_mov_b32 m0, sN` that the compiler puts in front of an LDS load (with or
+  without `m0=`) is a `~` line, told but not compared; an `s_movk_i32 m0, K` of a plain load stays a compared
+  line, because K is the load's LDS address.
 - **One section per kernel, region, arch, argument types and every closure constant of the
   kernel factory**: another problem shape, an edited schedule table the kernel captures, or
   a new factory parameter is "no entry", not a diff. A kernel needs one section per shape

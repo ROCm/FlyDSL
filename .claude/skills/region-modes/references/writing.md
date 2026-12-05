@@ -54,6 +54,66 @@ The detail behind the card (`SKILL.md`), which keeps the procedure.
    region is still refused. The API on one page: `references/api.md`.
 
 
+## Loads into LDS: M0 written where you put it (`m0=`)
+
+A load into LDS (`fx.copy` with `fx.rocdl.BufferCopyLDS32b()` / `BufferCopyLDS128b()`) reads its LDS address
+from M0. Without `m0=` the compiler writes M0 directly in front of each such load: one `s_mov_b32 m0` per load,
+and an `s_nop 0` between the two (on gfx942 and gfx950 the load needs one wait state after the write). In a
+`mode="manual"` region write M0 yourself, earlier:
+
+```python
+dst = fx.slice(lds_tile, (None, k))     # slice once: both calls take this same object
+with fx.region("loop", mode="manual"):
+    m0 = fx.rocdl.write_m0(dst)         # s_mov_b32 m0 here, in the written order
+    src = fx.slice(src_rows, (None, row))  # instructions of yours between: no s_nop
+    fx.copy(g2s_atom, src, dst, m0=m0, soffset=fx.Int32(k_offset))  # reads that M0
+```
+
+- `fx.rocdl.write_m0(dst)` writes the LDS address of `dst` into M0 at its place in the region and returns
+  it (an `fx.Int32`) for `m0=`. `fx.copy(atom, src, dst, m0=m0)` is the same load as without `m0=`, minus the
+  compiler's own write of M0 in front of it. `dst` is a view of LDS (of `fx.slice` or `fx.make_view`), not an
+  element of one. One write serves every later `fx.copy(..., m0=m0)` of that `dst` (another `soffset=` each);
+  it is your instruction, so in a locked region it is a line of the lock. Pass the value only as `m0=`,
+  unchanged: no arithmetic on it, and `soffset=m0` is no read of it (that write is dropped, the warning below).
+- A region written `"manual"` that a switch makes `"auto"` (`FLYDSL_REGION_MODE='*=auto'`): `write_m0` emits
+  nothing and the load is written as without `m0=`, so the compiler's build stays comparable.
+- **Where it helps**: a hot loop whose loads into LDS show as `s_mov_b32 m0` + `s_nop 0` pairs. Put the write
+  right after the previous load into LDS (the previous reader of M0), with the LDS address of `dst` computed one
+  step earlier, before that previous load: a `v_readfirstlane` of a VGPR that a VALU has just written pays its
+  own wait state, so a write right after the VALU that computes the address only moves the `s_nop` in front of
+  the `v_readfirstlane`. Judge the saving by the `s_nop` count of the whole kernel, not by the window between
+  the write and its load: `examples/experimental/region_modes/10-lds_dma_m0.py` has 4 `s_nop` in 59
+  instructions without `m0=` and 0 in 55 with it, on gfx942 and gfx950. An instruction of yours between the
+  write and its load (there the next row's global address) fills the wait state of M0.
+- **What it does not change**: the load is the atom's, with its memory information, as without `m0=`. Prefer
+  it to a `fx.rocdl.mir` load with `m0=` when the atom fits: that one needs `alias=`.
+- **Copied again**: the compiler writes M0 again in front of the load (correct, the gain is lost) when
+  something between the write and its load writes M0 (another `write_m0`, a `mir` instruction, a load into
+  LDS without `m0=`, for which the compiler writes M0), or when the two are in different blocks (the write
+  before the loop, the load in it; a branch between). Each such copy is a `~` line of the lock, marked `c` in
+  the report's listing and counted in its `m0:` line; it is no warning.
+  So a `write_m0` set before a runtime loop whose `fx.copy(m0=)` stands inside it is right code but saves
+  nothing: the compiler writes M0 again in the loop (`recopied 1`); write it inside the loop body.
+
+Refused or warned, each once: the first two at the call, the others when the kernel's trace ends, at the line
+of the `fx.copy` or `write_m0`:
+
+| Text | When | Cure |
+|---|---|---|
+| `fx.rocdl.write_m0(): only inside a mode="manual" region, where the written order is kept. fix: move the call into the region, or drop it and call fx.copy() without m0=` | the call in `"auto"` code or outside a region | as it says |
+| `fx.rocdl.write_m0(dst): dst is not a view of LDS memory. fix: pass the view the copy writes to, for example fx.slice(lds_tile, (None, k))` | an element (`lds_tile[k]`) or a view of global or buffer memory | as it says |
+| `fx.copy(m0=): <atom> does not load into LDS and reads no M0. fix: drop m0=, or use fx.rocdl.BufferCopyLDS32b() / BufferCopyLDS128b()` | `m0=` on any other atom | as it says |
+| `fx.copy(m0=): dst is not the value given to fx.rocdl.write_m0(). fix: pass the same dst to both calls` | another object, also an equal slice made twice (checked by identity) | slice once, pass that variable |
+| `RegionWarning`: `fx.rocdl.write_m0(): the value is used by no fx.copy(m0=), so the M0 write is dropped. fix: pass it as m0=, or remove the call` | the returned value reaches no `fx.copy(m0=)` | as it says |
+| `fx.copy(m0=): the value is not one that fx.rocdl.write_m0() returned. fix: pass the value of write_m0(dst) as m0=, or drop m0=` | `m0=` given anything else: a value computed from it (`m0 + 4`), another `fx.Int32` | pass `m0` as `write_m0` returned it |
+
+Report: one line per region where `n` or `k` is not 0,
+`m0: <n> written by write_m0(), <k> copied again by the compiler`, and in the JSON
+`regions[].m0 = {"written": n, "recopied": k}`. `k > 0`: find the `~` lines in front of the
+loads in the lock and remove what stands between the write and its load, or move the write into the load's
+block.
+
+
 ## Migrating an existing kernel
 
 For a kernel that has fences, written waits, inline asm and helpers shared between the hot

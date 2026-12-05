@@ -14,7 +14,9 @@ def FlyROCDL_AtomStateField : I32EnumAttr<"AtomStateField", "", [
   // Introduced in CDNA5.TensorLoad/Store.
   I32EnumAttrCase<"WorkgroupMask",      4, "workgroup_mask">,
   I32EnumAttrCase<"AtomicBarrierAddr",  5, "atomic_barrier_addr">,
-  I32EnumAttrCase<"EarlyTimeout",       6, "early_timeout">
+  I32EnumAttrCase<"EarlyTimeout",       6, "early_timeout">,
+  // The LDS address an instruction of the kernel wrote to M0 for a load into LDS.
+  I32EnumAttrCase<"M0",                 7, "m0">
 ]> {
   let genSpecializedAttr = 0;
   let cppNamespace = FlyROCDL_Dialect.cppNamespace;

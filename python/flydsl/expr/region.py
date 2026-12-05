@@ -1585,6 +1585,19 @@ class place:
         return value if dsl_type is None else dsl_type(value)
 
 
+def _m0_states(func) -> list:
+    """The ``fly.atom.set_value`` ops of the field ``m0`` in ``func``: one per ``fx.copy(..., m0=)``."""
+    states = []
+
+    def visit(op):
+        if op.name == "fly.atom.set_value" and ir.StringAttr(op.attributes["field"]).value == "m0":
+            states.append(op)
+        return ir.WalkResult.ADVANCE
+
+    func.walk(visit, ir.WalkOrder.PRE_ORDER)
+    return states
+
+
 def complete_places() -> None:
     """Complete the blocks of the kernel just traced, if it has a place or an exit.
 
@@ -1596,6 +1609,11 @@ def complete_places() -> None:
     of the first region that reaches the place. The places are recorded on the
     ``gpu.func`` (:func:`kernel_places`).
     """
+    states = _m0_states(_enclosing_kernel())
+    if states or getattr(_active, "m0_writes", None):
+        from .rocdl.m0 import check_writes
+
+        check_writes(states)
     state = getattr(_active, "places", None)
     if state is None:
         return
@@ -1706,6 +1724,7 @@ def complete_places() -> None:
 
 def leave_places() -> None:
     """The trace of the kernel is over: leave the blocks that it began for its places, behind its return."""
+    _active.m0_writes = None  # fx.rocdl.write_m0 calls of the kernel
     state = getattr(_active, "places", None)
     _active.places = None
     for point in reversed(state.entered if state is not None else []):

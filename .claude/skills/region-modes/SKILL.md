@@ -127,6 +127,11 @@ constants out of the loop; listed under `hoisted`. An arm of its own: read the w
 `type=` for the result, `out=` for its register, `side_effects=True` for a memory access; `scc=`, `vcc=`, `m0=`
 for implicit operands; `alias=` on LDS accesses: `fx.rocdl.mir("V_ADD_U32_e64", a, b, type=fx.Int32)`; `api.md`.
 
+**Loads into LDS, M0 where you put it**: in a `mode="manual"` region `m0 = fx.rocdl.write_m0(dst)` writes M0
+at its place and `fx.copy(atom, src, dst, m0=m0)` reads it, instead of the compiler's `s_mov_b32 m0` (and its
+`s_nop 0`) in front of each load; the report line `m0:` counts the writes the compiler had to copy
+again. `references/writing.md`.
+
 **Registers**: `from flydsl.experimental import register_allocation as reg`;
 `reg.register_place(frag, reg.rocdl.VGPR32, start_idx=32)` places a fragment, `x = reg.rocdl.VGPR32[40](x)` a
 value (use what is returned). Place only what has to stay put (MMA accumulators). The VGPR count sets the waves

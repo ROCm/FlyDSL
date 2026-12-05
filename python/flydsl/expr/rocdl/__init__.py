@@ -35,6 +35,7 @@ from .lanes import lane_in_mask as lane_in_mask
 from .lanes import set_inactive as set_inactive
 from .lanes import strict_wwm as strict_wwm
 from .lanes import writelane as writelane
+from .m0 import write_m0 as write_m0
 from .mir import kept_as_written as kept_as_written
 from .mir import mir as mir
 from .universal import *

@@ -262,7 +262,7 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
 - A resource operand takes the pointer from `fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(...))`.
 - A register carries a value from its writer to its readers only inside one block and while nothing else writes
   it; otherwise the compiler copies it in front of the reader (with `keep`: a compile error).
-- gfx950 wants one wait state between the write of M0 and a load into LDS: put an instruction of your own
+- gfx942 and gfx950 want one wait state between the write of M0 and a load into LDS: put an instruction of your own
   between them, or the compiler adds `s_nop 0` (counted in the report; `example_min.py lds` shows both; in a
   `compiler="check"` region under `"warn"` or `"error"` it is a finding, and the `s_nop` is not added).
 - A load into LDS without `alias=` makes every later LDS read or write wait for it (`s_waitcnt vmcnt(0)`). The
