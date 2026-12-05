@@ -839,8 +839,9 @@ class region:
     compiler move the region's loop-invariant arithmetic out of its loop; the
     report lists it under ``hoisted``. A nested region does not inherit it.
 
-    ``lock=True`` keeps the region in ``<kernel file>.regions.lock`` and compares
-    it on every compile (``FLYDSL_REGION_LOCK=update`` rewrites the file): the
+    ``lock=True`` keeps the region in ``<file>.regions.lock`` beside the source
+    file that holds the ``with fx.region(...)`` statement, and compares it on
+    every compile (``FLYDSL_REGION_LOCK=update`` rewrites the file): the
     instruction order, the waits and nops written in it, and the registers the
     author planned (``register_place``, ``register_value``, ``out=``; every
     register of a ``compiler="check"`` region). A register nobody planned is
@@ -851,7 +852,10 @@ class region:
     a change of the waits, nops and register copies the compiler adds is a
     :class:`flydsl.RegionWarning`, since code in front of the region can change them.
     A region written ``mode="auto"`` has no lock: what a lock records is what
-    such a region leaves to the compiler.
+    such a region leaves to the compiler. Nor has a region without ``mode=``
+    that the kernel's own mode makes ``"auto"``: ``lock=`` there is a
+    :class:`flydsl.RegionError` that names its line. One that a switch makes
+    ``"auto"`` is a trial, as the module says.
 
     A ``compiler="none"`` region is written with ``fx.rocdl.mir`` on registers
     and with :meth:`label`, :meth:`bind` and :meth:`read` of the region object
@@ -1016,6 +1020,21 @@ class region:
         seen += sum(1 for r in opened if r.base_name == self.base_name)
         self.name = self.base_name if not seen else f"{self.base_name}.{seen + 1}"
         switched = switched_to_auto(hints, self.base_name, self.declared) if self.mode == "auto" else ""
+        # A switch that makes a locked region auto is a trial its lock waits out; without one the lock never applies.
+        if self.lock and self.mode == "auto" and not switched:
+            from ..compiler.region_report import RegionError
+
+            raise _source_error(
+                [
+                    (
+                        f'region "{self.name}": lock={self.lock!r} on a region that is "auto" in this kernel: mode= '
+                        'is not written and the kernel\'s mode is "auto", so the compiler orders this code and the '
+                        'lock has nothing to keep. fix: write mode="manual" on the region, or leave lock= out.',
+                        _user_places(),
+                    )
+                ],
+                RegionError,
+            )
         if self.declared_compiler == "check" and self.mode == "auto":
             from ..compiler.region_report import RegionWarning
 

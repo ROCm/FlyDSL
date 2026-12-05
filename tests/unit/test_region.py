@@ -351,6 +351,47 @@ def test_a_region_written_auto_has_no_lock():
     fx.region("body", mode="manual", lock="literal")
 
 
+def _compile_locked_unwritten(hints):
+    """A locked region with no mode written: the kernel's mode decides whether the lock applies."""
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        with fx.region("sum", lock=True):
+            y = A[tid] + tid
+        C[tid] = y
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    with CompilationContext.compile_hints(hints):
+        return flyc.compile(launch, ptr, ptr, compile_only=True)
+
+
+def test_a_lock_on_a_region_auto_by_the_kernel_mode_names_its_line(monkeypatch, tmp_path):
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
+    monkeypatch.delenv("FLYDSL_REGION_LOCK", raising=False)
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for hints in ({}, {"region_mode": "*=auto"}):
+        with pytest.raises(flydsl.RegionError) as no:
+            _compile_locked_unwritten(hints)
+        assert str(no.value).startswith('region "sum": lock=True on a region that is "auto" in this kernel')
+        assert no.value.diagnostics[0].message.endswith('fix: write mode="manual" on the region, or leave lock= out.')
+        frame = no.value.diagnostics[0].chain[0]
+        lines = Path(__file__).read_text().splitlines()
+        line = next(n for n, text in enumerate(lines, 1) if 'region("sum", lock=True):' in text)
+        assert (Path(frame.filename).name, frame.line) == (Path(__file__).name, line)
+    # Manual by the kernel's mode, the same region is locked: the lock is written into tmp_path, where _user_file
+    # points.
+    monkeypatch.setattr(region_mod, "_user_file", lambda: str(tmp_path / "kernel.py"))
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
+    _compile_locked_unwritten({"region_mode": "manual"})
+    assert (tmp_path / "kernel.py.regions.lock").exists()
+
+
 def test_every_retired_spelling_fails_from_one_place_with_the_line_to_write(monkeypatch):
     monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
     # Not spelled out: scripts/check_docs_api.py takes a name the tests use for one that exists.
@@ -562,7 +603,7 @@ def test_the_level_decides_what_a_wait_the_compiler_needs_becomes(compile_region
         compile_region(region=dict(CHECK, hazards="error"))
     text = str(strict.value)
     assert "'s_waitcnt vmcnt(0)' for pos 1" in text and "v_pk_add_f32" in text
-    assert "write fx.rocdl.s_waitcnt(vmcnt=0) to own it" in text and "unassigned: " in text
+    assert "write fx.rocdl.wait(vmcnt=0) to own it" in text and "unassigned: " in text
     assert not list(compile_region.cache.rglob("*.pkl"))
 
     failing = compile_region.counter["n"]
@@ -1319,7 +1360,7 @@ def test_a_wait_the_region_needs_is_added_only_under_hazards_fix(monkeypatch, tm
         lines = str(warning.message).splitlines()
         (finding,) = [line for line in lines if "s_waitcnt" in line]
         assert "'s_waitcnt lgkmcnt(0)' for pos 1 " in finding and "v_add_u32_e64 v21" in finding
-        assert finding.endswith(", not added; write fx.rocdl.s_waitcnt(lgkmcnt=0) to own it")
+        assert finding.endswith(", not added; write fx.rocdl.wait(lgkmcnt=0) to own it")
         assert lines[-1] == _BUILT_WITHOUT
         added, region = waits(warned)
         assert added == [] and (region["added"]["waits"], region["needed"]) == (0, {"waits": 1, "nops": 0})
@@ -1462,7 +1503,7 @@ def test_a_written_wait_that_is_too_weak_is_tightened_only_under_hazards_fix(mon
     (finding,) = [line for line in lines if "s_waitcnt" in line]
     assert f"the compiler needs '{needed}' for pos 2 " in finding and "v_add_u32_e64 v22, v21" in finding
     assert finding.endswith(
-        f" where '{weak}' is written, not changed; write fx.rocdl.s_waitcnt(vmcnt=0) in its place to own it"
+        f" where '{weak}' is written, not changed; write fx.rocdl.wait(vmcnt=0) in its place to own it"
     )
     assert lines[-1] == _BUILT_WITHOUT
     waits, region = _written_waits(warned)
@@ -1577,7 +1618,7 @@ def test_a_wait_behind_the_first_instruction_warns_and_only_when_the_lock_holds(
     )
 
     # hazards="warn" in a compile that passes: the wait is for the second instruction, not in front of the region.
-    behind = r"'s_waitcnt vmcnt\(0\)' for pos 1 .*; write fx.rocdl.s_waitcnt\(vmcnt=0\) to own it"
+    behind = r"'s_waitcnt vmcnt\(0\)' for pos 1 .*; write fx.rocdl.wait\(vmcnt=0\) to own it"
     with pytest.warns(flydsl.RegionWarning, match=behind) as caught:
         (region,) = _only_report(_compile_two_sums())["regions"]
     assert region["status"] == "ok" and "entry_padding" not in region
@@ -1814,7 +1855,7 @@ def test_what_the_first_instruction_of_a_loop_block_needs_is_not_added(monkeypat
     (finding,) = [line for line in str(warning.message).splitlines() if "s_waitcnt" in line]
     assert "'s_waitcnt vmcnt(0)' for pos 0 " in finding and "v_add_u32_e64 v20" in finding
     assert "(pending from the end of the same block, on every iteration), not added; " in finding
-    assert finding.endswith("write fx.rocdl.s_waitcnt(vmcnt=0) to own it")
+    assert finding.endswith("write fx.rocdl.wait(vmcnt=0) to own it")
     assert str(warning.message).endswith(_BUILT_WITHOUT)
     (region,) = _only_report(warned)["regions"]
     assert region["status"] == "ok" and region["loop_block"] is True
@@ -2775,7 +2816,7 @@ def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monk
     with pytest.raises(flydsl.RegionError, match=re.escape(message)) as failed:
         build()
     text = str(failed.value)
-    assert "merged two into one" in text and "Write a merged access once" in text
+    assert "merged two into one" in text and "fix: write a merged access once" in text
     assert "use the value of a deleted one" in text
 
 
@@ -2928,3 +2969,45 @@ def test_one_lock_holds_for_two_lds_sizes_of_one_jitted_function(monkeypatch, tm
             occupancy(first)  # the hit in memory of the first one
         assert one["waves_per_simd"] != other["waves_per_simd"], "the two must differ, or this shows nothing"
         assert one["waves_by_registers"] == other["waves_by_registers"]
+
+
+def _compile_hint_in_manual(hint):
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        with fx.region("hot", mode="manual"):
+            hint()
+            y = A[tid] + tid
+        C[tid] = y
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    buf = torch.zeros(64, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    return flyc.compile(launch, ptr, ptr, compile_only=True)
+
+
+HINTS_WRITTEN = [
+    (lambda: fx.rocdl.sched_dsrd(1), "fx.rocdl.sched_dsrd"),
+    (lambda: fx.rocdl.sched_mfma(1), "fx.rocdl.sched_mfma"),
+    (lambda: fx.rocdl.sched_vmem(1), "fx.rocdl.sched_vmem"),
+    (lambda: fx.rocdl.sched_dswr(1), "fx.rocdl.sched_dswr"),
+    (lambda: fx.rocdl.sched_group_barrier(fx.rocdl.mask_mfma, 1, 0), "fx.rocdl.sched_group_barrier"),
+    (lambda: fx.rocdl.sched_barrier(fx.rocdl.mask_dsrd), "fx.rocdl.sched_barrier with a mask"),
+]
+
+
+@pytest.mark.parametrize("hint, written", HINTS_WRITTEN)
+def test_a_hint_in_manual_code_is_refused_by_the_name_written(monkeypatch, tmp_path, hint, written):
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
+    with pytest.raises(ValueError) as no:
+        _compile_hint_in_manual(hint)
+    text = str(no.value)
+    assert text.startswith(f'{written} is a scheduling hint, and it is written in "manual" code'), text
+    assert text.endswith(
+        'fix: drop the hint and write the instructions in the order you want; for a helper shared with "auto" '
+        'code, wrap its call in "with drop_hints_in_manual():" (from flydsl.expr.region import drop_hints_in_manual).'
+    ), text
