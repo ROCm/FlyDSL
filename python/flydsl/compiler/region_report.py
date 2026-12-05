@@ -352,6 +352,8 @@ class RegionInfo:
     #: reads (``raw`` of its entry in the region table, :func:`raw_line`, :func:`_raw_value_line`): a
     #: finding and a value of the report are shown with their line.
     raw: Optional[Mapping[str, object]] = dataclasses.field(default=None, compare=False)
+    #: ``{hint op: count}`` of the scheduling hints the trace dropped in the region's manual code.
+    dropped_hints: Mapping[str, int] = dataclasses.field(default_factory=dict, compare=False)
 
 
 def config_digest(values: Mapping[str, object]) -> Tuple[str, str]:
@@ -849,13 +851,22 @@ def _emitted(region: dict) -> List[Tuple[Optional[dict], str, Optional[str]]]:
     return [(rec, asm, origin) for _pos, _kind, _seq, rec, asm, origin in sorted(items, key=lambda i: i[:3])]
 
 
+# The M0 copy the compiler puts in front of an LDS load: its IR is the load, not a write the author made.
+# A constant it sets there (``s_movk_i32 m0, K``) is the LDS address of the load, so that line stays compared.
+_M0_COPY = re.compile(r"s_mov_b32 m0, s\d+")
+
+
+def _is_m0_copy(rec: dict, asm: str) -> bool:
+    return bool(_M0_COPY.fullmatch(asm)) and ".load.lds" in str(rec.get("ir") or "")
+
+
 def _part_lines(region: dict, planned: frozenset = frozenset(), kind: str = "values") -> List[Tuple[str, str]]:
     """``(lock line, emitted text)`` of one part, in emitted order.
 
     ``kind`` is ``"values"`` (unplanned registers are written as values, copies
     between them are ``~`` lines) or ``"literal"`` / ``"check"`` (every
     instruction as emitted). The waits and nops the compiler added are ``~``
-    lines for every kind.
+    lines for every kind, and so is the M0 copy in front of an LDS load.
     """
     values: Dict[Tuple[str, int], _Value] = {}
     counter: Dict[str, int] = {}
@@ -879,7 +890,7 @@ def _part_lines(region: dict, planned: frozenset = frozenset(), kind: str = "val
 
     out = []
     for rec, asm, origin in _emitted(region):
-        if origin == "compiler":
+        if origin == "compiler" or (rec is not None and _is_m0_copy(rec, asm)):
             out.append((f"{_PADDING_MARK} {asm}", asm))
             continue
         if rec is None or kind != "values" or _padding_kind(asm):
@@ -949,7 +960,10 @@ def load_report(path) -> dict:
     try:
         report = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise RegionError(f"cannot read the region report {path}: {exc}") from exc
+        raise RegionError(
+            f"cannot read the region report {path}: {exc}. fix: pass a *.regions.json file, or the folder "
+            "that holds them: the folder FLYDSL_REGION_REPORT names, or `regions` in the folder a run wrote"
+        ) from exc
     if not isinstance(report, dict) or not isinstance(report.get("regions"), list):
         raise RegionError(f"malformed region report {path}: expected one object with a 'regions' list")
     words = {_reported_mode(mode, compiler): (mode, compiler) for mode, compiler in _LEVELS}
@@ -1032,6 +1046,12 @@ def name_report(
             if info.lock:
                 region["lock_key"] = lock_key(report, region, info.spec)
                 region["lock_kind"] = _lock_kind(info, region)
+            # Counted by this compile only: a dropped hint leaves no trace in the IR, so a cached report of the
+            # same IR may hold the count of hints that are gone from the source.
+            region.pop("dropped_hints", None)
+            # Counted for the region, so kept on its first part.
+            if info.dropped_hints and rid is not None and region is parts[rid][0]:
+                region["dropped_hints"] = dict(info.dropped_hints)
         if rid is not None:
             region["parts"] = len(parts[rid])
         # What a lock check adds is that check's: a report stored with a cached artifact is checked again.
@@ -1226,6 +1246,8 @@ def _plan_got(item: dict) -> str:
 
 # The pinned value read as a part of a wider one: ``%15.sub0:vreg_64_align2``.
 _FUSED_READ = re.compile(r"=\s*\S+\s+(%\d+)\.sub(\d+)\S*:(\w+)")
+# ``v0-v3`` or ``s8``: where a pin put its value.
+_REGISTER_RANGE = re.compile(r"(?P<file>[sva])(?P<lo>\d+)(?:-[sva](?P<hi>\d+))?$")
 
 
 def _fused_pin(item: dict, plan: Sequence[dict]) -> str:
@@ -1238,6 +1260,40 @@ def _fused_pin(item: dict, plan: Sequence[dict]) -> str:
     if item.get("kind") != "pin" or not found:
         return ""
     wide, word, _ = found.groups()
+    # The whole value has a pin of its own that holds: the word is wherever that pin puts it, and a second
+    # placement of the word (a placed fragment the region also reads whole) adds nothing to check.
+    placed = [
+        _REGISTER_RANGE.match(str(other.get("got") or ""))
+        for other in plan
+        if other is not item
+        and other.get("kind") == "pin"
+        and other.get("register") == wide
+        and other.get("result") in _PLAN_OK
+        # Not the pin the compiler made of the fused words: one the code wrote for the whole value.
+        and "merged" not in other and other.get("inst") != item.get("inst")
+    ]
+    placed = [found for found in placed if found]
+    if placed:
+        # The word as wide as its own pin: ``.sub2_sub3`` read for ``v2-v3`` starts at word 2 and is two wide.
+        want = _REGISTER_RANGE.match(str(item.get("want") or ""))
+        width = int(want["hi"]) - int(want["lo"]) + 1 if want and want["hi"] else 1
+        first, file = int(placed[0]["lo"]) + int(word), placed[0]["file"]
+        at = f"{file}{first}" + (f"-{file}{first + width - 1}" if width > 1 else "")
+        got = placed[0].group(0)
+        words = f"word {word}" if width == 1 else f"words {word}-{int(word) + width - 1}"
+        verb = "is" if width == 1 else "are"
+        drop = f"fix: drop the placement of the {'word' if width == 1 else 'words'} (for a fragment, its `reg.register_place`)"
+        if at == str(item.get("want")):
+            return (
+                f"; the value is {words} of {wide}, which a pin of its own places at {got}, so the "
+                f"{words.split()[0]} {verb} at {at} already. {drop}; the pin of the whole value places "
+                + ("it." if width == 1 else "them.")
+            )
+        return (
+            f"; the value is {words} of {wide}, which a pin of its own places at {got}, so the "
+            f"{words.split()[0]} {verb} at {at}. {drop}, or place the whole value so that {words} {verb} at "
+            f"{item.get('want')}."
+        )
     sgpr = str(item.get("want") or "").startswith("s")
     merged = [
         other["merged"]
@@ -1276,6 +1332,7 @@ _KIND_CURES = {
     "past-budget": "fix: place the value below the budget this line names, or launch a smaller work-group.",
     "unchecked": "fix: leave the placement out, or place a value that an instruction of the kernel defines in a register.",
     "bad-start": "fix: ask for a place at which the whole register that holds the value starts at a multiple of its size in words, or place that whole value.",
+    "overlap": "fix: give the two values places that share no register, or end the last read of one before the other is written.",
     "not one instruction": "fix: compute the value in front of the region and read it there, or keep its parts in registers of their own (`reg.rocdl.SGPR32[n]`, `reg.rocdl.VGPR32[n]`) and read the parts in the region, not a value built of them.",
 }
 # Which kind a line of the region check is, by how it begins.
@@ -1289,6 +1346,7 @@ _KIND_OF_LINE = (
     ("past-budget", re.compile(r"plan: .*: past-budget\b")),
     ("unchecked", re.compile(r"plan: .*: unchecked: ")),
     ("bad-start", re.compile(r"plan: .*: bad-start: ")),
+    ("overlap", re.compile(r"plan: .*: overlap: ")),
     ("not one instruction", re.compile(r"(?:exact|check): .* is not an instruction-level op")),
 )
 # The code generator's lines name a compiler="check" region "exact"; the report uses the level's name.
@@ -1301,6 +1359,24 @@ _BAD_START = re.compile(
     r"(?P<wide>\d+)-bit register)?"
 )
 _MULTIPLE = re.compile(r"starts at a multiple of (\d+)")
+
+
+def _overlap_cure(line: str) -> str:
+    """The cure of an ``overlap`` line: LLVM's text says which of its two cases it is."""
+    cls = "SGPR32" if re.search(r"overlap: s\d", line) else "VGPR32"
+    if "two values of one placed variable" in line:
+        # A placed variable that is advanced: the pin of its old value is read after the new one is made.
+        return (
+            f"fix: place the variable's value where it is read and again where it is written, rebinding the name "
+            f"(`x = reg.rocdl.{cls}[n](x)` before the reads, `x = reg.rocdl.{cls}[n](x + 16)` to advance it), so "
+            "that nothing reads the old value after the new one is made; or give one of the two a register of its own."
+        )
+    if "the value this pin was made from" in line:
+        return (
+            f"fix: after `y = reg.rocdl.{cls}[n](x)`, read y and not x: the value a pin was made from is not read "
+            "after the pin."
+        )
+    return _KIND_CURES["overlap"]
 
 
 def _bad_start_cure(line: str) -> str:
@@ -1316,8 +1392,17 @@ def _bad_start_cure(line: str) -> str:
     if not places:
         return _KIND_CURES["bad-start"]
     named = " or ".join(f"{file}{p}" + (f"-{file}{p + count - 1}" if count > 1 else "") for p in places)
-    whole = f"the {found['wide']}-bit register that holds the value" if found["wide"] else "the register"
-    return f"fix: ask for {named}, where {whole} starts at a multiple of {step}, or place that whole value."
+    if not found["wide"]:
+        return f"fix: ask for {named}, where the register starts at a multiple of {step}, or place that whole value."
+    # A part of a wider value, such as two words of a buffer resource: placing the part asks for the whole
+    # register at a place the part fixes, which is usually not where the author placed the whole one.
+    words, cls = int(found["wide"]) // 32, "SGPR32" if file == "s" else "VGPR32"
+    return (
+        f"fix: place the whole {found['wide']}-bit value this one is a part of "
+        f"(`reg.rocdl.{cls}[n:n + {words}](whole)`, n a multiple of {step}) and leave the part unplaced, so its "
+        f"words are where the whole value puts them; or ask for {named}, where the {found['wide']}-bit register "
+        f"that holds the value starts at a multiple of {step}."
+    )
 
 
 # A line that already says what to do: a cure sentence in it.
@@ -1332,7 +1417,7 @@ def _cured(lines: Sequence[str], seen: set) -> List[str]:
         kind = next((kind for kind, start in _KIND_OF_LINE if start.match(line.lstrip())), None)
         if kind and kind not in seen and not _HAS_CURE.search(line):
             seen.add(kind)
-            cure = _bad_start_cure(line) if kind == "bad-start" else _KIND_CURES[kind]
+            cure = {"bad-start": _bad_start_cure, "overlap": _overlap_cure}.get(kind, lambda _: _KIND_CURES[kind])(line)
             line = f"{line.rstrip('.')}. {cure}"
         out.append(line)
     return out
@@ -2012,7 +2097,7 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         tail = f"; {addresses} of the {len(texts)} form an address:" if addresses else ":"
         return [f"  {head}{tail}", *(f"  {row}" for row in rows)]
 
-    out = []
+    out, dead = [], []
     unplaced = [text for text in report.get("relocated") or [] if not _RELOCATED.search(text)]
     if unplaced:
         out.extend(moved("arithmetic emitted in another place than it was written", unplaced))
@@ -2023,6 +2108,15 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         # What the hoist took out of the loop and was merged there is the hoist's: said apart from the rest.
         hoisted = [item for item in removed if item.get("by") == _HOISTED]
         folded = [item for item in removed if item.get("by") != _HOISTED]
+        # A written machine instruction is one the author asked for by name: its deletion is not a fold to allow.
+        mirs = [item for item in folded if str(item.get("ir") or "").startswith(_AUTHOR_MI + ".")]
+        folded = [item for item in folded if item not in mirs]
+        dead.extend(
+            f"{_label(region)}: removed: the fx.rocdl.mir at {_where(item)} ({item['ir']}) is in no emitted "
+            "instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it "
+            "read. fix: use its result in code that is kept, such as a store"
+            for item in mirs
+        )
         for items, what in (
             (folded, "folded or merged away"),
             (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
@@ -2038,7 +2132,12 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
                 out.extend(f"    {_where(item)}" for item in items)
         if region.get("relocated"):
             out.extend(moved(f"{_label(region)}: arithmetic written here and emitted outside it", region["relocated"]))
-    return ["", "allowed, no action:", *out] if out else []
+    return (["", *dead] if dead else []) + (["", "allowed, no action:", *out] if out else [])
+
+
+def _dropped_hints_text(counts: Mapping[str, int]) -> str:
+    each = ", ".join(f"{op} {n}" for op, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+    return f"hints dropped in manual code: {sum(counts.values())} ({each})"
 
 
 def format_report(report: dict, *, listing: bool = False, plan: bool = False) -> str:
@@ -2123,6 +2222,18 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
             lines.extend(_table(["finding", "instruction"], rows))
         if region.get("unplanned_registers"):
             lines.extend(["", f"{_label(region)}: registers nobody planned: {' '.join(region['unplanned_registers'])}"])
+        if region.get("dropped_hints"):
+            lines.extend(["", f"{_label(region)}: {_dropped_hints_text(region['dropped_hints'])}"])
+        m0 = region.get("m0") or {}
+        # Counts of nothing say nothing: the line is for a region that writes M0 or has it copied.
+        if m0.get("written") or m0.get("recopied"):
+            lines.extend(
+                [
+                    "",
+                    f"{_label(region)}: m0: {m0.get('written', 0)} written by write_m0(), "
+                    f"{m0.get('recopied', 0)} copied again by the compiler",
+                ]
+            )
         if region.get("padding_changes"):
             lines.extend(["", f"{_label(region)}: added by the compiler, against the lock:"])
             lines.extend(f"  {text}" for text in region["padding_changes"])
@@ -2158,7 +2269,7 @@ def format_report(report: dict, *, listing: bool = False, plan: bool = False) ->
             for rec, asm, origin in _emitted(region):
                 if origin == "compiler":
                     rows.append([_PADDING_MARK, "", asm, "", ""])
-                elif rec is not None and _is_copy(rec, asm, planned) is not None:
+                elif rec is not None and (_is_copy(rec, asm, planned) is not None or _is_m0_copy(rec, asm)):
                     rows.append([_COPY_MARK, rec.get("k", ""), asm, rec.get("src", ""), rec.get("ir", "")])
                 elif rec is None:
                     rows.append(["", "", asm, "", "written wait or nop"])
@@ -2735,14 +2846,23 @@ def check_locks(
             if key not in stored:
                 base = key.split("#", 1)[0]
                 others = sorted(other for other in stored if other.split("#", 1)[0] == base)
-                errors.append(
-                    f"[{key}] has no entry in {path}; write it with FLYDSL_REGION_LOCK=update "
-                    f"({len(_compared(lines))} lines to lock)"
-                    + (
-                        f". The file locks this region for other signatures or configurations: {', '.join(others)}"
-                        if others
-                        else ""
+                if not others:
+                    errors.append(
+                        f"[{key}] has no entry in {path}; write it with FLYDSL_REGION_LOCK=update "
+                        f"({len(_compared(lines))} lines to lock)"
                     )
+                    continue
+                # The region is locked under another name: most often a constant of the factory changed, and
+                # an update would only add a section per value instead of comparing the code.
+                errors.append(
+                    f"[{key}] has no entry in {path} ({len(_compared(lines))} lines to lock); the file locks this "
+                    f"region for other signatures or configurations: {', '.join(others)}. The name of a section "
+                    "ends with a digest of the kernel's signature and of the plain constants (numbers, strings, "
+                    "booleans, None, and tuples, lists and dicts of them) the kernel function reads from the "
+                    "function that makes it, such as an argument of a factory, so a change of one of them is "
+                    "another section. fix: read a value that changes from build to build, such as an instruction "
+                    "order, from a module-level table, which is not part of the name; or, if this is a new "
+                    "configuration to lock, write it with FLYDSL_REGION_LOCK=update"
                 )
                 continue
             info = regions[region_of[key]]

@@ -71,6 +71,7 @@ KINDS = (
     "past-budget",
     "unchecked",
     "bad-start",
+    "overlap",
     "not one instruction",
 )
 
@@ -180,7 +181,6 @@ ALLOWLIST = [
     ("python/flydsl/compiler/region_report.py", "diff_section", "the lock was written for {}, the region "),
     ("python/flydsl/compiler/region_report.py", "enforce", "{}"),
     ("python/flydsl/compiler/region_report.py", "enforce", "{}"),
-    ("python/flydsl/compiler/region_report.py", "load_report", "cannot read the region report {}: {}"),
     ("python/flydsl/compiler/region_report.py", "load_report", "malformed region report {}: 'findings' o"),
     ("python/flydsl/compiler/region_report.py", "load_report", "malformed region report {}: a region ent"),
     ("python/flydsl/compiler/region_report.py", "load_report", "malformed region report {}: a region ent"),
@@ -328,7 +328,6 @@ ALLOWLIST = [
     ("python/flydsl/expr/region.py", "__init__", "fx.region(padding=...){}: {} is gone {} "),
     ("python/flydsl/expr/region.py", "__init__", 'region "{}": compiler= goes with a writt'),
     ("python/flydsl/expr/region.py", "__init__", 'region "{}": compiler=None is not a leve'),
-    ("python/flydsl/expr/region.py", "__init__", 'region "{}": hazards= goes with a writte'),
     ("python/flydsl/expr/region.py", "__init__", 'region "{}": hazards={} on a compiler="{'),
     ("python/flydsl/expr/region.py", "__init__", 'region "{}": hoist=True is written only '),
     ("python/flydsl/expr/region.py", "__init__", 'region "{}": lock={} on a compiler="{}" '),

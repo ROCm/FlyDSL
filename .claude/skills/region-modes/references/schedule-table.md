@@ -20,10 +20,10 @@ only. On example 08's own hot loop each stage's string is example 08's `SCHEDULE
 
 ```
 schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, 2 stage(s); rows without a word (waits and nops not counted): branch 1, other 6
-R(m,kb) an LDS read whose result only the MMAs M(m,..) take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read
+R(m,kb) an LDS read whose result only the MMAs M(m,..) of its stage take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read
 W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address register, g that register in the order of first use
 LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each counted in the stage; BAR s_barrier
-M(m,n,k) an MMA: one m for the MMAs that share an A operand, one n for those that share a B operand (each numbered by the step that wrote the operand), k its place on its accumulator in the stage
+M(m,n,k) an MMA: one m for the MMAs that share an A operand or an accumulator, one n for those that share a B operand or an accumulator (each numbered by the step that wrote the operand), k its place on its accumulator in the stage
 SCHEDULE_TEXT = (
     # stage 0
     "R(0,0) R(1,0) M(0,0,0) M(0,0,1) R(2,0) M(0,1,0) R(3,0) M(1,0,0) M(0,1,1) LA(0) M(1,0,1) M(1,1,0) "
@@ -34,7 +34,9 @@ SCHEDULE_TEXT = (
 `R(m,kb)`, `W(i)`, `LA(i)` and `M(m,n,k)` mean what they mean in the table below, named from the data
 flow of the listing; the words this table does not use are `RB(n,kb)` (a read feeding B), `RO(i)` (any other
 read), `S(i)` (a store), `W(i,g)` / `LA(i,g)` (a stage that writes through more than one address register)
-and `M(i)` (the A and B operands do not tell the MMAs apart; a note line says so).
+and `M(i)` (the A and B operands do not tell the MMAs apart; a note line says so). LDS reads that feed MMAs of
+another stage are `RO(i)`, with the note `stage s: N LDS reads feed MMAs of another stage: they are named RO(i)
+(check --stages)`: a wrong `--stages` shows that way. A load straight into LDS (`buffer_load_dword ... lds`) has no LDS write W, so it is LB(j) even when it carries the A operand.
 Paste it, then check that each index means what your emitter takes.
 
 ```python

@@ -77,14 +77,39 @@ with fx.region("loop", mode="manual"):
   unchanged: no arithmetic on it, and `soffset=m0` is no read of it (that write is dropped, the warning below).
 - A region written `"manual"` that a switch makes `"auto"` (`FLYDSL_REGION_MODE='*=auto'`): `write_m0` emits
   nothing and the load is written as without `m0=`, so the compiler's build stays comparable.
-- **Where it helps**: a hot loop whose loads into LDS show as `s_mov_b32 m0` + `s_nop 0` pairs. Put the write
-  right after the previous load into LDS (the previous reader of M0), with the LDS address of `dst` computed one
-  step earlier, before that previous load: a `v_readfirstlane` of a VGPR that a VALU has just written pays its
+- **Where it helps**: a hot loop whose loads into LDS show as `s_mov_b32 m0` + `s_nop 0` pairs. **Write it right
+  behind the previous load into LDS** (the previous reader of M0), not earlier and not later: written directly in
+  front of its own load it costs the `s_nop` again, and written in front of the previous load it is copied again
+  (below). Compute the LDS address of `dst` one step earlier, before that previous load: a `v_readfirstlane` of a VGPR that a VALU has just written pays its
   own wait state, so a write right after the VALU that computes the address only moves the `s_nop` in front of
   the `v_readfirstlane`. Judge the saving by the `s_nop` count of the whole kernel, not by the window between
   the write and its load: `examples/experimental/region_modes/10-lds_dma_m0.py` has 4 `s_nop` in 59
   instructions without `m0=` and 0 in 55 with it, on gfx942 and gfx950. An instruction of yours between the
   write and its load (there the next row's global address) fills the wait state of M0.
+- **A loader that issues several loads into LDS per call** (two B loads back to back): the same rule inside it.
+  Pass the M0 of its first load in and return the one written for the next call's first load:
+
+  ```python
+  dsts = [fx.slice(lds_rows, (None, row(s))) for s in fx.range_constexpr(2 * n)]  # slice once each
+
+  def load_pair(p, m0, last):
+      fx.copy(g2s_atom, fx.slice(src, (None, row(2 * p) + lane)), dsts[2 * p], m0=m0)
+      m0 = fx.rocdl.write_m0(dsts[2 * p + 1])            # right behind the load that read the M0 before
+      second = fx.slice(src, (None, row(2 * p + 1) + lane))  # an instruction of yours: fills the wait state
+      fx.copy(g2s_atom, second, dsts[2 * p + 1], m0=m0)
+      if fx.const_expr(last):
+          return None                                    # no load follows: a write here would be dropped
+      return fx.rocdl.write_m0(dsts[2 * p + 2])          # for the next call's first load
+
+  with fx.region("loop", mode="manual"):
+      m0 = fx.rocdl.write_m0(dsts[0])
+      for p in fx.range_constexpr(n):
+          m0 = load_pair(p, m0, p == n - 1)
+  ```
+
+  Built on gfx942 and gfx950 with `n = 2`, this has no `s_nop`; with each write directly in front of its load,
+  one per load; with both writes of a call in front of its first load, one per call (its second write is
+  copied again).
 - **What it does not change**: the load is the atom's, with its memory information, as without `m0=`. Prefer
   it to a `fx.rocdl.mir` load with `m0=` when the atom fits: that one needs `alias=`.
 - **Copied again**: the compiler writes M0 again in front of the load (correct, the gain is lost) when

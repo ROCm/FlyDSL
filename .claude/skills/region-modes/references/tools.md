@@ -1,7 +1,9 @@
 # The measuring tools
 
 Load this for a tool's options, the case-file protocol, or when a tool's output is unclear. The tools are in
-`.claude/skills/region-modes/scripts/` (`$TOOLS` inside the wrapper, and on `PYTHONPATH` there).
+`.claude/skills/region-modes/scripts/` (`$TOOLS` inside the wrapper, and on `PYTHONPATH` there), except
+`asm2region.py`, `asm2raw.py`, `asm2kernel.py`, `region_report.py` and `region_compare.py`: those are
+`$REPO/tools/`.
 
 | File | What it is |
 |---|---|
@@ -27,7 +29,7 @@ The tools need Python 3.10 or newer, `torch` with a GPU for device runs, and `ll
 |---|---|---|
 | `REGION_BUILD` | `build-fly` | the build directory, absolute or relative to the repository |
 | `REGION_GPU` | unset | unset: devices as the environment gives them, no check. `<n>`: the command sees GPU n alone (`HIP_VISIBLE_DEVICES`), after a check that it is idle where `rocm-smi` is available. `none`: no device, `COMPILE_ONLY=1`, `FLYDSL_GPU_ARCH` defaults to gfx942 |
-| `REGION_BUSY_OK` | unset | `1`: run although the selected GPU is not idle |
+| `REGION_BUSY_OK` | unset | `1`: run although the selected GPU is not idle; its timings do not compare with those of an idle one |
 | `REGION_SCRATCH` | `$PWD/.region-run` | where the fresh JIT caches go |
 
 - Inside the command: `$REPO`, `$TOOLS`, `$PWD` (the directory you called the wrapper from), `$REF_LLVM` (the
@@ -40,7 +42,9 @@ The tools need Python 3.10 or newer, `torch` with a GPU for device runs, and `ll
   pass it on (docker exec does not by itself); set it inside the quotes: `run.sh 600 'FLYDSL_REGION_MODE=tile=auto
   python3 $TOOLS/run_arm.py --case file:$PWD/case.py'`.
 - The idle check asks up to 8 times, 4 s apart: `rocm-smi` still shows 1 % for a few seconds after the
-  previous process. Exit 3 when the GPU stays busy.
+  previous process. Exit 3 when the GPU stays busy: `[run] GPU <n> is busy (or not there): nothing was run.
+  fix: run again later (another user's run ends), or give an idle GPU with REGION_GPU=<n>; or accept:
+  REGION_BUSY_OK=1 runs on the busy GPU, and its timings do not compare with those of an idle one`.
 - Exit status: the command's; 124 on timeout. A pipe inside the command (`... | tail -1`) hides the status of
   what is in front of it.
 
@@ -55,7 +59,7 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case example04:hints --out $P
 | Option | |
 |---|---|
 | `--case` | `file:<case file>`, or `example04:<variant>`: the example as `hints` (as it is), `nohints` (no `hot_loop_scheduler()` call), `wrong` (a K block never accumulated), `reorder` (K blocks accumulated in the other order: a correct GEMM with other rounding, the control for bit-identity), `slow` (a wait before the first MFMA of every stage: a control for timing) |
-| `--out` | optional: a new directory per run, `run_arm-XXXXXXXX` in the current directory, printed as `[run_arm] out <path>`; given, it must not exist yet. It holds `cache/` (the run's own JIT cache), `<kernel>.hsaco` (the code object the compile produced), `hotloop.lst` / `.json`, `regions/` (the region reports), `output.sha256`, `result.json`, `whoami.json` |
+| `--out` | optional: a new directory per run, `run_arm-XXXXXXXX` in the current directory, printed as `[run_arm] out <path>`; given, it must not exist yet. It holds `cache/` (the run's own JIT cache), `<kernel>.hsaco` (the code object the compile produced), `hotloop.lst` / `.json`, `regions/` (the region reports; not when `FLYDSL_REGION_REPORT` is set: they go where it points, and stderr says `run_arm: FLYDSL_REGION_REPORT is set, so the region reports go to <path>, not to <out>/regions. fix: unset FLYDSL_REGION_REPORT to have them in <out>/regions; or accept: read them where the variable points`), `output.sha256`, `result.json`, `whoami.json` |
 | `--env K=V` | set before flydsl is imported (`--env FLYDSL_REGION_MODE=manual`) |
 | `--time`, `--samples`, `--launches`, `--warmup` | timing: the median time per launch of back-to-back launches. For one look only; compare with `ab.py` |
 | `--save-output` | keeps `output.pt`, for an element-wise report from `bitident.py` |
@@ -88,8 +92,10 @@ same inputs or an arm's output changed inside its own process.
 
 The listing of the hot loop (the loop with the most MFMAs or WMMAs), read from the code object, never from a
 `*_final_isa.s` dump. `--whole`: the whole kernel function. `--slice A:B`: instructions A..B of the hot loop, both
-ends included, counted from 0 without waits and nops; the waits and nops between them stay (input for the
-lifter), and stderr says `hotloop: slice A:B: N instructions (A..B inclusive)`.
+ends included, counted from 0 without waits and nops; the waits and nops in front of A and between A and B
+stay (input for the lifter), and stderr says `hotloop: slice A:B: N instruction(s) (A..B inclusive), A '<insn>'
+.. L '<insn>'; kept in front of A: <waits>`: the text of both ends, L the last instruction there (before B when the
+loop ends first), so a wrong A or B shows before the fragment is lifted.
 
 Listing format: one instruction per line; `~` in front of a wait or a nop (kept in place, compared separately,
 never part of the order); a branch operand is `@<index of its target>`; `#` lines are comments, among them
@@ -148,7 +154,9 @@ with the same arguments, so no fixed `--out` in it; `run_arm.py` without `--out`
 `region_compare.py -- python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --compile-only`) and
 `python3 $REPO/tools/asm2region.py ...` are tools of the repository: `api.md` and `lifting.md`. `asm2region.py LISTING
 --steps --stages N` prints the step table and behind it the schedule text to paste (`lifting.md`, its legend;
-`schedule-table.md`, a sample).
+`schedule-table.md`, a sample). A stage ends at its last MMA or, when an `s_barrier` stands between that MMA and
+the next stage's first MMA, in front of the first such barrier, which opens the next stage: a load in front of
+that barrier stays in the stage that issues it.
 
 The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3
 waves per SIMD (registers allow 3, LDS allows 4)` (`occupancy` in the JSON); a lock section keeps it as the
@@ -226,8 +234,10 @@ kernel (are the loads issued together, or is each one waited for?).
 - The listing ends at the first back edge: a conditional arm the compiler laid out behind it is missing.
   `buffer_load=` in the head counts `buffer_load*` only, not `global_load*`.
 - No back edge (a pipeline unrolled at trace time, a kernel of straight-line code): the listing is the whole
-  function (`whole_function=True`), and `nop_lines` counts the alignment `s_nop` behind `s_endpgm` too: count up
-  to `s_endpgm`. `loopstat.py` does not work there: `barrierstat.py` (cut at barriers), `cfloopstat.py` (a loop
+  function (`whole_function=True`) up to `s_endpgm`; the alignment `s_nop` behind it are not in the listing and
+  not in `nop_lines`. Loads into LDS with an `s_nop` right in front, in the listing of `--whole --out whole.lst`:
+  `grep -B1 -E '^buffer_load_dword\S* .*\blds\b' whole.lst | grep -c '^~ s_nop'` (all loads into LDS:
+  `grep -cE '^buffer_load_dword\S* .*\blds\b' whole.lst`). `loopstat.py` does not work there: `barrierstat.py` (cut at barriers), `cfloopstat.py` (a loop
   with conditional arms).
 
 ## `tools/asm2raw.py`: a whole kernel onto registers

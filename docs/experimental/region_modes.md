@@ -352,7 +352,18 @@ one or deleted there: ...`, and the column `hoisted` counts them with the `hoist
 left made identical and the compiler then merged is in the line `  region "<name>": N instructions folded or
 merged away: ...`. Both lines stand in the block `allowed, no action:` behind the regions, by region name (with
 `--listing` each instruction under its line); neither is the violation `removed` of an instruction-level op, and
-the status stays `ok`.
+the status stays `ok`. A written `fx.rocdl.mir` with `side_effects=True` that nothing kept reads is said apart (one
+without `side_effects=` is deleted with no line), in front of that block:
+`<region>: removed: the fx.rocdl.mir at <where> (<ir>) is in no emitted instruction: nothing that is kept read its
+result, so it was deleted as dead code, with what only it read. fix: use its result in code that is kept, such as a
+store`; the status is unchanged.
+
+Two lines under a part, each only where it has something to count: `<region>: m0: <n> written by write_m0(), <k>
+copied again by the compiler` (JSON `regions[].m0 = {"written": n, "recopied": k}`, both counts of the emitted
+code), and `<region>: hints dropped in manual code: <sum> (<op> <n>, ...)`, the scheduling hints a helper issued
+inside `fx.region.drop_hints_in_manual()` in that region (JSON `regions[].dropped_hints`, on the region's first
+part only). A cache hit gives the counts of its own trace; hints dropped outside every `fx.region` are counted
+nowhere.
 
 For a part the compiler adds nothing to (gfx942 and gfx950, `hazards="warn"` or `"error"`) the text report has
 one line under the table, `region "mma": needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the
@@ -796,17 +807,16 @@ they left it. Over a region with exits this holds per way: over the end of a reg
 `m0` stands where the region writes it on every path to that end or to the branches that name that exit. A
 call of a function or inline assembly between them ends it. The region report lists `"m0"` under
 `read_first` of such a region. Any other read of `m0` before a write is refused with the text of a flag
-above (`reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into
-a raw region`). An instruction of the compiler that writes M0 (instruction selection lowers some
+above (`reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw
+region. fix: write M0 inside the region before this instruction`). An instruction of the compiler that writes M0 (instruction selection lowers some
 operations, a message or a load into LDS among them, to a write of M0) is not seen by that analysis; a call
 of a function anywhere in the kernel, and inline assembly that names `m0` among what it writes (`~{m0}`),
 count as such a write (the text then names `'SI_CALL'` / `'INLINEASM'`). The check of the emitted code
-refuses the kernel instead, wherever that instruction stands in the kernel, per kernel and not per path:
-`raw region 10: reads m0 as the raw regions in front of it left it, and 'S_MOV_B32' in this function,
-outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names
-m0): write m0 in the raw region that reads it, or take that code out of the kernel`. So a kernel whose
-compiled code writes M0 anywhere cannot pass M0 between its regions, even where that write stands on no way
-between them.
+refuses the kernel instead where such an instruction stands on a way from the raw region that writes M0 to
+the one that reads it: `raw region 10: reads m0 as the raw regions in front of it left it, and 'S_MOV_B32',
+outside the raw regions, writes m0 on a way to that read (an instruction selection made, a call, or inline
+assembly that names m0). fix: write m0 in the raw region that reads it, or move that code in front of the
+raw region that writes m0`.
 
 **EXEC and the mode register.** A region inside other code may write EXEC and the fields of the mode register
 that `S_SETREG` writes. The compiler then saves each in front of the region and restores it behind, so that
@@ -1211,14 +1221,14 @@ Behind the table `--steps` prints the steps as a schedule text, one Python strin
 (`--stages N`: the loop body holds N stages of the same number of MMAs; default 1), named from the data flow
 only. Its header is `schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, N stage(s); rows without a word (waits and nops not counted): <kind n, ...>`, then the legend:
 
-- `R(m,kb) an LDS read whose result only the MMAs M(m,..) take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read`
+- `R(m,kb) an LDS read whose result only the MMAs M(m,..) of its stage take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read`
 - `W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address register, g that register in the order of first use`
 - `LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each counted in the stage; BAR s_barrier`
-- `M(m,n,k) an MMA: one m for the MMAs that share an A operand, one n for those that share a B operand (each numbered by the step that wrote the operand), k its place on its accumulator in the stage`
+- `M(m,n,k) an MMA: one m for the MMAs that share an A operand or an accumulator, one n for those that share a B operand or an accumulator (each numbered by the step that wrote the operand), k its place on its accumulator in the stage`
 
 then `SCHEDULE_TEXT = (`, `    # stage s` and the quoted lines of each stage, `)`. A load is `LA(i)` (`LA(i,g)`) when `W(i)`
 (`W(i,g)`) stores its result, else `LB(j)`; an MMA's `k` follows the C operand's producer, so a renamed accumulator stays one
-chain; when the A and B operands do not tell the MMAs apart the note `stage s: the A and B operands do not tell the MMAs apart: they are named M(i), in their order` says so. The
+chain; when the A and B operands do not tell the MMAs apart the note `stage s: the A and B operands do not tell the MMAs apart: they are named M(i), in their order` says so; LDS reads that feed MMAs of another stage are `RO(i)`, and the note `stage s: N LDS reads feed MMAs of another stage: they are named RO(i) (check --stages)` says so. The
 JSON has `schedule` (the stage texts) and per row `step`. Refused: `--stages cuts the schedule text of --steps. fix: add --steps, or leave --stages out`; `--stages counts pipeline stages. fix: give 1 or more`; `asm2region: --stages N: the listing has M MMAs, which do not split into N stages of the same count. fix: give the number of pipeline stages of the loop body (a divisor of M), or leave --stages out`.
 
 ```
@@ -1777,10 +1787,10 @@ LLVM owns EXEC; these give a lifted kernel what the listing does with it. All na
 
 A build of a locked region whose lock file does not exist yet writes the file and goes on, with one line on
 stderr (no warning): `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.` A lock file
-that existed when the process started but has no section for the region fails (`region lock check failed`,
+this process did not write on a first build (or one put in its place since) that has no section for the region fails (`region lock check failed`,
 `has no entry`); that section is made with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a
 first build takes the sections it lacks (another arch, shape or configuration later in the process; its present
-sections are compared as always), with one line on stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`. `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
+sections are compared as always), with one line on stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
 fix: give --lock the lock of the kernel this report is of, or write the entry with a build under
 FLYDSL_REGION_LOCK=update.`
 
@@ -1832,10 +1842,19 @@ level):
 A wait written in the loop runs in every iteration. If the change is intended, rewrite the lock with
 `FLYDSL_REGION_LOCK=update`.
 
-`lock="literal"` compares every register and every copy as emitted.
+`lock="literal"` compares every register and every copy as emitted. `lock="digest"` keeps one line per part,
+`= digest sha256:<64 hex> lines=<n>`, the sha256 of the lines a `lock=True` part compares: a difference names
+the part (`part <p>: differs from the digest the lock holds (<n> lines locked, <m> now), and a digest keeps no
+lines. fix: to see the lines, lock the region with lock=True and rewrite the lock with
+FLYDSL_REGION_LOCK=update`), and a failed check of such a lock shows every part as a digest (`a digest lock
+keeps no lines, so the parts are shown as digests. fix: to see the lines, lock the region with lock=True and
+rewrite the lock with FLYDSL_REGION_LOCK=update`). It compares the compared lines only: a change of a `~` line
+is not reported by the lock; the report's `m0:` line and its wait /
+nop counts show it. `lock=True` and `lock="digest"` of the same code are no change. Format 4 is format 3
+with digest parts and `lds_waves=`; a format 3 file is read as it is.
 
 ```
-# FlyDSL region lock, format 3. ...
+# FlyDSL region lock, format 4. ...
 
 [gemm_kernel_0/hot@gfx942#339c3ec5-8d1f02aa]
 # b_preshuffled=True
@@ -1852,17 +1871,22 @@ s_barrier
 ```
 
 - A section is `<kernel>/<region>@<arch>#<signature digest>-<configuration digest>`. The second digest
-  covers every plain constant in the closure of the kernel function, so two kernels made by one factory with
+  covers every plain constant (numbers, strings, booleans, `None`, and tuples, lists and dicts of them) the
+  kernel function reads from the function that makes it, so two kernels made by one factory with
   different arguments have a section each; the comment line lists them. This means one section per shape
   when the shape is such a constant: a lock written for one problem size does not cover another, and a
   compile for a size without a section fails until the lock is updated for it. A constant that only a
-  helper captures is not seen: give such builds different region names.
-- A second comment line, `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..`, records the registers
+  helper captures is not seen: give such builds different region names. A value that changes from build
+  to build, such as an instruction order, goes in a module-level table: it is not part of the name, so an
+  edit of it is compared with the lock. When the file locks the region under other names only, the
+  `has no entry` error lists them and says this.
+- A second comment line, `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=.. lds_waves=..`, records the registers
   and the LDS of the whole kernel and the waves per SIMD that its registers allow when the lock was written.
   Only the waves are compared: a compile whose registers allow another number fails the lock check with a
   line that names both: the register count of the kernel crossed a threshold, which changes throughput
   although no locked line changed. The limit that the LDS of one launch sets is not in the lock: one lock
-  holds for every work-group size the kernel is launched with. A lock whose `waves=` is a number the LDS
+  holds for every work-group size the kernel is launched with; `lds_waves=` records what the LDS of the
+  compile that wrote it allowed, and is never compared. A lock whose `waves=` is a number the LDS
   limited fails this check once; rewrite it with `FLYDSL_REGION_LOCK=update`.
 - What a difference looks like depends on the registers. With planned registers on both instructions, two
   instructions that changed places are reported as `swapped: positions 17 and 18`. Without planned
@@ -1941,7 +1965,7 @@ Trace-time errors (before anything is compiled) follow Python's rule: an unknown
 the wrong type, is a `TypeError`; a wrong value is a `ValueError`. They are: a region name that does not match `[A-Za-z_][A-Za-z0-9_-]*`;
 a `mode` other than `"auto"` or `"manual"`; a `compiler` other than `"assist"`, `"check"` or `"none"`, or one written
 without `mode="manual"`; a `hazards` other than `"warn"`, `"error"` or `"fix"`, or one written without `mode="manual",
-compiler="check"`; `None` for `mode`, `compiler` or `hazards`; a `lock` that is not `False`, `True` or `"literal"`, or `lock=True` / `lock="literal"`
+compiler="check"`; `None` for `mode`, `compiler` or `hazards`; a `lock` that is not `False`, `True`, `"literal"` or `"digest"` (`region lock must be False, True, "literal" or "digest", got <v>. fix: pass one of them, or leave lock= out`), or `lock=True` / `lock="literal"`
 on a region written `mode="auto"` (on a region without `mode=` that the kernel's own mode makes `"auto"` a
 `flydsl.RegionError`); a switch value other than `auto` or `manual`; an `"auto"` region inside manual-mode
 code; a region, branch, loop or inline asm inside a `compiler="check"` region; a scheduling hint (`fx.rocdl.sched_group_barrier`,

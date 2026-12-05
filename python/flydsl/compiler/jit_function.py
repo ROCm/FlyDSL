@@ -524,7 +524,7 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_refusal_hint=getattr(backend, "region_refusal_hint", None),
     )
     if regions["region_kernels"] is not None:
-        from ..expr.region import check_switch_names, region_switch
+        from ..expr.region import check_switch_names, region_dropped_hints, region_switch
 
         # Behind the trace: every region of every kernel of the compile is known here.
         kernels = regions["region_kernels"].values()
@@ -533,6 +533,7 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         unlocked = []
         for symbol, kernel in regions["region_kernels"].items():
             for entry in kernel["regions"]:
+                entry["dropped_hints"] = region_dropped_hints(symbol, entry["id"])
                 if entry["mode"] == "auto":
                     entry["switched"] = region_switch(symbol, entry["id"])
                 if entry.get("switched") and entry["lock"]:
@@ -585,6 +586,7 @@ def _region_infos(kernel: dict) -> dict:
             compiler=entry["compiler"],
             hazards=entry["hazards"],
             switched=entry.get("switched", ""),
+            dropped_hints=entry.get("dropped_hints") or {},
             spec=kernel["spec"],
             config=kernel.get("config", ""),
             raw=entry.get("raw"),

@@ -74,7 +74,8 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   its own hint switch off, or its fences removed. First compare the code object's sha256 of that build with the shipped
   one: the hints can all be inactive in the configuration (then the ratio is 1 by
   construction; take another shape or a control variant). An added `s_nop` can be
-  absorbed: put the control on the resource the trace shows saturated. The pair
+  absorbed: put the control on the resource the trace shows saturated; a control that is
+  absorbed or faster makes the run not attributable (`references/tuning.md`). The pair
   `example04:nohints` against `example04:hints` (clearly above 1 on gfx942) proves the
   instrument on a new machine, not your kernel.
 - **"Equal" comparisons**: for bit-identity, a deliberately different kernel once (a

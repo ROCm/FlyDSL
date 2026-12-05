@@ -2,7 +2,7 @@
 
 ## Tuning
 
-Method, instruments and levers: `references/tuning.md`. The levers below are those of gfx942.
+The levers below are those of gfx942.
 
 1. **Find the saturated resource first, from a thread trace of the shipped kernel**
    (`/capture-kernel-trace`). It gives the stop condition, and only then the levers. The
@@ -148,6 +148,14 @@ its own processes with fresh caches, arm order rotated per round, the first `--a
   a control on the resource the trace shows saturated (8 extra
   `fx.rocdl.mir("V_EXP_F32_e32", x, type=fx.Float32, side_effects=True)`). Hints are not
   always worth something: in some configurations they make a kernel slower.
+- **What a control must show, and what to conclude when it does not.** The control is an arm that is
+  slower by construction, by about the size of the effect you look for: it must come out slower beyond
+  the A/A band in every round, or the run cannot see such a change. On a GEMM hot loop of loads and MMAs,
+  nop-train and written-wait controls were absorbed or came out faster in 5 of 6 runs; the controls that
+  registered were one more load per iteration (whose result a store keeps) and a nop train at a small grid.
+  **A control within the band or faster than A makes the run not
+  attributable**: no claim from it, in either direction. Change the control (another resource, a smaller
+  grid) and run again; say so where a result would have been.
 - **Freeze the sources of a run.** Every process imports the case file and the kernel again: editing a file an
   A/B run in flight uses changes an arm between rounds or ends the run. Copy the sources into a snapshot
   directory per run and point the case at it, or do not edit until the run has ended.

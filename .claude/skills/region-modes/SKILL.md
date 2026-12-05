@@ -29,7 +29,7 @@ instrument before reading it**: a check that cannot fail tells nothing (`referen
 
 Read and run `examples/experimental/region_modes/00-starter.py`: one whole kernel (loads, MFMAs, stores) with a
 manual region, the MMA written as `fx.gemm` and as `fx.rocdl.mir`, a `fx.range_constexpr` loop, a
-`fx.const_expr` flag, and the report printed. Examples 01-09 each show one more part (their README).
+`fx.const_expr` flag, and the report printed. Examples 01-10 each show one more part (their README).
 Every run goes through the wrapper, with a fresh JIT cache (a warm one hands back an older binary):
 
 ```bash
@@ -38,8 +38,11 @@ REGION_GPU=none $RUN 300 'python3 $REPO/examples/experimental/region_modes/00-st
 REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --out $PWD/try1'
 ```
 
-`$REPO`, `$TOOLS`, `$PWD` expand inside; `REGION_GPU=<n>` runs on idle GPU n, `none` sets `COMPILE_ONLY=1`
-(unset it for pytest). Work outside the repository. Build check, case files, controls: `references/setup.md`.
+`$REPO`, `$TOOLS`, `$PWD` expand inside. **Where a tool is**: `asm2region.py`, `asm2raw.py`, `asm2kernel.py`,
+`region_report.py` and `region_compare.py` are `$REPO/tools/`; every other tool of this skill (`run_arm.py`,
+`hotloop.py`, `compare_listing.py`, `skeleton.py`, `ab.py`, ...) is `$TOOLS/`. `REGION_GPU=<n>` runs on idle GPU n,
+`none` sets `COMPILE_ONLY=1` (unset it for pytest). Work outside the repository. Build check, case files, controls:
+`references/setup.md`.
 
 ## 2. Python that runs while the kernel is traced
 
@@ -160,6 +163,8 @@ print(compiled.region_report_text(listing=True))  # the dicts: compiled.region_r
 
 Or keep every report and print it: `FLYDSL_REGION_REPORT=$PWD/rep` on the run, then
 `python3 $REPO/tools/region_report.py $PWD/rep --listing --plan` (the report is kept for a failing compile too).
+`run_arm.py` keeps them in `<out>/regions`, unless `FLYDSL_REGION_REPORT` is set: then they go where it points
+(one stderr line says so). The head line's `mode` is the kernel's mode, not a region's.
 
 - Line 2 is the occupancy: `registers .. VGPRs, .. AGPRs, .. SGPRs, LDS .. bytes (static LDS only): N waves per SIMD (registers allow .., LDS allows ..)`.
 - One row per part: mode, block, status, instructions, waits and nops as `written+added`, compiler copies,
@@ -189,9 +194,9 @@ an error: `warnings.simplefilter("error", flydsl.RegionWarning)`, or `python3 -W
 source file that holds the `with fx.region(...)` statement, and compares them on every compile and cache hit.
 A build whose lock file does not exist yet writes it and goes on, with one line on stderr:
 `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.`
-A lock file that existed when the process started but has no section for the region (a new shape, another
-arch) fails: run that build with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a first build
-takes the sections it lacks (another arch, shape or configuration later in the process), with one line on
+A lock file this process did not write on a first build (or one put in its place since) that has no section
+for the region (a new shape, another arch) fails: run that build with `FLYDSL_REGION_LOCK=update`. A lock
+file this process wrote on a first build takes the sections it lacks (another arch, shape or configuration later in the process), with one line on
 stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`
 
 ```bash
@@ -205,8 +210,14 @@ REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'                                 
   compares every register. The waves per SIMD the registers allow are compared too.
 - What the compiler added (`~` lines) is compared as a `RegionWarning`, not an error: an edit in front of the
   loop can change them. Cure: a wait written in front of the loop, then the lock rewritten.
-- One section per kernel, region, arch, argument types and closure constant: a new shape is "no entry", and
-  fails until the lock is written for it.
+- **One section per kernel, region, arch and key.** The name of a section ends with a digest of the kernel's
+  signature and of the plain constants (numbers, strings, booleans, `None`, and tuples, lists and dicts of them)
+  the kernel function reads from the function that makes it, such as an argument of a factory. A new shape, or
+  an instruction order passed as a factory argument and edited, is another section: "no entry", not a diff.
+  **Read a value that changes from build to build, such as the order of a schedule table, from a module-level
+  table**: it is not part of the name, so an edit of it is compared with the lock.
+- `lock="digest"` keeps one line per part, `= digest sha256:<64 hex> lines=<n>`, instead of its lines: the same
+  comparison, but a difference names the part only, and a change of the `~` lines is not reported.
 - `lock=` on a region that is `auto` (written, or by the kernel's mode with `mode=` left out) is an error.
 
 **Before `FLYDSL_REGION_LOCK=update`, read the diff.** A failed check names the first differences; to see all,
@@ -225,11 +236,14 @@ the region that changes the code object must pass, a swap inside must fail. `ref
 
 - **Migrate** on a copy, one step at a time, each compiled, compared and timed: reference output, listing and
   one `ab.py` run first; helpers mode-aware, not forked (`fx.region.current_mode()`); fences
-  out, regions in, the order from the reference listing as a table (`tools/asm2region.py LISTING --steps --stages N`
-  prints its steps, a row named by its pos, and the schedule text to paste; LISTING may be `hotloop.py`'s of your own build); then section 4's list; inline asm to `fx.rocdl.mir`; lock, survival test last.
+  out, regions in, the order from the reference listing as a table: `tools/asm2region.py LISTING --steps --stages N
+  --out DIR --name NAME` prints its steps (a row named by its pos) and the schedule text, and writes both to
+  `DIR/NAME_steps.txt` and `DIR/NAME_steps.json` (`schedule`: the stage strings; `rows`): read the file, do not cut
+  the text out of stdout; LISTING may be `hotloop.py`'s of your own build; then section 4's list; inline asm to `fx.rocdl.mir`; lock, survival test last.
 - **Tune** from the saturated resource in a thread trace of the shipped kernel; take and name the gains that
   are not order (occupancy, `soffset=`, the instruction form, `hoist=True`); then one change of order per arm,
-  timed with `ab.py` against an A/A band and a positive control. State results against a kernel from
+  timed with `ab.py` against an A/A band and a positive control that registers; a control that is absorbed or
+  faster makes the run not attributable (`references/tuning.md`, "Positive control"). State results against a kernel from
   `kernels/` with its own test's configurations. `references/tuning.md`.
 - **`compiler="check"`**: a straight-line stretch that must come out register for register, typically lifted
   from assembly with `tools/asm2region.py`, nested in a manual region (`references/lifting.md`).

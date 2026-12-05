@@ -283,6 +283,22 @@ def test_an_address_emitted_away_from_where_it_was_written_is_named():
     assert "address" not in text
 
 
+def test_a_written_machine_instruction_deleted_as_dead_code_is_a_removed_line_with_its_cure():
+    # An unused result: the instruction and the load only it read are gone after instruction selection.
+    report = _report()
+    mir = {"pos": -1, "k": 32, "asm": "", "ir": "llvm.amdgcn.fly.mir.se.f32"}
+    report["regions"][0]["order"]["removed"] = [mir, {"pos": -1, "k": 6, "asm": "", "ir": "shufflevector"}]
+    rr.name_report(report, {3: rr.RegionInfo("body")})
+    lines = rr.format_report(report).splitlines()
+    assert (
+        'region "body": removed: the fx.rocdl.mir at pos -1 (k 32) (llvm.amdgcn.fly.mir.se.f32) is in no emitted '
+        "instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it read. "
+        "fix: use its result in code that is kept, such as a store"
+    ) in lines
+    assert '  region "body": 1 instructions folded or merged away: shufflevector 1' in lines
+    assert report["regions"][0]["status"] == "ok", "the line says what happened; the checks are as before"
+
+
 def test_the_hoist_is_named_as_the_cause_of_what_it_took_out_and_was_merged():
     """A removed item ``by`` ``"hoisted"`` left the loop under hoist=True and was merged or deleted there: it is
     counted as hoisted and said apart from what was folded."""
@@ -1954,6 +1970,36 @@ def test_tool_prints_tables_and_fails_on_a_violation(tmp_path, capsys):
     assert "pin acc0    v64-v79  v8-v23  VIOLATED  overlaps pin acc1" in out
 
 
+def test_tool_fails_on_a_folder_without_reports_and_names_the_one_below(tmp_path, capsys):
+    run = tmp_path / "run"
+    (run / "regions").mkdir(parents=True)
+    _write(run / "regions", _report(), "gemm_kernel_0.gfx942.regions.json")
+    # The folder a run wrote, above its regions/: printing nothing would read as "no finding".
+    assert tool.main([str(run)]) == 1
+    err = capsys.readouterr().err
+    assert (
+        f"cannot read the region report {run}: the folder holds no *.regions.json. fix: pass {run / 'regions'}, "
+        "which holds them"
+    ) in err
+    assert tool.main([str(tmp_path / "missing")]) == 1
+    err = capsys.readouterr().err
+    assert f"cannot read the region report {tmp_path / 'missing'}: [Errno 2]" in err
+    assert (
+        "fix: pass a *.regions.json file, or the folder that holds them: the folder FLYDSL_REGION_REPORT names, "
+        "or `regions` in the folder a run wrote"
+    ) in err
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert tool.main([str(empty)]) == 1
+    assert (
+        f"cannot read the region report {empty}: the folder holds no *.regions.json. fix: pass the folder "
+        "FLYDSL_REGION_REPORT named for the compile, or one of its *.regions.json files; if this is that folder, the "
+        "compile wrote no report: it writes one only for a kernel that has a region or a placed register, and none "
+        "when the compile stops before code generation"
+    ) in capsys.readouterr().err
+    assert tool.main([str(run / "regions")]) == 0
+
+
 def test_tool_prints_the_placements_of_the_kernel(tmp_path, capsys):
     report = _report()
     placed = [f"v{64 + 4 * i}-v{67 + 4 * i}" for i in range(4)]
@@ -2334,19 +2380,61 @@ _KIND_LINES = {
     "past-budget": "plan: pin of %9 wants v130, got v0: past-budget: v130 is past the VGPR budget of 128",
     "unchecked": "plan: pin of %8 wants v44: unchecked: nothing verified the placement",
     "bad-start": "plan: pin of %9 wants s8-s9, got s14-s15: bad-start: the place does not fit",
+    "overlap": "plan: pin of %9 wants v64-v79, got v8-v23: overlap: v64-v79 and v72-v87 share a register",
     "not one instruction": "check: 'v_lshlrev_b32_e32 v2, 3, v0' (getelementptr) is not an instruction-level op",
 }
+
+
+def test_a_part_of_a_wider_value_placed_alone_is_cured_by_placing_the_whole_value():
+    # Two words of a buffer resource placed alone, as a live-in of a lifted region.
+    line = (
+        "plan: pin of %90 wants s8-s9, got s14-s15: bad-start: s8-s9 was asked for a 64-bit value, which the "
+        "compiler holds as words 2-3 of the 128-bit register %90 (the value is a part of a wider one: an element "
+        "of a vector, ...), so the whole register is asked to be at s6-s9: s6-s9 is not a place for a 128-bit "
+        "value: a 128-bit SGPR register starts at a multiple of 4, the nearest places are s4-s7 and s8-s11"
+    )
+    assert rr._cured([line], set()) == [
+        f"{line}. fix: place the whole 128-bit value this one is a part of (`reg.rocdl.SGPR32[n:n + 4](whole)`, "
+        "n a multiple of 4) and leave the part unplaced, so its words are where the whole value puts them; or ask "
+        "for s6-s7 or s10-s11, where the 128-bit register that holds the value starts at a multiple of 4."
+    ]
+
+
+_OVERLAP = (
+    "plan: pin of %93 wants {f}2, got {f}2: overlap: {f}2 and {f}2 share a register and both values are live at "
+    "once ({F}GPR budget 102): %93 (32 bits) '...' and %176 (32 bits) '...'"
+)
+
+
+@pytest.mark.parametrize("f", ["s", "v"])
+@pytest.mark.parametrize(
+    "tail, cure",
+    [
+        (
+            "; both are asked to be there, so they are two values of one placed variable, such as a slot of "
+            "register memory that is written while its previous value is still in use, and one of them gets "
+            "another register",
+            "fix: place the variable's value where it is read and again where it is written, rebinding the name "
+            "(`x = reg.rocdl.{C}[n](x)` before the reads, `x = reg.rocdl.{C}[n](x + 16)` to advance it), so that "
+            "nothing reads the old value after the new one is made; or give one of the two a register of its own.",
+        ),
+        (
+            " [the value this pin was made from, still used after the pin: use only the placed value after placing it]",
+            "fix: after `y = reg.rocdl.{C}[n](x)`, read y and not x: the value a pin was made from is not read after "
+            "the pin.",
+        ),
+        ("", rr._KIND_CURES["overlap"]),
+    ],
+)
+def test_an_overlap_of_placed_values_is_cured_by_its_case(f, tail, cure):
+    line = _OVERLAP.format(f=f, F=f.upper()) + tail
+    cls = "SGPR32" if f == "s" else "VGPR32"
+    assert rr._cured([line], set()) == [f"{line.rstrip('.')}. {cure.format(C=cls)}"]
 
 
 @pytest.mark.parametrize(
     "why, places",
     [
-        (
-            "bad-start: s8-s9 was asked for a 64-bit value, which the compiler holds as words 2-3 of the 128-bit "
-            "register %162, so the whole register is asked to be at s6-s9: s6-s9 is not a place for a 128-bit "
-            "value: a 128-bit SGPR register starts at a multiple of 4",
-            "s6-s7 or s10-s11, where the 128-bit register that holds the value starts at a multiple of 4",
-        ),
         (
             "bad-start: s45-s48 is not a place for a 128-bit value: a 128-bit SGPR register starts at a multiple of 4",
             "s44-s47 or s48-s51, where the register starts at a multiple of 4",
@@ -2385,6 +2473,56 @@ def test_a_scalar_word_of_a_fused_value_is_cured_by_placing_the_whole_value(bits
         f"with n a multiple of {align}."
     )
     assert "VGPR" not in text and "which got s8-s9" in text
+
+
+@pytest.mark.parametrize(
+    "want, end",
+    [
+        (
+            "v1",
+            "so the word is at v1 already. fix: drop the placement of the word (for a fragment, its "
+            "`reg.register_place`); the pin of the whole value places it.",
+        ),
+        (
+            "v9",
+            "so the word is at v1. fix: drop the placement of the word (for a fragment, its "
+            "`reg.register_place`), or place the whole value so that word 1 is at v9.",
+        ),
+    ],
+)
+def test_a_word_of_a_value_whose_whole_pin_holds_is_cured_by_dropping_the_word_placement(want, end):
+    # A placed fragment that the region also reads whole (a fill, not an access): no anchor applies.
+    inst = "%192:vgpr_32 = V_SCHEDULE_VGPR_B32 %239.sub1:vreg_128_align2, 1, 1, implicit $exec"
+    item = {"kind": "pin", "register": "%192", "want": want, "result": "unchecked", "inst": inst}
+    whole = {"kind": "pin", "register": "%239", "want": "v0-v3", "got": "v0-v3", "result": "honoured"}
+    text = rr._fused_pin(item, [whole, item])
+    assert text == "; the value is word 1 of %239, which a pin of its own places at v0-v3, " + end
+    assert "anchor" not in text
+    # A pin of the whole value that did not hold says nothing about the word.
+    assert "anchor" in rr._fused_pin(item, [dict(whole, result="failed"), item])
+
+
+@pytest.mark.parametrize(
+    "want, end",
+    [
+        (
+            "v2-v3",
+            "so the words are at v2-v3 already. fix: drop the placement of the words (for a fragment, its "
+            "`reg.register_place`); the pin of the whole value places them.",
+        ),
+        (
+            "v6-v7",
+            "so the words are at v2-v3. fix: drop the placement of the words (for a fragment, its "
+            "`reg.register_place`), or place the whole value so that words 2-3 are at v6-v7.",
+        ),
+    ],
+)
+def test_a_pair_of_words_of_a_value_whose_whole_pin_holds_is_compared_as_a_pair(want, end):
+    inst = "%192:vreg_64_align2 = COPY %239.sub2_sub3:vreg_128_align2"
+    item = {"kind": "pin", "register": "%192", "want": want, "result": "unchecked", "inst": inst}
+    whole = {"kind": "pin", "register": "%239", "want": "v0-v3", "got": "v0-v3", "result": "honoured"}
+    text = rr._fused_pin(item, [whole, item])
+    assert text == "; the value is words 2-3 of %239, which a pin of its own places at v0-v3, " + end
 
 
 @pytest.mark.parametrize("kind", sorted(_KIND_LINES))

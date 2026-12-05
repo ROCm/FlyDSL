@@ -22,8 +22,9 @@ are summed up in one line; ``--plan`` prints each, ``--listing`` adds the
 instructions with their source lines and every removed instruction. With
 ``--lock`` every region that has a section in the lock file is compared with it.
 
-Exit status is 1 when a region has a violation or differs from the lock, and 2
-when the lock file cannot be read (a lock of another format).
+Exit status is 1 when a region has a violation or differs from the lock, or a
+report cannot be read, and 2 when the lock file cannot be read (a lock of
+another format).
 """
 
 import argparse
@@ -35,7 +36,24 @@ from flydsl.compiler import region_report as rr
 
 def _reports(paths):
     for path in map(Path, paths):
-        yield from sorted(path.glob("*.regions.json")) if path.is_dir() else [path]
+        if not path.is_dir():
+            yield path
+            continue
+        found = sorted(path.glob("*.regions.json"))
+        if not found:
+            # Printing nothing would read as "no region has a finding".
+            below = path / "regions"
+            cure = (
+                f"pass {below}, which holds them"
+                if any(below.glob("*.regions.json"))
+                else "pass the folder FLYDSL_REGION_REPORT named for the compile, or one of its *.regions.json files; "
+                "if this is that folder, the compile wrote no report: it writes one only for a kernel that has a "
+                "region or a placed register, and none when the compile stops before code generation"
+            )
+            raise rr.RegionError(
+                f"cannot read the region report {path}: the folder holds no *.regions.json. fix: {cure}"
+            )
+        yield from found
 
 
 def _lock_findings(report, sections):
@@ -84,12 +102,20 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
-    failed = False
     try:
         sections = rr.read_lock(args.lock) if args.lock else None
     except rr.RegionError as exc:
         print(f"region_report: {exc}", file=sys.stderr)
         return 2
+    try:
+        return _print(args, sections)
+    except rr.RegionError as exc:
+        print(f"region_report: {exc}", file=sys.stderr)
+        return 1
+
+
+def _print(args, sections) -> int:
+    failed = False
     for n, path in enumerate(_reports(args.reports)):
         report = rr.load_report(path)
         if any("added" not in region for region in report["regions"]):

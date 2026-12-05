@@ -1182,7 +1182,31 @@ def gemm(
     ranks = tuple(rank(tensor.shape) for tensor in (d, a[0], b[0], c))
 
     if ranks not in ((1, 1, 1, 1), (3, 2, 2, 3), (3, 3, 3, 3)):
-        raise ValueError("GEMM requires rank-1 fragments or rank-2/3 A/B with rank-3 C/D")
+        got = ", ".join(
+            f"{name} rank {r} {getattr(tensor, 'layout', tensor.shape)}"
+            for name, r, tensor in zip("DABC", ranks, (d, a[0], b[0], c))
+        )
+        tiled = (
+            "pass A and B both of rank 2 or both of rank 3, with C and D of rank 3, "
+            "as thr_mma.make_fragment_A/B/C make them"
+        )
+        # One atom: most often a slice keeps two modes where the atom takes one. A tuple index is
+        # right only when the part it drops has one element; coalescing keeps every element.
+        off = " and ".join(name for name, r in zip("DABC", ranks) if r != 1)
+        one_atom = (
+            f"make {off} rank 1: view a slice whose modes are contiguous as one mode, such as a B slice "
+            "`(16,2):(1,16)`, which becomes `32:1`: `fx.make_view(fx.get_iter(b), fx.coalesce(b.layout))`; "
+            "when the part to drop has one element, as in a C slice `(4,1):(1,0)`, a tuple index also works: "
+            "`frag_C[(None, 0), m, n]`"
+        )
+        if 1 not in ranks:
+            cure = tiled
+        elif max(ranks) < 3:
+            cure = f"for one atom, {one_atom}"
+        else:
+            # Ranks 1 and 3 mixed: either a whole operand or a slice was meant.
+            cure = f"for the whole tile, {tiled}; for one atom, {one_atom}"
+        raise ValueError(f"GEMM requires rank-1 fragments or rank-2/3 A/B with rank-3 C/D, got {got}. fix: {cure}")
 
     if ranks[0] == 3:
 

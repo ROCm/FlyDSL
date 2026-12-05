@@ -96,7 +96,7 @@ order the compiler laid the blocks out.
 | `compiled.region_reports()` | `{kernel symbol: report}` of a compiled function (`flyc.compile(launcher, *args)` returns it) |
 | `compiled.region_report_text(listing=False, plan=False)` | those reports as text, as `tools/region_report.py` prints them, one kernel after the other |
 | `flydsl.compiler.region_report.format_report(report, listing=True)` | the report as text |
-| `FLYDSL_REGION_REPORT=<dir>` | keeps every report as `<kernel>.<arch>.regions.json`, also of a failing compile and on a cache hit (in one process: on the calls whose stored report is checked, SKILL.md section 10); `run_arm.py` sets `<out>/regions` |
+| `FLYDSL_REGION_REPORT=<dir>` | keeps every report as `<kernel>.<arch>.regions.json`, also of a failing compile and on a cache hit (in one process: on the calls whose stored report is checked, `references/lock.md`); `run_arm.py` sets `<out>/regions` |
 | `python3 tools/region_report.py <dir or json> [--listing] [--plan] [--lock <file>]` | tables; `--plan` every placement, `--listing` the instructions, `--lock` compares with a lock file |
 | `python3 tools/region_compare.py -- <command> [args]`, or `tools/region_compare.py <manual report or dir> <auto report or dir>` | per manual region, one table of the manual build against the same region switched to `auto` (`FLYDSL_REGION_MODE=<region>=auto`, or `--switch SPEC`), by class; last column manual minus auto; then the mnemonics that differ and what the manual build moved out or removed. Own JIT cache per compile, never rewrites a lock (`--keep DIR` keeps the two report directories). Counts only what each report lists in the region: code between regions and arithmetic emitted outside a region are not compared; no table for `compiler="none"` |
 
@@ -128,7 +128,7 @@ rewritten only by a compile with `FLYDSL_REGION_LOCK=update` (it says which sect
 would not change is left untouched):
 
 ```
-# FlyDSL region lock, format 3. ...
+# FlyDSL region lock, format 4. ...
 
 [locked_kernel_0/pair@gfx942#1f4172c4]
 # occupancy: vgprs=3 agprs=0 sgprs=4 lds=0 waves=8
@@ -143,8 +143,8 @@ global_store_dword v%1, v%2, s%[2:3]
 
 | Element | Meaning |
 |---|---|
-| `[<kernel>/<region>@<arch>#<digest>]` | one section per kernel, region, arch and argument types (the digest), **and per set of closure constants of the kernel factory**: a captured schedule table, an added factory parameter, another problem shape each make another section (`messages.md` section 6). A kernel built by a factory with different closure constants gets `#<signature digest>-<configuration digest>` and a comment line listing the constants; a constant that only a helper captures is not seen: give such builds different region names |
-| `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` | a comment: the registers and LDS of the whole kernel and the waves per SIMD its registers allow when the lock was written. Only the waves are compared: a compile whose registers allow another number fails the lock check (`messages.md` section 6); the limit the LDS of a launch sets is not in the lock |
+| `[<kernel>/<region>@<arch>#<digest>]` | one section per kernel, region, arch and argument types (the digest), **and per set of plain constants the kernel function reads from its factory** (a module-level table is not one): a captured schedule table, an added factory parameter, another problem shape each make another section (`messages.md` section 6). A kernel built by a factory with different closure constants gets `#<signature digest>-<configuration digest>` and a comment line listing the constants; a constant that only a helper captures is not seen: give such builds different region names |
+| `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=.. lds_waves=..` | a comment: the registers and LDS of the whole kernel and the waves per SIMD its registers allow when the lock was written (`lds_waves=`: what its LDS allowed, never compared). Only the waves are compared: a compile whose registers allow another number fails the lock check (`messages.md` section 6); the limit the LDS of a launch sets is not in the lock |
 | `: <part>` | begins a part; parts are in the order of their names |
 | `v%3`, `s%[0:1]` | a register nobody planned: the value with that number, by first appearance in the part. Compared up to renaming, so "which value feeds which instruction" is locked, not the register number. The names are per part |
 | `v[64:67]`, `s44` | a planned register (`register_place`, `register_value`, `out=`), or any register of a section marked `= check` (a `compiler="check"` region) or `= literal`: compared as emitted |
@@ -232,8 +232,8 @@ values of yours, so they cannot be placed. Under the default lock they do not ha
 | `*operands` | in the instruction's order: a value for a register, a Python constant for an immediate field; a register name (a string) is an error outside a `compiler="none"` region (below) |
 | `type=` | the result type; a tuple for several results (one more `fx.Boolean` takes a flag the instruction writes); `None` for none. Whole 32-bit registers: `fx.Int32`, `fx.Vector[fx.Int32, n]` |
 | `out=` | where the result goes: `reg.rocdl.VGPR32[20]`, `reg.rocdl.VGPR32[0:4]`; a tuple for several results |
-| `side_effects=True` | keeps the instruction in order with memory accesses; needed for a load, a store, a write of M0 |
-| `keep=True` | emitted as written (encoding, operand order, constants) or the compile fails; a `compiler="check"` region sets it, and `keep=False` there is an error. It needs a used result. Outside a region it does not keep the order |
+| `side_effects=True` | keeps the instruction in order with memory accesses; needed for a load, a store, a write of M0. A call with no result whose instruction names no effect (`V_NOP_e32`, a `V_CMP_LT_I32_e32` whose VCC nothing reads) stays in the code also without it and without `keep` |
+| `keep=True` | emitted as written (encoding, operand order, constants) or the compile fails; a `compiler="check"` region sets it, and `keep=False` there is an error. It needs a used result, except on a call with no result whose instruction names no effect (`V_NOP_e32`), which stays. Outside a region it does not keep the order |
 | `scc=`, `vcc=`, `m0=` | the value the instruction reads implicitly from that register |
 | `alias=(scopes, noalias)` | alias scopes of an instruction that reads or writes LDS |
 

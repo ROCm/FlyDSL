@@ -6,8 +6,8 @@
 one `fx.rocdl.mir` call per instruction with every register, and the waits, nops and
 barriers as written. The level is fixed when the file is written: `--compiler check`
 (default) or `assist` (a manual region with every `fx.rocdl.mir` kept as written, the
-fallback), and `--hazards warn|error|fix` for a check region (without `--hazards` none is written: the target's default, `warn` on gfx942 / gfx950, `fix` elsewhere; on gfx942 / gfx950 a default lift emits the waits and nops of the listing only, apart from what is added in front of the region for its first instruction, and each warning line `not added` names a wait or nop the binary lacks: no device run until none is left; `--hazards fix` has the compiler add them). The five commands (instruction list, fragment, lift, compile, compare) are in
-`references/lifting.md`; the lift itself:
+fallback), and `--hazards warn|error|fix` for a check region (without `--hazards` none is written: the target's default, `warn` on gfx942 / gfx950, `fix` elsewhere; on gfx942 / gfx950 a default lift emits the waits and nops of the listing only, apart from what is added in front of the region for its first instruction, and each warning line `not added` names a wait or nop the binary lacks: no device run until none is left; `--hazards fix` has the compiler add them). The commands (instruction list, fragment, lift, compile and compare) are under "The four steps"
+below; the lift itself:
 
 ```bash
 REGION_GPU=none ${CLAUDE_SKILL_DIR}/scripts/run.sh 300 'python3 $REPO/tools/asm2region.py $PWD/frag.lst --arch gfx942 --oplist $PWD/oplist/mi-list-gfx942.tsv --out $PWD/lift --name frag --test-kernel'
@@ -15,8 +15,8 @@ REGION_GPU=none ${CLAUDE_SKILL_DIR}/scripts/run.sh 300 'python3 $REPO/tools/asm2
 
 - **You still write** the binding of every live-in (which kernel value is in which
   register at entry), the loop control around
-  a lifted body, and the meaning of the registers.
-- **A listing taken from inline asm can lack a hazard nop** (gfx950: one wait state between
+  a lifted body, and the meaning of the registers: all in "What you still write by hand" below.
+- **A listing taken from inline asm can lack a hazard nop** (gfx942 and gfx950: one wait state between
   the write of M0 and a load into LDS): a `compiler="check"` region warns about it, or with
   `--hazards error` refuses it; `--m0-nop` writes the nops. **Alias scopes (`--lds-alias`)
   are an unchecked promise.** A listing is for one target.
@@ -90,7 +90,15 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
     (a `bad-start` pin). Place the whole value in front of the region where the original has it and pass its
     words: `rsrc_B = reg.rocdl.SGPR32[8:12](words)`, then
     `fx.Vector.from_elements([rsrc_B[0], rsrc_B[1]], fx.Int32)`.
-    An SGPR value of 64 bits starts on an even register, one of 128 bits on a multiple of 4.
+    An SGPR value of 64 bits starts on an even register, one of 128 bits on a multiple of 4. The
+    `bad-start` line of such a pin names the whole value and the places that fit (`references/messages.md`,
+    section 3).
+  - **One register, two values.** A live-in register the region writes again (an address advanced by
+    16) holds two values of one variable: place the value where it is read and again where it is
+    written, rebinding the name (`x = reg.rocdl.SGPR32[2](x)` before the reads,
+    `x = reg.rocdl.SGPR32[2](x + 16)` to advance it), so that nothing reads the old value after the new
+    one is made; after `y = reg.rocdl.SGPR32[2](x)` read `y`, not `x`. Otherwise the pin fails with
+    `overlap: ... two values of one placed variable`, and its line gives this cure.
   - **The words of a buffer resource** are the ones `fx.rocdl.make_buffer_ptr` writes: the address low
     word, the high word `& 0xFFFF`, `0xFFFFFFFF` (no bound) and the flags, `0x27000` on gfx942 and gfx950. A
     kernel built another way has its own: read them in the original's prologue (`hotloop.py CODE_OBJECT
@@ -113,7 +121,7 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 | `--arch`, `--oplist FILE` | the target and its instruction list; without `--oplist` `llc` of `$MLIR_PATH` or `$REF_LLVM` writes it into `--out` as `machine-op-list-<arch>.tsv` (an LLVM without the extension: `asm2region: no --oplist was given and <llc> wrote no instruction list for <arch> (<why>). fix: give --oplist FILE, or set REF_LLVM to an LLVM install built with the fly-machine-op extension`). `--list` is refused: `error: --list is spelled --oplist. fix: write --oplist FILE` |
 | `--steps` | lift nothing: print the step table of the listing (below); `--out` not needed |
 | `--stages N` | with `--steps`: the loop body holds N pipeline stages of the same number of MMAs; the schedule text has one string per stage (default 1) |
-| `--slice A:B` | instructions A..B of the listing, waits and nops not counted |
+| `--slice A:B` | instructions A..B of the listing, waits and nops not counted; the waits and nops in front of A and between A and B stay |
 | `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function. Of a code object `--func` is the kernel from its function symbol to its end, labels inside included; a label is `no function` there (name the kernel, the fragment by `--addr`) |
 | `--keep REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
 | `--loop` | the fragment is a loop body that ends with its branch |
@@ -151,13 +159,14 @@ Behind the table, the steps as a schedule text to paste into a table (`reference
 string per stage (`--stages N`, default 1), in a block `SCHEDULE_TEXT = (` ... `)` with `    # stage s` in
 front of each string. Its header is `schedule: the steps as a schedule text in the words of the skill's references/schedule-table.md, N stage(s); rows without a word (waits and nops not counted): <kind n, ...>`, then the legend:
 
-- `R(m,kb) an LDS read whose result only the MMAs M(m,..) take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read`
+- `R(m,kb) an LDS read whose result only the MMAs M(m,..) of its stage take as A operand, kb its rank among those reads (by the first k it feeds); RB(n,kb) the same for B operands; RO(i) any other LDS read`
 - `W(i) an LDS write, i the rank of its offset; W(i,g) when the stage writes through more than one address register, g that register in the order of first use`
 - `LA(i) or LA(i,g) a load whose result W(i) or W(i,g) writes to LDS, LB(j) any other load, S(i) a store, each counted in the stage; BAR s_barrier`
-- `M(m,n,k) an MMA: one m for the MMAs that share an A operand, one n for those that share a B operand (each numbered by the step that wrote the operand), k its place on its accumulator in the stage`
+- `M(m,n,k) an MMA: one m for the MMAs that share an A operand or an accumulator, one n for those that share a B operand or an accumulator (each numbered by the step that wrote the operand), k its place on its accumulator in the stage`
 
+A load straight into LDS (`buffer_load_dword ... lds`) has no LDS write W, so it is LB(j) even when it carries the A operand.
 A load is `LA(i)` (`LA(i,g)`) when `W(i)` (`W(i,g)`) stores its result; `M`'s chain follows the C operand's
-producer, so a renamed accumulator stays one chain. When the operands do not tell the MMAs apart: `stage s: the A and B operands do not tell the MMAs apart: they are named M(i), in their order`. In the JSON:
+producer, so a renamed accumulator stays one chain. When the operands do not tell the MMAs apart: `stage s: the A and B operands do not tell the MMAs apart: they are named M(i), in their order`. When LDS reads feed MMAs of another stage: `stage s: N LDS reads feed MMAs of another stage: they are named RO(i) (check --stages)`. In the JSON:
 `schedule` (the stage texts), per row `step`. Refused: `--stages cuts the schedule text of --steps. fix: add --steps, or leave --stages out`; `--stages counts pipeline stages. fix: give 1 or more`; `asm2region: --stages N: the listing has M MMAs, which do not split into N stages of the same count. fix: give the number of pipeline stages of the loop body (a divisor of M), or leave --stages out`.
 
 ## Two things a listing does not carry
@@ -170,7 +179,7 @@ producer, so a renamed accumulator stays one chain. When the operands do not tel
   checks**: an LDS read of the region does not read what a load into LDS wrote, in the region or still in flight at its
   entry, unless one of the region's own waits is in between. It holds for a listing cut from a working code object and
   entered in the wait state it was cut in.
-- **The wait state behind a write of M0 (gfx950).** The compiler's hazard rule wants one wait state between the
+- **The wait state behind a write of M0 (gfx942 and gfx950).** The compiler's hazard rule wants one wait state between the
   write of M0 and the load into LDS that reads it: `s_nop 0`. Inline assembly is never seen by that
   rule, so a listing taken from inline asm can have the load directly behind the write. The `compiler="check"`
   region then emits it as written and warns about the nop that is missing (the default on gfx942: the binary is without

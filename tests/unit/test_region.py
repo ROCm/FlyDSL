@@ -487,6 +487,10 @@ def test_hazards_is_written_on_a_check_region_only_and_the_error_says_why():
                 fx.region("body", hazards=value, **other)
             # Why: there is nothing to choose in such a region.
             assert 'compiler="assist" always adds' in str(no.value) and "decides everything" in str(no.value)
+            assert (
+                f'fix: leave hazards= out, or write fx.region("body", mode="manual", compiler="check", '
+                f"hazards={value!r})"
+            ) in str(no.value)
 
 
 def test_padding_is_removed_and_the_error_gives_the_hazards_to_write():
@@ -2169,6 +2173,40 @@ def test_a_digest_lock_is_written_and_checked_through_fx_region(compile_region):
     # The same code locked with lock=True compares as the digest did.
     assert compile_region(region={"mode": "manual", "lock": True})
     assert compile_region.lock_file.read_text() == written
+
+
+def _ordered_launch(order):
+    """A kernel factory: ``order`` is a constant the kernel function reads from its factory."""
+
+    @flyc.kernel
+    def ordered_kernel(A: fx.Tensor):
+        with fx.region("hot", mode="manual", lock=True):
+            for count in order:
+                fx.rocdl.s_waitcnt(lgkmcnt=count)
+
+    @flyc.jit
+    def launch(A: fx.Tensor, stream: fx.Stream = fx.Stream(None)):
+        ordered_kernel(A).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    return launch
+
+
+def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_to_keep_it(compile_region):
+    a = torch.zeros(64)
+    flyc.compile(_ordered_launch((1, 2)), a)  # a first build writes the file
+    # As a later process finds the file: the process that wrote it would add the section.
+    region_report._created_locks.clear()
+    with pytest.raises(flydsl.RegionError, match="has no entry") as other:
+        flyc.compile(_ordered_launch((2, 1)), a)
+    text = str(other.value)
+    assert "the file locks this region for other signatures or configurations: ordered_kernel" in text
+    assert "/hot@gfx942#" in text and "such as an argument of a factory" in text
+    assert (
+        "fix: read a value that changes from build to build, such as an instruction order, from a module-level "
+        "table, which is not part of the name; or, if this is a new configuration to lock, write it with "
+        "FLYDSL_REGION_LOCK=update"
+    ) in text
+    assert flyc.compile(_ordered_launch((1, 2)), a), "the order the file was written for still matches"
 
 
 def test_lock_is_checked_on_a_compile_and_on_a_cache_hit(compile_region, monkeypatch):

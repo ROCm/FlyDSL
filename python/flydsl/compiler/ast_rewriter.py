@@ -706,7 +706,9 @@ class RewriteBoolOps(Transformer):
             else:
                 warnings.warn(
                     f"`and` / `or` folds a {type(value).__name__} operand by its Python truth, "
-                    "which a kernel cannot lower if the chain reaches the device",
+                    "which a kernel cannot lower if the chain reaches the device. fix: decide on such a value at "
+                    "trace time, outside the chain, such as `x = table.get(key)` and then "
+                    "`if fx.const_expr(x is None): x = default`",
                     stacklevel=2,
                 )
                 static = True

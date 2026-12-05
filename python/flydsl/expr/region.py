@@ -457,6 +457,28 @@ def region_switch(symbol: str, region_id: int) -> str:
     return _switched_regions().get((symbol, region_id), "")
 
 
+def _dropped_hints() -> dict:
+    """``{(kernel symbol, region id): {hint op: count}}`` of the hints the last trace dropped in manual code."""
+    if not hasattr(_active, "dropped_hints"):
+        _active.dropped_hints = {}
+    return _active.dropped_hints
+
+
+def count_dropped_hint(op: str) -> None:
+    """Count a scheduling hint ``op`` that :func:`drop_hints_in_manual` dropped in the innermost region."""
+    stack = _open_regions()
+    if stack:
+        region = stack[-1]
+        symbol = ir.StringAttr(region._func.attributes["sym_name"]).value
+        counts = _dropped_hints().setdefault((symbol, region.id), {})
+        counts[op] = counts.get(op, 0) + 1
+
+
+def region_dropped_hints(symbol: str, region_id: int) -> dict:
+    """``{hint op: count}`` of the hints dropped in the region ``region_id`` of the last trace of ``symbol``."""
+    return dict(_dropped_hints().get((symbol, region_id), {}))
+
+
 def kernel_mode(compile_hints: dict) -> str:
     """A kernel's default mode: ``"auto"`` or ``"manual"``."""
     return resolve_modes(compile_hints).get("*", "auto")
@@ -935,7 +957,9 @@ class region:
             raise ValueError(
                 f'region "{name}": hazards= goes with a written mode="manual", compiler="check", got mode={mode!r}, '
                 f'compiler={compiler!r}: compiler="assist" always adds what it needs, and in "auto" code the '
-                "compiler decides everything"
+                f'compiler decides everything. fix: leave hazards= out, or write fx.region("{name}", mode="manual", '
+                f'compiler="check", hazards={hazards!r}), the level that adds no wait or nop and lets hazards= say '
+                "what is done with one the compiler needs"
             )
         promised = _preserves(name, preserves)
         if preserves is not _NOT_WRITTEN and compiler != COMPILER_NONE:
@@ -1085,8 +1109,9 @@ class region:
         symbol = ir.StringAttr(self._func.attributes["sym_name"]).value
         noted = _switched_regions()
         if self.id == 1:
-            for key in [key for key in noted if key[0] == symbol]:  # a new trace of the kernel
-                del noted[key]
+            for table in (noted, _dropped_hints()):
+                for key in [key for key in table if key[0] == symbol]:  # a new trace of the kernel
+                    del table[key]
         if switched:
             noted[(symbol, self.id)] = switched
         self._file = _user_file()
