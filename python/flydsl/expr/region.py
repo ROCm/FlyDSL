@@ -44,12 +44,15 @@ nowhere else; not written it is ``"assist"``, whatever is around the region.
     instruction.
 
     ``hazards=`` of such a region says what a wait or nop the compiler needs in
-    it, and the author did not write, becomes. ``"warn"`` (not written): the
-    compiler does not add it, and a :class:`flydsl.RegionWarning` names the
-    instruction it is for and what to write; the compile goes on, and its
-    binary is the region as written, without the wait. ``"error"``: a
-    :class:`flydsl.RegionError` with the same lines. ``"fix"``: the compiler
-    adds it and the region report lists it as the compiler's, nothing else.
+    it, and the author did not write, becomes. ``"warn"`` (not written, on
+    gfx942 and gfx950): the compiler does not add it, and a
+    :class:`flydsl.RegionWarning` names the instruction it is for and what to
+    write; the compile goes on, and its binary is the region as written, without
+    the wait. ``"error"``: a :class:`flydsl.RegionError` with the same lines.
+    ``"fix"`` (not written, on any other target): the compiler adds it and the
+    region report lists it as the compiler's, nothing else. There the wait or
+    nop is often one that no call writes, so a warning would name something
+    the author cannot do.
     What the first instruction of the region needs in straight-line code is
     pending from the code in front of the region: the compiler adds that, in
     front of the region, under every value, and it is a warning, under
@@ -832,8 +835,9 @@ class region:
     kernel's mode. ``compiler=`` is written only
     together with ``mode="manual"``; not written it is ``"assist"``.
     ``hazards=`` is written only together with ``mode="manual",
-    compiler="check"``; not written it is ``"warn"``. ``None`` is not a value
-    of any of the three: leave the argument out.
+    compiler="check"``; not written it is ``"warn"`` on gfx942 and gfx950 and
+    ``"fix"`` on other targets. ``None`` is not a value of any of the three:
+    leave the argument out.
 
     ``hoist=True``, only with ``mode="manual"`` at level ``"assist"``, lets the
     compiler move the region's loop-invariant arithmetic out of its loop; the
@@ -895,7 +899,10 @@ class region:
                 f'string "{COMPILER_NONE}"'
             )
         if hazards is None:
-            raise TypeError(f'region "{name}": hazards=None is not a value: leave it out for warn')
+            raise TypeError(
+                f'region "{name}": hazards=None is not a value. fix: leave hazards= out, which is "warn" on gfx942 and '
+                'gfx950 and "fix" on other targets.'
+            )
         # Not written, the level is "assist"; every written one, that one too, is checked against the mode.
         if compiler is not _NOT_WRITTEN and compiler not in COMPILERS:
             raise _refused(compiler, str)(f"region compiler must be one of {', '.join(COMPILERS)}, got {compiler!r}")
@@ -958,7 +965,7 @@ class region:
         self.base_name = name
         self.declared = mode
         self.declared_compiler = "assist" if compiler is _NOT_WRITTEN else compiler
-        self.declared_hazards = "warn" if hazards is _NOT_WRITTEN else hazards
+        self.declared_hazards = hazards
         self.preserves = promised
         self.lock = lock
         self.declared_hoist = hoist
@@ -983,7 +990,14 @@ class region:
         # A switch sets the mode only: a check region it makes "auto" is an auto region.
         self.compiler = self.declared_compiler if self.mode == "manual" else "assist"
         # Outside a check region there is nothing to choose: the compiler adds what it needs.
-        self.hazards = self.declared_hazards if self.compiler == "check" else "fix"
+        # Not written, the value follows the target: on gfx942 and gfx950 every wait and nop has a call the author
+        # can write, so "warn" can be met; elsewhere it is often an instruction no call writes, and it would only nag.
+        if self.compiler != "check":
+            self.hazards = "fix"
+        elif self.declared_hazards is _NOT_WRITTEN:
+            self.hazards = "warn" if _target_arch().startswith(_REPORT_ARCHS) else "fix"
+        else:
+            self.hazards = self.declared_hazards
         # A region a switch makes "auto" is auto code, which the compiler hoists from anyway.
         self.hoist = self.declared_hoist and self.mode == "manual"
         stack = _open_regions()

@@ -323,7 +323,9 @@ def test_python_none_is_not_a_value_of_compiler_or_hazards():
     for level in ({"mode": "manual", "compiler": "check"}, {"mode": "manual"}, {}):
         with pytest.raises(TypeError, match="hazards=None is not a value") as no:
             fx.region("body", hazards=None, **level)
-        assert "leave it out for warn" in str(no.value)
+        assert str(no.value).endswith(
+            'fix: leave hazards= out, which is "warn" on gfx942 and gfx950 and "fix" on other targets.'
+        )
     # Not written, the error for another argument says so, and shows no object.
     with pytest.raises(ValueError, match="compiler=not written"):
         fx.region("body", mode="manual", hazards="warn")
@@ -3011,3 +3013,43 @@ def test_a_hint_in_manual_code_is_refused_by_the_name_written(monkeypatch, tmp_p
         'fix: drop the hint and write the instructions in the order you want; for a helper shared with "auto" '
         'code, wrap its call in "with drop_hints_in_manual():" (from flydsl.expr.region import drop_hints_in_manual).'
     ), text
+
+
+@pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
+@pytest.mark.parametrize(
+    "arch, written, recorded, warns",
+    [
+        ("gfx942", None, "warn", True),
+        ("gfx950", None, "warn", True),
+        ("gfx1250", None, "fix", False),
+        # The value, not the target, is what is asked for: written, it is kept on gfx1250 too.
+        ("gfx1250", "warn", "warn", True),
+    ],
+)
+def test_hazards_not_written_follows_the_target(monkeypatch, tmp_path, arch, written, recorded, warns):
+    """Not written, ``hazards=`` is ``"warn"`` where a call writes the wait and ``"fix"`` on any other target."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
+        monkeypatch.delenv(name, raising=False)
+    tables = []
+    real = jit_function._enforce_region_reports
+
+    def recording(report_dir, kernels, written=None):
+        tables.append([entry for kernel in kernels.values() for entry in kernel["regions"]])
+        return real(report_dir, kernels, written)
+
+    monkeypatch.setattr(jit_function, "_enforce_region_reports", recording)
+
+    # The compiler needs a wait for the load in front of the region, and the region does not write it.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compiled = _compile_check(written_wait=False, hazards=written)
+    texts = [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
+    assert bool(texts) == warns, texts
+    if warns:
+        assert any("the compiler" in text and "'s_" in text for text in texts), texts
+    assert [[entry["hazards"] for entry in table] for table in tables] == [[recorded]]
+    (region,) = _only_report(compiled)["regions"]
+    assert region["status"] == "ok"
