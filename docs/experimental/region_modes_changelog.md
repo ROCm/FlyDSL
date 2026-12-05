@@ -11,7 +11,81 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
-## region-v0.8
+## region-v0.9
+
+M0 of a load into LDS written where the author puts it; a first build writes the lock file, and a lock can hold
+digests; raw regions pass M0 by path; register memory across the blocks of a raw region with an exit; a schedule
+text from a listing; the region forms of an 8-wave FP8 GEMM and of the preshuffle GEMM with their locks.
+
+1. **`m0 = fx.rocdl.write_m0(dst)` and `fx.copy(atom, src, dst, m0=m0)`** write M0 for a load into LDS
+   (`fx.rocdl.BufferCopyLDS32b()` / `BufferCopyLDS128b()`) at its place in a `mode="manual"` region, in place of
+   the `s_mov_b32 m0` (and on gfx942 and gfx950 the `s_nop 0`) the compiler writes in front of each load; an
+   instruction of the author's between the write and the load fills its wait state. `dst` is the view of LDS the
+   copy writes to, the same object in both calls. A call outside a manual region, a `dst` that is not a view of
+   LDS, `m0=` on another atom, another `dst` and a value not returned by `write_m0` are errors with their cure; a
+   write no copy reads is a `RegionWarning` and is dropped. A region that a switch makes `"auto"` writes the
+   load as without `m0=`. The report line `m0: <n> written by write_m0(), <k> copied again by the compiler` and
+   `regions[].m0 = {"written": n, "recopied": k}` count the writes and the copies the compiler had to add (a
+   write of M0 between, or the write and the load in different blocks). In a lock the compiler's `s_mov_b32 m0`
+   in front of an LDS load is a `~` line. Example `10-lds_dma_m0.py` builds both forms and counts their `s_nop`.
+2. **The lock.** A build whose lock file does not exist writes it and says so on stderr; a lock file this process
+   wrote on a first build takes the sections later builds of the process lack. A lock file the process found, or
+   one put in its place since, that has no section for the region fails. `lock="digest"` keeps one line
+   per part, `= digest sha256:<64 hex> lines=<n>`, and a difference names the part and says to lock with
+   `lock=True` to see the lines; a change of a `~` line is not reported for a digest part. Lock format 4 (format 3
+   is still read); the occupancy comment gains `lds_waves=`, never compared. The key of a section covers the plain
+   constants the kernel function reads from its factory (numbers, strings, booleans, `None` and containers of
+   them); a value in a module-level table is not part of it, so an edit of the table is compared. `has no entry`
+   lists the sections of the region for that arch, with the key rule, when the file locks it under other names
+   only. `tools/region_report.py --lock` and the lock texts end with their cure.
+3. **Raw regions and M0.** M0 read before a raw region writes it is refused with `M0 cannot be passed into a raw
+   region. fix: write M0 inside the region before this instruction`. A raw region may read M0 as the raw regions
+   in front of it left it unless an instruction outside them writes M0 on a way between the two; the error names
+   that instruction and its cure. The property `def<k>=m0` makes a kept `S_MOV_B32` the write of M0 that a load
+   into LDS reads; on another instruction it is refused with its cure.
+4. **Register memory across blocks.** A kernel with more than one block (a raw region with an exit makes one) and
+   register memory kept in registers compiles; register memory read, or written in part, where paths with
+   different values meet is refused with its cure (`write the whole register memory after the place and before
+   this access`), and so is a branch back into a loop with more than one way in.
+5. **Manual code stays where it is written.** Partial redundancy elimination of LLVM's machine CSE leaves the
+   instructions of a manual region in their blocks. Alias scopes that `noalias` pointer arguments put on an
+   `fx.rocdl.mir` that touches no memory are dropped and the instruction is kept. A call with no result whose
+   instruction names no effect (`V_NOP_e32`) stays without `keep=True` or `side_effects=True`.
+6. **`tools/asm2region.py LISTING --steps` prints a schedule text** behind its step table: the steps in the words
+   of the skill's schedule table (`R`, `RB`, `RO`, `W`, `LA`, `LB`, `S`, `BAR`, `M`), one string per pipeline stage
+   (`--stages N`), in a block `SCHEDULE_TEXT = ( ... )` to paste; `--out DIR --name NAME` also writes it. A stage
+   ends at its last MMA or in front of the first `s_barrier` between it and the next stage's first MMA, so a load
+   issued before that barrier stays in its stage. `--slice A:B` of asm2region.py and of the skill's `hotloop.py`
+   keeps the waits and nops in front of A, and the slice is named on stderr or in the source note; `hotloop.py
+   --whole` ends at `s_endpgm`, without the padding behind it.
+7. **The report and the messages.** `hints dropped in manual code: <n> (<op> <n>, ...)` and
+   `regions[].dropped_hints` count the scheduling hints dropped inside `fx.region.drop_hints_in_manual()`. A
+   written `fx.rocdl.mir` with `side_effects=True` that is deleted as dead code is the line `removed: ...` under
+   the findings. The cure of a pin on a word of a value that its own pin places says to drop the placement of the
+   word. The rank error of `fx.gemm` names the rank and layout of each operand and the cure for the call meant: A
+   and B both of rank 2 or both of rank 3 for a tile, or a one-atom operand made rank 1 (a view of a contiguous
+   slice through `fx.coalesce`; a tuple index where the dropped part has one element); the warning on `and` / `or`
+   with an operand decided at trace time says to decide it with `fx.const_expr` outside the chain.
+8. **The skill's scripts.** `tools/region_compare.py` takes a `run_arm.py` case in one command:
+   `run_arm.py --out` is optional, and without it each run makes a new directory; a failed run is printed with
+   its cure. `run.sh` on a busy GPU and `run_arm.py` under a `FLYDSL_REGION_REPORT` set from outside print a cure
+   (`REGION_BUSY_OK=1`; where the reports go). The head of `run.sh` says to set a variable inside the quotes.
+   The scripts that read their arguments by hand answer `-h` / `--help` with their usage line.
+9. **`examples/experimental/region_kernels/`**: reference kernels, not production ones. `fp8_gemm_8wave_region.py`
+   is the 8-wave FP8 GEMM of `kernels/gemm/` with its K pipeline as one manual region, with `write_m0` one stage
+   ahead and its lock (one configuration as lines, the others as digests). `preshuffle_gemm_region.py` is the
+   preshuffle GEMM of `kernels/gemm/` with each pipeline stage of its K loop, on gfx950 with FP8 input and
+   `use_async_copy=True`, a manual region in the order of a schedule table, with its lock; for the benchmark shape
+   the immediate offsets of its LDS reads differ from the hinted build, and equal output on a device is not shown.
+   `compile_all.py --check` compiles every case of `cases.py` and compares the counts of its code object with
+   `numbers.json`. Under `FLYDSL_REGION_MODE=auto` the helpers of `loaders.py` build the hinted form. Not in the
+   default test run.
+10. **The documents** describe the calls, options and texts above, and say which tools are in `tools/` and which
+    in the skill's `scripts/`, where `write_m0` goes in a loader that issues several loads into LDS per call, and
+    how a spill shows in a manual region (a reload that can stand right in front of its use, with a `vmcnt(0)`
+    wait).
+
+## region-v0.8 (`11ca944a0d33`)
 
 One wait call for every target; the default of `hazards=` follows the target; region messages and findings say
 what to write; the report marks what each region needs; a step table of a listing; a first example and a short
