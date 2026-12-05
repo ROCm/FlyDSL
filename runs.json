@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-05T12:28:57Z",
+ "updated": "2026-12-05T14:19:35Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47528081470,
+   "pr": 1578,
+   "commit": "94de2a79b5cd311f4f2ec504353e660129ab116a",
+   "branch": "pr/ppack-rne",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Round bf16 P to nearest on gfx950 in the generic flash-attention kernel",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47528081470",
+   "created_at": "2026-12-05T14:00:40Z",
+   "updated_at": "2026-12-05T14:02:27Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
   {
    "run_id": 47460290425,
    "pr": 1577,
@@ -2011,43 +2026,6 @@
    "updated_at": "2026-12-01T01:48:23Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 46553345692,
-   "pr": null,
-   "commit": "1c976d5e33e2145a6ddd0555d903c5ce3fd71ffb",
-   "branch": "yz/pa-decode-ragged-page1",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Add a token-granular ragged PA decode fast path",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692",
-   "created_at": "2026-12-01T01:26:30Z",
-   "updated_at": "2026-12-01T03:57:04Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T03:14:24Z",
-     "completed_at": "2026-12-01T03:45:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862210",
-     "machine": "cv350-odcdh2-a06-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T01:42:35Z",
-     "completed_at": "2026-12-01T02:41:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46553345692/job/142328862258"
-    }
-   ]
   }
  ]
 }
