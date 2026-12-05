@@ -11,7 +11,71 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
-## region-v0.6
+## region-v0.7
+
+A lock change of what the compiler added is a warning; one switch to `"auto"` covers regions written manual; a
+buffer pointer of an element wider than a byte carries a byte offset; a tool compares a manual build with the
+compiler's own.
+
+1. **The region lock warns where only the compiler's additions change**: a change of the `~` lines (the waits,
+   nops and copies the compiler added) is a `RegionWarning`, `region lock: what the compiler added changed; the
+   instructions, their order and the waves per SIMD are as locked`, and the compile goes on; it was a
+   `RegionError`. The author's instructions, their order and operands, a missing section and the waves per SIMD
+   stay a `RegionError`, and when one fails the `~` changes are part of the error. Code in front of a region can
+   change what the compiler adds inside it: on a flash-attention kernel migrated to manual regions (gfx942,
+   compile level), a wait written in front of the loop or in front of the region kept the `~` lines as locked.
+   To make the warning an error, use Python's warning filter (pytest `-W error::flydsl.RegionWarning`).
+   `examples/experimental/region_modes/04-lock.py` shows an added nop between two regions.
+2. **`FLYDSL_REGION_MODE="*=auto"` (or `"auto"`) also switches a region written `mode="manual"`**; it left such
+   a region as it was. The mode of a region is the first that applies of: its name in a switch, `*=auto`, the
+   mode written on the region, the kernel default. The `region_mode` compile hint follows the same rule. A check
+   region becomes auto with a warning; a none region is left as it is, and naming one is an error. A locked
+   region that a switch makes auto is not compared with its lock (`region "qk": lock not compared:
+   FLYDSL_REGION_MODE ("*=auto") makes the region auto`); `FLYDSL_REGION_LOCK=update` under such a switch is a
+   `RegionError` and leaves the lock file. New context manager `flydsl.expr.region.drop_hints_in_manual()`:
+   scheduling hints of a helper shared with auto code are dropped in manual code and emitted in auto code.
+   The region-modes skill gains the script `record_launch`, which records the launch and the compile hints of a
+   host wrapper.
+3. **A buffer pointer of an element wider than one byte carries a byte offset**: the step is scaled once where it
+   is added, not at every access. Generated code of existing kernels changes: every buffer access of an element
+   wider than one byte, f32 included, has one shift less. Of 21 code objects of the repository's kernels compiled
+   for gfx942 and gfx950, 6 change: the hot loop of the bf16 GEMM is 6 instructions shorter on both targets, and
+   the other four keep the length of theirs. On gfx950 the evidence is compile level only; on gfx942 a device
+   run showed no change beyond noise (bf16 GEMM -0.06 %, fp8 GEMM +0.02 %, both inside the A/A band) and
+   bit-identical outputs. A recast toward a wider element keeps the byte address also where it is not a multiple
+   of the element (`i8` to `f32` at byte 5); it was rounded down. A committed lock of a region with such accesses
+   at a runtime index no longer matches: rewrite it with `FLYDSL_REGION_LOCK=update` (the lock of example 04 is
+   rewritten).
+4. **Under `hoist=True` the instruction that makes an anchored value stays in the loop when the anchor is the
+   value's only reader**, as the producer of a placed value does; what it reads can leave. With a second reader
+   the value is copied into the anchor's register in the loop and its producer can leave; of a value that reaches
+   the anchor through a copy, the copy stays. Example 09: the anchor in the loop costs its producer instead of a
+   copy (copies 3 -> 2, 13 instructions in the loop body). An instruction that left the loop and was then merged,
+   folded into its reader or deleted is a `removed` item with `"by": "hoisted"`, counted on its own line of the
+   text report. New hook `TargetInstrInfo::noteHoisted` (default: nothing); `fly-region-manual-hoist.patch`
+   replaced. With `-amdgpu-fly-manual-hoist` at 0, the default, the compiled code is unchanged.
+5. **`tools/region_compare.py`** compares, per region and instruction class, the manual build with the compiler's
+   auto build of the same source (`-- COMMAND` or two report directories; `--switch`, `--keep`); a locked region
+   can be compared. On a flash-attention kernel migrated to manual regions (gfx942, two head-size variants) the
+   manual build had 21 and 17 instructions more and 4 and 2 wide reads fewer.
+6. **The report names an address emitted away from where it was written**: a relocated item whose IR forms an
+   address is printed `address:`, and the head says how many of the relocated form an address. A lock error that
+   misses a locked instruction of a region where `hoist=True` took instructions out of the loop begins with their
+   count.
+7. **A packed instruction in a none region reads only the half of a 64-bit source that its `op_sel` and
+   `op_sel_hi` name** when both name the same half; the mix and matrix forms read the whole register. New
+   extension `fly-mir-raw-packed-reads.patch`, hidden `llc` switch `-amdgpu-fly-mir-raw-packed-reads` (on).
+8. **Example 09** (`09-hints_to_manual.py`): a loop with scheduler hints migrated to a manual region, then
+   `hoist=True` and `reg.anchor`; the five forms compared at compile level, and on a device each checked against
+   torch.
+9. Documents and skill: the lock sections (the warning, its cure, a change of LLVM or FlyDSL that fails a lock),
+   the switch rule, the helper, `region_compare.py`, the address lines, when the producer of an anchored value
+   stays under `hoist=True`, packed reads at launch.
+10. Limits: the lock has no strict spelling of its own; the warning filter makes the warning an error. The
+    `hoisted` count is a lower bound. Device runs: gfx942 only; `hoist=True` and `reg.anchor` are in no kernel of
+    the repository.
+
+## region-v0.6 (`36acb0bd20c1`)
 
 Loop-invariant arithmetic may leave the loop of a manual region; a value is held in a register class without a
 register chosen.
