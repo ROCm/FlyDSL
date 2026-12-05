@@ -1,0 +1,580 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+index d02432a33..6493e4cd7 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.cpp
+@@ -273,10 +273,10 @@
+ ///   is an instruction that ends the program, returns or branches to an
+ ///   address in a register (checkNoWayOut);
+ ///   reads M0 before it writes it only where the raw regions in front of it
+-///   write M0 on every way to it (checkM0In), in a function in which no
+-///   instruction of the compiler writes M0 (checkFlyMIRRawEmitted): M0 is a
+-///   register that the function reserves, so what stands in it is what raw
+-///   code wrote;
++///   write M0 on every way to it (checkM0In), and where no instruction of
++///   the compiler writes M0 between such a write and the read
++///   (checkFlyMIRRawEmitted): M0 is a register that the function reserves,
++///   so what stands in it there is what raw code wrote;
+ ///   writes no register that the function keeps for itself and binds no
+ ///   value to one (checkVectorLimit, checkScalarLimit, checkReservedWrites);
+ ///   says what it writes from selection on: FLY_MIR_RAW_REGION, and
+@@ -366,6 +366,7 @@
+ #include "Utils/AMDGPUBaseInfo.h"
+ #include "llvm/ADT/BitVector.h"
+ #include "llvm/ADT/DepthFirstIterator.h"
++#include "llvm/ADT/PostOrderIterator.h"
+ #include "llvm/ADT/SetVector.h"
+ #include "llvm/ADT/SmallPtrSet.h"
+ #include "llvm/ADT/StringExtras.h"
+@@ -454,6 +455,15 @@ static cl::opt<bool> FlyMIRRawPackedReads(
+              "half of a 64-bit source that its op_sel and op_sel_hi bits "
+              "name (off: the whole register)"));
+ 
++// Off, a write of M0 by the compiler anywhere in a function is taken to reach
++// every raw region that reads M0 as the raw regions in front of it left it.
++static cl::opt<bool> FlyMIRRawM0Paths(
++    "amdgpu-fly-mir-raw-m0-paths", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: a raw region that reads M0 as the raw regions in front "
++             "of it left it is refused only where an instruction of the "
++             "compiler writes M0 on a way to that read (off: wherever one "
++             "writes M0 in the function)"));
++
+ namespace llvm {
+ // Defined in CodeGen/BranchFolding.cpp, where it switches the block moves of
+ // a function that has a raw region with exits. Here: off, M0 stands nowhere
+@@ -4113,7 +4123,8 @@ static void validateRegionCalls(MachineFunction &MF, ArrayRef<CallBase *> Calls,
+         describeCall(*Calls[I]) +
+             "reads m0 before the raw region writes it (first at " +
+             describeItem(*Regions[I], getM0ReadAt(Flows[I], TRI)) +
+-            "): a flag cannot be passed into a raw region");
++            "): M0 cannot be passed into a raw region. fix: write M0 inside "
++            "the region before this instruction");
+   if (!NoM0.empty()) {
+     RemoveCalls();
+     return;
+@@ -4457,6 +4468,25 @@ void AMDGPU::reportFlyMIRRawInst(const MachineInstr &MI, const Twine &Why) {
+   MF.getInfo<SIMachineFunctionInfo>()->setFlyMIRRawReported();
+ }
+ 
++/// Whether \p MI is S_SET_GPR_IDX_ON, or the bundle that starts with it. Its
++/// description names M0 among what it reads because it sets some bits of M0
++/// and leaves the others: it takes no value from M0, so it is a write of M0
++/// and not a reader of what stood there.
++static bool keepsRestOfM0(const MachineInstr &MI) {
++  if (MI.getOpcode() == AMDGPU::S_SET_GPR_IDX_ON)
++    return true;
++  if (!MI.isBundle())
++    return false;
++  const SIRegisterInfo &TRI =
++      *MI.getMF()->getSubtarget<GCNSubtarget>().getRegisterInfo();
++  for (auto I = std::next(MI.getIterator()), E = MI.getParent()->instr_end();
++       I != E && I->isBundledWithPred(); ++I)
++    if (I->readsRegister(AMDGPU::M0, &TRI) ||
++        I->modifiesRegister(AMDGPU::M0, &TRI))
++      return I->getOpcode() == AMDGPU::S_SET_GPR_IDX_ON;
++  return false;
++}
++
+ /// The first instruction of the compiler on a path from the start of one of
+ /// the blocks \p Starts that reads \p Reg with no write of it in front on
+ /// that path, or null. An instruction of a raw region that reads \p Reg so
+@@ -4476,7 +4506,8 @@ findReadBeforeWrite(ArrayRef<const MachineBasicBlock *> Starts, MCRegister Reg,
+     for (const MachineInstr &MI : MBB->instrs()) {
+       if (MI.isDebugInstr())
+         continue;
+-      if (MI.readsRegister(Reg, &TRI) && !SIInstrInfo::isFlyMIRRaw(MI))
++      if (MI.readsRegister(Reg, &TRI) && !SIInstrInfo::isFlyMIRRaw(MI) &&
++          !(Reg == AMDGPU::M0 && FlyMIRRawM0Paths && keepsRestOfM0(MI)))
+         return &MI;
+       if (MI.modifiesRegister(Reg, &TRI)) {
+         Written = true;
+@@ -4711,6 +4742,62 @@ static void checkEmitted(const MachineFunction &MF, const RawRegion &R) {
+   }
+ }
+ 
++/// An instruction of the compiler whose M0 an instruction of a raw region
++/// of \p MF reads, which \p Reader gets, or null. The compiler's instruction
++/// wrote M0 last on some way to the reader: one behind every reader, or with
++/// a raw region that writes M0 on every way from it to a reader, is none. A
++/// call of a function counts as a write of M0 (its register mask does not
++/// keep M0), and so does inline assembly that names M0 among what it writes;
++/// inline assembly that does not name it does not.
++static const MachineInstr *findCompilerM0Read(const MachineFunction &MF,
++                                              const SIRegisterInfo &TRI,
++                                              const MachineInstr *&Reader) {
++  // Last is the compiler's instruction that wrote M0 last, or null where
++  // raw code did or nothing has. Returns whether MI reads what Last wrote.
++  auto Step = [&TRI](const MachineInstr &MI, const MachineInstr *&Last) {
++    if (MI.isMetaInstruction() || SIInstrInfo::isFlyMIRRawPseudo(MI.getOpcode()))
++      return false;
++    if (SIInstrInfo::isFlyMIRRaw(MI)) {
++      if (Last && MI.readsRegister(AMDGPU::M0, &TRI))
++        return true;
++      if (MI.modifiesRegister(AMDGPU::M0, &TRI))
++        Last = nullptr;
++    } else if (!MI.isBundledWithPred() &&
++               MI.modifiesRegister(AMDGPU::M0, &TRI)) {
++      // The head of a bundle speaks for the instructions in it.
++      Last = &MI;
++    }
++    return false;
++  };
++
++  // In: a compiler's instruction that wrote M0 last on some way to the start
++  // of the block; no entry where there is none. An entry is never changed,
++  // so the loop ends.
++  DenseMap<const MachineBasicBlock *, const MachineInstr *> In;
++  ReversePostOrderTraversal<const MachineFunction *> Order(&MF);
++  for (bool Changed = true; Changed;) {
++    Changed = false;
++    for (const MachineBasicBlock *MBB : Order) {
++      const MachineInstr *Last = In.lookup(MBB);
++      for (const MachineInstr &MI : MBB->instrs())
++        Step(MI, Last);
++      if (!Last)
++        continue;
++      for (const MachineBasicBlock *Succ : MBB->successors())
++        Changed |= In.try_emplace(Succ, Last).second;
++    }
++  }
++  for (const MachineBasicBlock &MBB : MF) {
++    const MachineInstr *Last = In.lookup(&MBB);
++    for (const MachineInstr &MI : MBB.instrs())
++      if (Step(MI, Last)) {
++        Reader = &MI;
++        return Last;
++      }
++  }
++  return nullptr;
++}
++
+ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+   // After an error of a pass behind the expansion the code is known not to
+   // be the code written.
+@@ -4721,13 +4808,9 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+ 
+   // A raw region that reads M0 as the raw regions in front of it left it
+   // (checkM0In) was accepted on the word that nothing outside the raw
+-  // regions writes M0. Selection writes M0 for some of what it lowers, and
+-  // that is not seen before the machine code is; here it is. The check is by
+-  // function, not by the paths between the raw regions: an instruction
+-  // outside the raw regions that writes M0 anywhere in the function is the
+-  // error. A call of a function counts as one wherever it stands (its
+-  // register mask does not keep M0), and so does inline assembly that names
+-  // M0 among what it writes; inline assembly that does not name it does not.
++  // regions writes M0 between that write and the read. Selection writes M0
++  // for some of what it lowers, and that is not seen before the machine code
++  // is; here it is.
+   auto Taker =
+       find_if(getRegions(MF), [](const std::shared_ptr<const RawRegion> &R) {
+         return R->TakesM0;
+@@ -4736,23 +4819,42 @@ void AMDGPU::checkFlyMIRRawEmitted(const MachineFunction &MF) {
+     return;
+   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
+   const SIRegisterInfo &TRI = *ST.getRegisterInfo();
+-  for (const MachineBasicBlock &MBB : MF)
+-    for (const MachineInstr &MI : MBB.instrs()) {
+-      if (MI.isMetaInstruction() || SIInstrInfo::isFlyMIRRaw(MI) ||
+-          SIInstrInfo::isFlyMIRRawPseudo(MI.getOpcode()) ||
+-          !MI.modifiesRegister(AMDGPU::M0, &TRI))
+-        continue;
+-      AMDGPU::reportFlyMIRRaw(
+-          MF.getFunction(), MI.getDebugLoc(),
+-          "raw region " + Twine((*Taker)->Id) +
+-              ": reads m0 as the raw regions in front of it left it, and '" +
+-              ST.getInstrInfo()->getName(MI.getOpcode()) +
+-              "' in this function, outside the raw regions, writes m0 (an "
+-              "instruction selection made, a call, or inline assembly that "
+-              "names m0): write m0 in the raw region that reads it, or take "
+-              "that code out of the kernel");
+-      return;
+-    }
++  if (!FlyMIRRawM0Paths) {
++    // By function, not by the ways between the raw regions.
++    for (const MachineBasicBlock &MBB : MF)
++      for (const MachineInstr &MI : MBB.instrs()) {
++        if (MI.isMetaInstruction() || SIInstrInfo::isFlyMIRRaw(MI) ||
++            SIInstrInfo::isFlyMIRRawPseudo(MI.getOpcode()) ||
++            !MI.modifiesRegister(AMDGPU::M0, &TRI))
++          continue;
++        AMDGPU::reportFlyMIRRaw(
++            MF.getFunction(), MI.getDebugLoc(),
++            "raw region " + Twine((*Taker)->Id) +
++                ": reads m0 as the raw regions in front of it left it, and '" +
++                ST.getInstrInfo()->getName(MI.getOpcode()) +
++                "' in this function, outside the raw regions, writes m0 (an "
++                "instruction selection made, a call, or inline assembly that "
++                "names m0): write m0 in the raw region that reads it, or take "
++                "that code out of the kernel");
++        return;
++      }
++    return;
++  }
++  const MachineInstr *Reader = nullptr;
++  const MachineInstr *Writer = findCompilerM0Read(MF, TRI, Reader);
++  if (!Writer)
++    return;
++  unsigned Region = 0, Item = 0;
++  AMDGPU::getFlyMIRRawItem(*Reader, Region, Item);
++  AMDGPU::reportFlyMIRRaw(
++      MF.getFunction(), Writer->getDebugLoc(),
++      "raw region " + Twine(Region) +
++          ": reads m0 as the raw regions in front of it left it, and '" +
++          ST.getInstrInfo()->getName(Writer->getOpcode()) +
++          "', outside the raw regions, writes m0 on a way to that read (an "
++          "instruction selection made, a call, or inline assembly that names "
++          "m0). fix: write m0 in the raw region that reads it, or move that "
++          "code in front of the raw region that writes m0");
+ }
+ 
+ /// The code of the compiler that the raw region \p R of \p MF runs into, as
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
+index b86946d03..7ed7d251d 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIRRaw.h
+@@ -165,8 +165,8 @@ void reportFlyMIRRawInst(const MachineInstr &MI, const Twine &Why);
+ /// instructions either; the code in front of and behind a raw region inside
+ /// a kernel is the compiler's and is not compared, but code behind it must
+ /// not read SCC, VCC or M0 as the raw region left it, no instruction of the
+-/// compiler writes M0 in a function with a raw region that reads M0 as the
+-/// raw regions in front of it left it, and the instructions that save and
++/// compiler writes M0 on a way from the raw regions that write it to a raw
++/// region that reads M0 as they left it, and the instructions that save and
+ /// restore EXEC and the mode register around it (markFlyMIRRawEdge) must be
+ /// there, as many as the raw region needs. A
+ /// difference is an error that names the first instruction that differs, one
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll
+index 339d0bd6d..e4fb40920 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-errors.ll
+@@ -14,7 +14,7 @@
+ ; function compiles, which the last RUN line checks.
+ 
+ ; The raw region in front does not write M0.
+-; CHECK: error: {{.*}} in function no_write {{.*}}: fly.mir.raw: raw region 2: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CHECK: error: {{.*}} in function no_write {{.*}}: fly.mir.raw: raw region 2: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ ; CTL-LABEL: {{^}}no_write:
+ ; CTL: ; fly_mir_raw id(2)
+ define amdgpu_kernel void @no_write() #0 {
+@@ -30,7 +30,7 @@ define amdgpu_kernel void @no_write() #0 {
+ ; M0 is written on one way only: the first raw region writes it behind the
+ ; branch to its exit, and the raw region behind the exit is reached without
+ ; that write. The raw region at the end of the other way reads it and stands.
+-; CHECK: error: {{.*}} in function one_way {{.*}}: fly.mir.raw: raw region 5: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CHECK: error: {{.*}} in function one_way {{.*}}: fly.mir.raw: raw region 5: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ ; CTL-LABEL: {{^}}one_way:
+ ; CTL: ; fly_mir_raw id(5)
+ define amdgpu_kernel void @one_way() #0 {
+@@ -58,7 +58,7 @@ done:
+ ; The first raw region of the function: at the entry of a function M0 is
+ ; nobody's. The way back of the loop, on which the raw region wrote M0
+ ; itself, does not make up for the way in.
+-; CHECK: error: {{.*}} in function way_in {{.*}}: fly.mir.raw: raw region 6: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CHECK: error: {{.*}} in function way_in {{.*}}: fly.mir.raw: raw region 6: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ ; CTL-LABEL: {{^}}way_in:
+ ; CTL: ; fly_mir_raw id(6)
+ define amdgpu_kernel void @way_in() #0 {
+@@ -80,7 +80,7 @@ done:
+ 
+ ; Inline assembly between the writer and the reader: what it writes is not
+ ; known.
+-; CHECK: error: {{.*}} in function asm_between {{.*}}: fly.mir.raw: raw region 8: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CHECK: error: {{.*}} in function asm_between {{.*}}: fly.mir.raw: raw region 8: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ ; CTL-LABEL: {{^}}asm_between:
+ ; CTL: ; fly_mir_raw id(8)
+ define amdgpu_kernel void @asm_between() #0 {
+@@ -96,7 +96,7 @@ define amdgpu_kernel void @asm_between() #0 {
+ 
+ ; A call of a function between the writer and the reader: what the callee
+ ; writes is not known either.
+-; CHECK: error: {{.*}} in function call_between {{.*}}: fly.mir.raw: raw region 12: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CHECK: error: {{.*}} in function call_between {{.*}}: fly.mir.raw: raw region 12: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ ; CTL-LABEL: {{^}}call_between:
+ ; CTL: ; fly_mir_raw id(12)
+ define amdgpu_kernel void @call_between() #0 {
+@@ -110,56 +110,73 @@ define amdgpu_kernel void @call_between() #0 {
+   ret void
+ }
+ 
+-; An instruction outside the raw regions that writes M0. The raw regions
+-; pass the checks of the IR, where selection has not run; the message of a
+-; wave is lowered to a copy into M0, which the last check before the
+-; function is emitted finds. The function is refused wherever the
+-; instruction stands: here behind both raw regions.
+-; CHECK: error: {{.*}} in function selected_write {{.*}}: fly.mir.raw: raw region 10: reads m0 as the raw regions in front of it left it, and '{{[A-Z_0-9a-z]+}}' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the kernel
+-; CTL-LABEL: {{^}}selected_write:
++; An instruction outside the raw regions that writes M0 between the writer
++; and the reader. The raw regions pass the checks of the IR, where selection
++; has not run; the message of a wave is lowered to a copy into M0, which the
++; last check before the function is emitted finds. The same instruction
++; where it does not reach the read is accepted
++; (fly-mir-raw-region-m0-paths.ll).
++; CHECK: error: {{.*}} in function selected_between {{.*}}: fly.mir.raw: raw region 10: reads m0 as the raw regions in front of it left it, and '{{[A-Z_0-9a-z]+}}', outside the raw regions, writes m0 on a way to that read (an instruction selection made, a call, or inline assembly that names m0). fix: write m0 in the raw region that reads it, or move that code in front of the raw region that writes m0
++; CTL-LABEL: {{^}}selected_between:
+ ; CTL: ; fly_mir_raw id(10)
+-define amdgpu_kernel void @selected_write(i32 %a) #0 {
++define amdgpu_kernel void @selected_between(i32 %a) #0 {
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 9, !{
+     !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 10, !{
+     !{!"S_MOV_B32", !"s62", i64 1},
+     !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
+     !{!"S_MOV_B32", !"s63", i64 1}}})
+-  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
+   ret void
+ }
+ 
+-; A call of a function behind both raw regions. The IR check accepts the
+-; read: nothing stands between the writer and the reader. The check of the
+-; emitted code counts the call as a write of M0 wherever it stands in the
+-; function.
+-; CHECK: error: {{.*}} in function call_behind {{.*}}: fly.mir.raw: raw region 14: reads m0 as the raw regions in front of it left it, and 'SI_CALL' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the kernel
+-; CTL-LABEL: {{^}}call_behind:
++; The write stands on one of two ways from the writer to the reader: one way
++; is enough.
++; CHECK: error: {{.*}} in function selected_on_one_way {{.*}}: fly.mir.raw: raw region 14: reads m0 as the raw regions in front of it left it, and '{{[A-Z_0-9a-z]+}}', outside the raw regions, writes m0 on a way to that read (an instruction selection made, a call, or inline assembly that names m0). fix: write m0 in the raw region that reads it, or move that code in front of the raw region that writes m0
++; CTL-LABEL: {{^}}selected_on_one_way:
+ ; CTL: ; fly_mir_raw id(14)
+-define amdgpu_kernel void @call_behind() #0 {
++define amdgpu_kernel void @selected_on_one_way(i32 %a, i32 %c) #0 {
++entry:
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 13, !{
+     !{!"S_MOV_B32", !"m0", i64 4}}})
++  %t = icmp eq i32 %c, 0
++  br i1 %t, label %side, label %join
++
++side:
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  br label %join
++
++join:
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 14, !{
+     !{!"S_MOV_B32", !"s62", i64 1},
+     !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
+     !{!"S_MOV_B32", !"s63", i64 1}}})
+-  call void @callee()
+   ret void
+ }
+ 
+-; Inline assembly behind both raw regions that names M0 among what it
+-; writes counts as a write of M0 too.
+-; CHECK: error: {{.*}} in function asm_behind {{.*}}: fly.mir.raw: raw region 16: reads m0 as the raw regions in front of it left it, and 'INLINEASM' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the kernel
+-; CTL-LABEL: {{^}}asm_behind:
++; The write stands behind the reader in a loop: the next turn of the loop
++; reads what it wrote.
++; CHECK: error: {{.*}} in function selected_around_loop {{.*}}: fly.mir.raw: raw region 16: reads m0 as the raw regions in front of it left it, and '{{[A-Z_0-9a-z]+}}', outside the raw regions, writes m0 on a way to that read (an instruction selection made, a call, or inline assembly that names m0). fix: write m0 in the raw region that reads it, or move that code in front of the raw region that writes m0
++; CTL-LABEL: {{^}}selected_around_loop:
+ ; CTL: ; fly_mir_raw id(16)
+-define amdgpu_kernel void @asm_behind() #0 {
++define amdgpu_kernel void @selected_around_loop(i32 %a, i32 %n) #0 {
++entry:
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 15, !{
+     !{!"S_MOV_B32", !"m0", i64 4}}})
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 16, !{
+     !{!"S_MOV_B32", !"s62", i64 1},
+     !{!"S_ADD_U32", !"s62", !"m0", i64 1}, ; OFFENDING
+     !{!"S_MOV_B32", !"s63", i64 1}}})
+-  call void asm sideeffect "s_nop 0", "~{m0}"()
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  %i.next = add i32 %i, 1
++  %more = icmp ult i32 %i.next, %n
++  br i1 %more, label %loop, label %done
++
++done:
+   ret void
+ }
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-paths.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-paths.ll
+new file mode 100644
+index 000000000..608886e39
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0-paths.ll
+@@ -0,0 +1,150 @@
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs < %s | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs < %s | FileCheck %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs -O0 < %s | FileCheck -check-prefix=O0 %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -S %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs | FileCheck %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-mir-raw-m0-paths=false -filetype=null %s 2>&1 | FileCheck -check-prefix=WHOLE %s
++
++; A raw region inside a kernel (llvm.amdgcn.fly.mir.raw.region) that reads M0
++; as the raw regions in front of it left it, in a function in which the
++; compiler writes M0 too, where that write does not reach the read: it stands
++; behind the reader, in front of the writer, or on a way that does not lead
++; to the reader. The refused shapes, a write of the compiler between the
++; writer and the reader, are in fly-mir-raw-region-m0-errors.ll.
++
++; The message of a wave is lowered to a copy into M0. Behind the reader it
++; changes nothing that the reader saw.
++; WHOLE: error: {{.*}} in function write_behind {{.*}}: fly.mir.raw: raw region {{[0-9]+}}: reads m0 as the raw regions in front of it left it, and 'S_MOV_B32' in this function, outside the raw regions, writes m0
++; CHECK-LABEL: {{^}}write_behind:
++; CHECK:      s_mov_b32 m0, 4
++; CHECK:      s_add_u32 s62, m0, 1
++; CHECK:      s_mov_b32 m0, s{{[0-9]+}}
++; CHECK:      s_sendmsg sendmsg(MSG_INTERRUPT)
++; O0-LABEL: {{^}}write_behind:
++; O0: s_add_u32 s62, m0, 1
++; O0: s_sendmsg sendmsg(MSG_INTERRUPT)
++define amdgpu_kernel void @write_behind(i32 %a) #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 1, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 2, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  ret void
++}
++
++; A call of a function counts as a write of M0. Behind the reader it is none
++; that the reader sees.
++; CHECK-LABEL: {{^}}call_behind:
++; CHECK: s_mov_b32 m0, 4
++; CHECK: s_add_u32 s62, m0, 1
++; CHECK: s_swappc_b64
++define amdgpu_kernel void @call_behind() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 3, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 4, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  call void @callee()
++  ret void
++}
++
++; Inline assembly that names M0 among what it writes, behind the reader.
++; CHECK-LABEL: {{^}}asm_behind:
++; CHECK: s_mov_b32 m0, 4
++; CHECK: s_add_u32 s62, m0, 1
++; CHECK: s_nop 0
++define amdgpu_kernel void @asm_behind() #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 5, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 6, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  call void asm sideeffect "s_nop 0", "~{m0}"()
++  ret void
++}
++
++; In front of the writer: the raw region writes M0 after it.
++; CHECK-LABEL: {{^}}write_in_front:
++; CHECK:      s_sendmsg sendmsg(MSG_INTERRUPT)
++; CHECK:      s_mov_b32 m0, 4
++; CHECK:      s_add_u32 s62, m0, 1
++define amdgpu_kernel void @write_in_front(i32 %a) #0 {
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 7, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 8, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  ret void
++}
++
++; Between two writers: the second raw region writes M0 again, and the reader
++; reads that.
++; CHECK-LABEL: {{^}}written_again:
++; CHECK:      s_mov_b32 m0, 4
++; CHECK:      s_sendmsg sendmsg(MSG_INTERRUPT)
++; CHECK:      s_mov_b32 m0, 5
++; CHECK:      s_add_u32 s62, m0, 1
++define amdgpu_kernel void @written_again(i32 %a) #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 9, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 10, !{
++    !{!"S_MOV_B32", !"m0", i64 5}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 11, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  ret void
++}
++
++; The same with an element of a vector written at an index that is not a
++; constant: the instruction that switches the index mode on sets some bits
++; of M0 and is described as a reader of M0 for the bits it leaves. It reads
++; no value that the first raw region left, so it is a write between the two
++; writers as the message is.
++; CHECK-LABEL: {{^}}indexed_between_writers:
++; CHECK:      s_mov_b32 m0, 4
++; CHECK:      s_set_gpr_idx_on
++; CHECK:      s_mov_b32 m0, 5
++; CHECK:      s_add_u32 s62, m0, 1
++define amdgpu_kernel void @indexed_between_writers(ptr addrspace(1) %out, i32 %a) #0 {
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 12, !{
++    !{!"S_MOV_B32", !"m0", i64 4}}})
++  %xl = load <16 x i32>, ptr addrspace(1) %out
++  %xv = add <16 x i32> %xl, splat (i32 3)
++  %xe = insertelement <16 x i32> %xv, i32 77, i32 %a
++  store volatile <16 x i32> %xe, ptr addrspace(1) %out
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 13, !{
++    !{!"S_MOV_B32", !"m0", i64 5}}})
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 14, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  ret void
++}
++
++; On the way that an exit of the writer takes, which does not lead to the
++; reader.
++; CHECK-LABEL: {{^}}off_the_way:
++; CHECK: s_mov_b32 m0, 4
++; CHECK: s_add_u32 s62, m0, 1
++; CHECK: s_sendmsg sendmsg(MSG_INTERRUPT)
++define amdgpu_kernel void @off_the_way(i32 %a) #0 {
++entry:
++  callbr void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 15, !{
++      !{!"S_MOV_B32", !"s60", i64 9},
++      !{!"S_MOV_B32", !"m0", i64 4},
++      !{!"S_CMP_EQ_U32", !"s60", i64 0},
++      !{!"S_CBRANCH_SCC1", !"@exit0"}}})
++      to label %read [label %side]
++
++read:
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.raw.region(metadata !{i32 16, !{
++    !{!"S_ADD_U32", !"s62", !"m0", i64 1}}})
++  br label %done
++
++side:
++  call void @llvm.amdgcn.s.sendmsg(i32 1, i32 %a)
++  br label %done
++
++done:
++  ret void
++}
++
++declare void @llvm.amdgcn.fly.mir.raw.region(metadata, ...)
++declare void @llvm.amdgcn.s.sendmsg(i32, i32)
++declare void @callee()
++attributes #0 = { nounwind }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll
+index 8ec82fa31..d582cbba8 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-m0.ll
+@@ -20,11 +20,11 @@
+ 
+ ; With -amdgpu-fly-mir-raw-region-m0-order=false M0 stands nowhere: each raw
+ ; region of this file that reads M0 before it writes it is refused.
+-; OFF: error: {{.*}} in function plain {{.*}}: fly.mir.raw: raw region 2: reads m0 before the raw region writes it (first at pos 0 ('S_MOV_B32')): a flag cannot be passed into a raw region
+-; OFF: error: {{.*}} in function kept {{.*}}: fly.mir.raw: raw region 5: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
+-; OFF: error: {{.*}} in function exits {{.*}}: fly.mir.raw: raw region 8: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
+-; OFF: error: {{.*}} in function exits {{.*}}: fly.mir.raw: raw region 9: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
+-; OFF: error: {{.*}} in function two_writers {{.*}}: fly.mir.raw: raw region 12: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; OFF: error: {{.*}} in function plain {{.*}}: fly.mir.raw: raw region 2: reads m0 before the raw region writes it (first at pos 0 ('S_MOV_B32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
++; OFF: error: {{.*}} in function kept {{.*}}: fly.mir.raw: raw region 5: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
++; OFF: error: {{.*}} in function exits {{.*}}: fly.mir.raw: raw region 8: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
++; OFF: error: {{.*}} in function exits {{.*}}: fly.mir.raw: raw region 9: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
++; OFF: error: {{.*}} in function two_writers {{.*}}: fly.mir.raw: raw region 12: reads m0 before the raw region writes it (first at pos 0 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ 
+ ; Two raw regions one behind the other: the first writes M0, the second reads
+ ; it. The second writes no flag, so the instruction that stands for it says
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state-errors.ll
+index 7eeb42d94..f4f3890d7 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state-errors.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-mir-raw-region-state-errors.ll
+@@ -31,7 +31,7 @@ define amdgpu_kernel void @reads_vcc(ptr addrspace(1) %out, i32 %a) #0 {
+   ret void
+ }
+ 
+-; CHECK: error: {{.*}} in function reads_m0 {{.*}}: fly.mir.raw: raw region 22: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): a flag cannot be passed into a raw region
++; CHECK: error: {{.*}} in function reads_m0 {{.*}}: fly.mir.raw: raw region 22: reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction
+ ; CTL-LABEL: {{^}}reads_m0:
+ ; CTL: ; fly_mir_raw id(22)
+ define amdgpu_kernel void @reads_m0(ptr addrspace(1) %out, i32 %a) #0 {

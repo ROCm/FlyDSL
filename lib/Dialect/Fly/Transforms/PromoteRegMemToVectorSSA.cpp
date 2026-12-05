@@ -15,9 +15,11 @@
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/RegionGraphTraits.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Transforms/CSE.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -56,7 +58,16 @@ namespace fly {
 namespace {
 
 using VectorValue = TypedValue<VectorType>;
+/// The vector SSA value of each allocation at one point of the function. A
+/// null value stands for an allocation that has no single value there: the
+/// blocks that lead to the point left different values in it.
 using RegMem2VectorSSAMap = DenseMap<MakePtrOp, VectorValue>;
+
+/// The error for an access that needs the value of such an allocation.
+const char *const kMergedRegMem =
+    "register memory is read, or written in part, where paths that left different values in it "
+    "meet (a raw region with an exit and a place make such paths). fix: write the whole register "
+    "memory after the place and before this access, or write it only before the raw region";
 
 /// The lanes an access covers in its allocation's vector SSA value.
 struct RegAccessInfo {
@@ -516,22 +527,58 @@ private:
                                            IntegerType::get(root.getContext(), info.laneBits));
     }
 
+    // Each block is rewritten into a new one. Reverse post-order puts a block
+    // after every block that dominates it, so a value is cloned before its
+    // uses, and after at least one of its predecessors. A block that no path
+    // reaches is not in the order and goes with the old blocks.
     Block *oldEntry = &funcOp.getBody().front();
-    Block *newEntry = opBuilder.createBlock(&funcOp.getBody());
-    for (BlockArgument arg : oldEntry->getArguments())
-      newEntry->addArgument(arg.getType(), arg.getLoc());
+    SmallVector<Block *> oldBlocks;
+    llvm::ReversePostOrderTraversal<Region *> order(&funcOp.getBody());
+    oldBlocks.assign(order.begin(), order.end());
 
+    // One mapping for the function: a later block uses values of an earlier
+    // one, and a cloned terminator takes the new blocks as its successors.
     IRMapping mapping;
-    for (auto it : llvm::zip(oldEntry->getArguments(), newEntry->getArguments()))
-      mapping.map(std::get<0>(it), std::get<1>(it));
+    SmallVector<Block *> newBlocks;
+    for (Block *oldBlock : oldBlocks) {
+      Block *newBlock = opBuilder.createBlock(&funcOp.getBody());
+      for (BlockArgument arg : oldBlock->getArguments())
+        mapping.map(arg, newBlock->addArgument(arg.getType(), arg.getLoc()));
+      mapping.map(oldBlock, newBlock);
+      newBlocks.push_back(newBlock);
+    }
 
-    RegMem2VectorSSAMap state;
-    if (failed(rewriteBlock(oldEntry, newEntry, mapping, state))) {
-      newEntry->erase();
+    auto eraseBlocks = [](ArrayRef<Block *> blocks) {
+      for (Block *block : blocks)
+        block->dropAllReferences();
+      for (Block *block : blocks)
+        block->erase();
+    };
+
+    BlockStates exitStates;
+    SmallVector<LoopEntry> loopEntries;
+    bool failedRewrite = false;
+    for (auto [oldBlock, newBlock] : llvm::zip(oldBlocks, newBlocks)) {
+      RegMem2VectorSSAMap state;
+      if (oldBlock != oldEntry)
+        enterBlock(oldBlock, exitStates, state, loopEntries);
+      if (failed(rewriteBlock(oldBlock, newBlock, mapping, state))) {
+        failedRewrite = true;
+        break;
+      }
+      exitStates[oldBlock] = std::move(state);
+    }
+    if (failedRewrite || failed(checkLoopEntries(loopEntries, exitStates))) {
+      eraseBlocks(newBlocks);
       return failure();
     }
 
-    oldEntry->erase();
+    SmallVector<Block *> allOldBlocks;
+    for (Block &block : funcOp.getBody()) {
+      if (!llvm::is_contained(newBlocks, &block))
+        allOldBlocks.push_back(&block);
+    }
+    eraseBlocks(allOldBlocks);
     cleanupDeadOps(funcOp);
 
     // Addresses of promoted allocations are rewritten from a poison
@@ -810,22 +857,164 @@ private:
         ArrayRef<int64_t>{1});
   }
 
+  using BlockStates = DenseMap<Block *, RegMem2VectorSSAMap>;
+
+  /// A block that a later block of the order branches back to, with the
+  /// state the rewrite gave it at its top.
+  struct LoopEntry {
+    Block *from;
+    Block *header;
+    RegMem2VectorSSAMap state;
+  };
+
+  /// The allocations that `block` stores to, also inside its nested regions.
+  void collectStoredRoots(Block *block, DenseSet<MakePtrOp> &roots) {
+    block->walk([&](Operation *op) {
+      if (auto storeOp = dyn_cast<PtrStoreOp>(op)) {
+        if (auto slot = getPromotedSlot(storeOp.getPtr()))
+          roots.insert(slot->first);
+      }
+    });
+  }
+
+  /// The blocks on a path from `header` to `from`, both included.
+  void collectLoopBlocks(Block *header, Block *from, DenseSet<Block *> &blocks) {
+    DenseSet<Block *> reached;
+    SmallVector<Block *> worklist = {header};
+    while (!worklist.empty()) {
+      Block *block = worklist.pop_back_val();
+      if (reached.insert(block).second)
+        worklist.append(block->succ_begin(), block->succ_end());
+    }
+    worklist.push_back(from);
+    while (!worklist.empty()) {
+      Block *block = worklist.pop_back_val();
+      if (reached.contains(block) && blocks.insert(block).second)
+        worklist.append(block->pred_begin(), block->pred_end());
+    }
+  }
+
+  /// Sets `state` to the state at the top of `block`, which is not the entry
+  /// block. `exitStates` holds the state at the end of each block before
+  /// `block` in the order.
+  ///
+  /// The successors of a raw region take no block arguments, so a block has
+  /// the value of an allocation only where every predecessor leaves the same
+  /// one. Where they differ the allocation has no value (null) until a store
+  /// writes all of it.
+  void enterBlock(Block *block, const BlockStates &exitStates, RegMem2VectorSSAMap &state,
+                  SmallVectorImpl<LoopEntry> &loopEntries) {
+    SmallVector<Block *> laterPreds;
+    bool first = true;
+    for (Block *pred : block->getPredecessors()) {
+      auto exitIt = exitStates.find(pred);
+      if (exitIt == exitStates.end()) {
+        laterPreds.push_back(pred);
+        continue;
+      }
+      if (first) {
+        state = exitIt->second;
+        first = false;
+        continue;
+      }
+      for (auto &entry : state) {
+        auto other = exitIt->second.find(entry.first);
+        if (other == exitIt->second.end() || other->second != entry.second)
+          entry.second = VectorValue();
+      }
+    }
+    assert(!first && "a block of the order follows one of its predecessors");
+
+    // A predecessor that comes later in the order closes a loop: its state is
+    // not known yet. What a block of the loop stores to has two values at the
+    // top of the loop, the one from before it and the one from the store.
+    for (Block *pred : laterPreds) {
+      DenseSet<Block *> loopBlocks;
+      collectLoopBlocks(block, pred, loopBlocks);
+      DenseSet<MakePtrOp> stored;
+      for (Block *loopBlock : loopBlocks)
+        collectStoredRoots(loopBlock, stored);
+      for (auto &entry : state) {
+        if (stored.contains(entry.first))
+          entry.second = VectorValue();
+      }
+    }
+    for (Block *pred : laterPreds)
+      loopEntries.push_back({pred, block, state});
+  }
+
+  /// The state taken at the top of a loop holds if the block that closes the
+  /// loop leaves it. It does not where the loop has a second way in that
+  /// brings another value.
+  LogicalResult checkLoopEntries(ArrayRef<LoopEntry> loopEntries, const BlockStates &exitStates) {
+    for (const LoopEntry &loopEntry : loopEntries) {
+      auto exitIt = exitStates.find(loopEntry.from);
+      // A block that no path reaches has no state and passes none.
+      if (exitIt == exitStates.end())
+        continue;
+      for (const auto &entry : loopEntry.state) {
+        if (!entry.second)
+          continue;
+        auto other = exitIt->second.find(entry.first);
+        if (other == exitIt->second.end() || other->second != entry.second)
+          return loopEntry.from->getTerminator()->emitOpError(
+              "register memory cannot be followed through this branch back into a loop that "
+              "has more than one way in. fix: enter the loop at one place only");
+      }
+    }
+    return success();
+  }
+
+  /// The value of an allocation that nothing has been written to.
+  VectorValue createUnwritten(OpBuilder &builder, Location loc, MakePtrOp makePtrOp) {
+    const RegAllocaInfo *info = getAllocaInfo(makePtrOp);
+    // A packed field is bitcast to its covering registers for register
+    // placement. LLVM tracks poison per integer value but undef per bit,
+    // so undef keeps the written bits without materializing padding.
+    if (isPlacedByteStorage(makePtrOp))
+      return cast<VectorValue>(LLVM::UndefOp::create(builder, loc, info->vectorSSATy).getResult());
+    return cast<VectorValue>(ub::PoisonOp::create(builder, loc, info->vectorSSATy).getResult());
+  }
+
+  /// A region op carries the allocations it touches in and out as values, so
+  /// each of them needs one at the op.
+  LogicalResult checkCarriedState(Operation *op, const RegMem2VectorSSAMap &state) {
+    if (llvm::none_of(state, [](const auto &entry) { return !entry.second; }))
+      return success();
+    SmallVector<MakePtrOp> touchedRoots;
+    if (failed(collectTouchedRegAlloca(op, touchedRoots)))
+      return failure();
+    for (MakePtrOp makePtrOp : touchedRoots) {
+      auto stateIt = state.find(makePtrOp);
+      if (stateIt != state.end() && !stateIt->second)
+        return op->emitOpError(kMergedRegMem);
+    }
+    return success();
+  }
+
   LogicalResult rewritePtrStore(PtrStoreOp storeOp, OpBuilder &builder, IRMapping &mapping,
                                 RegMem2VectorSSAMap &state) {
     auto access = getRegAccessInfo(storeOp.getPtr(), storeOp.getValue().getType());
     if (!access)
       return failure();
 
+    const RegAllocaInfo *info = getAllocaInfo(access->makePtrOp);
+    assert(info && "missing alloca info for register ptr.store");
+
+    auto loc = storeOp.getLoc();
     auto stateIt = state.find(access->makePtrOp);
     assert(stateIt != state.end() && "missing state for register ptr.store");
     VectorValue currentVec = stateIt->second;
+    if (!currentVec) {
+      // A store of the whole allocation needs no earlier value.
+      if (access->offset != 0 || access->width != info->vectorSSATy.getNumElements())
+        return storeOp.emitOpError(kMergedRegMem);
+      currentVec = createUnwritten(builder, loc, access->makePtrOp);
+    }
     VectorValue updatedVec;
 
-    auto loc = storeOp.getLoc();
     Value storedValue = mapping.lookupOrDefault(storeOp.getValue());
 
-    const RegAllocaInfo *info = getAllocaInfo(access->makePtrOp);
-    assert(info && "missing alloca info for register ptr.store");
     if (isPlacedByteStorage(access->makePtrOp)) {
       if (!isa<VectorType>(storedValue.getType()))
         storedValue = vector::FromElementsOp::create(
@@ -868,6 +1057,8 @@ private:
     auto stateIt = state.find(access->makePtrOp);
     assert(stateIt != state.end() && "missing state for register ptr.load");
     VectorValue currentVec = stateIt->second;
+    if (!currentVec)
+      return loadOp.emitOpError(kMergedRegMem);
 
     auto loc = loadOp.getLoc();
     Type resultType = loadOp.getResult().getType();
@@ -1183,19 +1374,11 @@ private:
         continue;
 
       if (auto makePtrOp = dyn_cast<MakePtrOp>(&op); makePtrOp && isRegValue(makePtrOp)) {
-        if (auto *info = getAllocaInfo(makePtrOp)) {
+        if (getAllocaInfo(makePtrOp)) {
           mapping.map(
               makePtrOp.getResult(),
               ub::PoisonOp::create(builder, makePtrOp.getLoc(), makePtrOp.getType()).getResult());
-          // A packed field is bitcast to its covering registers for register
-          // placement. LLVM tracks poison per integer value but undef per bit,
-          // so undef keeps the written bits without materializing padding.
-          if (isPlacedByteStorage(makePtrOp))
-            state[makePtrOp] = cast<VectorValue>(
-                LLVM::UndefOp::create(builder, makePtrOp.getLoc(), info->vectorSSATy).getResult());
-          else
-            state[makePtrOp] = cast<VectorValue>(
-                ub::PoisonOp::create(builder, makePtrOp.getLoc(), info->vectorSSATy).getResult());
+          state[makePtrOp] = createUnwritten(builder, makePtrOp.getLoc(), makePtrOp);
         } else {
           builder.clone(op, mapping);
         }
@@ -1222,6 +1405,8 @@ private:
         continue;
       }
 
+      if (isa<scf::ForOp, scf::IfOp, scf::WhileOp>(op) && failed(checkCarriedState(&op, state)))
+        return failure();
       if (auto forOp = dyn_cast<scf::ForOp>(&op)) {
         if (failed(rewriteForOp(forOp, builder, mapping, state)))
           return failure();

@@ -1,0 +1,318 @@
+diff --git a/llvm/include/llvm/CodeGen/TargetInstrInfo.h b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+index 541fa4a60..11d1526c6 100644
+--- a/llvm/include/llvm/CodeGen/TargetInstrInfo.h
++++ b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+@@ -495,6 +495,11 @@ public:
+   /// the loop \p MI is in, and the instruction it replaces is removed.
+   virtual bool shouldPRE(const MachineInstr &MI) const { return true; }
+ 
++  /// Return false if dead machine instruction elimination should leave
++  /// \p MI in place although nothing reads a result of it and its
++  /// description names no effect.
++  virtual bool shouldEraseDead(const MachineInstr &MI) const { return true; }
++
+   /// Return the debug location \p MI has once MachineLICM has taken it out
+   /// of its loop. The hook is called while \p MI is in its block. By default
+   /// the instruction has no location outside the loop.
+diff --git a/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp b/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
+index 67f924816..8da4d8853 100644
+--- a/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
++++ b/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
+@@ -16,6 +16,7 @@
+ #include "llvm/CodeGen/LiveRegUnits.h"
+ #include "llvm/CodeGen/MachineFunctionPass.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
++#include "llvm/CodeGen/TargetInstrInfo.h"
+ #include "llvm/CodeGen/TargetSubtargetInfo.h"
+ #include "llvm/InitializePasses.h"
+ #include "llvm/Pass.h"
+@@ -108,7 +109,7 @@ bool DeadMachineInstructionElimImpl::eliminateDeadMI(
+       if (MI.isDebugInstr())
+         continue;
+       // If the instruction is dead, delete it!
+-      if (MI.isDead(*MRI, &LivePhysRegs)) {
++      if (MI.isDead(*MRI, &LivePhysRegs) && TII->shouldEraseDead(MI)) {
+         if (MI.isPHI()) {
+           for (MachineBasicBlock *P : MBB->predecessors())
+             NeedsProcessing.insert(P);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+index 032b093dc..c89d8bb03 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+@@ -84,7 +84,13 @@
+ /// test before they touch it. Where the written form is not an encoding the
+ /// target has, the call is rejected: nothing repairs it behind the author's
+ /// back. One thing is not fenced, dead instruction elimination, so an
+-/// instruction that is gone at emission is reported.
++/// instruction that is gone at emission is reported. A call with no result is
++/// the exception: nothing can read a result of its instruction, so "nothing
++/// reads it" says nothing about it, and it is not removed as dead
++/// (SIInstrInfo::shouldEraseDead). Where the description of its instruction
++/// names no effect either (a delay, a pad), the call is kept as written
++/// without "keep": it would be removed wherever it stands otherwise, and its
++/// author wrote it to be in the code.
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPUISelFlyMachineOp.h"
+@@ -179,6 +185,13 @@ static cl::opt<bool> FlyMachineOpM0(
+              "there (off: the result keeps a register of its own and each "
+              "load copies it into M0)"));
+ 
++static cl::opt<bool> FlyMachineOpKeepNoResult(
++    "amdgpu-fly-machine-op-keep-no-result", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: a llvm.amdgcn.fly.mir.* call with no result is not "
++             "removed as dead, and is kept as written where its instruction "
++             "names no effect (off: such an instruction is removed where "
++             "nothing else holds it)"));
++
+ namespace {
+ 
+ /// Result count and chaining of one of the intrinsics.
+@@ -250,10 +263,14 @@ static const char DefTag[] = "fly-mir-def";
+ /// "<raw region>.<item>". Such an instruction is kept as written as well.
+ static const char RawTag[] = "fly-mir-raw";
+ 
++/// Prefix of the annotation behind KeptTag on an instruction that was
++/// selected from a call with no result; its suffix is the instruction name.
++static const char NoResultTag[] = "fly-mir-no-result";
++
+ /// Whether a tag with \p Prefix is part of the mark, not the call's own.
+ static bool isMarkTag(StringRef Prefix) {
+   return Prefix == KeptTag || Prefix == NamedTag || Prefix == DefTag ||
+-         Prefix == RawTag;
++         Prefix == RawTag || Prefix == NoResultTag;
+ }
+ 
+ /// The tags of the annotation \p MD in the order they are written: a tag or a
+@@ -300,6 +317,15 @@ static bool fitsConnectedReg(const Type *Ty, MCRegister Reg) {
+ /// that emission can tell if one is gone.
+ static const char KeptAttr[] = "amdgpu-fly-mir-kept";
+ 
++/// Whether a call of the flavour \p Fl of the instruction \p Desc is kept
++/// as written without "keep": it has no result, and the description names no
++/// effect, so it would be removed as dead wherever it stands.
++static bool isKeptWithoutWord(const Flavour &Fl, const MCInstrDesc &Desc) {
++  return FlyMachineOpKeepNoResult && !Fl.NumResults && !Desc.mayLoad() &&
++         !Desc.mayStore() &&
++         !Desc.hasUnmodeledSideEffects();
++}
++
+ static std::optional<Flavour> getFlavour(unsigned IID) {
+   switch (IID) {
+   case Intrinsic::amdgcn_fly_mir:
+@@ -1177,6 +1203,8 @@ static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
+             "side-effect flavour (llvm.amdgcn.fly.mir.se, .mir2.se or .mir.void)")
+         .str();
+ 
++  NameAndKeep.Keep |= isKeptWithoutWord(Fl, Desc);
++
+   // The plain flavour may be merged with an identical call or removed before
+   // selection, which is what "keep" rules out.
+   if (NameAndKeep.Keep && !Fl.SideEffects)
+@@ -1560,7 +1588,11 @@ bool AMDGPU::validateFlyMachineOps(Function &F, const GCNSubtarget &ST) {
+     if (isa<MDString>(MD))
+       II->setArgOperand(0, MetadataAsValue::get(Ctx, MDNode::get(Ctx, MD)));
+     NameArg Parsed = parseNameArg(MD);
+-    Finish |= Connects || TakesVCC || Parsed.Keep || !Parsed.Dead.empty();
++    NamedInst Inst;
++    Finish |= Connects || TakesVCC || Parsed.Keep || !Parsed.Dead.empty() ||
++              (resolveInst(Parsed.Name, ST, Inst).empty() &&
++               isKeptWithoutWord(*getFlavour(II->getIntrinsicID()),
++                                 *Inst.Desc));
+     // A VCC result may be read from VCC by a named instruction, which needs
+     // the mark that tells a named instruction from one a pattern selected.
+     AnyConnects |= Connects || TakesVCC;
+@@ -1803,6 +1835,8 @@ MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+   const MCInstrDesc &Desc = *Inst.Desc;
+   const Function &F = DAG.getMachineFunction().getFunction();
+ 
++  Keep |= isKeptWithoutWord(*Fl, Desc);
++
+   // An instruction none of whose results is used is removed after selection,
+   // whatever its flavour. Kept as written, that has to be said instead. The
+   // results are the explicit definitions and the status registers taken.
+@@ -1978,6 +2012,8 @@ MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
+         {Keep ? KeptTag : NamedTag, Name}};
+     for (StringRef Prop : NameAndKeep.Dead)
+       Mark.push_back({DefTag, Prop.drop_front(3)});
++    if (FlyMachineOpKeepNoResult && Keep && !Fl->NumResults)
++      Mark.push_back({NoResultTag, Name});
+     // The annotation of the call itself (!mmra) stays behind the mark.
+     for (const MMRAMetadata::TagT &Tag : getTags(DAG.getMMRAMetadata(N)))
+       if (!isMarkTag(Tag.first))
+@@ -1995,6 +2031,13 @@ bool SIInstrInfo::isKeptAsWritten(const MachineInstr &MI) {
+   return !getKeptName(MI).empty();
+ }
+ 
++bool SIInstrInfo::shouldEraseDead(const MachineInstr &MI) const {
++  return none_of(getTags(MI.getMMRAMetadata()),
++                 [](const MMRAMetadata::TagT &Tag) {
++                   return Tag.first == NoResultTag;
++                 });
++}
++
+ bool SIInstrInfo::isFlyMIRRaw(const MachineInstr &MI) {
+   unsigned Region, Item;
+   return AMDGPU::getFlyMIRRawItem(MI, Region, Item);
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+index d8a4f6e03..dee4315ac 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -496,6 +496,11 @@ public:
+   bool shouldHoist(const MachineInstr &MI,
+                    const MachineLoop *FromLoop) const override;
+   bool shouldPRE(const MachineInstr &MI) const override;
++
++  /// FlyDSL: false for an instruction that is kept as written and was
++  /// selected from a llvm.amdgcn.fly.mir.* call with no result. Defined in
++  /// AMDGPUISelFlyMachineOp.cpp.
++  bool shouldEraseDead(const MachineInstr &MI) const override;
+   DebugLoc getDebugLocWhenHoisted(const MachineInstr &MI) const override;
+   void noteHoisted(const MachineInstr &MI) const override;
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-keep-errors.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-keep-errors.ll
+index c34f1cf0b..4221e3b9c 100644
+--- a/llvm/test/CodeGen/AMDGPU/fly-machine-op-keep-errors.ll
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-keep-errors.ll
+@@ -1,4 +1,5 @@
+ ; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -amdgpu-fly-machine-op -filetype=null %s 2>&1 | FileCheck -implicit-check-not=error: %s
++; RUN: not llc -mtriple=amdgcn -mcpu=gfx942 -amdgpu-fly-machine-op -amdgpu-fly-machine-op-keep-no-result=false -filetype=null %s 2>&1 | FileCheck -check-prefixes=CHECK,GONE -implicit-check-not=error: %s
+ 
+ ; An instruction that is kept as written (name argument !{!"NAME", !"keep"}) is
+ ; emitted exactly as written or not at all: where the written form is not an
+@@ -75,8 +76,10 @@ define amdgpu_kernel void @unused_result(ptr addrspace(1) %out) #0 {
+ }
+ 
+ ; ...and at emission for one that was removed later. This one only writes VCC,
+-; which a call cannot read.
+-; CHECK: error: {{.*}} in function removed_before_emission {{.*}}: fly.mir: 'V_CMP_LT_I32_e32' is kept as written but is not in the emitted code: nothing uses a result of it, so it was removed
++; which a call cannot read. It is called with no result, and such a call is
++; held in the code (fly-machine-op-no-result.ll): the report is that of
++; -amdgpu-fly-machine-op-keep-no-result=false.
++; GONE: error: {{.*}} in function removed_before_emission {{.*}}: fly.mir: 'V_CMP_LT_I32_e32' is kept as written but is not in the emitted code: nothing uses a result of it, so it was removed
+ define amdgpu_kernel void @removed_before_emission(ptr addrspace(1) %out) #0 {
+   %tid = call i32 @llvm.amdgcn.workitem.id.x()
+   call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"V_CMP_LT_I32_e32", !"keep"}, i32 %tid, i32 %tid)
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-no-result-gfx1250.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-no-result-gfx1250.ll
+new file mode 100644
+index 000000000..42243cf9f
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-no-result-gfx1250.ll
+@@ -0,0 +1,41 @@
++; FlyDSL region modes: the waits of gfx1250 as named instructions with no
++; result. Their descriptions name no effect, so they are kept as written
++; without "keep"; switched off they are removed as dead.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-machine-op -verify-machineinstrs < %s 2>&1 | FileCheck --implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-machine-op -amdgpu-fly-machine-op-keep-no-result=false < %s 2>&1 | FileCheck -check-prefix=GONE --implicit-check-not=error: %s
++
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; CHECK-LABEL: {{^}}delay:
++; CHECK:       s_delay_alu instid0(VALU_DEP_4)
++; CHECK:       s_endpgm
++; GONE-LABEL:  {{^}}delay:
++; GONE-NOT:    VALU_DEP_4
++; GONE:        s_endpgm
++define amdgpu_kernel void @delay(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = add i32 %tid, 1
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !"S_DELAY_ALU", i32 4)
++  %b = mul i32 %a, %tid
++  store i32 %b, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK-LABEL: {{^}}wait_alu:
++; CHECK:       s_wait_alu 0xffff
++; CHECK:       s_endpgm
++; GONE-LABEL:  {{^}}wait_alu:
++; GONE-NOT:    s_wait_alu 0xffff
++; GONE:        s_endpgm
++define amdgpu_kernel void @wait_alu(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = add i32 %tid, 1
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !"S_WAITCNT_DEPCTR", i32 65535)
++  %b = mul i32 %a, %tid
++  store i32 %b, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op-no-result.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op-no-result.ll
+new file mode 100644
+index 000000000..5ee53185b
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op-no-result.ll
+@@ -0,0 +1,70 @@
++; FlyDSL region modes: a named instruction called with no result
++; (llvm.amdgcn.fly.mir.void) whose description names no effect is in the
++; emitted code, with and without "keep". Nothing reads a result of it and its
++; description says it does nothing, so dead machine instruction elimination
++; would remove it right behind selection: the author wrote the call for the
++; instruction itself.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -verify-machineinstrs < %s 2>&1 | FileCheck --implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-machine-op -verify-machineinstrs < %s 2>&1 | FileCheck --implicit-check-not=error: %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -verify-machineinstrs -stop-after=dead-mi-elimination -o - < %s | FileCheck -check-prefix=MIR %s
++;
++; Switched off, the first dead machine instruction elimination removes it:
++; without "keep" nothing says so, with it the check at emission does.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -amdgpu-fly-machine-op-keep-no-result=false -stop-after=dead-mi-elimination -o - < %s | FileCheck -check-prefix=GONE %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-machine-op -amdgpu-fly-machine-op-keep-no-result=false -filetype=null %s 2>&1 | FileCheck -check-prefix=OFF --implicit-check-not=error: %s
++
++declare void @llvm.amdgcn.fly.mir.void(metadata, ...)
++declare i32 @llvm.amdgcn.workitem.id.x()
++
++; CHECK-LABEL: {{^}}nop:
++; CHECK:       v_nop
++; CHECK:       s_endpgm
++; MIR-LABEL:   name: nop
++; MIR:         V_NOP_e32
++; MIR-LABEL:   name: nop_keep
++; GONE-LABEL:  name: nop
++; GONE-NOT:    V_NOP_e32
++; GONE-LABEL:  name: nop_keep
++define amdgpu_kernel void @nop(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = add i32 %tid, 1
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !"V_NOP_e32")
++  %b = mul i32 %a, %tid
++  store i32 %b, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK-LABEL: {{^}}nop_keep:
++; CHECK:       v_nop
++; CHECK:       s_endpgm
++; MIR:         V_NOP_e32
++; MIR-LABEL:   name: flag_only
++; GONE-NOT:    V_NOP_e32
++; GONE-LABEL:  name: flag_only
++; OFF: error: {{.*}} in function nop_keep {{.*}}: fly.mir: 'V_NOP_e32' is kept as written but is not in the emitted code
++define amdgpu_kernel void @nop_keep(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = add i32 %tid, 1
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"V_NOP_e32", !"keep"})
++  %b = mul i32 %a, %tid
++  store i32 %b, ptr addrspace(1) %out
++  ret void
++}
++
++; An instruction that only writes a flag, called with no result: nothing can
++; read the flag, and the instruction is in the code all the same.
++; CHECK-LABEL: {{^}}flag_only:
++; CHECK:       v_cmp_lt_i32_e32 vcc, v{{[0-9]+}}, v{{[0-9]+}}
++; CHECK:       s_endpgm
++; MIR:         V_CMP_LT_I32_e32
++; GONE-NOT:    V_CMP_LT_I32_e32
++; OFF: error: {{.*}} in function flag_only {{.*}}: fly.mir: 'V_CMP_LT_I32_e32' is kept as written but is not in the emitted code
++define amdgpu_kernel void @flag_only(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"V_CMP_LT_I32_e32", !"keep"}, i32 %tid, i32 %tid)
++  store i32 %tid, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }

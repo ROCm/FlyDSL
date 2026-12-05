@@ -170,6 +170,35 @@
         "file": "fly-machine-op-m0.patch",
         "description": "Experimental. The write of M0 for a load into LDS at the place it is written. A load into LDS takes its LDS address in M0 and selection writes M0 right in front of each load, so the write and the load cannot be apart. The property \"def1=m0\" on a kept S_MOV_B32 of a side-effect flavour makes its result the value for M0: a load that takes the result as its LDS pointer (inttoptr of it, llvm.amdgcn.raw.ptr.buffer.load.lds) or as the \"m0\" argument of a named load reads M0 as that instruction wrote it. At the end of selection (connectRegisters) the instruction becomes the definition of M0 and the copies of the loads are removed where every reader is such a copy in the same block, nothing reads M0 in front of the first and nothing writes it up to the last; where that does not hold nothing is refused, the value keeps a register of its own and each load keeps its copy. A value computed per lane is read from the first lane, as the copy of a load does. Only S_MOV_B32 takes the property, and only with \"keep\": a kept instruction is not merged with an equal one, moved out of its loop or removed (SIFixSGPRCopies leaves a kept write of M0 where it is, and SIFoldOperands counts it as a write of M0 when it looks for a copy into M0 that repeats the one in front of it). The region report counts per region the writes that stayed (\"written\") and the copies the compiler put back (\"recopied\"), read from the final code. Not behind -amdgpu-fly-mir-fixes. Needs fly-machine-op-noalias.patch: without it a call under noalias arguments is refused and the load would follow no write. The hidden switch -amdgpu-fly-machine-op-m0=false leaves only the step at the end of selection out: the property is accepted as before, with its refusals and the report key, and a later pass may still merge the copy of a load into the write. Tests: fly-machine-op-m0.ll, fly-machine-op-m0-errors.ll, fly-machine-op-m0-index.ll, fly-machine-op-noalias.ll (token).",
         "upstream_status": "FlyDSL-specific, not for upstream: part of the machine-instruction op of the region modes proof of concept"
+      },
+      {
+        "switch": [
+          "-amdgpu-fly-region-modes",
+          "-amdgpu-fly-manual-fences (bit 128: this fence)",
+          "-amdgpu-fly-manual-pre-fence (hidden, on by default; =false: the step takes manual-mode code as any other)"
+        ],
+        "file": "fly-region-manual-pre.patch",
+        "description": "Experimental. Manual-mode code and the partial redundancy elimination of MachineCSE. Where the same instruction stands in two blocks, that step puts a copy of it into the block above them and the two are removed as repeats of the copy. The copy has no debug location, so nothing marks it as manual-mode code, and MachineLICM may then take it out of the loop: an instruction of manual-mode code left both its block and its loop, and the region report listed it as removed. The hook TargetInstrInfo::shouldPRE is asked before an instruction is considered for that step, and SIInstrInfo answers false for an instruction of manual-mode code. On under -amdgpu-fly-region-modes; bit 128 of the test mask -amdgpu-fly-manual-fences takes this fence away, and so does the hidden switch -amdgpu-fly-manual-pre-fence=false. Code that is not manual-mode code is compiled as without the patch. Test: fly-region-manual-pre.ll.",
+        "upstream_status": "FlyDSL-specific, not for upstream: the region modes proof of concept. The hook TargetInstrInfo::shouldPRE is generic code and changes nothing for a target that does not override it"
+      },
+      {
+        "switch": [
+          "-amdgpu-fly-machine-op",
+          "llvm.amdgcn.fly.mir.raw.region (call and callbr)",
+          "-amdgpu-fly-mir-raw-m0-paths (hidden, on by default; =false: a write of M0 by the compiler anywhere in the function is the error)"
+        ],
+        "file": "fly-mir-raw-m0-paths.patch",
+        "description": "Experimental. The machine-level check of M0 between raw regions follows the ways through the function. A raw region may read M0 as the raw regions in front of it left it; that holds where no instruction of the compiler (one that selection made, a call, inline assembly that names M0) writes M0 between such a write and the read. The check refused every function in which the compiler writes M0 anywhere, also behind the last read or on a way that does not reach one. It keeps, for each place in the function, the instruction of the compiler that wrote M0 last on some way to that place; a write of M0 in a raw region clears it. A raw instruction that reads M0 where such an instruction is kept is the error, reported at that instruction and with its name. S_SET_GPR_IDX_ON, which sets some bits of M0 and leaves the others, is a write of M0 and not a reader of what stood there. The hidden switch -amdgpu-fly-mir-raw-m0-paths=false judges the function as a whole. A raw region that reads M0 before it writes it is refused with the cure for M0 (M0 cannot be passed into a raw region. fix: write M0 inside the region before this instruction). Tests: fly-mir-raw-region-m0-paths.ll, fly-mir-raw-region-m0-errors.ll, fly-mir-raw-region-m0.ll, fly-mir-raw-region-state-errors.ll.",
+        "upstream_status": "FlyDSL-specific, not for upstream: the raw level of the region modes proof of concept"
+      },
+      {
+        "switch": [
+          "-amdgpu-fly-machine-op",
+          "-amdgpu-fly-machine-op-keep-no-result (hidden, on by default; =false: such a call is kept only where its description names an effect)"
+        ],
+        "file": "fly-machine-op-no-result.patch",
+        "description": "Experimental. A machine-instruction op with no result whose instruction names no effect in its description (no load, no store, no side effect; V_NOP is one). Dead machine instruction elimination removed such an instruction right after selection: without \"keep\" it was missing from the code and nothing said so, with \"keep\" the compile failed because a kept instruction was not in the emitted code. The author wrote the call for the instruction itself, so such a call is kept as written with or without \"keep\", and the hook TargetInstrInfo::shouldEraseDead, asked in DeadMachineInstructionElim, lets SIInstrInfo hold it. A call with a result, and an instruction whose description names an effect, are compiled as without the patch. The hidden switch -amdgpu-fly-machine-op-keep-no-result=false leaves such a call to dead machine instruction elimination. Tests: fly-machine-op-no-result.ll, fly-machine-op-no-result-gfx1250.ll, fly-machine-op-keep-errors.ll.",
+        "upstream_status": "FlyDSL-specific, not for upstream: part of the machine-instruction op of the region modes proof of concept. The hook TargetInstrInfo::shouldEraseDead is generic code and changes nothing for a target that does not override it"
       }
     ]
   }

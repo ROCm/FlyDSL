@@ -461,17 +461,23 @@ class TestCompile:
                 lambda x, tid: [fx.rocdl.mir("V_NOT_B32_e64", x, type=fx.Int32, keep=True), x][1],
                 r"fly\.mir: 'V_NOT_B32_e64' is kept as written, but no result of it is used",
             ),
-            (
-                # It only writes vcc, which LLVM treats as unused: found missing when the code is emitted.
-                lambda x, tid: [fx.rocdl.mir("V_CMP_LT_I32_e32", x, tid, keep=True), x][1],
-                r"fly\.mir: 'V_CMP_LT_I32_e32' is kept as written but is not in the emitted code",
-            ),
         ],
-        ids=["literal_in_long_encoding", "constant_in_register_operand", "unused_result", "removed_before_emission"],
+        ids=["literal_in_long_encoding", "constant_in_register_operand", "unused_result"],
     )
     def test_cannot_be_kept_is_a_compile_error(self, monkeypatch, body, message):
         with pytest.raises(DSLCompileError, match=message):
             _compile(monkeypatch, body)
+
+    @pytest.mark.parametrize("keep", [True, False])
+    def test_an_instruction_with_no_result_is_in_the_code(self, monkeypatch, tmp_path, keep):
+        # It only writes vcc, which no call can read: nothing uses it, and it is written for the instruction itself.
+        monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path / "dump"))
+        monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
+        body = lambda x, tid: [fx.rocdl.mir("V_CMP_LT_I32_e32", x, tid, keep=keep), x][1]  # noqa: E731
+        (blob,) = _compile(monkeypatch, body).binaries().values()
+        assert blob.startswith(b"\x7fELF")
+        (isa,) = (tmp_path / "dump").rglob("*_final_isa.s")
+        assert "v_cmp_lt_i32_e32 vcc" in isa.read_text()
 
     def test_the_same_literal_compiles_when_not_kept(self, monkeypatch):
         # The control of literal_in_long_encoding: LLVM is free to pick the encoding that holds it.

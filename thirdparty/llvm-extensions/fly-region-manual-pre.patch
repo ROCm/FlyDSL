@@ -1,0 +1,187 @@
+diff --git a/llvm/include/llvm/CodeGen/TargetInstrInfo.h b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+index ce4e1ba2f..541fa4a60 100644
+--- a/llvm/include/llvm/CodeGen/TargetInstrInfo.h
++++ b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+@@ -488,6 +488,13 @@ public:
+     return true;
+   }
+ 
++  /// Return false if MachineCSE's partial redundancy elimination should not
++  /// put a copy of \p MI into a block that dominates it.
++  ///
++  /// The copy stands where no instruction stood before, possibly in front of
++  /// the loop \p MI is in, and the instruction it replaces is removed.
++  virtual bool shouldPRE(const MachineInstr &MI) const { return true; }
++
+   /// Return the debug location \p MI has once MachineLICM has taken it out
+   /// of its loop. The hook is called while \p MI is in its block. By default
+   /// the instruction has no location outside the loop.
+diff --git a/llvm/lib/CodeGen/MachineCSE.cpp b/llvm/lib/CodeGen/MachineCSE.cpp
+index 23ddccbda..c2f419580 100644
+--- a/llvm/lib/CodeGen/MachineCSE.cpp
++++ b/llvm/lib/CodeGen/MachineCSE.cpp
+@@ -826,6 +826,11 @@ bool MachineCSEImpl::ProcessBlockPRE(MachineDominatorTree *DT,
+     if (!isPRECandidate(&MI, PhysRefs))
+       continue;
+ 
++    // Asked before MI is entered into the map: an instruction the target
++    // keeps in its block is no partner of a later one either.
++    if (!TII->shouldPRE(MI))
++      continue;
++
+     auto [It, Inserted] = PREMap.try_emplace(&MI, MBB);
+     if (Inserted)
+       continue;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+index 51dc63fe7..be8399449 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -59,7 +59,8 @@ static cl::opt<unsigned> FlyManualFences(
+     "amdgpu-fly-manual-fences", cl::Hidden, cl::init(AMDGPU::FlyFenceAll),
+     cl::desc("FlyDSL: mask of the fences applied to manual-mode code (for "
+              "testing): 1 chain edges, 2 IGLP, 4 hoist, 8 sink, 16 load/store "
+-             "merging, 32 loop metadata, 64 loads put together in selection"));
++             "merging, 32 loop metadata, 64 loads put together in selection, "
++             "128 partial redundancy elimination"));
+ 
+ static cl::opt<bool> FlyManualMarks(
+     "amdgpu-fly-manual-marks", cl::Hidden, cl::init(true),
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+index 1e4efe7b8..f353f75fb 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+@@ -49,7 +49,10 @@ enum FlyFence : unsigned {
+   FlyFenceLoops = 1 << 5,    ///< IR LICM, unrolling and loop vectorization.
+   /// Loads on one base put together in instruction selection.
+   FlyFenceLoadCluster = 1 << 6,
+-  FlyFenceAll = (1 << 7) - 1,
++  /// MachineCSE's partial redundancy elimination: a copy of an instruction
++  /// that stands in two blocks, put into the block above them.
++  FlyFencePRE = 1 << 7,
++  FlyFenceAll = (1 << 8) - 1,
+ };
+ 
+ /// Flags of a region marker.
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index c587ef1c4..fe7013abc 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -4826,6 +4826,20 @@ bool SIInstrInfo::shouldHoist(const MachineInstr &MI,
+          AMDGPU::mayFlyManualHoist(MI);
+ }
+ 
++static cl::opt<bool> FlyManualPREFence(
++    "amdgpu-fly-manual-pre-fence", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: keep an instruction of manual-mode code out of the "
++             "partial redundancy elimination of MachineCSE (off: the same "
++             "as -amdgpu-fly-manual-fences without its bit 128)"));
++
++// The copy that partial redundancy elimination makes has no tag, so nothing
++// keeps it in the loop afterwards: the instruction would leave both its block
++// and its loop without the author's word.
++bool SIInstrInfo::shouldPRE(const MachineInstr &MI) const {
++  return !FlyManualPREFence ||
++         !AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFencePRE);
++}
++
+ DebugLoc SIInstrInfo::getDebugLocWhenHoisted(const MachineInstr &MI) const {
+   return AMDGPU::getFlyHoistedLoc(MI);
+ }
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+index 356cfa10b..d8a4f6e03 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -495,6 +495,7 @@ public:
+   bool shouldPostRASink(const MachineInstr &MI) const override;
+   bool shouldHoist(const MachineInstr &MI,
+                    const MachineLoop *FromLoop) const override;
++  bool shouldPRE(const MachineInstr &MI) const override;
+   DebugLoc getDebugLocWhenHoisted(const MachineInstr &MI) const override;
+   void noteHoisted(const MachineInstr &MI) const override;
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll b/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll
+new file mode 100644
+index 000000000..da68f05fe
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll
+@@ -0,0 +1,80 @@
++; FlyDSL region modes: an instruction of manual-mode code that stands in both
++; arms of a branch stays in both arms. Partial redundancy elimination would
++; put one copy of it into the block above the branch and remove the two the
++; author wrote; the copy has no tag, so loop-invariant code motion would then
++; take it out of the loop although the region does not ask for a hoist.
++;
++; The multiply below reads only values from outside the loop. Fenced, it is
++; in each arm and the report lists nothing removed. With this fence taken
++; away (mask 127: every other fence stays), for comparison, and without
++; region modes: one multiply in front of the loop, both removed from the
++; region.
++; RUN: rm -rf %t && mkdir %t
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-region-report=%t/on. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,FENCED %s
++; RUN: FileCheck --check-prefixes=R-FENCED %s < %t/on.branches.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,FENCED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -enable-new-pm < %s | FileCheck --check-prefixes=ASM,FENCED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-fences=127 -amdgpu-fly-region-report=%t/open. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
++; RUN: FileCheck --check-prefixes=R-OPEN %s < %t/open.branches.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-spans -amdgpu-fly-manual-pre-fence=false -amdgpu-fly-region-report=%t/off. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
++; RUN: FileCheck --check-prefixes=R-OPEN %s < %t/off.branches.json
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++declare void @llvm.amdgcn.fly.region.begin(i32 immarg, i32 immarg)
++declare void @llvm.amdgcn.fly.region.end(i32 immarg)
++
++; ASM-LABEL: branches:
++; OPEN:       v_mul_lo_u32
++; ASM:        s_branch
++; FENCED:     ; %other
++; FENCED:     v_mul_lo_u32
++; FENCED:     ; %latch
++; FENCED:     ; %loop
++; FENCED:     v_mul_lo_u32
++; OPEN-NOT:   v_mul_lo_u32
++; ASM:        ; %exit
++; FENCED-NOT: v_mul_lo_u32
++; ASM:        s_endpgm
++
++; R-FENCED-NOT: "removed": [{{$}}
++; R-OPEN:       "removed": [{{$}}
++; R-OPEN:       "ir": "mul"
++; R-OPEN:       "removed": [{{$}}
++; R-OPEN:       "ir": "mul"
++
++define amdgpu_kernel void @branches(ptr addrspace(1) %p, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 9)
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  %odd = and i32 %i, 1
++  %c0 = icmp eq i32 %odd, 0
++  br i1 %c0, label %even, label %other
++
++even:
++  %m0 = mul i32 %tid, %n
++  %v0 = xor i32 %m0, %i
++  store volatile i32 %v0, ptr addrspace(1) %g
++  br label %latch
++
++other:
++  %m1 = mul i32 %tid, %n
++  %v1 = add i32 %m1, %i
++  store volatile i32 %v1, ptr addrspace(1) %g
++  br label %latch
++
++latch:
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
