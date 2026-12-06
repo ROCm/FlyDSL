@@ -3202,7 +3202,6 @@ def main(argv=None):
     ap.add_argument(
         "--compiler",
         choices=("check", "assist"),
-        default="check",
         help='the level written into the region: check (default) = mode="manual", compiler="check", the region holds '
         "the instructions as written and the compile checks it; assist = a manual region with every fx.rocdl.mir "
         "kept as written (kept_as_written()), the fallback for a fragment a check region refuses",
@@ -3236,7 +3235,6 @@ def main(argv=None):
     ap.add_argument(
         "--lds-alias",
         choices=("auto", "apart", "none"),
-        default="auto",
         help="alias scopes on the LDS instructions (extended mir): apart = the loads into LDS and the LDS reads "
         "and writes of the region are declared not to alias, so the compiler adds no wait between them and "
         "the listing's waits stand as written; none = no scopes; auto = apart if the fragment loads into LDS",
@@ -3269,8 +3267,43 @@ def main(argv=None):
         ap.error("--stages counts pipeline stages. fix: give 1 or more")
     if a.steps and a.census:
         ap.error("--steps and --census each print a table of their own. fix: give one of the two")
+    if a.steps or a.census:
+        # Both stop before a region is written: an option of the region would be taken and change nothing.
+        idle = [
+            name
+            for name, given in (
+                ("--test-kernel", a.test_kernel),
+                ("--m0-nop", a.m0_nop),
+                ("--live-out", a.live_out is not None),
+                ("--compiler", a.compiler is not None),
+                ("--hazards", a.hazards is not None),
+                ("--lds-alias", a.lds_alias is not None),
+                ("--all-gaps", a.all_gaps),
+                ("--group", bool(a.group)),
+            )
+            if given
+        ]
+        if idle:
+            table = "--steps" if a.steps else "--census"
+            ap.error(
+                f"{', '.join(idle)}: an option of the region written, and {table} writes no region. fix: leave "
+                f"{'it' if len(idle) == 1 else 'them'} out, or drop {table}"
+            )
+    a.compiler = a.compiler or "check"
+    a.lds_alias = a.lds_alias or "auto"
     if a.hazards and a.compiler != "check":
         ap.error('--hazards is the hazards= of a compiler="check" region: --compiler assist has none')
+    # One line, not a traceback from deep in the lift.
+    for name, value, base, sample in (("--addr", a.addr, 16, "1f00:2040"), ("--slice", a.slice, 10, "12:40")):
+        try:
+            if value is not None:
+                _first, _last = (int(x, base) for x in value.split(":"))
+        except ValueError:
+            kind = "two hex addresses" if base == 16 else "two instruction numbers"
+            ap.exit(2, f"asm2region: {name} takes A:B, {kind}, got {value!r}. fix: write it as {sample}\n")
+    for path, what in ((a.listing, "the listing or code object"), (a.oplist, "the machine-op list of --oplist")):
+        if path and path != "-" and not os.path.isfile(path):
+            raise SystemExit(f"asm2region: {path}: no such file, {what}. fix: give the path of an existing file")
     try:
         a.arch = codeobject.lifter_arch(a.listing, a.arch)
     except ValueError as err:

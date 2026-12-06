@@ -1396,3 +1396,60 @@ def test_stages_is_refused_without_steps_and_when_the_mmas_do_not_split(tmp_path
         "give the number of pipeline stages of the loop body (a divisor of 16), or leave --stages out"
     )
     assert not (tmp_path / "o").exists()
+
+
+@pytest.mark.parametrize(
+    "table, options, named",
+    [
+        ("--steps", ["--m0-nop"], "--m0-nop"),
+        ("--census", ["--compiler", "assist", "--group", "v4:2"], "--compiler, --group"),
+    ],
+)
+def test_an_option_of_the_region_with_a_table_that_writes_no_region_is_a_usage_error(
+    tmp_path, capsys, table, options, named
+):
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    with pytest.raises(SystemExit) as refused:
+        tool.main([str(listing), "--out", str(tmp_path / "out"), table, *options])
+    assert refused.value.code == 2
+    err = capsys.readouterr().err
+    assert f"{named}: an option of the region written, and {table} writes no region. fix: leave" in err, err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "option, value, sample",
+    [("--addr", "1f00-2040", "1f00:2040"), ("--addr", "1f00:zz", "1f00:2040"), ("--slice", "3:x", "12:40")],
+)
+def test_a_range_that_is_not_two_numbers_is_one_line(tmp_path, capsys, option, value, sample):
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    with pytest.raises(SystemExit) as refused:
+        tool.main([str(listing), "--out", str(tmp_path / "out"), option, value])
+    assert refused.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"asm2region: {option} takes A:B") and err.endswith(f"fix: write it as {sample}\n"), err
+    assert err.count("\n") == 1, err
+
+
+def test_a_missing_listing_or_instruction_list_is_one_line_and_exit_status_1(tmp_path):
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = REPO_ROOT / "tools" / "asm2region.py"
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    for argv, text in (
+        ([str(tmp_path / "none.lst")], f"{tmp_path / 'none.lst'}: no such file, the listing or code object"),
+        (
+            [str(listing), "--oplist", str(tmp_path / "none.tsv")],
+            f"{tmp_path / 'none.tsv'}: no such file, the machine-op list",
+        ),
+    ):
+        done = subprocess.run(
+            [sys.executable, str(tool), *argv, "--out", str(tmp_path / "out")], env=env, capture_output=True, text=True
+        )
+        assert done.returncode == 1 and done.stdout == "", done.stderr
+        assert done.stderr.startswith(f"asm2region: {text}") and done.stderr.count("\n") == 1, done.stderr
+        assert done.stderr.rstrip().endswith("fix: give the path of an existing file"), done.stderr

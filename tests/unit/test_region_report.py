@@ -2176,10 +2176,23 @@ def test_tool_says_that_a_lock_of_another_format_is_not_read(tmp_path, kernel_fi
     lock = rr.lock_file(kernel_file)
     lock.write_text(lock.read_text().replace(f"format {rr.LOCK_FORMAT}.", "format 2.", 1))
     # The text of the format, and a status that is not 0; no traceback.
-    assert tool.main([str(_write(tmp_path, named, "same.json")), "--lock", str(lock)]) == 2
+    assert tool.main([str(_write(tmp_path, named, "same.json")), "--lock", str(lock)]) == 1
     captured = capsys.readouterr()
     assert "is a region lock of format 2; rewrite it with FLYDSL_REGION_LOCK=update" in captured.err
     assert captured.err.startswith("region_report: ") and captured.out == ""
+
+
+def test_tool_says_that_the_lock_file_given_does_not_exist(tmp_path, kernel_file, capsys):
+    named = rr.name_report(_report(), _regions(kernel_file))
+    missing = tmp_path / "elsewhere.py.regions.lock"
+    # Not an empty lock: that would print every region as "not in the lock file" and exit 0.
+    assert tool.main([str(_write(tmp_path, named, "same.json")), "--lock", str(missing)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == (
+        f"region_report: --lock {missing}: no such file. fix: give the <source file>.regions.lock beside the "
+        "kernel's source\n"
+    )
+    assert captured.out == ""
 
 
 # --------------------------------------------------------------------------- #

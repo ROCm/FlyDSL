@@ -158,6 +158,8 @@ with the same arguments, so no fixed `--out` in it; `run_arm.py` without `--out`
 the next stage's first MMA, in front of the first such barrier, which opens the next stage: a load in front of
 that barrier stays in the stage that issues it.
 
+`region_report.py`, `region_compare.py` and `asm2region.py` exit 0 when all is well, 1 on a finding, a difference or an input they cannot read (one line, no traceback), and 2 only on a usage error, which includes an option that does nothing with the others given. With `--steps` or `--census` an option of the region written (`--compiler`, `--m0-nop`, `--live-out`, `--group`, ...) is refused: neither writes a region.
+
 The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3
 waves per SIMD (registers allow 3, LDS allows 4)` (`occupancy` in the JSON); a lock section keeps it as the
 comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` (only the waves are compared), and a compile

@@ -22,9 +22,9 @@ are summed up in one line; ``--plan`` prints each, ``--listing`` adds the
 instructions with their source lines and every removed instruction. With
 ``--lock`` every region that has a section in the lock file is compared with it.
 
-Exit status is 1 when a region has a violation or differs from the lock, or a
-report cannot be read, and 2 when the lock file cannot be read (a lock of
-another format).
+Exit status is 0 when every region is ok and matches the lock; 1 when a region
+has a violation or differs from the lock, or a report or the lock file cannot
+be read (a lock of another format); 2 for a usage error only.
 """
 
 import argparse
@@ -102,11 +102,19 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
+    # read_lock takes a missing file for an empty lock: given here, that would report every region "not in the lock".
+    if args.lock and not Path(args.lock).is_file():
+        print(
+            f"region_report: --lock {args.lock}: no such file. fix: give the <source file>.regions.lock beside the "
+            "kernel's source",
+            file=sys.stderr,
+        )
+        return 1
     try:
         sections = rr.read_lock(args.lock) if args.lock else None
     except rr.RegionError as exc:
         print(f"region_report: {exc}", file=sys.stderr)
-        return 2
+        return 1
     try:
         return _print(args, sections)
     except rr.RegionError as exc:

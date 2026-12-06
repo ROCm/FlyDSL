@@ -358,8 +358,16 @@ def test_a_region_that_is_not_auto_in_the_second_build_gets_a_note_and_no_table(
     assert "region 'store' is not auto in the second build (mode manual): no table" in out
 
     same = _report_of(_region(1, "tile"), _region(2, "store"))
-    assert tool.main([str(_write(tmp_path / "m2", manual)), str(_write(tmp_path / "a2", same))]) == 2
+    assert tool.main([str(_write(tmp_path / "m2", manual)), str(_write(tmp_path / "a2", same))]) == 1
     assert "no region could be compared" in capsys.readouterr().err
+
+
+def test_keep_takes_a_directory_that_exists(tmp_path):
+    with pytest.raises(SystemExit) as stop:
+        tool.main(["--keep", str(tmp_path / "missing"), "--", sys.executable, "-c", "pass"])
+    assert stop.value.code == (
+        f"region_compare: --keep {tmp_path / 'missing'}: no such directory. fix: create it, or give one that exists"
+    )
 
 
 FAKE_DRIVER = """\
@@ -473,7 +481,7 @@ def test_a_switch_that_names_one_region_or_none_leaves_the_others_without_a_tabl
     assert "region 'store' is not auto in the second build (mode manual): no table" in partial.stdout
 
     typo = run("tilee=auto")
-    assert typo.returncode == 2, typo.stdout[-1500:]
+    assert typo.returncode == 1, typo.stdout[-1500:]
     assert "region 'tile' is not auto in the second build" in typo.stdout
     assert "RegionWarning, second compile:" in typo.stdout and "tilee" in typo.stdout
 

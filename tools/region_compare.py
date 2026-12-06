@@ -417,6 +417,10 @@ def main(argv=None):
         ap.error("--switch is for a run with a command")
     if args.keep and not command:
         ap.error("--keep is for a run with a command")
+    if args.keep and not Path(args.keep).is_dir():
+        raise SystemExit(
+            f"region_compare: --keep {args.keep}: no such directory. fix: create it, or give one that exists"
+        )
 
     if command:
         manual, auto, switch, warned = run_twice(command, args.switch, args.keep)
@@ -435,7 +439,7 @@ def main(argv=None):
         print(f"note: {n}")
     if not tables:
         print("region_compare: no region could be compared", file=sys.stderr)
-        return 2
+        return 1
     return 0
 
 

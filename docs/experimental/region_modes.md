@@ -30,6 +30,8 @@ removed without a deprecation period.
 | `tools/asm2raw.py` | lifts every kernel of a code object one to one into a `compiler="none"` kernel; `--split` cuts one at its loops into `compiler="none"` regions, with exits where a branch crosses a cut, `--lift` writes a loop among them as a `compiler="check"` region |
 | what each version changed | [`region_modes_changelog.md`](region_modes_changelog.md) |
 
+`region_report.py`, `region_compare.py` and `asm2region.py` exit 0 when all is well, 1 on a finding, a difference or an input they cannot read (one line, no traceback), and 2 only on a usage error, which includes an option that does nothing with the others given.
+
 ## Modes
 
 | Mode | Of | What the author decides | What is checked |
