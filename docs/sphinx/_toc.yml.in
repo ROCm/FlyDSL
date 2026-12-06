@@ -23,6 +23,8 @@ subtrees:
         title: Arithmetic types
       - file: language/composite_types
         title: Composite types
+      - file: language/control_flow
+        title: Control flow
       - file: language/storage_and_allocator
         title: Storage and allocator
       - file: language/dsl_protocols
