@@ -115,6 +115,7 @@ they allow in a comment line, and a compile whose registers allow another number
 of waves fails the lock. What the LDS of one launch allows is not in the lock.
 """
 
+import ast
 import copy
 import dataclasses
 import difflib
@@ -2705,6 +2706,89 @@ def lock_key(report: dict, region: dict, spec: str = "") -> str:
     return f"{key}#{spec}" if spec else key
 
 
+#: A value of a constant longer than this is named without its values in a change of the key.
+_SHORT_VALUE = 40
+
+
+def _key_parts(key: str) -> Tuple[str, str, str, str]:
+    """``(kernel/region, arch, signature digest, constants digest)`` of a lock key; a missing part is ``""``."""
+    head, _, spec = key.partition("#")
+    region, _, arch = head.rpartition("@")
+    signature, _, constants = spec.partition("-")
+    return region, arch, signature, constants
+
+
+def _constant_values(config: str) -> Optional[Dict[str, str]]:
+    """``{name: value}`` of a configuration text (:func:`config_digest`), ``None`` where it cannot be read."""
+    source = f"f({config})"
+    try:
+        call = ast.parse(source, mode="eval").body
+    except SyntaxError:
+        return None
+    if not isinstance(call, ast.Call) or call.args or any(item.arg is None for item in call.keywords):
+        return None
+    return {item.arg: ast.get_source_segment(source, item.value) or "" for item in call.keywords}
+
+
+def _locked_config(comments: Sequence[str]) -> str:
+    return next((line for line in comments if not line.startswith(_OCCUPANCY)), "")
+
+
+def _nearest_key(key: str, others: Sequence[str]) -> str:
+    """The section of ``others`` nearest to ``key``: the same arch first, then the same signature, then the key."""
+    want = _key_parts(key)
+    return min(others, key=lambda other: [a != b for a, b in zip(_key_parts(other)[1:], want[1:])] + [other])
+
+
+def _key_changes(key: str, other: str, locked_config: str, config: str) -> List[str]:
+    """What makes ``key`` another key than ``other``: each input of the key that changed, old and new if short.
+
+    A key holds the kernel, the region, the arch, a digest of the kernel's signature and one of its constants
+    (the closure constants :func:`config_digest` reads); a lock keeps the text of the constants beside each
+    section, so a changed constant is named with its values. The source of the region, the compile hints and
+    the compiler are no part of it.
+    """
+    _, arch, signature, constants = _key_parts(key)
+    _, was_arch, was_signature, was_constants = _key_parts(other)
+    changes = []
+    if arch != was_arch:
+        changes.append(f"the arch (locked {was_arch}, now {arch})")
+    if signature != was_signature:
+        changes.append(f"the kernel's signature (digest locked {was_signature}, now {signature})")
+    if constants == was_constants:
+        return changes
+    was = _constant_values(locked_config) if locked_config or not was_constants else None
+    now = _constant_values(config) if config or not constants else None
+    named = []
+    if was is not None and now is not None:
+        for name in sorted(set(was) | set(now)):
+            old, new = was.get(name), now.get(name)
+            short = all(value is None or len(value) <= _SHORT_VALUE for value in (old, new))
+            if old is None:
+                named.append(f"a new constant {name}={new}" if short else f"a new constant {name}")
+            elif new is None:
+                named.append(f"the constant {name} is gone (locked {old})" if short else f"the constant {name} is gone")
+            elif old != new:
+                named.append(f"the constant {name} (locked {old}, now {new})" if short else f"the constant {name}")
+    # Without the text of the locked constants (a lock written by hand, a value with no readable text) the digest
+    # is all there is to say.
+    changes.extend(named or [f"the constants (digest locked {was_constants or 'none'}, now {constants or 'none'})"])
+    return changes
+
+
+def _changed_key_text(key: str, others: Sequence[str], locked: Mapping[str, Sequence[str]], now: Mapping[str, str]):
+    other = _nearest_key(key, others)
+    config = _locked_config(now.get(key, "").split("\n"))
+    return "; ".join(_key_changes(key, other, _locked_config(locked.get(other) or []), config))
+
+
+#: Under a section that no longer matches: what the key holds did not change, so the code did.
+_SAME_KEY = (
+    "  the key is the same (signature, constants and arch did not change), so the difference comes from the "
+    "region's source, the compile hints or the compiler"
+)
+
+
 def _read_lock(path) -> Tuple[int, Dict[str, List[str]]]:
     """``(format, sections)`` of a lock file; ``(LOCK_FORMAT, {})`` when it does not exist or is empty."""
     sections: Dict[str, List[str]] = {}
@@ -3373,14 +3457,15 @@ def check_locks(
                 text += (
                     "".join(
                         f" [{key}]: the file locks this region for other signatures or configurations: "
-                        f"{', '.join(others)}."
+                        f"{', '.join(others)}. what changed in the key: "
+                        f"{_changed_key_text(key, others, locked_comments, comments)}."
                         for key, others in elsewhere.items()
                     )
-                    + " The name of a section ends with a digest of the kernel's signature and of the plain "
+                    + " The key of a section ends with a digest of the kernel's signature and of the plain "
                     "constants the kernel function reads from the function that makes it, such as an argument of "
                     "a factory, so a change of one of them is another section. fix: read a value that changes from "
                     "build to build, such as an instruction order, from a module-level table, which is not part "
-                    "of the name; FLYDSL_REGION_LOCK=compare refuses a missing section"
+                    "of the key; FLYDSL_REGION_LOCK=compare refuses a missing section"
                 )
             print(text, file=sys.stderr)
         for key in current:
@@ -3388,22 +3473,32 @@ def check_locks(
             if key not in stored:
                 base = key.split("#", 1)[0]
                 others = sorted(other for other in stored if other.split("#", 1)[0] == base)
+                arches = sorted(other for other in stored if _key_parts(other)[0] == _key_parts(key)[0])
+                if not others and arches:
+                    errors.append(
+                        f"[{key}] has no section in {path} ({len(_compared(lines))} lines to lock); the file locks "
+                        f"this region for other arches: {', '.join(arches)}. what changed in the key: "
+                        f"{_changed_key_text(key, arches, locked_comments, comments)}. fix: write it with "
+                        "FLYDSL_REGION_LOCK=update"
+                    )
+                    continue
                 if not others:
                     errors.append(
                         f"[{key}] has no section in {path}; write it with FLYDSL_REGION_LOCK=update "
                         f"({len(_compared(lines))} lines to lock)"
                     )
                     continue
-                # The region is locked under another name: most often a constant of the factory changed, and
+                # The region is locked under another key: most often a constant of the factory changed, and
                 # an update would only add a section per value instead of comparing the code.
                 errors.append(
                     f"[{key}] has no section in {path} ({len(_compared(lines))} lines to lock); the file locks this "
-                    f"region for other signatures or configurations: {', '.join(others)}. The name of a section "
+                    f"region for other signatures or configurations: {', '.join(others)}. what changed in the key: "
+                    f"{_changed_key_text(key, others, locked_comments, comments)}. The key of a section "
                     "ends with a digest of the kernel's signature and of the plain constants (numbers, strings, "
                     "booleans, None, and tuples, lists and dicts of them) the kernel function reads from the "
                     "function that makes it, such as an argument of a factory, so a change of one of them is "
                     "another section. fix: read a value that changes from build to build, such as an instruction "
-                    "order, from a module-level table, which is not part of the name; or, if this is a new "
+                    "order, from a module-level table, which is not part of the key; or, if this is a new "
                     "configuration to lock, write it with FLYDSL_REGION_LOCK=update"
                 )
                 continue
@@ -3429,7 +3524,16 @@ def check_locks(
             if changes:
                 was, now = _compared(stored[key]), _compared(_as_locked(stored[key], lines))
                 diff = difflib.unified_diff(was, now, "locked", "compiled", lineterm="", n=2)
-                errors.append("\n".join([f"[{key}] no longer matches {path}:", *(f"  {c}" for c in changes), *diff]))
+                errors.append(
+                    "\n".join(
+                        [
+                            f"[{key}] no longer matches {path}:",
+                            _SAME_KEY,
+                            *(f"  {c}" for c in changes),
+                            *diff,
+                        ]
+                    )
+                )
             # The number of waves a SIMD can hold follows from the registers of the whole kernel: a change
             # is a change of throughput that no line of the region shows. What the LDS of one launch allows
             # is not compared: the same kernel is launched with more than one work-group size.

@@ -153,7 +153,7 @@ ALLOWLIST = [
     ("python/flydsl/compiler/region_report.py", "check_atom_calls", "{}"),
     ("python/flydsl/compiler/region_report.py", "check_locks", "If the change is intended, rewrite the l"),
     ("python/flydsl/compiler/region_report.py", "check_locks", "[{}] has no section in {}; write it with"),
-    ("python/flydsl/compiler/region_report.py", "check_locks", "[{}] no longer matches {}:\n{}\n{}"),
+    ("python/flydsl/compiler/region_report.py", "check_locks", "[{}] no longer matches {}:\n{}\n{}\n{}"),
     ("python/flydsl/compiler/region_report.py", "check_locks", "[{}] rewritten in {}: {} differences fro"),
     ("python/flydsl/compiler/region_report.py", "check_locks", "[{}] the registers of the kernel now all"),
     ("python/flydsl/compiler/region_report.py", "check_locks", "[{}] what the compiler added changed ({}"),

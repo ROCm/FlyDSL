@@ -2212,7 +2212,7 @@ def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_
     assert "/hot@gfx942#" in text and "such as an argument of a factory" in text
     assert (
         "fix: read a value that changes from build to build, such as an instruction order, from a module-level "
-        "table, which is not part of the name; or, if this is a new configuration to lock, write it with "
+        "table, which is not part of the key; or, if this is a new configuration to lock, write it with "
         "FLYDSL_REGION_LOCK=update"
     ) in text
     assert flyc.compile(_ordered_launch((1, 2)), a), "the order the file was written for still matches"

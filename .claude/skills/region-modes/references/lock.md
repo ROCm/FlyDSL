@@ -44,14 +44,14 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   the compiler chose. In a lock, an `s_mov_b32 m0, sN` that the compiler puts in front of an LDS load (with or
   without `m0=`) is a `~` line, told but not compared; an `s_movk_i32 m0, K` of a plain load stays a compared
   line, because K is the load's LDS address.
-- **One section per kernel, region, arch and key.** The name of a section ends with a digest of
+- **One section per kernel, region, arch and key.** The key of a section ends with a digest of
   the kernel's signature and of the plain constants (numbers, strings, booleans, `None`, and
   tuples, lists and dicts of them) the kernel function reads from the function that makes it,
   such as an argument of a factory. Another problem shape, an edited schedule table the kernel
   reads from its factory, or a new factory parameter is a new section, not a diff: the stderr line that adds it (with
   `FLYDSL_REGION_LOCK=compare`, the error) lists the sections the file holds for the region on the same arch,
-  when it holds any. **A value that changes from build to build, such
-  as an instruction order, goes in a module-level table**, which is not part of the name: an edit
+  when it holds any, and what changed in the key: `the arch (locked <a>, now <b>)`, `the kernel's signature (digest locked <x>, now <y>)`, `the constant <n> (locked <old>, now <new>)`, `a new constant <n>=<v>`, `the constant <n> is gone (locked <v>)`; a value longer than 40 characters is named without its values, and constants a section was written without the text of (a lock written by hand) by their digests, `the constants (digest locked <x>, now <y>)`. **A value that changes from build to build, such
+  as an instruction order, goes in a module-level table**, which is not part of the key: an edit
   of it is then compared with the lock. A kernel needs one section per shape it is compiled for;
   a new shape adds one (with `FLYDSL_REGION_LOCK=compare` it fails).
 - **`lock="digest"`** keeps, per part, one line `= digest sha256:<64 hex> lines=<n> waits=<w> nops=<p> copies=<c>`: the sha256

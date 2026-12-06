@@ -209,12 +209,12 @@ REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'                                 
   compares every register. The waves per SIMD the registers allow are compared too.
 - What the compiler added (`~` lines) is compared as a `RegionWarning`, not an error: an edit in front of the
   loop can change them. Cure: a wait written in front of the loop, then the lock rewritten.
-- **One section per kernel, region, arch and key.** The name of a section ends with a digest of the kernel's
+- **One section per kernel, region, arch and key.** The key of a section ends with a digest of the kernel's
   signature and of the plain constants (numbers, strings, booleans, `None`, and tuples, lists and dicts of them)
   the kernel function reads from the function that makes it, such as an argument of a factory. A new shape, or
   an instruction order passed as a factory argument and edited, is another section: "no section", not a diff.
   **Read a value that changes from build to build, such as the order of a schedule table, from a module-level
-  table**: it is not part of the name, so an edit of it is compared with the lock.
+  table**: it is not part of the key, so an edit of it is compared with the lock.
 - `lock="digest"` keeps one line per part, `= digest sha256:<64 hex> lines=<n> waits=<w> nops=<p> copies=<c>`, instead of its lines: the same
   comparison, but a difference names the part only, and a changed count of the `~` lines warns without lines.
 - `lock=` on a region that is `auto` (written, or by the kernel's mode with `mode=` left out) is an error.
