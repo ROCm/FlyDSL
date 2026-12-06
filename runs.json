@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-06T18:55:44Z",
+ "updated": "2026-12-06T19:11:48Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47688819715,
+   "pr": 1571,
+   "commit": "bf7ee6329befdceb17898c926c5c8a09de93ef80",
+   "branch": "pr/flydsl-mxfp8-partial-scale-group",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Bound the MXFP8 8-wave scale readers to whole 32-row groups",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47688819715",
+   "created_at": "2026-12-06T19:01:29Z",
+   "updated_at": "2026-12-06T19:03:38Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
   {
    "run_id": 47684673059,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "schedule",
    "title": "Fly DSL test",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47684673059",
    "created_at": "2026-12-06T18:20:46Z",
-   "updated_at": "2026-12-06T18:45:14Z",
+   "updated_at": "2026-12-06T19:09:11Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -651,7 +666,7 @@
   },
   {
    "run_id": 47300128561,
-   "pr": 1571,
+   "pr": null,
    "commit": "0e7f94cbb88f32321220f6aca39d10eaf196df39",
    "branch": "pr/flydsl-mxfp8-partial-scale-group",
    "event": "pull_request",
@@ -2026,49 +2041,6 @@
      "machine": "smci350-rck-g03-b17-12",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 46609209281,
-   "pr": null,
-   "commit": "1aa5baa6c83d5dfc2855ac7fd99051e51c9272f6",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281",
-   "created_at": "2026-12-01T08:41:14Z",
-   "updated_at": "2026-12-02T10:20:53Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-02T09:57:37Z",
-     "completed_at": "2026-12-02T10:20:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/143373504950"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T08:54:48Z",
-     "completed_at": "2026-12-01T09:50:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/143373507663"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T09:13:34Z",
-     "completed_at": "2026-12-01T09:30:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46609209281/job/143373508361"
     }
    ]
   }
