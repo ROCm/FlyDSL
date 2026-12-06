@@ -2,6 +2,7 @@
 # Copyright (c) 2025 FlyDSL Project Contributors
 
 import ctypes
+import hashlib
 import importlib
 import inspect
 import os
@@ -276,6 +277,38 @@ class CallState:
             return dispatch(args_tuple)
 
 
+def _loaded_objects(module: ir.Module, read: Callable) -> dict:
+    """``read`` of the object the JIT loads for each ``gpu.binary`` of ``module``, by symbol name."""
+    from .._mlir.dialects import gpu
+
+    found = {}
+
+    def visit(op):
+        if op.name == "gpu.binary":
+            # The JIT loads object 0 (selectObject in FlyLLVMTranslation.cpp).
+            objects = ir.ArrayAttr(op.attributes["objects"])
+            found[ir.StringAttr(op.attributes["sym_name"]).value] = read(gpu.ObjectAttr(objects[0]))
+        return ir.WalkResult.ADVANCE
+
+    module.operation.walk(visit)
+    return found
+
+
+def _kept_assembly(loaded) -> Optional[str]:
+    """The assembly text ``fly-emit-gpu-binary`` keeps with an object it assembled, else None.
+
+    The text counts only for the object it was kept with: the pass records the
+    object's SHA-256 next to it, and an object replaced since (a patched cache
+    entry) no longer matches, so its text is not handed out as the code that runs.
+    """
+    properties = loaded.properties
+    if properties is None or "isa" not in properties or "isa_object_sha256" not in properties:
+        return None
+    if ir.StringAttr(properties["isa_object_sha256"]).value != hashlib.sha256(loaded.object).hexdigest():
+        return None
+    return ir.StringAttr(properties["isa"]).value
+
+
 class CompiledArtifact:
     def __init__(
         self,
@@ -467,21 +500,29 @@ class CompiledArtifact:
         Each value is the raw object the JIT loads for that binary, independent
         of how its format is printed in :attr:`ir`.
         """
-        from .._mlir.dialects import gpu
         from .jit_function import _create_mlir_context
 
-        binaries = {}
+        with _create_mlir_context():
+            return _loaded_objects(ir.Module.parse(self._ir_text), lambda loaded: loaded.object)
 
-        def visit(op):
-            if op.name == "gpu.binary":
-                # The JIT loads object 0 (selectObject in FlyLLVMTranslation.cpp).
-                objects = ir.ArrayAttr(op.attributes["objects"])
-                binaries[ir.StringAttr(op.attributes["sym_name"]).value] = gpu.ObjectAttr(objects[0]).object
-            return ir.WalkResult.ADVANCE
+    def assembly(self) -> Dict[str, str]:
+        """Assembly text of the GPU code objects of this artifact, keyed like :meth:`binaries`.
+
+        Each value is the text the object of that binary was assembled from, kept
+        by the compile that produced the object, so it is the code that runs.
+        """
+        from .jit_function import _create_mlir_context
 
         with _create_mlir_context():
-            ir.Module.parse(self._ir_text).operation.walk(visit)
-        return binaries
+            texts = _loaded_objects(ir.Module.parse(self._ir_text), _kept_assembly)
+        missing = sorted(name for name, text in texts.items() if text is None)
+        if missing:
+            raise RuntimeError(
+                f"no assembly text is kept for gpu.binary {', '.join('@' + name for name in missing)}: "
+                "its object was not assembled and linked in process, or was replaced after. "
+                "fix: use a FlyDSL build that links the LLD libraries, or disassemble binaries()."
+            )
+        return texts
 
     def max_blocks_per_cu(self) -> int:
         from .jit_function import _create_mlir_context

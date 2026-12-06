@@ -64,6 +64,11 @@ def FlyEmitGPUBinaryPass : Pass<"fly-emit-gpu-binary", ""> {
     lookup entirely and pins the linker to the LLVM revision that produced the
     ISA.
 
+    Each linked object keeps the assembly text it was assembled from in its
+    `isa` property, so the text of the code that runs can be read back without
+    generating code a second time, and its own SHA-256 in `isa_object_sha256`,
+    so a text whose object was replaced since can be told.
+
     Options mirror `gpu-module-to-binary`, minus `format`.  Objects that are
     not ROCDL targets are left untouched, and builds whose LLVM has no LLD
     libraries fall back to running `gpu-module-to-binary` unmodified.

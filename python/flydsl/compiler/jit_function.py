@@ -403,14 +403,30 @@ def _extract_isa_text(mlir_asm: str) -> str:
     return "".join(chars)
 
 
-def _dump_isa(*, dump_dir: Path, ctx: ir.Context, asm: str, verify: bool, stage_name: str = "15_final_isa"):
+def _dump_isa(
+    *, dump_dir: Path, ctx: ir.Context, asm: str, verify: bool, stage_name: str = "15_final_isa", module: ir.Module
+):
     """Best-effort dump of final GPU ISA/assembly (.s).
 
-    Runs ``gpu-module-to-binary{format=isa}`` on a *cloned* module so the
-    main compilation is not affected.  The raw ISA text is extracted from the
-    MLIR ``assembly = "..."`` attribute and written as a clean ``.s`` file.
+    Writes the assembly text the compiled ``module`` keeps with its code
+    objects: the text they were assembled from, so the file is the code that
+    runs.
+
+    A module that keeps none (a build without in-process LLD) gets the text of
+    ``gpu-module-to-binary{format=isa}`` run on a *cloned* module instead,
+    extracted from the MLIR ``assembly = "..."`` attribute.  That is a second
+    code generation and can select other instructions than the binary holds.
     """
     try:
+        from .jit_executor import _kept_assembly, _loaded_objects
+
+        kept = list(_loaded_objects(module, _kept_assembly).values())
+        if kept and None not in kept:
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            out = dump_dir / f"{stage_name}.s"
+            out.write_text("".join(kept), encoding="utf-8")
+            return out
+
         mod = ir.Module.parse(asm, context=ctx)
         di_pass = (
             "ensure-debug-info-scope-on-llvm-func{emission-kind=LineTablesOnly}," if env.debug.enable_debug_info else ""
@@ -1202,6 +1218,7 @@ class MlirCompiler:
                                 asm=asm_for_isa,
                                 verify=env.debug.enable_verifier,
                                 stage_name=isa_stage,
+                                module=module,
                             )
                         if isa_out is not None:
                             print(f"[flydsl.compile] dump {isa_stage} -> {isa_out}")
@@ -1980,6 +1997,10 @@ class CompiledFunction:
     def binaries(self) -> Dict[str, bytes]:
         """GPU code objects of this specialization, keyed by ``gpu.binary`` symbol name."""
         return self._keepalive.binaries()
+
+    def assembly(self) -> Dict[str, str]:
+        """Assembly text the GPU code objects of this specialization were assembled from, keyed like :meth:`binaries`."""
+        return self._keepalive.assembly()
 
     def region_reports(self) -> Dict[str, dict]:
         """Region report of each kernel of this specialization that has one, keyed by kernel symbol.
