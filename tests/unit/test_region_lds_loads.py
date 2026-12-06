@@ -156,7 +156,8 @@ def _mir_launcher(alias, author_wait=True, first="a"):
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
         lds = fx.SharedAllocator().allocate(_Two).peek()
-        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A))
+        # The bound is the size of the buffer the launcher passes (N int32).
+        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A, num_records_bytes=N * 4))
         with fx.region("load", mode="manual"):
             base = fx.rocdl.mir("V_READFIRSTLANE_B32", fx.Int32(fx.ptrtoint(lds.a.ptr)), type=fx.Int32)
             m0 = fx.rocdl.mir("S_MOV_B32", base, type=fx.Int32, side_effects=True)

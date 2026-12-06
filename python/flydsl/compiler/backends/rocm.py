@@ -769,6 +769,17 @@ class RocmBackend(BaseBackend):
         """
         return {symbol: _lds_variables_used(func_op, lds) for symbol, func_op, lds in _kernel_funcs(module)}
 
+    def region_resources(self, module) -> dict:
+        """The buffer resources without a bound that a machine instruction reads, in each kernel.
+
+        ``{symbol: [(region id, location of the instruction, location where the resource was made), ...]}``
+        for the module right behind ``convert-fly-to-rocdl``: a resource made in the kernel with ``num_records``
+        ``0xFFFFFFFF`` (what ``fx.rocdl.make_buffer_ptr`` writes without ``num_records_bytes``) and passed to
+        ``fx.rocdl.mir``. A resource that comes from elsewhere (a kernel argument, words loaded from memory or
+        written by machine instructions) cannot be followed to its words and is not listed.
+        """
+        return _kernel_ops(module, _pick_unbounded_resource)
+
     def region_refusal_hint(self, text: str) -> "str | None":
         """The compile hint to change for what LLVM refused of a ``compiler="none"`` region, or ``None``.
 
@@ -1155,6 +1166,70 @@ def _pick_lds_load(op, name, lds: set):
         if "alias_scopes" in op.attributes or _is_variable_offset(address, lds):
             return str(op.location), None
         return str(op.location), "m0" if _is_m0_write(address) else "integer"
+    return None
+
+
+#: ``num_records`` of a buffer resource that sets no bound: the hardware then drops no access past the buffer.
+_NO_BOUND = 0xFFFFFFFF
+#: Ops a buffer resource passes through unchanged between where it is made and the instruction that reads it.
+_RESOURCE_CASTS = ("llvm.bitcast", "llvm.addrspacecast", "builtin.unrealized_conversion_cast")
+
+
+def _constant_int(value):
+    from ..._mlir import ir as _ir
+
+    owner = value.owner
+    if isinstance(owner, _ir.Block) or owner.operation.name not in ("arith.constant", "llvm.mlir.constant"):
+        return None
+    try:
+        return _ir.IntegerAttr(owner.attributes["value"]).value
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def _unbounded_made_at(value) -> "str | None":
+    """Where a buffer resource without a bound was made, if ``value`` is one; else ``None``.
+
+    The pointer view of fx.rocdl carries the resource in a struct, so the walk follows the field it was put in.
+    """
+    from ..._mlir import ir as _ir
+
+    field = None
+    while True:
+        owner = value.owner
+        if isinstance(owner, _ir.Block):
+            return None
+        name = owner.operation.name
+        if name == "rocdl.make.buffer.rsrc":
+            records = _constant_int(owner.operands[2])
+            unbounded = field is None and records is not None and records & _NO_BOUND == _NO_BOUND
+            return str(owner.location) if unbounded else None
+        if name == "llvm.extractvalue":
+            if field is not None:
+                return None
+            field, value = list(_ir.DenseI64ArrayAttr(owner.attributes["position"])), owner.operands[0]
+        elif name == "llvm.insertvalue":
+            if field is None:
+                return None
+            # Operands (container, value), though the text writes the value first.
+            if list(_ir.DenseI64ArrayAttr(owner.attributes["position"])) == field:
+                field, value = None, owner.operands[1]
+            else:
+                value = owner.operands[0]
+        elif name in _RESOURCE_CASTS:
+            value = owner.operands[0]
+        else:
+            return None
+
+
+def _pick_unbounded_resource(op, name):
+    if not name.startswith("rocdl.fly.mir"):
+        return None
+    for operand in op.operands:
+        if str(operand.type) == "!llvm.ptr<8>":
+            made = _unbounded_made_at(operand)
+            if made:
+                return str(op.location), made
     return None
 
 

@@ -191,7 +191,7 @@ of a resource. A 128-bit result is a vector; `fx.memref_store_vec` puts it into 
 memory), from where `fx.gemm` and `fx.copy` use it.
 
 ```python
-rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(fx.get_iter(A)))
+rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(fx.get_iter(A), num_records_bytes=a_bytes))  # A's size
 data = fx.rocdl.mir(
     "BUFFER_LOAD_DWORDX4_OFFEN", byte_offset, rsrc, 0, 0, 0, False,
     type=fx.Vector[fx.Float32, 4], side_effects=True,

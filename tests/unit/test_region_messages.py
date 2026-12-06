@@ -767,7 +767,8 @@ def _two_loads(fx, flyc, reg, hazards, first_wait):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A))
+        # The bound is the size of the buffer ``_compile`` passes (256 int32).
+        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A, num_records_bytes=256 * 4))
         address = tid * 4
         y0 = C[tid + 8]
         with fx.region("loads", mode="manual", compiler="check", hazards=hazards):

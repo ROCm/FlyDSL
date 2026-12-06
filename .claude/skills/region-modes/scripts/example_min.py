@@ -90,7 +90,8 @@ def check_kernel(A: fx.Pointer, C: fx.Pointer, n: fx.Int32):
 @flyc.kernel
 def lds_kernel(A: fx.Pointer, C: fx.Pointer, n: fx.Int32):
     tid = fx.thread_idx.x
-    rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A))
+    # The bound is the size of the buffer compile_only passes (256 int32): without one nothing past it is dropped.
+    rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A, num_records_bytes=256 * 4))
     voffset = tid * 16  # arithmetic: written before the region
     with fx.region("g2s", mode="manual"):
         m0 = fx.rocdl.mir("S_MOV_B32", n, type=fx.Int32, side_effects=True)  # s_mov_b32 m0, s

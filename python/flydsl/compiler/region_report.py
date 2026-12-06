@@ -26,7 +26,8 @@ Report, one object per kernel::
                   "findings": [{"kind": "wait", "pos": 10, "asm": "...", "would_add": "s_waitcnt lgkmcnt(0)"}],
                   "entry_added": [{"kind": "wait", "asm": "s_waitcnt vmcnt(0)"}],
                   "atom_calls": [{"op": "fx.copy", "src": "k.py:41", "ops": 1, "calls": 8}],
-                  "unscoped_lds_loads": [{"src": "k.py:52", "loads": 4, "lds_variables": 2, "cause": "integer"}]}]}
+                  "unscoped_lds_loads": [{"src": "k.py:52", "loads": 4, "lds_variables": 2, "cause": "integer"}],
+                  "unbounded_resources": [{"src": "k.py:60", "made": "k.py:44", "uses": 2}]}]}
 
 ``mode`` and ``compiler`` of an entry are the front end's words, ``"auto"`` /
 ``"manual"`` and ``"assist"`` / ``"check"`` (an auto region has no level and is
@@ -148,6 +149,7 @@ __all__ = [
     "check_placement_copies",
     "check_atom_calls",
     "check_lds_loads",
+    "check_resources",
     "check_removed_mirs",
     "check_report",
     "check_written",
@@ -1833,10 +1835,8 @@ def _add_lds_loads(report: dict, found: Optional[Mapping]) -> None:
         entries = parts.get(rid) or []
         if not entries or entries[0].get("mode") != "manual":
             continue
-        m = _MLIR_LOC.search(loc)
-        src = f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
         entries[0].setdefault("unscoped_lds_loads", []).append(
-            {"src": src, "loads": count, "lds_variables": found["lds_variables"], "cause": cause}
+            {"src": _loc_src(loc), "loads": count, "lds_variables": found["lds_variables"], "cause": cause}
         )
 
 
@@ -1899,6 +1899,61 @@ def check_lds_loads(report: dict) -> None:
             "fix: give the load a scope: make its LDS address an offset of its variable (fx.add_offset on the "
             "variable's pointer, not inttoptr); the compiler then adds the wait a read needs, and none where your "
             "own s_waitcnt vmcnt already covers it"
+        )
+
+
+def _add_resources(report: dict, found: Optional[Sequence[tuple]]) -> None:
+    """Record on the first part of a manual region each source line whose machine instructions read a buffer
+    resource without a bound (``regions[].unbounded_resources``).
+
+    ``found`` is ``[(region id, location of the instruction, location where the resource was made), ...]`` of
+    the kernel (``backend.region_resources``).
+    """
+    lines = Counter((rid, _loc_src(loc), _loc_src(made)) for rid, loc, made in found or [])
+    parts = region_parts(report)
+    for (rid, src, made), count in lines.items():
+        entries = parts.get(rid) or []
+        if entries and entries[0].get("mode") == "manual":
+            entries[0].setdefault("unbounded_resources", []).append({"src": src, "made": made, "uses": count})
+
+
+def _loc_src(loc: str) -> str:
+    m = _MLIR_LOC.search(loc)
+    return f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
+
+
+def _resource_line(region: dict, item: dict) -> str:
+    n = item.get("uses", 1)
+    at = f" at {item['src']}" if item.get("src") else ""
+    made = f" made at {item['made']}" if item.get("made") else ""
+    reads = f"{n} instructions{at} read" if n > 1 else f"1 instruction{at} reads"
+    return (
+        f"{_label(region)}: {reads} the resource{made} with no bound (num_records 0xFFFFFFFF): the hardware does "
+        "not drop an access past the end of the buffer"
+    )
+
+
+def check_resources(report: dict) -> None:
+    """A buffer resource without a bound that a machine instruction of a manual region reads.
+
+    A :class:`RegionWarning`: without a bound the hardware does not drop a
+    load or store past the end of the buffer, so a wrong offset in written
+    code reads or writes another allocation. Only a resource made in the
+    traced kernel is seen (``backend.region_resources``).
+    """
+    found = "\n".join(
+        f"  {_resource_line(region, item)}"
+        for region in report["regions"]
+        if region.get("mode") == "manual"
+        for item in region.get("unbounded_resources") or []
+    )
+    if found:
+        _warn(
+            "a buffer resource that a machine instruction of a manual region reads has no bound: "
+            f"{_kernel_line(report)}\n{found}\n"
+            "fix: make the resource with the size of its buffer: num_records_bytes=<bytes> on "
+            "fx.rocdl.make_buffer_ptr, fx.rocdl.make_buffer_tensor or fx.rocdl.cdna3.make_buffer_rsrc (cdna4 the "
+            "same); a bound covers the resource, not the address arithmetic"
         )
 
 
@@ -2475,6 +2530,7 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         dead.extend(_atom_call_line(region, item) for item in region.get("atom_calls") or [])
         unscoped = region.get("unscoped_lds_loads") or []
         dead.extend(_lds_load_line(region, item) for item in unscoped if item.get("cause") in _LDS_LOAD_CAUSES)
+        dead.extend(_resource_line(region, item) for item in region.get("unbounded_resources") or [])
         for items, what in (
             (folded, "folded or merged away"),
             (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
@@ -3605,6 +3661,7 @@ def enforce(
     mirs: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
     atoms: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
     lds_loads: Optional[Mapping] = None,
+    resources: Optional[Sequence[tuple]] = None,
 ) -> dict:
     """What a compile does with its region report; raises :class:`RegionError` or returns the report.
 
@@ -3619,7 +3676,9 @@ def enforce(
     manual region that is several atom calls (:func:`check_atom_calls`; ``atoms``
     is what the front end found traced and expanded, :func:`_add_atom_calls`),
     the loads into LDS of a manual region that have no alias scope (:func:`check_lds_loads`; ``lds_loads``
-    is what the front end found, :func:`_add_lds_loads`), and the locks.
+    is what the front end found, :func:`_add_lds_loads`), the buffer resources without a bound that a machine
+    instruction of a manual region reads (:func:`check_resources`; ``resources``, :func:`_add_resources`), and
+    the locks.
     The caller must not return or cache the binary when this raises.
     """
     report = name_report(load_report(report_path), regions, tags)
@@ -3628,6 +3687,7 @@ def enforce(
     if atoms is not None:
         _add_atom_calls(report, *atoms)
     _add_lds_loads(report, lds_loads)
+    _add_resources(report, resources)
     if env.region.report:
         save_report(report, os.path.expanduser(env.region.report))
     check_complete(report, regions or {}, kernel_mode)
@@ -3656,4 +3716,5 @@ def enforce(
         if text:
             _warn(text)
     check_lds_loads(report)
+    check_resources(report)
     return report

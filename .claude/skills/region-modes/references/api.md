@@ -259,7 +259,10 @@ fx.rocdl.mir("BUFFER_LOAD_DWORDX4_LDS_OFFEN", voffset, rsrc, soffset, 0, 0, Fals
 m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4:6])   # a lane mask in s[4:5]
 ```
 
-- A resource operand takes the pointer from `fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(...))`.
+- A resource operand takes the pointer from `fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(ptr, num_records_bytes=n))`,
+  `n` the bytes of the buffer. Without `num_records_bytes` the resource has no bound, the hardware does not drop an
+  access past the buffer, and a manual region whose `mir` reads it gets a `RegionWarning` (`a buffer resource that a
+  machine instruction of a manual region reads has no bound`); a resource from outside the traced kernel is not seen.
 - A register carries a value from its writer to its readers only inside one block and while nothing else writes
   it; otherwise the compiler copies it in front of the reader (with `keep`: a compile error).
 - gfx942 and gfx950 want one wait state between the write of M0 and a load into LDS: put an instruction of your own

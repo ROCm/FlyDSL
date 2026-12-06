@@ -163,7 +163,8 @@ def _compile_check_region(waits):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A))
+        # The bound is the size of the buffer the launcher passes (128 int32).
+        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A, num_records_bytes=128 * 4))
         address = tid * 4
         with fx.region("loads", mode="manual", compiler="check", hazards="error"):
             load = ("BUFFER_LOAD_DWORD_OFFEN", address, rsrc, 0)

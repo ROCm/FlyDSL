@@ -1478,7 +1478,8 @@ def _compile_two_loads(hazards, **wait):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A))
+        # The bound is the size of the buffer the launcher passes (128 int32).
+        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A, num_records_bytes=128 * 4))
         address = tid * 4  # arithmetic: written before the region
         with fx.region("loads", mode="manual", compiler="check", hazards=hazards):
             x, y = _two_loads(address, rsrc, tid, wait)
@@ -1924,7 +1925,8 @@ def _compile_loads_into_lds(between, level=None):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A))
+        # The bound is the size of the buffer the launcher passes (64 int32).
+        rsrc = fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(A, num_records_bytes=64 * 4))
         # The LDS destination of every load and the first soffset, in registers of the author's choice,
         # before the region.
         destinations = [
