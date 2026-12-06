@@ -134,13 +134,16 @@ def kernel_meta(path: str, func: str) -> Dict[str, int]:
 
 
 def loops(insns: List[Insn]) -> List[Tuple[int, int]]:
-    """(head index, back-edge branch index) of every backward branch, innermost first."""
+    """(head index, last back-edge branch index) of every loop, innermost first.
+
+    One loop can have several backward branches to its head (a conditional one and an unconditional one behind
+    it); they are one loop, which ends at the last of them."""
     index = {i.addr: n for n, i in enumerate(insns)}
-    out = []
+    last: Dict[int, int] = {}
     for n, i in enumerate(insns):
         if i.target is not None and i.target <= i.addr and i.target in index:
-            out.append((index[i.target], n))
-    return sorted(out, key=lambda hb: hb[1] - hb[0])
+            last[index[i.target]] = n
+    return sorted(last.items(), key=lambda hb: (hb[1] - hb[0], hb[1]))
 
 
 def pick_hot_loop(insns: List[Insn], which: Optional[int] = None) -> Tuple[int, int]:
