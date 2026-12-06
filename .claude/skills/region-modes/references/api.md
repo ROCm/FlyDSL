@@ -399,6 +399,7 @@ reaches, without a source line.
 |---|---|
 | `FLYDSL_REGION_MODE` | overrides the modes; the values are `auto` and `manual` |
 | `FLYDSL_REGION_LOCK=update` | rewrites the region locks instead of checking them |
+| `FLYDSL_REGION_LOCK=compare` | checks the region locks and writes none: a missing file or section is an error |
 | `FLYDSL_REGION_REPORT=<dir>` | keeps the region report of every compile |
 | `FLYDSL_DUMP_IR=1`, `FLYDSL_DUMP_DIR` | IR and ISA dumps (`17_final_isa.s`, written even when the region check fails); dumping bypasses the disk cache |
 | `FLYDSL_GPU_ARCH=gfx950`, `COMPILE_ONLY=1` | compile for another arch, launch nothing |

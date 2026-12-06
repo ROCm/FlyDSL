@@ -1790,10 +1790,12 @@ LLVM owns EXEC; these give a lifted kernel what the listing does with it. All na
 
 A build of a locked region whose lock file does not exist yet writes the file and goes on, with one line on
 stderr (no warning): `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.` A lock file
-this process did not write on a first build (or one put in its place since) that has no section for the region fails (`region lock check failed`,
-`has no section`); that section is made with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a
-first build takes the sections it lacks (another arch, shape or configuration later in the process; its present
-sections are compared as always), with one line on stderr: `region lock: <path> was written by a first build earlier in this process and had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
+that has no section for the region (another arch, shape or configuration) takes it the same way; its present
+sections are compared as always. The line on stderr: `region lock: <path> had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` When the file locks the region under other names
+only, the line names them and says where a value that changes from build to build belongs (below).
+`FLYDSL_REGION_LOCK=compare` writes nothing, for a build that must not change the checkout, such as a CI run:
+a missing file or section fails (`region lock check failed`, `has no section`), and the section is made by a
+build without it. `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
 fix: give --lock the lock of the kernel this report is of, or write the section with a build under
 FLYDSL_REGION_LOCK=update.`
 
@@ -1846,14 +1848,15 @@ A wait written in the loop runs in every iteration. If the change is intended, r
 `FLYDSL_REGION_LOCK=update`.
 
 `lock="literal"` compares every register and every copy as emitted. `lock="digest"` keeps one line per part,
-`= digest sha256:<64 hex> lines=<n>`, the sha256 of the lines a `lock=True` part compares: a difference names
+`= digest sha256:<64 hex> lines=<n> waits=<w> nops=<p> copies=<c>`, the sha256 of the lines a `lock=True` part compares and the counts
+of its `~` lines: a difference names
 the part (`part <p>: differs from the digest the lock holds (<n> lines locked, <m> now), and a digest keeps no
 lines. fix: to see the lines, lock the region with lock=True and rewrite the lock with
 FLYDSL_REGION_LOCK=update`), and a failed check of such a lock shows every part as a digest (`a digest lock
 keeps no lines, so the parts are shown as digests. fix: to see the lines, lock the region with lock=True and
-rewrite the lock with FLYDSL_REGION_LOCK=update`). It compares the compared lines only: a change of a `~` line
-is not reported by the lock; the report's `m0:` line and its wait /
-nop counts show it. `lock=True` and `lock="digest"` of the same code are no change. Format 4 is format 3
+rewrite the lock with FLYDSL_REGION_LOCK=update`). A changed count of the `~` lines is the `RegionWarning` of what the
+compiler added, with the counts instead of the lines (`nops: 1 locked, 0 now`); a `~` line that only moved is
+not seen. A digest line without the counts is read, its counts are not compared, and an update adds them. `lock=True` and `lock="digest"` of the same code are no change. Format 4 is format 3
 with digest parts and `lds_waves=`; a format 3 file is read as it is.
 
 ```
@@ -1878,11 +1881,12 @@ s_barrier
   kernel function reads from the function that makes it, so two kernels made by one factory with
   different arguments have a section each; the comment line lists them. This means one section per shape
   when the shape is such a constant: a lock written for one problem size does not cover another, and a
-  compile for a size without a section fails until the lock is updated for it. A constant that only a
+  compile for a size without a section adds one (with `FLYDSL_REGION_LOCK=compare` it fails). A constant that only a
   helper captures is not seen: give such builds different region names. A value that changes from build
   to build, such as an instruction order, goes in a module-level table: it is not part of the name, so an
   edit of it is compared with the lock. When the file locks the region under other names only, the
-  `has no section` error lists them and says this.
+  stderr line of the added section, and with `FLYDSL_REGION_LOCK=compare` the `has no section` error, list
+  them and say this.
 - A second comment line, `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=.. lds_waves=..`, records the registers
   and the LDS of the whole kernel and the waves per SIMD that its registers allow when the lock was written.
   Only the waves are compared: a compile whose registers allow another number fails the lock check with a
@@ -1891,10 +1895,10 @@ s_barrier
   holds for every work-group size the kernel is launched with; `lds_waves=` records what the LDS of the
   compile that wrote it allowed, and is never compared. A lock whose `waves=` is a number the LDS
   limited fails this check once; rewrite it with `FLYDSL_REGION_LOCK=update`.
-- What a difference looks like depends on the registers. With planned registers on both instructions, two
-  instructions that changed places are reported as `swapped: positions 17 and 18`. Without planned
-  registers the value names of the part shift, and the same change reads `operands changed` at each
-  position, or `removed` and `added`.
+- Two neighbouring instructions that changed places, and nothing else, are reported as `swapped:
+  positions 17 and 18`; where unplanned registers make the values behind them numbered anew, the line
+  says that nothing else changed. Without planned registers the value names of the part shift with any
+  other change, which then reads `operands changed` at each position, or `removed` and `added`.
 - `: <name>` begins a part; `@ <name>` marks a nested region; `= check` (the section of a `compiler="check"`
   region) or `= literal` says that every register of the section is compared as emitted.
 - The value names are per part: that a value entering a part is the one another part defined is not locked.
@@ -1913,7 +1917,7 @@ s_barrier
 | Variable | Effect |
 | --- | --- |
 | `FLYDSL_REGION_MODE` | overrides the modes: `manual`, or `*=auto,mma=manual`; the values are `auto` and `manual`; `*=auto` also switches regions written `mode="manual"` (section "Modes") |
-| `FLYDSL_REGION_LOCK` | `update` rewrites the region locks instead of checking them |
+| `FLYDSL_REGION_LOCK` | `update` rewrites the region locks instead of checking them; `compare` checks them and writes none: a missing file or section is an error |
 | `FLYDSL_REGION_REPORT` | a directory that keeps the region report of every compile |
 | `FLYDSL_DUMP_IR=1`, `FLYDSL_DUMP_DIR` | not of region modes, used with them: the IR and ISA dumps (`17_final_isa.s` is written also when the region check fails); dumping bypasses the disk cache |
 | `FLYDSL_GPU_ARCH`, `COMPILE_ONLY=1` | not of region modes, used with them: compile for another target (`gfx950`), launch nothing |

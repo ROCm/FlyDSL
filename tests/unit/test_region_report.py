@@ -669,8 +669,9 @@ def test_a_register_that_is_written_again_is_a_new_value():
 def test_update_switch_writes_the_lock_and_a_matching_listing_passes(kernel_file, monkeypatch):
     lock = rr.lock_file(kernel_file)
     assert lock.name == "my_kernel.py.regions.lock" and not lock.exists()
-    # A file that exists without the region's section is an error, and the check leaves it as it was.
+    # Comparing only, a file that exists without the region's section is an error, and is left as it was.
     lock.write_text("")
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
     with pytest.raises(
         rr.RegionError, match=r"\[gemm_kernel_0/mma@gfx942\] has no section in .*FLYDSL_REGION_LOCK=update"
     ):
@@ -710,7 +711,7 @@ def test_first_build_writes_a_missing_lock_file_and_goes_on(kernel_file, capsys)
         rr.check_locks(_report(listing=_swap(0, 3)), _regions(kernel_file))
 
 
-def test_a_lock_file_a_first_build_wrote_takes_the_sections_it_lacks_later_in_the_process(kernel_file, capsys):
+def test_a_lock_file_takes_the_sections_it_lacks(kernel_file, capsys):
     lock = rr.lock_file(kernel_file)
     with rr.warnings_last():
         rr.check_locks(_report(), _regions(kernel_file))
@@ -722,8 +723,8 @@ def test_a_lock_file_a_first_build_wrote_takes_the_sections_it_lacks_later_in_th
         with rr.warnings_last():
             assert rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file)) == []
     assert capsys.readouterr().err == (
-        f"region lock: {lock} was written by a first build earlier in this process and had no section for 1 region "
-        f"of this build; added {len(rr.section_lines(_report(), 3))} lines. Later builds are compared with it.\n"
+        f"region lock: {lock} had no section for 1 region of this build; added "
+        f"{len(rr.section_lines(_report(), 3))} lines. Later builds are compared with it.\n"
     )
     assert rr.read_lock(lock) == {KEY: rr.section_lines(_report(), 3), second: rr.section_lines(_report(), 3)}
     # The sections it holds are compared as always.
@@ -733,30 +734,45 @@ def test_a_lock_file_a_first_build_wrote_takes_the_sections_it_lacks_later_in_th
     assert capsys.readouterr().err == ""
 
 
-def test_a_lock_file_the_process_found_does_not_take_sections_it_lacks(kernel_file, capsys):
-    # Written by an update, not by a first build: as a file that was there when the process started.
+def test_a_lock_file_written_by_an_update_takes_the_sections_it_lacks_too(kernel_file, capsys):
+    # As a file that was there when the process started.
     rr.check_locks(_report(), _regions(kernel_file), update=True)
-    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no section in .*; write it with"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rr.RegionWarning)
         with rr.warnings_last():
-            rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
-    assert "region lock:" not in capsys.readouterr().err
-    assert set(rr.read_lock(rr.lock_file(kernel_file))) == {KEY}
+            assert rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file)) == []
+    assert "had no section for 1 region of this build" in capsys.readouterr().err
+    assert set(rr.read_lock(rr.lock_file(kernel_file))) == {KEY, "second_kernel_0/mma@gfx942"}
 
 
-def test_a_lock_file_replaced_since_the_first_build_wrote_it_does_not_take_sections_it_lacks(kernel_file, capsys):
+def test_compare_writes_nothing_and_a_missing_file_or_section_is_an_error(kernel_file, monkeypatch, capsys):
     lock = rr.lock_file(kernel_file)
-    with rr.warnings_last():
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
+    with pytest.raises(rr.RegionError) as missing:
         rr.check_locks(_report(), _regions(kernel_file))
-    capsys.readouterr()
-    # Another process's update or a checkout puts a file of the same text in its place.
-    copy = lock.with_name(lock.name + ".copy")
-    copy.write_text(lock.read_text())
-    copy.replace(lock)
+    assert re.search(
+        re.escape(f"[{KEY}] has no section in {lock}: the file does not exist, and FLYDSL_REGION_LOCK=compare writes ")
+        + r"none \(\d+ lines to lock\)\. "
+        + re.escape("fix: write it with a build without FLYDSL_REGION_LOCK=compare, and keep it with the source"),
+        str(missing.value),
+    ), str(missing.value)
+    assert not lock.exists() and capsys.readouterr().err == ""
+    rr.check_locks(_report(), _regions(kernel_file), update=True)
+    written = lock.read_text()
+    assert rr.check_locks(_report(), _regions(kernel_file)) == [], "a section that matches passes"
     with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no section in .*; write it with"):
-        with rr.warnings_last():
-            rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
-    assert "region lock:" not in capsys.readouterr().err
-    assert set(rr.read_lock(lock)) == {KEY}
+        rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
+    assert lock.read_text() == written and capsys.readouterr().err == ""
+
+
+def test_an_unknown_lock_switch_names_the_values_it_takes(kernel_file, monkeypatch):
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "Update")
+    with pytest.raises(ValueError) as wrong:
+        rr.check_locks(_report(), _regions(kernel_file))
+    assert str(wrong.value) == (
+        "Invalid value for environment variable FLYDSL_REGION_LOCK: 'Update'; it takes 'update' or 'compare', or "
+        "is unset. fix: set one of them, or unset it"
+    )
 
 
 def _renumbered(listing=LISTING):
@@ -872,6 +888,48 @@ def test_listing_differences_are_named_by_what_happened():
     changed = rr.diff_listing(lines, ["a v1", "x v2", "c v3", "y v4", "z v0", "e v5"])
     assert not any("from position" in line for line in changed), changed
     assert rr.diff_listing(lines, list(lines)) == []
+
+
+def test_a_swap_that_renumbers_the_values_behind_it_is_one_line(kernel_file):
+    rr.check_locks(_report(), _regions(kernel_file), update=True)
+    with pytest.raises(rr.RegionError) as exc:
+        rr.check_locks(_report(listing=_swap(3, 4)), _regions(kernel_file))
+    text = str(exc.value)
+    swap = (
+        "swapped: positions 3 and 4: 'ds_read_b128 v%[7:10], v%0 offset:2048' and 'v_add_u32_e32 v%12, s%0, v%11'"
+        "; nothing else changed: the lines behind them name the same "
+        "values, numbered anew in the order they are first used"
+    )
+    assert f"\n  {swap}\n" in text, text
+    assert "operands changed" not in text and "is locked but was not emitted" not in text, text
+
+
+def test_a_swap_of_two_lines_of_one_kind_is_found_behind_the_line_that_differs():
+    # The pair numbers its values in the order it is written: only the reader behind it differs.
+    locked = ["v_add_u32 v%2, v%0, v%1", "v_add_u32 v%5, v%3, v%4", "v_mul_f32 v%6, v%2, v%5"]
+    current = ["v_add_u32 v%2, v%0, v%1", "v_add_u32 v%5, v%3, v%4", "v_mul_f32 v%6, v%5, v%2"]
+    assert rr.diff_listing(locked, current) == [
+        "swapped: positions 0 and 1: 'v_add_u32 v%2, v%0, v%1' and 'v_add_u32 v%5, v%3, v%4'; nothing else changed: the li"
+        "nes behind them name the same values, numbered anew in the order they are first used"
+    ]
+    # Another change besides the swap is no swap.
+    other = [*current[:2], "v_mul_f32 v%6, v%5, v%5"]
+    assert not any(line.startswith("swapped") for line in rr.diff_listing(locked, other))
+
+
+def test_a_long_listing_is_compared_in_one_pass(monkeypatch):
+    # A part of a hot loop has thousands of lines: the search for a swap must not try each pair on the whole part.
+    locked = [f"v_mfma_f32_16x16x16_f16 v%{k + 2}, v%0, v%1, v%{k + 2}" for k in range(4000)]
+    calls = []
+    monkeypatch.setattr(rr, "_renumber", lambda *a, _real=rr._renumber: calls.append(1) or _real(*a))
+    changed = [*locked[:-1], locked[-1].replace("v%0,", "v%1,")]
+    assert rr.diff_listing(locked, changed) == [
+        f"position 3999: operands changed: locked '{locked[-1]}', now '{changed[-1]}'"
+    ]
+    swapped = [*locked[:2000], locked[2001], locked[2000], *locked[2002:]]
+    assert rr.diff_listing(locked, swapped)[0].startswith("swapped: positions 2000 and 2001: ")
+    # Two numberings of the lock, the lines in front of each pair once, and a few lines of each try.
+    assert len(calls) < 4 * 4000 * 4
 
 
 def _lock_warning(report, regions):
@@ -1203,7 +1261,7 @@ def test_a_lock_of_a_newer_format_says_that_a_newer_build_wrote_it(kernel_file):
     assert lock.read_text() == newer
 
 
-def test_two_configurations_of_one_kernel_have_a_section_each(kernel_file):
+def test_two_configurations_of_one_kernel_have_a_section_each(kernel_file, monkeypatch):
     digest_a, text_a = rr.config_digest({"b_preshuffled": False, "tile": (16, 16), "helper": print})
     digest_b, text_b = rr.config_digest({"b_preshuffled": True, "tile": (16, 16), "helper": print})
     # What is not a constant does not count.
@@ -1212,7 +1270,8 @@ def test_two_configurations_of_one_kernel_have_a_section_each(kernel_file):
     second = _regions(kernel_file, spec=f"339c3ec5-{digest_b}", config=text_b)
     other = _report(listing=_swap(0, 3))
     rr.check_locks(_report(), first, update=True)
-    # The second configuration is not locked yet, and the error says the region is locked for another one.
+    # The second configuration is not locked yet: comparing only, the error says the region is locked for another.
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
     with pytest.raises(rr.RegionError, match=rf"has no section.*locks this region for other.*#339c3ec5-{digest_a}"):
         rr.check_locks(other, second)
     rr.check_locks(other, second, update=True)

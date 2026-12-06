@@ -194,10 +194,9 @@ an error: `warnings.simplefilter("error", flydsl.RegionWarning)`, or `python3 -W
 source file that holds the `with fx.region(...)` statement, and compares them on every compile and cache hit.
 A build whose lock file does not exist yet writes it and goes on, with one line on stderr:
 `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.`
-A lock file this process did not write on a first build (or one put in its place since) that has no section
-for the region (a new shape, another arch) fails: run that build with `FLYDSL_REGION_LOCK=update`. A lock
-file this process wrote on a first build takes the sections it lacks (another arch, shape or configuration later in the process), with one line on
-stderr: `region lock: <path> was written by a first build earlier in this process and had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`
+A lock file that has no section for the region (a new shape, another arch) takes it, with one line on stderr:
+`region lock: <path> had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` `FLYDSL_REGION_LOCK=compare` (a CI run) writes
+nothing: a missing file or section fails.
 
 ```bash
 FLYDSL_REGION_LOCK=update REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'       # write
@@ -216,8 +215,8 @@ REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'                                 
   an instruction order passed as a factory argument and edited, is another section: "no section", not a diff.
   **Read a value that changes from build to build, such as the order of a schedule table, from a module-level
   table**: it is not part of the name, so an edit of it is compared with the lock.
-- `lock="digest"` keeps one line per part, `= digest sha256:<64 hex> lines=<n>`, instead of its lines: the same
-  comparison, but a difference names the part only, and a change of the `~` lines is not reported.
+- `lock="digest"` keeps one line per part, `= digest sha256:<64 hex> lines=<n> waits=<w> nops=<p> copies=<c>`, instead of its lines: the same
+  comparison, but a difference names the part only, and a changed count of the `~` lines warns without lines.
 - `lock=` on a region that is `auto` (written, or by the kernel's mode with `mode=` left out) is an error.
 
 **Before `FLYDSL_REGION_LOCK=update`, read the diff.** A failed check names the first differences; to see all,

@@ -1641,8 +1641,10 @@ def test_a_wait_behind_the_first_instruction_warns_and_only_when_the_lock_holds(
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     with pytest.warns(flydsl.RegionWarning, match=behind):
         _compile_two_sums(lock=True)
-    monkeypatch.delenv("FLYDSL_REGION_LOCK")
     written = lock_file.read_text()
+    # Comparing only: another instruction is a constant of the factory, so another section, which a build that
+    # writes would add.
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
 
     def lock_fails(compile, strict):
         with warnings.catch_warnings(record=True) as seen:
@@ -1721,6 +1723,7 @@ def test_the_errors_of_every_kernel_of_a_launch_come_before_any_warning(monkeypa
 
     # A compile. The kernel checked first has the warning, the one behind it has no section in the lock yet.
     lock_file.write_text("")
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
     for strict in (False, True):
         fails(_two_kernels_in_one_launch(), strict, r"second_\d+/copy@gfx942.* has no section in ")
     assert len(compiles) == 2 and not list((tmp_path / "cache").rglob("*.pkl"))
@@ -2081,6 +2084,7 @@ def test_a_check_region_inside_an_assist_one(monkeypatch, tmp_path):
     assert [rec["asm"].split(",")[0] for rec in inner["listing"]] == ["v_add_u32_e64 v20"]
 
     lock_file.write_text("")
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
     with pytest.raises(flydsl.RegionError, match="has no section in .*FLYDSL_REGION_LOCK=update"):
         _compile_check(outer=True, lock=True)
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
@@ -2164,7 +2168,8 @@ def test_a_digest_lock_is_written_and_checked_through_fx_region(compile_region):
     digest = {"mode": "manual", "lock": "digest"}
     compile_region(region=digest)  # a first build writes the file
     written = compile_region.lock_file.read_text()
-    assert re.search(r"/body@gfx942#[^\n]*\]\n(# [^\n]*\n)*: 0\n= digest sha256:[0-9a-f]{64} lines=\d+\n", written)
+    line = r"= digest sha256:[0-9a-f]{64} lines=\d+ waits=\d+ nops=\d+ copies=\d+\n"
+    assert re.search(r"/body@gfx942#[^\n]*\]\n(# [^\n]*\n)*: 0\n" + line, written)
     assert "global_load_dwordx4" not in written
     assert compile_region(region=digest)
     with pytest.raises(flydsl.RegionError, match="part 0: differs from the digest the lock holds") as inside:
@@ -2191,11 +2196,12 @@ def _ordered_launch(order):
     return launch
 
 
-def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_to_keep_it(compile_region):
+def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_to_keep_it(
+    compile_region, monkeypatch, capsys
+):
     a = torch.zeros(64)
     flyc.compile(_ordered_launch((1, 2)), a)  # a first build writes the file
-    # As a later process finds the file: the process that wrote it would add the section.
-    region_report._created_locks.clear()
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
     with pytest.raises(flydsl.RegionError, match="has no section") as other:
         flyc.compile(_ordered_launch((2, 1)), a)
     text = str(other.value)
@@ -2207,11 +2213,20 @@ def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_
         "FLYDSL_REGION_LOCK=update"
     ) in text
     assert flyc.compile(_ordered_launch((1, 2)), a), "the order the file was written for still matches"
+    # Without compare the section is added, and the line on stderr says the same.
+    monkeypatch.delenv("FLYDSL_REGION_LOCK")
+    capsys.readouterr()
+    flyc.compile(_ordered_launch((2, 1)), a)
+    told = capsys.readouterr().err
+    assert "had no section for 1 region of this build" in told and "ordered_kernel" in told, told
+    assert "fix: read a value that changes from build to build" in told
+    assert "FLYDSL_REGION_LOCK=compare refuses a missing section" in told
 
 
 def test_lock_is_checked_on_a_compile_and_on_a_cache_hit(compile_region, monkeypatch):
     locked = {"mode": "manual", "lock": True}
     compile_region.lock_file.write_text("")
+    monkeypatch.setenv("FLYDSL_REGION_LOCK", "compare")
     with pytest.raises(flydsl.RegionError, match="has no section in .*FLYDSL_REGION_LOCK=update"):
         compile_region(region=locked)
     assert compile_region.counter["n"] == 1

@@ -9,11 +9,9 @@ The detail behind the card (`SKILL.md`), which keeps the procedure.
 statement, and compares them on a compile and on a disk-cache hit. A build whose lock file does
 not exist yet (a new file, a copied example in a directory of its own) writes the file and goes on,
 with one line on stderr: `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.` A lock file
-this process did not write on a first build (or one put in its place since) that has no section for the region (a new shape, another arch, a
-region added to a locked kernel) fails: build it with `FLYDSL_REGION_LOCK=update`, as below, then without.
-A lock file this process wrote on a first build takes the sections it lacks (another arch, shape or
-configuration later in the process; its present sections are compared as always), with one line on stderr:
-`region lock: <path> was written by a first build earlier in this process and had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` A locked region that a
+that has no section for the region (a new shape, another arch, a region added to a locked kernel) takes it the
+same way, with one line on stderr: `region lock: <path> had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` Its present sections are compared as
+always. `FLYDSL_REGION_LOCK=compare` (a CI run) writes nothing: a missing file or section fails. A locked region that a
 switch makes `auto` is an experiment: not compared, one `RegionWarning` (`region "qk": lock not
 compared: ...`), and `FLYDSL_REGION_LOCK=update` under the switch is a `RegionError` that
 leaves the file as it is. A later call in the same process
@@ -50,25 +48,27 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   the kernel's signature and of the plain constants (numbers, strings, booleans, `None`, and
   tuples, lists and dicts of them) the kernel function reads from the function that makes it,
   such as an argument of a factory. Another problem shape, an edited schedule table the kernel
-  reads from its factory, or a new factory parameter is "no section", not a diff: the error lists
-  the sections the file holds for the region on the same arch, when it holds any. **A value that changes from build to build, such
+  reads from its factory, or a new factory parameter is a new section, not a diff: the stderr line that adds it (with
+  `FLYDSL_REGION_LOCK=compare`, the error) lists the sections the file holds for the region on the same arch,
+  when it holds any. **A value that changes from build to build, such
   as an instruction order, goes in a module-level table**, which is not part of the name: an edit
   of it is then compared with the lock. A kernel needs one section per shape it is compiled for;
-  a new shape fails to compile until the lock is updated.
-- **`lock="digest"`** keeps, per part, one line `= digest sha256:<64 hex> lines=<n>`: the sha256
-  of the lines a `lock=True` part compares. A difference is one line per part, `part <p>: differs
+  a new shape adds one (with `FLYDSL_REGION_LOCK=compare` it fails).
+- **`lock="digest"`** keeps, per part, one line `= digest sha256:<64 hex> lines=<n> waits=<w> nops=<p> copies=<c>`: the sha256
+  of the lines a `lock=True` part compares, and the counts of its `~` lines. A difference is one line per part, `part <p>: differs
   from the digest the lock holds (<n> lines locked, <m> now), and a digest keeps no lines`, with
-  the cure to lock with `lock=True` and update to see the lines. A digest lock compares the
-  compared lines only: a change of a `~` line (what the compiler added) is not reported by the
-  lock; the report's `m0:` line and its wait / nop counts show it. Changing `lock=True` to
+  the cure to lock with `lock=True` and update to see the lines. A changed count of the `~`
+  lines (what the compiler added) is the `RegionWarning` of a lock, with counts instead of lines
+  (`nops: 1 locked, 0 now`); a `~` line that only moved is not seen. A digest line without counts is
+  read, not compared there, and gains them on the next update. Changing `lock=True` to
   `"digest"` (or back) on the same code is no change. The counts of the reference kernels in
   `examples/experimental/region_kernels/` are watched by `compile_all.py --check` there, not by
   their locks.
 - **Survival test, before relying on it**: on a copy of kernel and lock, an edit outside
   the region that changes the code object (check its sha256: an edit the optimiser deletes
   proves nothing) must still pass, and a swap of two instructions inside it must fail with
-  `region lock check failed` (`operands changed` at the positions that use the swapped
-  results, or `removed` + `added`; `swapped: positions` only with planned registers). A
+  `region lock check failed` (`swapped: positions <i> and <i+1>`, with `nothing else
+  changed: ...` where the values behind them are numbered anew). A
   lock holds the region, not the code around it. **But its `~` lines can change with that
   code**: an edit in front of the loop that leaves a load pending at the region's entry adds
   a wait inside the region, and the compile warns (`region lock: what the compiler added

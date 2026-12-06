@@ -118,6 +118,7 @@ import copy
 import dataclasses
 import difflib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -195,11 +196,13 @@ _LOCK_HEADER = f"""\
 # RegionWarning (a copy is compared without its register numbers); a change of the
 # waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
 # A part of a region locked with lock="digest" is one line "= digest sha256:<hex>
-# lines=<n>": the hash of the part's lines without the "~" ones. A difference
-# names the part; lock=True shows its lines.
+# lines=<n> waits=<n> nops=<n> copies=<n>": the hash of the part's lines without
+# the "~" ones, and how many "~" lines of each kind it had. A difference names the
+# part; a change of the counts alone is a RegionWarning; lock=True shows the lines.
 """
-# One line for the lines of a part of a lock="digest" region.
-_DIGEST_LINE = re.compile(r"= digest sha256:[0-9a-f]{64} lines=(\d+)")
+# One line for the lines of a part of a lock="digest" region. A line without the counts of what the compiler
+# added was written before they were kept: it is read, and its counts are not compared.
+_DIGEST_LINE = re.compile(r"= digest sha256:[0-9a-f]{64} lines=(\d+)(?: waits=(\d+) nops=(\d+) copies=(\d+))?")
 # A part locked as a digest that differs, with the counts of its lines then and now.
 _DIGEST_CHANGE = re.compile(r"differs from the digest the lock holds \((\d+) lines locked, (\d+) now\)")
 _ORDER_KINDS = (
@@ -282,18 +285,6 @@ class RegionWarning(RuntimeWarning):
 
 
 _held = threading.local()
-# The lock files a first build of this process wrote: the same source built later in the process for another
-# arch, shape or configuration is a first build of those sections too. Each keeps the identity of the file this
-# process last wrote there: a file another process or a checkout put in its place since is not this process's.
-_created_locks: Dict[Path, Optional[Tuple[int, int, int]]] = {}
-
-
-def _file_identity(path: Path) -> Optional[Tuple[int, int, int]]:
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    return st.st_dev, st.st_ino, st.st_mtime_ns
 
 
 def _warn(text: str, stacklevel: int = 3) -> None:
@@ -2645,15 +2636,127 @@ def _write_lock(path: Path, sections: Mapping[str, Sequence[str]], comments: Map
         out.write(text)
 
 
+_VALUE_REF = re.compile(r"\b([a-z]+)%(?:(\d+)|\[(\d+):(\d+)\]|\{([\d,]+)\})")
+
+
+def _renumber(
+    line: str,
+    numbers: Dict[Tuple[str, int], int],
+    counts: Dict[str, int],
+    named: Optional[Mapping[Tuple[str, int], Tuple[int, int]]] = None,
+    before: int = 0,
+) -> str:
+    """``line`` with each value numbered by ``numbers``; a value it names first gets the next number of its class.
+
+    ``named`` is ``{value: (number, line)}`` of a numbering of the lines in front: a value it names in front
+    of line ``before`` keeps that number.
+    """
+
+    def renumber(m):
+        cls = m.group(1)
+        if m.group(2) is not None:
+            words = [int(m.group(2))]
+        elif m.group(3) is not None:
+            words = list(range(int(m.group(3)), int(m.group(4)) + 1))
+        else:
+            words = [int(w) for w in m.group(5).split(",")]
+        ids = []
+        for w in words:
+            known = named.get((cls, w)) if named and (cls, w) not in numbers else None
+            if known is not None and known[1] < before:
+                ids.append(known[0])
+                continue
+            if (cls, w) not in numbers:
+                numbers[(cls, w)] = counts.get(cls, 0)
+                counts[cls] = numbers[(cls, w)] + 1
+            ids.append(numbers[(cls, w)])
+        return f"{cls}%{{{','.join(map(str, ids))}}}"
+
+    return _VALUE_REF.sub(renumber, line)
+
+
+def _renumbered(lines: Sequence[str]) -> List[str]:
+    """``lines`` with every value numbered anew in the order the text first names it.
+
+    Two listings equal after this differ only in how their values are numbered.
+    """
+    numbers: Dict[Tuple[str, int], int] = {}
+    counts: Dict[str, int] = {}
+    return [_renumber(line, numbers, counts) for line in lines]
+
+
+def _mnemonic(line: str) -> str:
+    return line.split(" ", 1)[0]
+
+
+def _single_swap(locked: List[str], current: List[str]) -> Optional[int]:
+    """``i`` when ``current`` is ``locked`` with the instructions at ``i`` and ``i + 1`` swapped, else ``None``.
+
+    The values of a lock are numbered in the order they are first used, so a swap of two instructions
+    that write values renumbers every line behind them: compared line by line, the swap reads as many
+    changed operands. A listing whose lines differ so little that no try fails early is left to that
+    comparison: the search stops after a few passes over it.
+    """
+    if len(locked) != len(current) or locked == current:
+        return None
+    # Two instructions of one kind can swap without a change of their own lines: the first line that differs is
+    # then a reader behind them, so the pair is looked for up to it, nearest to it first.
+    first = next(k for k, (a, b) in enumerate(zip(locked, current)) if a != b)
+    kinds = [k for k, (a, b) in enumerate(zip(locked, current)) if _mnemonic(a) != _mnemonic(b)]
+    if kinds and (len(kinds) != 2 or kinds[1] != kinds[0] + 1):
+        return None  # a swap of two kinds changes the kind at both places of the pair, and nowhere else
+    want = _renumbered(locked)
+    # In front of line ``first`` the lines are the lock's: each try starts from their numbering.
+    named: Dict[Tuple[str, int], Tuple[int, int]] = {}
+    numbers: Dict[Tuple[str, int], int] = {}
+    counts: Dict[str, int] = {}
+    counts_before = []
+    for k, line in enumerate(current[: first + 1]):
+        counts_before.append(dict(counts))
+        size = len(numbers)
+        _renumber(line, numbers, counts)
+        for key in itertools.islice(reversed(numbers), len(numbers) - size):
+            named[key] = (numbers[key], k)
+    budget = 8 * len(current)
+    for i in range(min(first, len(current) - 2), -1, -1):
+        a, b = current[i], current[i + 1]
+        if a == b or _mnemonic(a) != _mnemonic(locked[i + 1]) or _mnemonic(b) != _mnemonic(locked[i]):
+            continue
+        if kinds and kinds[0] != i:
+            continue
+        trial: Dict[Tuple[str, int], int] = {}
+        trial_counts = dict(counts_before[i])
+        lines = itertools.chain((b, a), itertools.islice(current, i + 2, None))
+        for line, w in zip(lines, itertools.islice(want, i, None)):
+            budget -= 1
+            if budget < 0:
+                return None
+            if _renumber(line, trial, trial_counts, named, i) != w:
+                break
+        else:
+            return i
+    return None
+
+
 def diff_listing(locked: Sequence[str], current: Sequence[str], emitted: Optional[Sequence[str]] = None) -> List[str]:
     """Differences between two listings, one line each naming the instruction; empty when equal.
 
     Both are lock lines (:func:`lock_lines`); their ``~`` lines are not compared.
     ``emitted``, parallel to ``current``, is the assembly text of each line:
-    where a line names values, the finding shows the registers too.
+    where a line names values, the finding shows the registers too. A swap of
+    two neighbouring instructions that changes nothing else is one line.
     """
     shown = dict(zip(current, emitted or []))
     locked, current = _compared(locked), _compared(current)
+    i = _single_swap(locked, current)
+    if i is not None:
+        swap = f"swapped: positions {i} and {i + 1}: '{locked[i]}' and '{locked[i + 1]}'"
+        if [*current[:i], current[i + 1], current[i], *current[i + 2 :]] != locked:
+            swap += (
+                "; nothing else changed: the lines behind them name the same values, numbered anew in the order "
+                "they are first used"
+            )
+        return [swap]
 
     def now(text):
         return f"'{text}'" + (f" (emitted as '{shown[text]}')" if shown.get(text, text) != text else "")
@@ -2730,7 +2833,29 @@ def _digest_line(part_lines: Sequence[str]) -> str:
         return part_lines[0]
     compared = _compared(part_lines)
     digest = hashlib.sha256("\n".join(compared).encode("utf-8")).hexdigest()
-    return f"{_KIND_MARK} digest sha256:{digest} lines={len(compared)}"
+    counts = " ".join(f"{name}={number}" for name, number in _part_added_counts(part_lines).items())
+    return f"{_KIND_MARK} digest sha256:{digest} lines={len(compared)} {counts}"
+
+
+def _digest_hash(line: str) -> str:
+    """What a digest line compares as an error: the hash and the number of lines, not the counts."""
+    return line.split(" waits=", 1)[0]
+
+
+def _part_added_counts(part_lines: Sequence[str]) -> Optional[Dict[str, int]]:
+    """The waits, nops and copies the compiler added to a part; ``None`` for a digest line that keeps none."""
+    if _is_digest(part_lines):
+        found = _DIGEST_LINE.fullmatch(part_lines[0])
+        return dict(zip(("waits", "nops", "copies"), map(int, found.groups()[1:]))) if found[2] else None
+    return _added_counts(
+        [(0, line[len(_PADDING_MARK) :].strip()) for line in part_lines if line.startswith(_PADDING_MARK)]
+    )
+
+
+def _locked_counts(lines: Sequence[str]) -> Dict[str, Dict[str, int]]:
+    """``{part: counts}`` of what the compiler added, as a lock section holds it, digest parts too."""
+    counts = {part: _part_added_counts(part_lines) for part, part_lines in _split_section(lines)[1].items()}
+    return {part: found for part, found in counts.items() if found is not None}
 
 
 def _lost_lines(change: str) -> bool:
@@ -2804,7 +2929,7 @@ def diff_section(
             out.append(f"{head}is new: the lock has no such part ({len(_compared(now[part]))} lines)")
         elif _is_digest(was[part]) or _is_digest(now[part]):
             locked_line, line = _digest_line(was[part]), _digest_line(now[part])
-            if locked_line != line:
+            if _digest_hash(locked_line) != _digest_hash(line):
                 counts = (_DIGEST_LINE.fullmatch(text).group(1) for text in (locked_line, line))
                 out.append(
                     f"part {part}: differs from the digest the lock holds ({' lines locked, '.join(counts)} now), "
@@ -2891,7 +3016,14 @@ def _padding_changes(locked: Sequence[str], current: Sequence[str]) -> Dict[str,
                     lines.append(f"{mark} {item[1]}" + (after(item[0], source) if placed else ""))
         if lines:
             changes[part] = lines
-    return changes
+    # A digest keeps no "~" lines, only their counts: a changed count is told without lines.
+    was_counts, now_counts = _locked_counts(locked), _locked_counts(current)
+    for part in digests & set(was_counts) & set(now_counts):
+        old, new = was_counts[part], now_counts[part]
+        lines = [f"{name}: {old[name]} locked, {new[name]} now" for name in old if old[name] != new[name]]
+        if lines:
+            changes[part] = lines
+    return {part: changes[part] for part in sorted(changes, key=_part_key)}
 
 
 def check_locks(
@@ -2914,11 +3046,14 @@ def check_locks(
     untouched. Returns the notes, which only an update has: each is a
     :class:`RegionWarning` too. A lock file that does not exist is written as
     an update would, with one line on stderr, and nothing is compared. A file
-    written that way takes the sections it lacks for the rest of the process,
-    with one line on stderr each time; the sections it holds are compared.
+    that lacks a section of this build takes it, with one line on stderr; the
+    sections it holds are compared. With ``FLYDSL_REGION_LOCK=compare`` (and
+    no ``update``) nothing is written: a missing file or section is an error.
     """
     if update is None:
         update = env.region.lock == "update"
+    # A build that must not change the source tree, such as a CI run: what is not locked yet is a failure.
+    compare = not update and env.region.lock == "compare"
     for entry in report["regions"]:
         if entry.get("id") in regions:
             entry.setdefault("name", regions[entry["id"]].name)  # a nested region is marked by its name
@@ -2962,6 +3097,14 @@ def check_locks(
     # Each with its place among the errors: when the compile fails it is part of the one error, in order.
     added: List[Tuple[int, str]] = []
     for path, current in wanted.items():
+        if compare and not path.exists():
+            errors.extend(
+                f"[{key}] has no section in {path}: the file does not exist, and FLYDSL_REGION_LOCK=compare writes "
+                f"none ({len(_compared(full[key]))} lines to lock). fix: write it with a build without "
+                "FLYDSL_REGION_LOCK=compare, and keep it with the source"
+                for key in current
+            )
+            continue
         # The first build of a locked region: the file is written and the build goes on.
         new = not update and not path.exists()
         if update or new:
@@ -2992,11 +3135,11 @@ def check_locks(
                     count = len(changes) or 1
                     notes.append(f"[{key}] rewritten in {path}: {count} differences from what was locked")
                 # What the compiler added, as the section written here holds it: kept in the report.
-                locked_added = _added_by_compiler(lines)
+                locked_counts = _locked_counts(lines)
                 for part in parts[region_of[key]]:
                     name = part.get("part") or "0"
-                    if name in locked_added:
-                        part["locked"] = _added_counts(locked_added[name])
+                    if name in locked_counts:
+                        part["locked"] = locked_counts[name]
             kept.update(current)
             # The comments of the sections that stay as they are stay with them.
             was = {key: "\n".join(lines) for key, lines in _read_comments(path).items()}
@@ -3006,7 +3149,6 @@ def check_locks(
             if kept != stored or fmt != LOCK_FORMAT or not path.exists() or changed:
                 _write_lock(path, kept, now)
             if new:
-                _created_locks[path.resolve()] = _file_identity(path)
                 total = sum(len(lines) for lines in current.values())
                 print(
                     f"region lock: {path} did not exist; wrote it with {_plural(total, 'line')} for "
@@ -3016,20 +3158,39 @@ def check_locks(
             continue
         stored = read_lock(path)
         locked_comments = _read_comments(path)
-        own = _created_locks.get(path.resolve())
-        lacking = [key for key in current if key not in stored] if own and own == _file_identity(path) else []
+        # A section not written yet is a first build of it, as a file not written yet is: a new arch, shape or
+        # configuration of a locked kernel is no edit of a locked region.
+        lacking = [] if compare else [key for key in current if key not in stored]
         if lacking:
+            elsewhere = {}
+            for key in lacking:
+                base = key.split("#", 1)[0]
+                others = sorted(other for other in stored if other.split("#", 1)[0] == base)
+                if others:
+                    elsewhere[key] = others
             stored.update((key, current[key]) for key in lacking)
             locked_comments.update((key, comments[key].split("\n")) for key in lacking)
             _write_lock(path, stored, {key: "\n".join(lines) for key, lines in locked_comments.items()})
-            _created_locks[path.resolve()] = _file_identity(path)
             total = sum(len(current[key]) for key in lacking)
-            print(
-                f"region lock: {path} was written by a first build earlier in this process and had no section for "
-                f"{_plural(len(lacking), 'region')} of this build; added {_plural(total, 'line')}. "
-                "Later builds are compared with it.",
-                file=sys.stderr,
+            text = (
+                f"region lock: {path} had no section for {_plural(len(lacking), 'region')} of this build; added "
+                f"{_plural(total, 'line')}. Later builds are compared with it."
             )
+            if elsewhere:
+                # Most often a constant of the factory changed: each value adds a section, and none is compared.
+                text += (
+                    "".join(
+                        f" [{key}]: the file locks this region for other signatures or configurations: "
+                        f"{', '.join(others)}."
+                        for key, others in elsewhere.items()
+                    )
+                    + " The name of a section ends with a digest of the kernel's signature and of the plain "
+                    "constants the kernel function reads from the function that makes it, such as an argument of "
+                    "a factory, so a change of one of them is another section. fix: read a value that changes from "
+                    "build to build, such as an instruction order, from a module-level table, which is not part "
+                    "of the name; FLYDSL_REGION_LOCK=compare refuses a missing section"
+                )
+            print(text, file=sys.stderr)
         for key in current:
             lines = full[key]
             if key not in stored:
@@ -3091,19 +3252,23 @@ def check_locks(
                     f"at {was_occupancy['waves']} (locked: {was_text}; now: {now_text})"
                 )
             # What the compiler added, against the lock: kept in the report, and a change is told.
-            locked_added = _added_by_compiler(stored[key])
+            locked_counts = _locked_counts(stored[key])
             changed = _padding_changes(stored[key], lines)
             for part in parts[region_of[key]]:
                 name = part.get("part") or "0"
-                if name in locked_added:
-                    part["locked"] = _added_counts(locked_added[name])
+                if name in locked_counts:
+                    part["locked"] = locked_counts[name]
                 if name in changed:
                     part["added_changes"] = changed[name]
             if changed:
                 many = len(parts[region_of[key]]) > 1
                 lines_out = [(f"part {name}: " if many else "") + line for name in changed for line in changed[name]]
-                was_n = sum(len(items) for items in locked_added.values())
-                now_n = sum(len(items) for items in _added_by_compiler(lines).values())
+                was_n = sum(sum(counts.values()) for counts in locked_counts.values())
+                # A digest written before the counts were kept counts on neither side.
+                uncounted = {p for p, held in _split_section(stored[key])[1].items() if _is_digest(held)} - set(
+                    locked_counts
+                )
+                now_n = sum(sum(c.values()) for p, c in _locked_counts(lines).items() if p not in uncounted)
                 added.append(
                     (
                         len(errors),

@@ -65,8 +65,7 @@ FLYDSL_GPU_ARCH=gfx950 REGION_GPU=none $RUN 300 'python3 $TOOLS/example_min.py l
 ```
 
 The preshuffle GEMM written as a table (`schedule-table.md`) compiles for gfx950 with the same instructions
-and waits, regions `ok`. A lock section is per arch: a gfx942 lock has no section for gfx950, write one with
-`FLYDSL_REGION_LOCK=update`.
+and waits, regions `ok`. A lock section is per arch: the first gfx950 build adds its section to a gfx942 lock.
 
 What differs from gfx942:
 

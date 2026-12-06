@@ -10,7 +10,7 @@ from test_region_report import KEY, LISTING, _branch_report, _report, _swap
 from flydsl.compiler import region_report as rr
 
 REPO = Path(__file__).resolve().parents[2]
-DIGEST = re.compile(r"= digest sha256:[0-9a-f]{64} lines=\d+")
+DIGEST = re.compile(r"= digest sha256:[0-9a-f]{64} lines=\d+ waits=\d+ nops=\d+ copies=\d+")
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def test_a_digest_lock_holds_one_line_per_part_and_passes_on_the_same_code(kerne
     section = rr.read_lock(rr.lock_file(kernel_file))[KEY]
     assert len(section) == 2 and section[0] == ": 0" and DIGEST.fullmatch(section[1])
     # What lock=True compares: the lines without those the compiler added.
-    assert section[1].endswith(f" lines={len(LISTING)}")
+    assert section[1].endswith(f" lines={len(LISTING)} waits=1 nops=1 copies=0")
     assert rr.lock_file(kernel_file).read_text().startswith(f"# FlyDSL region lock, format {rr.LOCK_FORMAT}.")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -83,13 +83,43 @@ def test_an_edited_digest_line_fails_too(kernel_file):
         rr.check_locks(_report(), _regions(kernel_file))
 
 
-def test_what_the_compiler_added_is_not_compared_in_a_digest_part(kernel_file):
+def test_a_changed_count_of_what_the_compiler_added_in_a_digest_part_warns_without_lines(kernel_file):
     rr.check_locks(_report(), _regions(kernel_file), update=True)
-    other = _report(padding=((1, "s_waitcnt lgkmcnt(0)"),))
+    # The same counts at other places: a digest keeps no places.
+    moved = _report(padding=((1, "s_waitcnt lgkmcnt(0)"), (3, "s_nop 1")))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert rr.check_locks(other, _regions(kernel_file)) == []
-    assert "locked" not in other["regions"][0] and "added_changes" not in other["regions"][0]
+        assert rr.check_locks(moved, _regions(kernel_file)) == []
+    assert moved["regions"][0]["locked"] == {"waits": 1, "nops": 1, "copies": 0}
+    fewer = _report(padding=((1, "s_waitcnt lgkmcnt(0)"),))
+    with pytest.warns(rr.RegionWarning) as caught:
+        assert rr.check_locks(fewer, _regions(kernel_file)) == []
+    (text,) = [str(w.message) for w in caught]
+    assert text.startswith("region lock: what the compiler added changed;"), text
+    assert f"[{KEY}] what the compiler added changed (2 locked, 1 now):\n  nops: 1 locked, 0 now\n" in text, text
+    assert "s_nop" not in text and "s_waitcnt" not in text, "a digest keeps no lines, and the warning shows none"
+    assert fewer["regions"][0]["added_changes"] == ["nops: 1 locked, 0 now"]
+
+
+def test_a_digest_line_without_counts_is_read_and_gains_them_on_an_update(kernel_file):
+    rr.check_locks(_report(), _regions(kernel_file), update=True)
+    lock = rr.lock_file(kernel_file)
+    text = lock.read_text()
+    old = re.sub(r" waits=\d+ nops=\d+ copies=\d+\n", "\n", text)
+    assert old != text
+    lock.write_text(old)
+    fewer = _report(padding=((1, "s_waitcnt lgkmcnt(0)"),))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert rr.check_locks(fewer, _regions(kernel_file)) == []
+    assert "locked" not in fewer["regions"][0] and "added_changes" not in fewer["regions"][0]
+    assert lock.read_text() == old, "a check writes nothing"
+    with pytest.raises(rr.RegionError, match=r"part 0: differs from the digest the lock holds \(5 lines locked"):
+        rr.check_locks(_report(listing=_swap(0, 3)), _regions(kernel_file))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert rr.check_locks(_report(), _regions(kernel_file), update=True) == []
+    assert lock.read_text() == text
 
 
 def test_only_the_changed_part_of_a_region_of_several_parts_is_named(kernel_file):
