@@ -127,9 +127,23 @@ What the compiler no longer does in manual-mode code, and you do (the table with
 `references/levels.md`): hoisting loop invariants (every loop around manual-mode code is fenced: compute them
 before the loop, or write `hoist=True`); keeping constants in registers across the loop (a placed
 `fx.rocdl.mir("S_MOV_B32", ...)` before the loop); merging arithmetic shared by branch arms; fusing neighbouring
-LDS accesses (name the wide instruction, `fx.rocdl.mir("DS_READ2_B64_gfx9", ...)`); issuing loads ahead of the
-arithmetic between them (write the loads first); refining the kernel's own pipeline waits (delete them in the
-region). The shipped order copied into a region is slower until this list is worked off.
+LDS accesses (LLVM's load and store optimizer merges two `ds_read_b64` of auto code into one `ds_read2_b64` and
+leaves the memory instructions of manual-mode code as written: name the wide instruction, below); issuing loads
+ahead of the arithmetic between them (write the loads first); refining the kernel's own pipeline waits (delete
+them in the region). The shipped order copied into a region is slower until this list is worked off.
+
+Two LDS reads of 8 bytes, 16 bytes apart, that the hinted build reads with one `ds_read2_b64`:
+
+```python
+addr = fx.Int32(byte_offset)  # the LDS byte address of the first read
+pair = fx.rocdl.mir("DS_READ2_B64_gfx9", addr, 0, 2, False, type=fx.Vector[fx.Int32, 4], side_effects=True)
+first = fx.Vector(pair).shuffle(fx.Vector(pair), [0, 1])  # words 0-1: the read at addr
+second = fx.Vector(pair).shuffle(fx.Vector(pair), [2, 3])  # words 2-3: the read 16 bytes on
+```
+
+The two offsets count 8 bytes (`0, 2` is emitted as `offset1:2`). In `flash_attn_generic` on gfx942 (B 2, S 256, 8
+heads, D 128, bf16, causal: `test_lse_dense[2-256-8-8-128-dtype0-True]`), migrated to a manual region, the kernel
+has 64 LDS reads and the hinted build 62; with this form for the two pairs, 62.
 
 **`hoist=True`** (`mode="manual"`, level `assist`) lets the compiler take loop-invariant arithmetic and
 constants out of the loop; listed under `hoisted`. An arm of its own: read the waves per SIMD of both arms.
@@ -258,6 +272,10 @@ the region that changes the code object must pass, a swap inside must fail. `ref
   --out DIR --name NAME` prints its steps (a row named by its pos) and the schedule text, and writes both to
   `DIR/NAME_steps.txt` and `DIR/NAME_steps.json` (`schedule`: the stage strings; `rows`): read the file, do not cut
   the text out of stdout; LISTING may be `hotloop.py`'s of your own build; then section 4's list; inline asm to `fx.rocdl.mir`; lock, survival test last.
+  A migration is done when the counts of MMA, LDS read, buffer load and buffer store instructions equal the hinted
+  build's (`hotloop.py CO --whole --json F.json`: `counts` `mfma`, `ds_read`, `buffer_load`, and the `buffer_store`
+  entries of `by_mnemonic`); a difference is cured (two LDS reads the hinted build fused: the `DS_READ2_B64_gfx9`
+  form of section 4) or explained.
 - **Tune** from the saturated resource in a thread trace of the shipped kernel; take and name the gains that
   are not order (occupancy, `soffset=`, the instruction form, `hoist=True`); then one change of order per arm,
   timed with `ab.py` against an A/A band and a positive control that registers; a control that is absorbed or

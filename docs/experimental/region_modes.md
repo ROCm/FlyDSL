@@ -20,7 +20,9 @@ removed without a deprecation period.
 | compile hint `region_mode`; `FLYDSL_REGION_MODE` | the same module |
 | the region report, `flydsl.RegionError`, `flydsl.RegionWarning`, the region lock | `python/flydsl/compiler/region_report.py` |
 | `tools/region_report.py` | prints reports, compares them with a lock file |
-| `tools/region_compare.py` | compiles a kernel as written and with its manual regions switched to `"auto"`, and counts the instructions of each region of both builds side by side, by class |
+| `tools/region_compare.py` | compiles a kernel as written and with its manual regions switched to `"auto"`, and counts the instructions of each region of both builds side by side, by class; `--outside ORIG.lst NEW.lst --orig-slice A:B (--new-slice C:D \| --report R.json --region NAME) [--waits]`: compares the code outside one region of two whole-function listings |
+| `.claude/skills/region-modes/scripts/run_arm.py` | `--json`: compile only, one JSON result on stdout and in `<out>/compile.json`; `failed` is "compile", "lock", "warning" or "arch"; `--fail-on-warning` makes a RegionWarning fail it |
+| `.claude/skills/region-modes/scripts/hotloop.py` | `--json` holds `waits_nops`: `nops_by_next`, `waits_by_counter`, `per_loop`, `per_region` (with `--report`); counts by neighbour, not causes |
 | `tools/asm2region.py` | writes the source of a `compiler="check"` region from a fragment of disassembly |
 | register placement, groups, caps | [`register_allocation.md`](register_allocation.md) |
 | `fx.rocdl.mir`: one named machine instruction | `python/flydsl/expr/rocdl/mir.py` |
@@ -31,6 +33,15 @@ removed without a deprecation period.
 | what each version changed | [`region_modes_changelog.md`](region_modes_changelog.md) |
 
 `region_report.py`, `region_compare.py` and `asm2region.py` exit 0 when all is well, 1 on a finding, a difference or an input they cannot read (one line, no traceback), and 2 only on a usage error, which includes an option that does nothing with the others given.
+
+Pages beside this reference:
+
+- [`region_modes_one_to_one.md`](region_modes_one_to_one.md): lift assembly one to one into a `compiler="check"` region
+  with `tools/asm2region.py`.
+- [`region_modes_lift_in_place.md`](region_modes_lift_in_place.md): lift a stretch of a kernel's own listing in place,
+  edit it and lock it.
+- [`region_modes_limits.md`](region_modes_limits.md): the known limits, by what you are doing.
+- [`region_modes_install.md`](region_modes_install.md): install from a wheel built at a tag, and check it.
 
 ## Modes
 
@@ -1890,7 +1901,12 @@ s_barrier
   to build, such as an instruction order, goes in a module-level table: it is not part of the name, so an
   edit of it is compared with the lock. When the file locks the region under other names only, the
   stderr line of the added section, and with `FLYDSL_REGION_LOCK=compare` the `has no section` error, list
-  them and say this.
+  them and say this. Both, and the error for a section whose arch alone changed, say `what changed in the key:
+  <change>; <change>`, each change one of `the arch (locked A, now B)`, `the kernel's signature (digest locked a,
+  now b)`, `the constant N (locked o, now n)`, `a new constant N=v` and `the constant N is gone (locked v)` (a value of over 40 characters by name only;
+  without the text of the locked constants, `the constants (digest locked a, now b)`). A
+  `no longer matches` error whose key did not change says `the key is the same (signature, constants and arch did
+  not change), so the difference comes from the region's source, the compile hints or the compiler`.
 - A second comment line, `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=.. lds_waves=..`, records the registers
   and the LDS of the whole kernel and the waves per SIMD that its registers allow when the lock was written.
   Only the waves are compared: a compile whose registers allow another number fails the lock check with a
