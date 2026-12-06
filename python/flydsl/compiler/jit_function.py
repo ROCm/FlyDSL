@@ -709,6 +709,7 @@ def _enforce_region_reports(
                 atoms=_kernel_mirs(atoms, symbol),
                 lds_loads=(lds_loads or {}).get(symbol),
                 resources=(resources or {}).get(symbol),
+                waves_asked=kernel.get("waves_per_eu"),
             )
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
@@ -760,6 +761,7 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
     for symbol, kernel in kernels.items():
         infos = _region_infos(kernel)
         report = rr.name_report(copy.deepcopy(reports[symbol]), infos)
+        rr.add_asked_waves(report, kernel.get("waves_per_eu"))
         try:
             rr.check_complete(report, infos, kernel["mode"])
         except rr.RegionError:
@@ -780,6 +782,7 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
             rr.check_atom_calls(report)
             rr.check_lds_loads(report)
             rr.check_resources(report)
+            rr.check_waves(report)
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     # Every kernel passed: region_reports() gives what was checked, with what the lock check added.

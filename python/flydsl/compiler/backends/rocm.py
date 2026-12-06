@@ -668,6 +668,8 @@ class RocmBackend(BaseBackend):
         function was built with (two kernels of one factory have the same
         signature). ``config`` is that second half as text. A kernel with a
         place also has ``places`` (:func:`flydsl.expr.region.kernel_places`).
+        ``waves_per_eu`` is the lower bound of its ``rocdl.waves_per_eu``, 0
+        when it has none: the hint and a kernel's own attribute both end there.
         """
         from ..._mlir import ir as _ir
         from ...expr.region import kernel_places, kernel_regions
@@ -688,6 +690,7 @@ class RocmBackend(BaseBackend):
                     "spec": f"{spec}-{config[0]}" if config else spec,
                     "config": config[1] if config else "",
                     "regions": regions,
+                    "waves_per_eu": _min_waves_per_eu(func_op),
                 }
                 places = kernel_places(func_op)
                 if places is not None:
