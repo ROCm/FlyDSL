@@ -38,7 +38,7 @@ REGION_GPU=none $RUN 300 'python3 $REPO/examples/experimental/region_modes/00-st
 REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py --out $PWD/try1'
 ```
 
-`$REPO`, `$TOOLS`, `$PWD` expand inside. **Where a tool is**: `asm2region.py`, `asm2raw.py`, `asm2kernel.py`,
+`$REPO`, `$TOOLS`, `$PWD` expand inside. **Where a tool is**: `asm2region.py`, `asm2raw.py`,
 `region_report.py` and `region_compare.py` are `$REPO/tools/`; every other tool of this skill (`run_arm.py`,
 `hotloop.py`, `compare_listing.py`, `skeleton.py`, `ab.py`, ...) is `$TOOLS/`. `REGION_GPU=<n>` runs on idle GPU n,
 `none` sets `COMPILE_ONLY=1` (unset it for pytest). Work outside the repository. Build check, case files, controls:

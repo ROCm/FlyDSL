@@ -200,6 +200,9 @@ def counts(lines: List[str]) -> dict:
     # v_mfma dst, a, b, acc: "in place" when the result overwrites the accumulator it read.
     mfma_ops = [[o.strip() for o in i.split(None, 1)[1].split(",")] for i in insts if i.startswith("v_mfma")]
     in_place = sum(1 for ops in mfma_ops if len(ops) >= 4 and ops[0] == ops[3])
+    lds_loads = [k for k, i in enumerate(insts) if re.match(r"buffer_load_dword\S* .*\blds\b", i)]
+    # The last added line in front of instruction k + 1 (a pad item holds the index of the instruction in front of it).
+    in_front = {k + 1: p for k, p in pad}
     return {
         "instructions_total": len(insts) + len(pad),
         "instructions_without_waits_nops": len(insts),
@@ -213,6 +216,8 @@ def counts(lines: List[str]) -> dict:
         "ds_write": sum(v for k, v in kinds.items() if k.startswith("ds_write")),
         "buffer_load": sum(v for k, v in kinds.items() if k.startswith("buffer_load")),
         "v_mov": sum(v for k, v in kinds.items() if k.startswith("v_mov")),
+        "lds_loads": len(lds_loads),
+        "lds_loads_with_nop_in_front": sum(1 for k in lds_loads if k in in_front and is_nop(in_front[k])),
         "by_mnemonic": dict(sorted(kinds.items())),
     }
 

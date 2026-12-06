@@ -224,8 +224,12 @@ hand-written hazard nops where the compiler adds (`"assist"` code and
 `hazards="fix"`; it adds its own on top) and keep them in a `compiler="check"` region under `"warn"` / `"error"` on
 gfx942 / gfx950, where it adds none, and in a `compiler="none"` region, where nothing is added and the author
 writes every wait and nop;
-`keep=True` outside a region keeps the encoding, not the order; a load into LDS needs `alias=`, or its waits
-come back (a site that uses asm precisely to avoid a wait cannot be expressed).
+`keep=True` outside a region keeps the encoding, not the order; a load into LDS written without `alias=` is not
+waited for by a read that has alias information of its own (the scope LLVM gives each LDS variable of a kernel that
+has two or more, or scopes you wrote): the compiler adds the wait (`s_waitcnt vmcnt`) only where it finds that the
+access may depend on the load. `alias=` gives scopes that say two LDS accesses do not alias, so it adds no wait
+between them. The scopes are a promise nothing checks: where a read depends on the load, write `fx.rocdl.wait(...)`
+in front of it, or give the load and the read scopes that say they alias.
 
 ## A whole kernel: `tools/asm2kernel.py` (experiment)
 

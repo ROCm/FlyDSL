@@ -2,7 +2,7 @@
 
 Load this for a tool's options, the case-file protocol, or when a tool's output is unclear. The tools are in
 `.claude/skills/region-modes/scripts/` (`$TOOLS` inside the wrapper, and on `PYTHONPATH` there), except
-`asm2region.py`, `asm2raw.py`, `asm2kernel.py`, `region_report.py` and `region_compare.py`: those are
+`asm2region.py`, `asm2raw.py`, `region_report.py` and `region_compare.py`: those are
 `$REPO/tools/`.
 
 | File | What it is |
@@ -237,9 +237,8 @@ kernel (are the loads issued together, or is each one waited for?).
   `buffer_load=` in the head counts `buffer_load*` only, not `global_load*`.
 - No back edge (a pipeline unrolled at trace time, a kernel of straight-line code): the listing is the whole
   function (`whole_function=True`) up to `s_endpgm`; the alignment `s_nop` behind it are not in the listing and
-  not in `nop_lines`. Loads into LDS with an `s_nop` right in front, in the listing of `--whole --out whole.lst`:
-  `grep -B1 -E '^buffer_load_dword\S* .*\blds\b' whole.lst | grep -c '^~ s_nop'` (all loads into LDS:
-  `grep -cE '^buffer_load_dword\S* .*\blds\b' whole.lst`). `loopstat.py` does not work there: `barrierstat.py` (cut at barriers), `cfloopstat.py` (a loop
+  not in `nop_lines`. Loads into LDS, and those with an `s_nop` right in front: `lds_loads` and
+  `lds_loads_with_nop_in_front` in the counts of `--json`. `loopstat.py` does not work there: `barrierstat.py` (cut at barriers), `cfloopstat.py` (a loop
   with conditional arms).
 
 ## `tools/asm2raw.py`: a whole kernel onto registers

@@ -77,8 +77,13 @@ What differs from gfx942:
   `"error"` it is a finding, and the `s_nop` is not added). The write of M0 is your instruction
   (`m0 = fx.rocdl.mir("S_MOV_B32", addr, type=fx.Int32, side_effects=True)`, the load with `m0=m0`): put another
   instruction of yours between the two and no nop is added (`example_min.py lds` shows both).
-- **Loads into LDS need alias scopes** (`alias=` on the `mir` load; the kernel's own scopes): without them every
-  later LDS access waits (`s_waitcnt vmcnt(0)`).
+- **A load into LDS and the waits** (`alias=` on the `mir` load): a load written without `alias=` is not waited for
+  by a read that has alias information of its own (the scope LLVM gives each LDS variable of a kernel that has two
+  or more, or scopes you wrote): the compiler adds the wait (`s_waitcnt vmcnt`) only where it finds that the access
+  may depend on the load. `alias=` gives scopes that say two LDS accesses do not alias, so it adds no wait between
+  them. The scopes are a promise nothing checks, and the region report does not show a wait that is missing: where a
+  read depends on the load, write `fx.rocdl.wait(...)` in front of it, or give the load and the read scopes that say
+  they alias.
 - **An LDS read must stay an offset from an LDS buffer the compiler knows.** A read through `fx.inttoptr` of a
   placed address gets `s_waitcnt vmcnt(0)` with status `ok`; `fx.add_offset(buffer.ptr,
   placed - first)` avoids it.

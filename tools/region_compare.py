@@ -210,6 +210,25 @@ def base_name(name, names):
     return m.group(1) if m and m.group(1) in names else name
 
 
+#: Keys of a region that a report names otherwise; a report that holds one is written again, not read.
+_RETIRED = {"padding": "added_lines", "entry_padding": "entry_added_lines", "padding_changes": "added_changes"}
+
+
+def _retired_key(report) -> str:
+    """The refusal of a report a compile kept that holds a key of a region under a retired name; empty if none."""
+    regions = report.get("regions") if isinstance(report, dict) else None
+    for region in regions if isinstance(regions, list) else []:
+        for key, name in _RETIRED.items():
+            # LLVM's own report has "padding", which the front end renames; a report a compile kept has "added".
+            if isinstance(region, dict) and key in region and (key != "padding" or "added" in region):
+                return (
+                    f"region {region.get('name', region.get('id'))!r} has the key {key!r}; a report names it "
+                    f"{name!r}. fix: write the report again: compile the kernel with FLYDSL_REGION_REPORT=<folder> "
+                    "and give the new file"
+                )
+    return ""
+
+
 def load_reports(path):
     """``{file name: report}`` of a report file, or of a directory of ``*.regions.json``."""
     path = Path(path)
@@ -222,6 +241,10 @@ def load_reports(path):
             out[f.name] = json.loads(f.read_text())
         except (OSError, ValueError) as exc:
             raise SystemExit(f"region_compare: cannot read {f}: {exc}")
+        refused = _retired_key(out[f.name])
+        if refused:
+            print(f"region_compare: {f}: {refused}", file=sys.stderr)
+            raise SystemExit(2)
     return out
 
 

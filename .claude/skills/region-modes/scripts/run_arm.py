@@ -136,6 +136,8 @@ def main(argv=None) -> int:
         case_file = gemm04.generate(what, out / "case")
     else:
         case_file = Path(what).resolve()
+        # As `python3 <case file>` would: a helper module beside the case file is importable.
+        sys.path.insert(0, str(case_file.parent))
     spec = importlib.util.spec_from_file_location(case_file.stem, case_file)
     case = importlib.util.module_from_spec(spec)
     sys.modules[case_file.stem] = case

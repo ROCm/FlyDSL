@@ -145,7 +145,7 @@ def test_a_part_the_lock_lacks_is_shown_as_a_digest_with_the_way_to_see_its_line
     with pytest.raises(rr.RegionError) as exc:
         rr.check_locks(_branch(kernel_file), _branch_regions(kernel_file))
     text = str(exc.value)
-    assert "part 1+1: is new: the lock has no such part (1 lines)" in text
+    assert "part 1+1: is new: the lock has no such part (1 line)" in text
     assert "s_barrier" not in text
     assert sum(1 for line in text.splitlines() if line.startswith("+") and DIGEST.search(line)) == 1
     assert (

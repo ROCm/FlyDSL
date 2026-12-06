@@ -220,6 +220,7 @@ def test_the_whole_function_ends_at_its_last_instruction_and_not_in_the_padding_
         "s_endpgm",
     ]
     assert info["counts"]["nop_lines"] == 1 and info["span"] == ["0x0", "0xc"]
+    assert info["counts"]["lds_loads"] == 1 and info["counts"]["lds_loads_with_nop_in_front"] == 1
     # A function of padding only has no last instruction: it is listed whole.
     monkeypatch.setattr(hot, "disassemble", lambda path: ("gfx950", {"k": insns[4:]}))
     assert hot.extract(str(tmp_path / "k.co"), whole=True)["counts"]["nop_lines"] == 5

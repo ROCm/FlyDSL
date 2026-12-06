@@ -28,6 +28,7 @@ be read (a lock of another format); 2 for a usage error only.
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -54,6 +55,25 @@ def _reports(paths):
                 f"cannot read the region report {path}: the folder holds no *.regions.json. fix: {cure}"
             )
         yield from found
+
+
+#: Keys of a region that a report names otherwise; a report that holds one is written again, not read.
+_RETIRED = {"padding": "added_lines", "entry_padding": "entry_added_lines", "padding_changes": "added_changes"}
+
+
+def _retired_key(report) -> str:
+    """The refusal of a report a compile kept that holds a key of a region under a retired name; empty if none."""
+    regions = report.get("regions") if isinstance(report, dict) else None
+    for region in regions if isinstance(regions, list) else []:
+        for key, name in _RETIRED.items():
+            # LLVM's own report has "padding", which the front end renames; a report a compile kept has "added".
+            if isinstance(region, dict) and key in region and (key != "padding" or "added" in region):
+                return (
+                    f"region {region.get('name', region.get('id'))!r} has the key {key!r}; a report names it "
+                    f"{name!r}. fix: write the report again: compile the kernel with FLYDSL_REGION_REPORT=<folder> "
+                    "and give the new file"
+                )
+    return ""
 
 
 def _lock_findings(report, sections):
@@ -124,7 +144,16 @@ def main(argv=None) -> int:
 
 def _print(args, sections) -> int:
     failed = False
-    for n, path in enumerate(_reports(args.reports)):
+    paths = list(_reports(args.reports))
+    for path in paths:
+        try:
+            refused = _retired_key(json.loads(Path(path).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            refused = ""  # rr.load_report says why it cannot be read
+        if refused:
+            print(f"region_report: {path}: {refused}", file=sys.stderr)
+            return 2
+    for n, path in enumerate(paths):
         report = rr.load_report(path)
         if any("added" not in region for region in report["regions"]):
             rr.name_report(report)  # a report LLVM wrote, not one a compile kept

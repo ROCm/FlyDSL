@@ -1333,7 +1333,7 @@ def test_a_read_that_feeds_the_mmas_of_another_stage_is_named_ro_and_a_note_says
         STAGE_TEXTS[0].replace("BAR ", "BAR RO(0) "),
         STAGE_TEXTS[1].replace("R(0,0) R(1,0) ", "R(0,0) "),
     ]
-    assert "stage 0: 1 LDS reads feed MMAs of another stage: they are named RO(i) (check --stages)" in text
+    assert "stage 0: 1 LDS read feeds MMAs of another stage: it is named RO(i) (check --stages)" in text
 
 
 # A load issued behind the last MMA of stage 0, in front of the barrier that starts stage 1.

@@ -2986,7 +2986,8 @@ def _as_locked(locked: Sequence[str], current: Sequence[str]) -> List[str]:
     out, part, held = [], None, []
 
     def flush():
-        if part is not None and held:
+        # A part of no lines is a digest too: the lock keeps one for it, and the text would show none.
+        if part is not None:
             out.append(_digest_line(held))
         else:
             out.extend(held)
@@ -3021,9 +3022,11 @@ def diff_section(
     for part in sorted(set(was) | set(now), key=_part_key):
         head = f"part {part}: " if many else ""
         if part not in now:
-            out.append(f"{head}is locked ({len(_compared(was[part]))} lines) but the region has no such part now")
+            out.append(
+                f"{head}is locked ({_plural(len(_compared(was[part])), 'line')}) but the region has no such part now"
+            )
         elif part not in was:
-            out.append(f"{head}is new: the lock has no such part ({len(_compared(now[part]))} lines)")
+            out.append(f"{head}is new: the lock has no such part ({_plural(len(_compared(now[part])), 'line')})")
         elif _is_digest(was[part]) or _is_digest(now[part]):
             locked_line, line = _digest_line(was[part]), _digest_line(now[part])
             if _digest_hash(locked_line) != _digest_hash(line):

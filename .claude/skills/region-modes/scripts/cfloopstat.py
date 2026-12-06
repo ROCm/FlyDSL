@@ -7,7 +7,7 @@
 
 Written for a loop of several basic blocks (two back edges, conditional arms), where loopstat.py
 finds no single span: the loop is every row between the first and the last row whose
-execution count is at least `--min-frac` of the most-executed MFMA (the conditional arms inside it have
+execution count is at least half that of the most-executed MFMA (the conditional arms inside it have
 smaller counts and are kept). Rows outside are "prologue" (before) and "epilogue" (after).
 
 code.json rows: [asm, _, pc_index, source, _, pc_addr, exec_count, total_cycles, stall_cycles, issue_cycles].

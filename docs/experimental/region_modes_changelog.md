@@ -85,7 +85,7 @@ text from a listing; the region forms of an 8-wave FP8 GEMM and of the preshuffl
     how a spill shows in a manual region (a reload that can stand right in front of its use, with a `vmcnt(0)`
     wait).
 
-## region-v0.8 (`11ca944a0d33`)
+## region-v0.8
 
 One wait call for every target; the default of `hazards=` follows the target; region messages and findings say
 what to write; the report marks what each region needs; a step table of a listing; a first example and a short
@@ -141,7 +141,7 @@ skill card.
     `RegionWarning` an error (`python3 -W error::RuntimeWarning`; `-W error::flydsl.RegionWarning` in pytest),
     and the placement of a live-in that is part of a wider value in a lifted region.
 
-## region-v0.7 (`4703cedcae16`)
+## region-v0.7
 
 A lock change of what the compiler added is a warning; one switch to `"auto"` covers regions written manual; a
 buffer pointer of an element wider than a byte carries a byte offset; a tool compares a manual build with the
@@ -205,7 +205,7 @@ compiler's own.
     `hoisted` count is a lower bound. Device runs: gfx942 only; `hoist=True` and `reg.anchor` are in no kernel of
     the repository.
 
-## region-v0.6 (`36acb0bd20c1`)
+## region-v0.6
 
 Loop-invariant arithmetic may leave the loop of a manual region; a value is held in a register class without a
 register chosen.
@@ -251,7 +251,7 @@ register chosen.
    bound; the anchor takes VGPR32 only. No kernel of the repository uses `hoist=True` or `reg.anchor`. Compiled
    on gfx942 and gfx950; the repository's tests of both compile only.
 
-## region-v0.5 (`bb7681f7f6c8`)
+## region-v0.5
 
 M0 between regions and the written block order; `--check` accepts what the compiler lists at the edges.
 
@@ -285,7 +285,7 @@ M0 between regions and the written block order; `--check` accepts what the compi
    `r.read` in a region with an exit, a `compiler="check"` region with exits, `--lift` beside exits.
    Compiled on gfx942 and gfx950; the repository's tests run no kernel with exits on a device.
 
-## region-v0.4 (`2c2891bca99f`)
+## region-v0.4
 
 A `compiler="none"` region with exits (experimental).
 
@@ -305,7 +305,7 @@ A `compiler="none"` region with exits (experimental).
    `r.read` in a region with an exit, a `compiler="check"` region with exits, `--lift` beside a cut with
    exits. Compiled on gfx942 and gfx950; the repository's tests run no kernel with exits on a device.
 
-## region-v0.3 (`42f67ec1aa2d`)
+## region-v0.3
 
 Corrections to what `region-v0.2` accepts, emits and reports; no new form.
 
@@ -327,7 +327,7 @@ Corrections to what `region-v0.2` accepts, emits and reports; no new form.
 5. Tools, tests, documents: `--ranges` / `--split` flags are checked before a kernel is read; a written
    `S_WAITCNT` is documented as the author's wait.
 
-## region-v0.2 (`4f2ace3e3140`)
+## region-v0.2
 
 A lifted kernel cut at its loops.
 
@@ -345,7 +345,7 @@ A lifted kernel cut at its loops.
    with their test.
 6. The front end finds machine ops by a walk over the ops, not by printing the module.
 
-## region-v0.1 (`dbc4fe1faf80`)
+## region-v0.1
 
 The first version: the levels, the instruments and the lifters.
 

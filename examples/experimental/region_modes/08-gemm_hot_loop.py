@@ -30,7 +30,6 @@ import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.compiler import region_report as rr
 from flydsl.experimental import register_allocation as reg
-from tests.utils import shuffle_weight
 
 BLOCK_M = 128
 BLOCK_N = 128
@@ -291,6 +290,17 @@ def preshuffle_gemm(
     gemm_kernel(A, preshuffle_B, C, tiled_mma, tiled_copy_g2s_A).launch(
         grid=(M // BLOCK_M, N // BLOCK_N, 1), block=(256, 1, 1), smem=32768, stream=stream
     )
+
+
+def shuffle_weight(x: torch.Tensor, layout=(16, 16)) -> torch.Tensor:
+    """``x`` in the order the preshuffled loads of B read it: tiles of ``layout`` rows by 16-byte columns.
+
+    Here, not imported from the tests of the repository: the example runs from any folder.
+    """
+    rows, columns = layout
+    width, per_load = columns * 2, 16 // x.element_size()
+    tiles = x.view(-1, x.shape[-2] // rows, rows, x.shape[-1] // width, width // per_load, per_load)
+    return tiles.permute(0, 1, 3, 4, 2, 5).contiguous().view(*x.shape)
 
 
 def make_args(A, B, C):

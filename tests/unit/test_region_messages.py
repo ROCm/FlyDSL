@@ -177,7 +177,7 @@ ALLOWLIST = [
     ("python/flydsl/compiler/region_report.py", "diff_listing", "position {}{}: operands changed: locked "),
     ("python/flydsl/compiler/region_report.py", "diff_listing", "removed: position {} '{}' is locked but "),
     ("python/flydsl/compiler/region_report.py", "diff_listing", "swapped: positions {} and {}: '{}' and '"),
-    ("python/flydsl/compiler/region_report.py", "diff_section", "part {}: \nis locked ({} lines) but the r"),
+    ("python/flydsl/compiler/region_report.py", "diff_section", "part {}: \nis locked ({}) but the region "),
     ("python/flydsl/compiler/region_report.py", "diff_section", "part {}: \nis new: the lock has no such p"),
     ("python/flydsl/compiler/region_report.py", "diff_section", "the lock was written for {}, the region "),
     ("python/flydsl/compiler/region_report.py", "enforce", "{}"),

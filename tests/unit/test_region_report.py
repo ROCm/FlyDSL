@@ -1420,11 +1420,11 @@ def test_a_lock_difference_names_the_part(kernel_file):
     # A part the lock has and the region has not, and the other way round.
     fewer = _branch_report()
     fewer["regions"] = [e for e in fewer["regions"] if e["part"] != "0.else.0"]
-    with pytest.raises(rr.RegionError, match=r"part 0\.else\.0: is locked \(1 lines\) but the region has no such"):
+    with pytest.raises(rr.RegionError, match=r"part 0\.else\.0: is locked \(1 line\) but the region has no such"):
         rr.check_locks(fewer, _branch_regions(kernel_file))
     more = _branch_report()
     more["regions"].append(_entry(3, "2", "bb.9", ["s_nop_like v0"]))
-    with pytest.raises(rr.RegionError, match=r"part 2: is new: the lock has no such part \(1 lines\)"):
+    with pytest.raises(rr.RegionError, match=r"part 2: is new: the lock has no such part \(1 line\)"):
         rr.check_locks(more, _branch_regions(kernel_file))
 
 
@@ -2193,6 +2193,29 @@ def test_tool_says_that_the_lock_file_given_does_not_exist(tmp_path, kernel_file
         "kernel's source\n"
     )
     assert captured.out == ""
+
+
+def test_a_kept_report_with_a_retired_key_is_a_usage_error_of_both_tools(tmp_path, kernel_file, capsys):
+    named = rr.name_report(_report(), _regions(kernel_file))
+    named["regions"][0]["padding"] = named["regions"][0].pop("added_lines")
+    kept = _write(tmp_path, named, "kept.regions.json")
+    assert tool.main([str(kept)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == (
+        f"region_report: {kept}: region 'mma' has the key 'padding'; a report names it 'added_lines'. fix: write "
+        "the report again: compile the kernel with FLYDSL_REGION_REPORT=<folder> and give the new file\n"
+    )
+    spec = importlib.util.spec_from_file_location("region_compare_tool", REPO_ROOT / "tools" / "region_compare.py")
+    compare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compare)
+    with pytest.raises(SystemExit) as stopped:
+        compare.load_reports(kept)
+    assert stopped.value.code == 2 and capsys.readouterr().err.startswith(f"region_compare: {kept}: region 'mma'")
+    # LLVM's own report names the lines it added "padding": read, not refused.
+    raw = _report()
+    raw["regions"][0]["padding"] = raw["regions"][0].pop("added_lines")
+    assert tool.main([str(_write(tmp_path, raw, "llvm.json"))]) != 2
+    assert "has the key" not in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------- #

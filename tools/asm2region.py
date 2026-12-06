@@ -3027,7 +3027,8 @@ def schedule_words(rows, stages):
                 others.append(row)
         if across:
             notes.append(
-                f"stage {s}: {across} LDS reads feed MMAs of another stage: they are named RO(i) (check --stages)"
+                f"stage {s}: {across} LDS read{'s feed' if across > 1 else ' feeds'} MMAs of another stage: "
+                f"{'they are' if across > 1 else 'it is'} named RO(i) (check --stages)"
             )
         for (side, c), members in named.items():
             for kb, (_, _, row) in enumerate(sorted(members, key=lambda x: x[:2])):
