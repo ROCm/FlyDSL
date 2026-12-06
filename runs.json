@@ -1,8 +1,84 @@
 {
  "schema": 1,
- "updated": "2026-12-06T09:24:50Z",
+ "updated": "2026-12-06T12:10:57Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47647544875,
+   "pr": null,
+   "commit": "56c603219e6d9bfdca37741da32570bab4b215fd",
+   "branch": "main",
+   "event": "push",
+   "title": "[Kernel][Bugfix] Round bf16 P to nearest on gfx950 in the generic fla\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647544875",
+   "created_at": "2026-12-06T12:08:06Z",
+   "updated_at": "2026-12-06T12:08:17Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 47647354719,
+   "pr": null,
+   "commit": "9f6e34bad87cf9d56dd3576242ab50fa276b5e04",
+   "branch": "main",
+   "event": "push",
+   "title": "950/mxfp8 port from aiter (#1546)",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647354719",
+   "created_at": "2026-12-06T12:06:04Z",
+   "updated_at": "2026-12-06T12:08:08Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 47642423500,
+   "pr": 1579,
+   "commit": "47c73b6952f2786a8b477ada893f8bd1cf63a554",
+   "branch": "zhimding/llvm_library_options_1205",
+   "event": "pull_request",
+   "title": "[Bugfix] Set LLVM CodeGenOptions (disable-machine-licm, ...) in llvm_options instead of dropping them",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47642423500",
+   "created_at": "2026-12-06T11:10:59Z",
+   "updated_at": "2026-12-06T11:38:32Z",
+   "actor": "zhiding512",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-06T11:26:47Z",
+     "completed_at": "2026-12-06T11:51:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47642423500/job/146064037123"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-06T11:26:40Z",
+     "completed_at": "2026-12-06T11:38:06Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47642423500/job/146064037147"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-06T11:27:26Z",
+     "completed_at": "2026-12-06T12:01:59Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47642423500/job/146064037159",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 47620851842,
    "pr": 1581,
@@ -62,13 +138,32 @@
    "branch": "fujun.han/aot-load-backend-error-msg",
    "event": "pull_request",
    "title": "[AOT] Use backend name instead of hardcoded HIP in load_module errors",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47549387951",
    "created_at": "2026-12-05T17:42:22Z",
-   "updated_at": "2026-12-05T17:42:22Z",
+   "updated_at": "2026-12-06T11:40:56Z",
    "actor": "Peter9606",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-06T11:38:31Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47549387951/job/146067341456"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-06T11:38:42Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47549387951/job/146067341469"
+    }
+   ]
   },
   {
    "run_id": 47533172417,
@@ -2028,51 +2123,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46569041372/job/142383218121"
     }
    ]
-  },
-  {
-   "run_id": 46568777042,
-   "pr": null,
-   "commit": "f30951cd46d0c426bb6f7dd0266abc5eb3d62508",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46568777042",
-   "created_at": "2026-12-01T03:28:29Z",
-   "updated_at": "2026-12-01T03:28:51Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 46568723865,
-   "pr": null,
-   "commit": "f30951cd46d0c426bb6f7dd0266abc5eb3d62508",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46568723865",
-   "created_at": "2026-12-01T03:28:03Z",
-   "updated_at": "2026-12-01T03:28:33Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 46568310923,
-   "pr": null,
-   "commit": "996ee665edd8cf9e66ef289545fa9dfddfa9d4ab",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46568310923",
-   "created_at": "2026-12-01T03:24:40Z",
-   "updated_at": "2026-12-01T03:28:19Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
