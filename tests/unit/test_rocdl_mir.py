@@ -105,7 +105,7 @@ class TestEmission:
 
     def test_raw_builders_are_not_exported(self):
         assert not hasattr(fx.rocdl, "fly_mir") and not hasattr(fx.rocdl, "fly_mir_se")
-        assert "mir" not in fx.rocdl.__all__
+        assert {"mir", "write_m0"} <= set(fx.rocdl.__all__) and "kept_as_written" not in fx.rocdl.__all__
 
     def test_the_old_name_is_an_error_that_names_the_new_one(self):
         # Spelled with getattr: scripts/check_docs_api.py takes a name the tests call for one that exists.

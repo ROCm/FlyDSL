@@ -48,10 +48,9 @@ for _unaccepted_sched in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr"
     globals().pop(_unaccepted_sched, None)
 del _unaccepted_sched
 
-# The same for the fly-machine-op patch: ``mir`` is the wrapper, and it stays out
-# of ``__all__`` because it is unstable, as do the provisional lane-mask, inactive-lane
-# and kernel-ABI functions of ``.lanes`` and ``.kernel_abi``, and ``kept_as_written``, the context
-# manager that goes with ``mir``. ``fly_mir_raw`` is what a
+# The same for the fly-machine-op patch: ``mir`` is the wrapper. The provisional lane-mask,
+# inactive-lane and kernel-ABI functions of ``.lanes`` and ``.kernel_abi``, and ``kept_as_written``,
+# the context manager that goes with ``mir``, stay out of ``__all__``: they may still change. ``fly_mir_raw`` is what a
 # ``compiler="none"`` region becomes, ``fly_mir_raw_region`` with its ``_read`` inside other code; it
 # is written with ``mir`` too.
 for _machine_op in ("fly_mir", "fly_mir_se", "fly_mir_raw", "fly_mir_raw_region", "fly_mir_raw_region_read"):
@@ -81,6 +80,9 @@ __all__ = [
     "SyncScope",
     # From .wait
     "wait",
+    # One machine instruction, and the write of M0 that goes with it
+    "mir",
+    "write_m0",
     # Re-exported from .universal
     "s_waitcnt",
     "asyncmark",

@@ -162,6 +162,8 @@ table is the only exception list; a new commitment must add an explicit row.
 | ------------------------------------- | ---------------------------------- |
 | `flydsl.runtime.device.get_rocm_arch` | Query the target ROCm architecture |
 | `flydsl.runtime.device.is_rdna_arch`  | Choose between CDNA and RDNA paths |
+| `flydsl.RegionError`                  | Error raised for a region          |
+| `flydsl.RegionWarning`                | Warning issued for a region        |
 
 ### 2.5 All other APIs
 

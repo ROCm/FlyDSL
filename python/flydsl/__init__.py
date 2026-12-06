@@ -8,6 +8,8 @@ from .autotune import Config as Config, autotune as autotune
 
 __all__ = [
     "__version__",
+    "RegionError",
+    "RegionWarning",
 ]
 
 

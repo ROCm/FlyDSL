@@ -3186,3 +3186,10 @@ def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path):
         _compile_class_level_queries({}, lambda: fx.rocdl.sched_dsrd(1))
     if hasattr(mlir_rocdl, "fly_mir"):
         _compile_class_level_queries({}, kept)
+
+
+def test_the_region_errors_are_exported_from_flydsl():
+    assert {"RegionError", "RegionWarning"} <= set(flydsl.__all__)
+    namespace = {}
+    exec("from flydsl import *", namespace)
+    assert namespace["RegionError"] is flydsl.RegionError and namespace["RegionWarning"] is flydsl.RegionWarning

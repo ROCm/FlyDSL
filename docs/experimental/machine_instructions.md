@@ -11,7 +11,8 @@ orphan: true
 instruction, with virtual registers, so the instruction is scheduled, gets registers, and is padded for
 hazards and waits like one the compiler chose; no inline assembly is involved.
 
-The op is experimental: it is not in `rocdl.__all__` and may change without a deprecation period. It
+`mir` and `write_m0` are in `rocdl.__all__`, so the names `fx.rocdl.mir` and `fx.rocdl.write_m0` are stable
+(`docs/api_stability.md`, section 2.1); `kept_as_written` is not in it and may change. The op
 needs an LLVM build with the `fly-machine-op` and `fly-mir-fixes` extension patches; the ROCm backend switches selection on for
 a kernel that uses the op.
 Kernels written for earlier builds change their spelling: `fx.rocdl.mi` is `fx.rocdl.mir`. <!-- api-check: ignore -->

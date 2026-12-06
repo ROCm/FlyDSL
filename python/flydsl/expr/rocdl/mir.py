@@ -6,9 +6,10 @@
 ``rocdl.fly.mir`` and ``rocdl.fly.mir.se`` come from the local ``fly-machine-op``
 LLVM patch and are selected with ``-amdgpu-fly-machine-op``, which the ROCm
 backend sets for a kernel that uses them. ``mir`` is exported as
-``fx.rocdl.mir`` and is unstable: it is not in ``rocdl.__all__``
-(``docs/api_stability.md`` §2). ``kept_as_written`` is what a region with
-``compiler="check"`` enters around its body.
+``fx.rocdl.mir``; ``mir`` and ``write_m0`` are in ``rocdl.__all__`` and so
+stable (``docs/api_stability.md`` §2.1), ``kept_as_written`` is not.
+``kept_as_written`` is what a region with ``compiler="check"`` enters around
+its body.
 
 In a region with ``compiler="none"`` the same function writes an instruction
 on registers. Such a region becomes one ``rocdl.fly.mir.raw`` op, from the
