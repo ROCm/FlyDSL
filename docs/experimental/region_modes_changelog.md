@@ -11,6 +11,57 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
+## region-v0.10
+
+The names a user reads are settled; cases that passed without a word are reported; the lock gains a compare-only
+mode; every message of the region core ends with its cure; the tools share one meaning of their exit status; two
+valid shapes of register memory across blocks are no longer refused.
+
+1. **Cases that passed without a word.** A `fx.rocdl.mir` whose result nothing reads, or that the compiler merged
+   with an identical one, is in no emitted instruction: the report has a `removed:` line for it, with a
+   `RegionWarning` in a `compiler="assist"` region and a `RegionError` in a `compiler="check"` region. One
+   `fx.copy` or tiled `fx.gemm` of a manual region that expands into several atom calls is a `RegionWarning`
+   (assist) or a `RegionError` (check) with the count and the cure, one call per atom; the warning repeats on a
+   disk-cache hit and the report gains `regions[].atom_calls` (`{"op", "src", "ops", "calls"}` per such line). A
+   `fx.copy(..., m0=m0)` that is several atom calls over the `dst` of its `fx.rocdl.write_m0(dst)` is refused at
+   the copy's line: M0 holds one address. A `fx.gemm` of one atom whose C or D holds another number of values than
+   the atom's accumulator is refused at the call with both counts.
+2. **The lock.** `FLYDSL_REGION_LOCK=compare` never writes: a missing lock file or section is an error, which is
+   the setting for a CI run. Without it, a lock file that has no section for a region of this build takes it and
+   says so on stderr (`region lock: <path> had no section for <k> region[s] of this build; added <n> lines.`),
+   naming the sections the file holds for the region under other keys. A `lock="digest"` line keeps the counts of
+   the lines the compiler added, `= digest sha256:<64 hex> lines=<n> waits=<n> nops=<n> copies=<n>`; a changed
+   count is a `RegionWarning` that gives the locked and the present count; a line without counts is still read and
+   gains them on an update, and a build of `region-v0.9` reads a line with counts as changed. Two neighbouring
+   instructions that changed places are reported first, as `swapped: positions i and i+1`. An invalid value of
+   `FLYDSL_REGION_LOCK` names the allowed ones.
+3. **Names.** Region report (JSON): `padding`, `entry_padding` and `padding_changes` are `added_lines`,
+   `entry_added_lines` and `added_changes`; `action` is `"none"`, `"switch"` or `"edit"`. Lift and census reports:
+   `loop_control[].why` is `detail`, `written` is `lifted`, `can_be_written` and `written_by_opcode` are `liftable`
+   and `liftable_by_opcode`. `tools/asm2region.py --keep` is `--only`. A saved report with a retired key and the
+   retired option are usage errors that name the new spelling. Every text says "none region" for a
+   `compiler="none"` region, "section" for a part of a lock file and `level` for the column of the `compiler=`
+   values. `fx.rocdl.mir` and `fx.rocdl.write_m0` are in `rocdl.__all__`; `RegionError` and `RegionWarning` are
+   in `flydsl.__all__`.
+4. **Messages.** Every error and warning of the region core (region, machine instructions, register plan, report)
+   ends with a sentence that starts `fix:` or `accept:`. A refusal the report relays from the back end gets its
+   cure there. `keep=True` is documented as what holds a result nothing reads; `side_effects=True` keeps its
+   meaning.
+5. **Tools.** `tools/asm2region.py`, `tools/region_report.py` and `tools/region_compare.py` exit 0 when all is
+   well, 1 for a finding, a difference or an input that cannot be read, and 2 for a usage error only. An option
+   combination that did nothing is a usage error; a bad `--addr` or `--slice` and a missing input give one line.
+   Skill scripts: `hotloop.py --json` counts `lds_loads` and `lds_loads_with_nop_in_front`; `run_arm.py` puts the
+   folder of a `--case file:` case on `sys.path`.
+6. **Register memory across blocks.** After an `scf.if`, `scf.for` or `scf.while`, an allocation the op only reads
+   keeps the value from in front of the op, and the blocks of a loop are collected up to its own header: a read
+   inside such an op and a loop inside a loop were refused as paths without a write.
+7. **Corrections.** A load into LDS written without `alias=` is not waited for by a read that has alias
+   information of its own (the scope LLVM gives each LDS variable of a kernel that has two or more, or scopes the
+   author wrote); the documentation said the opposite. Example `04-lock.py` writes its store region as one
+   `fx.copy` per atom, with the same code objects and lock file. Example `08-gemm_hot_loop.py` no longer imports
+   from `tests/` and runs from an installed package. `scripts/list_stable_apis.py` no longer recurses without end
+   on a module that exports its own name.
+
 ## region-v0.9
 
 M0 of a load into LDS written where the author puts it; a first build writes the lock file, and a lock can hold
