@@ -8,8 +8,71 @@ orphan: true
 # Region modes: change log (experimental)
 
 What each version of the region modes brought, newest first; inside a version the main changes and additions,
-most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
+most important first. A version is the tag `region-vM.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
+
+## region-v1.1
+
+Cases that passed without a word are reported: a `waves_per_eu` the registers do not allow, compile hints that change
+nothing, and `fx.range(unroll=...)` in manual code; `CompiledFunction.assembly()` gives the text a code object was
+assembled from; every report line and message names the file and line of its region; the lift tools generate
+`live_ins()` and lose five wrong outputs; three reference kernels in region form; a features page and quick paths; one entry, `tools/region_tool.py`, for the lift and check tools.
+
+1. **Cases that passed without a word.** The lower bound of the kernel's `rocdl.waves_per_eu` (hint or `value_attrs`)
+   is set beside the waves per SIMD its registers allow: the occupancy line of the report ends `; waves_per_eu asks
+   for N` (or `; waves_per_eu not set`), the report gains `waves_asked` (also for a cached report), and when the
+   registers allow fewer, a `RegionWarning` starting `kernel <name> (<arch>): waves_per_eu asks for at least` says
+   to ask for what they allow or to hold fewer registers. Compile hints that changed nothing: an unknown
+   `compile_hints` key is a `ValueError` that names it and the nearest key the compiler reads; a bare `passthrough`
+   value attribute is a warning (only `llvm.passthrough` reaches the code generator); a strict `sched_vgpr`,
+   `sched_sgpr` or `sched_agpr` pin past the last register of the file of the target, or in AGPRs of a target
+   without them, is a `ValueError` (checked in a compile, for the targets the table lists); a set
+   `FLYDSL_COMPILE_OPT_LEVEL` warns once that it "is set and has no effect" and is no longer part of the cache key.
+   `fx.range(unroll=N)` (N of 2 or more) or `unroll_full=True` in manual code gives a `RegionWarning` at the loop's
+   line: manual code emits a loop as written, so the request has no effect.
+2. **`assembly()` and the ISA dump.** `CompiledFunction.assembly()` returns, per `gpu.binary`, the text its code
+   object was assembled from. On a build that links LLD in process, `fly-emit-gpu-binary` keeps that text with the
+   object and the object's SHA-256, and the `*_final_isa.s` dump is that text. A build without it generates the dump
+   as before, and `assembly()` raises `RuntimeError` (`no assembly text is kept for ...`), as it does for an object
+   that was replaced after the compile.
+3. **The region label.** Every report line and message names a region `region "body" (gemm.py:120) part 1`: the
+   file and the line of its `with` statement (`regions[].src` in the report). A region whose line is not known is
+   named by its name alone. The place is not part of the lock key: an edit above a locked region moves it and
+   keeps the lock.
+4. **Messages.** The kernel line of the report says `kernel mode auto`, not `mode auto`, which read as the mode of
+   its one region. An overlap that only the widened place of a part makes (a 64-bit part of a 128-bit register) gets
+   a cure that starts `fix: v166-v167 is words 2-3 of a 128-bit register`, names the whole register and says to
+   place it whole; before, the cure moved places that were already apart. `fx.rocdl.write_m0` is accepted in a
+   kernel with the compile hint `region_mode="manual"` outside its regions and writes M0 where it is written; an
+   auto kernel still refuses it.
+5. **Lift tools.** The `<name>_region.py` that `tools/asm2region.py` writes has `live_ins()`: call
+   `<name>(**live_ins(...))`, naming the kernel value of each live-in; a value of any type whose bits fill the
+   registers is placed there (the bits are reinterpreted, not converted), a value of the wrong size is a
+   `ValueError` starting `live-in <name> is <regs>`, `unplaced=` passes a live-in without a placement, and `--name
+   live_ins` is refused. The limit, as the docs state it: nothing checks which value is bound to which live-in; the
+   lock holds registers and instruction order, so two live-ins of one size bound the wrong way round pass it. Smaller
+   cures: `tools/asm2raw.py` lifts `s_bitset1_b32 s7, 13` with the read of `s7` (a tied register the assembler wrote
+   as 0) and adds a `warning:` line for the `hidden_*` arguments the caller must fill; `tools/region_outside.py`
+   prints `differences: <m> moved, <c> changed, <a> added, <r> removed` and one row per such instruction, and counts
+   the edits inside the region by the same words; `run_arm.py --json` with an `--out` that an earlier run made
+   renames it `<out>.earlier-<n>` instead of deleting it, and `replaced` is the last key of the result;
+   `asm2region.py --slice` says that both ends count, and the head of the generated file says that lifting again
+   rewrites it; `hotloop.py` lists one loop per head, ending at its last backward branch, not one per branch.
+6. **Reference kernels.** In `examples/experimental/region_kernels/`, each with its lock and a case in `cases.py`:
+   `pa_decode_tile_qk_region.py`, the paged-attention decode kernel with the Q.K chain of its KV loop (47 MFMA, BF16
+   KV, one head_dim and block size) kept one to one as a `compiler="check"` region, for gfx942 and gfx950;
+   `moe_gemm2_lift_region.py`, MoE stage 2 with the epilogue math of one fragment lifted from the kernel's own listing
+   as a `compiler="check"` region, two pairs of independent instructions in another order (the walk-through in
+   `region_modes_lift_in_place.md`); `flash_attn_generic_region.py`, flash attention with the body of the KV loop as
+   one manual region (the N32 tile without DMA, gfx942 and gfx950). They are compile-level references, not
+   production kernels.
+7. **Documentation.** [`region_modes_features.md`](region_modes_features.md): which feature works, warns or is
+   refused at each level, linked from the guide. Four quick-path pages in the skill (`quick-write`, `quick-migrate`,
+   `quick-assembly`, `quick-lift-in-place`). Corrected: a wait the author writes stays as written, and a strict one
+   can serialize loads (it was said to only add); `sched_barrier(0)` is accepted with no effect in manual code. The
+   limits page gains rows on runtime loops and `compiler="none"` regions; the pages describe the label, the new
+   warnings and errors, `live_ins()`, `assembly()` and the hint checks.
+8. **One entry for the lift and check tools.** `tools/region_tool.py <subcommand> ARGS` runs the lift, verify and report tools by task: `lift-region`, `lift-kernel`, `lift-structured`, `verify`, `compare`, `report` and `oplist` (the table is in `region_modes.md`, "One entry"). The scripts stay runnable and behave as before. The entry gives `lift-structured` an op list when `--oplist` is absent, and its exit status is 0 when what was asked was done and every check asked for passed, 1 for a refusal, a failed check or a difference, and 2 for a usage error. `lift-structured` prints that it is experimental: the compiler regenerates the control flow and the identity of the instructions is not guaranteed.
 
 ## region-v1.0
 
