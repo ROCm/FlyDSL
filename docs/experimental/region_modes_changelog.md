@@ -11,6 +11,53 @@ What each version of the region modes brought, newest first; inside a version th
 most important first. A version is the tag `region-v0.N` of this repository. The feature is described in
 [`region_modes.md`](region_modes.md); every name in it is experimental and may change.
 
+## region-v1.0
+
+Two more cases that passed without a word are reported; the lock names what changed in its key; FlyDSL's own LLVM
+switches are refused in the `llvm_options` compile hint; three tools say whether the code outside a region is
+unchanged, give a compile as one JSON result and count waits and nops; a region form of the implicit-GEMM FP8
+conv3d; documentation pages for the one to one lift, the lift in place, the limits and the install.
+
+1. **Cases that passed without a word.** A synchronous load into LDS of a `mode="manual"` region (assist and
+   check) whose LDS address is made from an integer has no alias scope; in a kernel that uses two or more LDS
+   variables a later LDS read is then not waited for by the compiler. It is a `RegionWarning` with its cure (make
+   the address an offset of its variable), and the report gains `regions[].unscoped_lds_loads` (`{"src", "loads",
+   "lds_variables", "cause"}`, `cause` `"integer"` or `"m0"`). A load that takes its address from
+   `fx.rocdl.write_m0` (`fx.copy(..., m0=m0)`) does not warn, as no scope reaches it: the report says in one line
+   that the wait is the author's to write. A buffer resource made in the traced kernel without
+   `num_records_bytes=` and read by a `fx.rocdl.mir` of a manual region is a `RegionWarning` that names where it
+   is made and used; the report gains `regions[].unbounded_resources` (`{"src", "made", "uses"}`).
+2. **The lock.** When no section of a lock file has the key of this build, the error and the note of a written
+   section end with `what changed in the key:` and one entry per input: the arch, the digest of the kernel's
+   signature, a constant that changed, is new or is gone. `no longer matches` says that the key is the same, so
+   the difference comes from the region's source, the compile hints or the compiler.
+3. **`llvm_options`.** `compile_hints["llvm_options"]` that names an `amdgpu-fly-` switch is a `ValueError` that
+   says, per name, what sets the switch instead (a region, a register group, `region_mode="manual"`,
+   `fx.region(..., hoist=True)`, a kernel that uses `fx.rocdl.mir`, `tools/asm2region.py`).
+4. **Tools.** `tools/region_compare.py --outside ORIG.lst NEW.lst --orig-slice A:B (--new-slice C:D | --report
+   R.json --region NAME) [--waits]` compares the code outside one region of two whole-function listings: `EQUAL`,
+   `REORDERED`, `REGISTERS` or `DIFFERENT`, exit 0 only for `EQUAL`, which needs the same instructions in the same
+   order in front of the region and behind it. An instruction that crossed the region is named; every verdict but
+   `EQUAL` prints how many instructions outside were added or removed, by mnemonic. Skill scripts: `run_arm.py
+   --json` compiles only and gives one JSON result (code objects, listing, report, lock verdict, warnings, why it
+   failed), also in `<out>/compile.json`; `waitnop.py`, and `hotloop.py --json` under `waits_nops`, count nops by
+   the instruction behind them and waits by counter, per loop and per region part: counts, not causes.
+5. **Reference kernels.** `examples/experimental/region_kernels/conv3d_implicit_fp8_region.py`: the K pipeline of
+   the implicit-GEMM FP8 conv3d as one manual region, with its lock (gfx950; compile only).
+6. **Documentation.** Four pages beside `region_modes.md`: [`region_modes_one_to_one.md`](region_modes_one_to_one.md)
+   (what a lifted `compiler="check"` region promises and which check shows it),
+   [`region_modes_lift_in_place.md`](region_modes_lift_in_place.md) (lift a stretch of a kernel's own listing in
+   place, edit it, compare the rest, lock it), [`region_modes_limits.md`](region_modes_limits.md) (the known
+   limits, by what you are doing) and [`region_modes_install.md`](region_modes_install.md) (a wheel built at a
+   tag, installed and checked). The skill says when a migration off hints is done: the counts of MMA, LDS read,
+   buffer load and buffer store instructions equal the hinted build's. Two LDS reads that auto code gets as one
+   `ds_read2_b64` stay two in manual code; the skill and the limits page show the `fx.rocdl.mir` form that reads
+   them as one.
+7. **Corrections.** Item 7 of `region-v0.10` said that a load into LDS written without `alias=` is not waited
+   for. That holds for an `fx.copy` or rocdl load whose LDS address is made from an integer or written by
+   `write_m0`; a load written by `fx.rocdl.mir` without `alias=` is waited for by every later LDS read, and
+   `alias=` narrows that. The item and the texts that repeated it are corrected.
+
 ## region-v0.10
 
 The names a user reads are settled; cases that passed without a word are reported; the lock gains a compare-only
@@ -55,9 +102,11 @@ valid shapes of register memory across blocks are no longer refused.
 6. **Register memory across blocks.** After an `scf.if`, `scf.for` or `scf.while`, an allocation the op only reads
    keeps the value from in front of the op, and the blocks of a loop are collected up to its own header: a read
    inside such an op and a loop inside a loop were refused as paths without a write.
-7. **Corrections.** A load into LDS written without `alias=` is not waited for by a read that has alias
-   information of its own (the scope LLVM gives each LDS variable of a kernel that has two or more, or scopes the
-   author wrote); the documentation said the opposite. Example `04-lock.py` writes its store region as one
+7. **Corrections.** A load into LDS whose LDS address is made from an integer or written by `write_m0` is not
+   waited for by a read that has alias information of its own (the scope LLVM gives each LDS variable of a kernel
+   that has two or more, or scopes the author wrote). This item first said so of every load written without
+   `alias=`; `region-v1.0` corrects it: a load written by `fx.rocdl.mir` without `alias=` is waited for by every
+   later LDS read. Example `04-lock.py` writes its store region as one
    `fx.copy` per atom, with the same code objects and lock file. Example `08-gemm_hot_loop.py` no longer imports
    from `tests/` and runs from an installed package. `scripts/list_stable_apis.py` no longer recurses without end
    on a module that exports its own name.
