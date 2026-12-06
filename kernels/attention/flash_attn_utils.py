@@ -3199,14 +3199,12 @@ class GenericSoftmaxHelper:
         ctx = self.ctx
         traits = ctx.traits
         packs = []
-        if const_expr(traits.DTYPE_STR == "bf16"):
+        # gfx950 (K16) converts to bf16 in hardware, rounding to nearest; the v4 pack truncates.
+        if const_expr(traits.DTYPE_STR == "bf16" and not traits.USE_K16):
             for pks in range_constexpr(traits.PV_K_STEPS):
                 p_base = pks * traits.MFMA_LANE_K
                 chunk = p_vals[p_base : p_base + traits.MFMA_LANE_K]
-                if const_expr(traits.USE_K16):
-                    packs.append(self.bf16_trunc_pack_v8(chunk))
-                else:
-                    packs.append(self.bf16_trunc_pack_v4(chunk))
+                packs.append(self.bf16_trunc_pack_v4(chunk))
             return packs
 
         p_f16 = []
@@ -3235,14 +3233,6 @@ class GenericSoftmaxHelper:
             self._pack_bf16_pair(f32_vals[2], f32_vals[3], c16, cmask),
         ]
         return Vec.from_elements(packed, fx.Int32).bitcast(self.ctx.elem_dtype).ir_value()
-
-    def bf16_trunc_pack_v8(self, f32_vals):
-        c16 = fx.Int32(16)
-        cmask = fx.Int32(0xFFFF0000)
-        pairs = []
-        for j in range_constexpr(4):
-            pairs.append(self._pack_bf16_pair(f32_vals[j * 2], f32_vals[j * 2 + 1], c16, cmask))
-        return Vec.from_elements(pairs, fx.Int32).bitcast(self.ctx.elem_dtype).ir_value()
 
     def gemm2_gpfetch_fused(
         self,
