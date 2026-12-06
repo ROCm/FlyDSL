@@ -8,7 +8,8 @@ Input: `llvm-objdump -d` text, a code object, or a listing of the harness tool h
 instruction per line, '~' in front of waits and nops). Output, into --out:
 
     <name>_region.py     the region as a function: one fx.rocdl.mir / wait / nop / barrier call per line
-                         of the listing; its parameters are the live-in registers, its result the live-outs
+                         of the listing; its parameters are the live-in registers, its result the live-outs;
+                         beside it live_ins(), which places a kernel value in the registers of each live-in
     <name>_report.txt    live-ins, live-outs, wait-counter state assumed at entry, every instruction that
                          cannot be written, with the reason (<name>_report.json: the same as data)
     <name>.expected.lst  what the region has to emit, in the listing format (for compare_listing.py)
@@ -2249,6 +2250,7 @@ def emit_region(a, insts, flow, name, src, skip=None):
     for v in flow.flag_outs:
         L.append(f'        "{v.name}": {v.name},')
     L.append("    }")
+    L.extend(emit_live_ins(flow, name))
     if a.loop:
         carried, broken = loop_carried(flow)
         L.append("")
@@ -2272,6 +2274,101 @@ def emit_region(a, insts, flow, name, src, skip=None):
         for v, names in broken:
             L.append(f"# {v.name} ({v.reg}) is put together from {names} at the end of the body: not in carry()")
     return "\n".join(L) + "\n"
+
+
+# The words of a kernel value, written into every generated region file that has live-ins: the live-ins are
+# 32-bit registers and the region takes fx.Int32 words, while the kernel holds the value as whatever type it
+# computed (an i64, a float vector, a fragment). The bits are kept: a bitcast, never a conversion.
+WORDS_HELPER = """\
+def _words(value, n, param, regs):
+    \"\"\"The bits of a kernel value as n 32-bit words: fx.Int32 for one register, fx.Vector[fx.Int32, n] for more.
+
+    A scalar, an fx.Vector or a register fragment (its .load()) of any element type; a tuple or list of such
+    values is put together in order, the first one in the lowest register. The bits are reinterpreted, not
+    converted.
+    \"\"\"
+    from flydsl._mlir import ir
+
+    parts = []  # each part as fx.Int32 words: a scalar, or a vector of them
+    for part in value if isinstance(value, (tuple, list)) else (value,):
+        if not isinstance(part, fx.Vector) and callable(getattr(part, "load", None)):
+            part = part.load()  # a register fragment
+        raw = part.ir_value() if hasattr(part, "ir_value") else part
+        if isinstance(raw.type, ir.VectorType):
+            vec = fx.Vector(part)
+            bits = vec.numel * vec.dtype.width
+            words = vec if str(raw.type).endswith("xi32>") or bits % 32 else vec.bitcast(fx.Int32)
+        else:
+            bits = getattr(raw.type, "width", 0)
+            words = part if str(raw.type) == "i32" or bits != 32 else part.bitcast(fx.Int32)
+            if bits > 32 and bits % 32 == 0:
+                words = fx.Vector.from_elements([part]).bitcast(fx.Int32)
+        if bits == 0 or bits % 32:
+            parts = None
+            break
+        parts.append((words, bits // 32))
+    count = None if parts is None else sum(k for _, k in parts)
+    if count != n:
+        got = "a value whose bits are not whole 32-bit words" if parts is None else f"{count} x 32 bits"
+        raise ValueError(
+            f"live-in {param} is {regs}, {n} x 32 bits; the value given is {got}. fix: pass the kernel value "
+            f"that the listing holds in {regs}, or a tuple of values that fill them in order"
+        )
+    # One value that fills the registers is passed on as it is, so that the kernel's code in front of the region is
+    # what a hand-written placement of the same value gives; several are put together word by word.
+    if len(parts) == 1 and (n > 1 or not isinstance(parts[0][0], fx.Vector)):
+        return parts[0][0]
+    words = [w for vec, k in parts for w in ([vec] if not isinstance(vec, fx.Vector) else [vec[i] for i in range(k)])]
+    return words[0] if n == 1 else fx.Vector.from_elements(words, fx.Int32)
+
+
+def _placed(place, value, n, param, regs, unplaced):
+    \"\"\"_words(value) in its registers; for a live-in named in unplaced, the words alone.\"\"\"
+    words = _words(value, n, param, regs)
+    return words if param in unplaced else place(words)
+"""
+
+
+def emit_live_ins(flow, name):
+    """live_ins(): every live-in placed in the registers the listing has it in, from a kernel value of any type
+    whose bits fill them. The author names the value of each register; the tool writes the rest."""
+    if not flow.inputs:
+        return []
+    L = ["", ""]
+    L.extend(WORDS_HELPER.splitlines())
+    L.append("")
+    L.append("")
+    L.append("def live_ins(")
+    L.extend(_wrap([v.name for v in flow.inputs] + ["*", "unplaced=()"], "    "))
+    L.append("):")
+    L.append(
+        f'    """The live-ins of {name}() in their registers: call it as {name}(**live_ins(...)), in front of the region.'
+    )
+    L.append("")
+    L.append(
+        "    Each argument is the kernel value that the listing holds in the registers of its LIVE_IN entry, of any"
+    )
+    L.append("    type whose bits fill them (see _words). A value fed back across a loop is not bound here.")
+    L.append("    unplaced: names of live-ins passed without a placement, for a value whose placement the compile")
+    L.append(
+        "    cannot verify (the result of a loop, for one); the region's lock still checks the registers it reads."
+    )
+    L.append('    """')
+    names = ", ".join(f'"{v.name}"' for v in flow.inputs)
+    L.append(f"    for param in set(unplaced) - {{{names}}}:")
+    L.append("        raise ValueError(")
+    L.append(
+        f'            f"unplaced names {{param!r}}, which is not a live-in of {name}(). fix: name a parameter of live_ins()"'
+    )
+    L.append("        )")
+    L.append("    return {")
+    for v in flow.inputs:
+        if v.kind == "mask":  # a lane mask is a condition, one bit per lane: no words to place
+            L.append(f'        "{v.name}": {v.name},  # {v.reg}: a lane mask (fx.Boolean), passed as it is')
+        else:
+            L.append(f'        "{v.name}": _placed({v.place}, {v.name}, {v.n}, "{v.name}", "{v.reg}", unplaced),')
+    L.append("    }")
+    return L
 
 
 def loop_carried(flow):
@@ -2563,7 +2660,8 @@ def report(a, insts, flow, src, loop_marked):
     ]
     T.append("")
     T.append(
-        f"live-in registers ({len(flow.live_in)} values, {sum(v.n for v in flow.live_in)} registers): the author binds these before the region"
+        f"live-in registers ({len(flow.live_in)} values, {sum(v.n for v in flow.live_in)} registers): live_ins() of the "
+        "region file places them; the author names the kernel value of each"
     )
     for v in flow.live_in:
         first = f"first read by line {v.first_read}: {insts[v.first_read].asm}" if v.first_read >= 0 else "never read"
@@ -3267,6 +3365,8 @@ def main(argv=None):
         ap.error("--keep is spelled --only. fix: write --only REGEX")
     if not a.out and not a.steps:
         ap.error("no --out: only --steps prints its result. fix: write --out DIR")
+    if a.name == "live_ins":
+        ap.error("--name live_ins is the function of the region file that binds the live-ins. fix: give another --name")
     if a.stages is not None and not a.steps:
         ap.error("--stages cuts the schedule text of --steps. fix: add --steps, or leave --stages out")
     if a.stages is not None and a.stages < 1:
