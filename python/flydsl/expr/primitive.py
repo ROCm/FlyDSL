@@ -334,6 +334,12 @@ def const_expr(x):
 
 
 def range_constexpr(*args):
+    """Python ``range([start,] stop[, step])`` that tracing unrolls.
+
+    The body is traced once per iteration and the loop index is a Python
+    ``int``, so it can index a Python list or drive ``const_expr``. A ``for``
+    over ``range`` is a runtime ``scf.for`` instead.
+    """
     return builtins.range(*args)
 
 
