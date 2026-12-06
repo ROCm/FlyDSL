@@ -1280,6 +1280,33 @@ class InsertEmptyYieldForSCFFor(Transformer):
         else:
             return
         for_op.attributes["loop_annotation"] = ir.Attribute.parse(f"#llvm.loop_annotation<unroll = {body}>")
+        if unroll_full or unroll >= 2:
+            InsertEmptyYieldForSCFFor._warn_unroll_in_manual("unroll_full=True" if unroll_full else f"unroll={unroll}")
+
+    _UNROLL_IN_MANUAL = (
+        'fx.range({given}) is written in "manual" code (the kernel\'s region_mode, or the enclosing fx.region), '
+        "where loops are emitted as written: the loop is not unrolled and {given} has no effect. fix: drop {given}, "
+        "or write the copies of the body yourself, for example with range_constexpr"
+    )
+
+    @staticmethod
+    def _warn_unroll_in_manual(given):
+        """A ``RegionWarning`` at the loop's line where an unroll request is traced in manual code.
+
+        The compiler keeps a loop of manual code as written, so the request is
+        dropped there without a sign. A count of 1 asks for no unrolling, which
+        is what the loop gets, so it is not warned about.
+        """
+        from ..expr.region import _user_places, current_mode
+        from .region_report import RegionWarning
+
+        if current_mode() != "manual":
+            return
+        places = _user_places()
+        file, line = (places[0][0], places[0][1]) if places else ("<unknown>", 0)
+        warnings.warn_explicit(
+            RegionWarning(InsertEmptyYieldForSCFFor._UNROLL_IN_MANUAL.format(given=given)), RegionWarning, file, line
+        )
 
     @staticmethod
     def scf_range(start, stop=None, step=None, *, init=None, unroll=-1, unroll_full=False):

@@ -5,7 +5,8 @@
 
 A load into LDS (``fx.rocdl.BufferCopyLDS32b()`` / ``BufferCopyLDS128b()``)
 reads its LDS address from M0. The compiler writes M0 directly in front of
-each such load. In a ``mode="manual"`` region the kernel can write it earlier,
+each such load. In manual code, a ``mode="manual"`` region or a kernel with
+the compile hint ``region_mode="manual"``, the kernel can write it earlier,
 where the written order puts it::
 
     m0 = fx.rocdl.write_m0(dst)
@@ -72,6 +73,22 @@ def _writes() -> list:
     return _active.m0_writes
 
 
+def _modes(region):
+    """``(mode, written mode)`` of the code being traced: of ``region``, or of the kernel outside every region.
+
+    The written mode is the one the environment did not set: ``mode=`` of the region; where that is not written,
+    and outside every region, what the kernel's ``region_mode`` hint gives it.
+    """
+    from ...compiler.kernel_function import CompilationContext
+    from ..region import _HINT, _parse_modes, kernel_mode
+
+    hints = CompilationContext.get_compile_hints()
+    hint = _parse_modes(hints.get("region_mode"), _HINT)
+    if region is None:
+        return kernel_mode(hints), hint.get("*")
+    return region.mode, region.declared or hint.get(region.base_name) or hint.get("*")
+
+
 def _pointer(dst):
     # A view made by fx.make_view has no .ptr: its iterator is the pointer.
     from .. import primitive
@@ -83,11 +100,12 @@ def _pointer(dst):
 def write_m0(dst):
     """Write the LDS address of ``dst`` into M0 here; return the value for ``fx.copy(..., m0=)``.
 
-    Only inside a ``mode="manual"`` region. Pass the returned value only as
-    ``m0=``, unchanged, of the ``fx.copy`` of a load into LDS whose ``dst`` is
-    the same object as the ``dst`` given here. In a region written ``"manual"`` that a switch
-    compiles ``"auto"``, nothing is written and the copy writes M0 itself, as
-    without ``m0=``.
+    Only in manual code: a ``mode="manual"`` region, or a kernel with the
+    compile hint ``region_mode="manual"`` outside its ``"auto"`` regions. Pass
+    the returned value only as ``m0=``, unchanged, of the ``fx.copy`` of a load
+    into LDS whose ``dst`` is the same object as the ``dst`` given here. In code
+    written ``"manual"`` that a switch compiles ``"auto"``, nothing is written
+    and the copy writes M0 itself, as without ``m0=``.
 
     Args:
         dst: The view of LDS memory the copy that reads M0 writes to (an ``fx.slice`` or
@@ -108,7 +126,8 @@ def write_m0(dst):
 
     stack = _open_regions()
     region = stack[-1] if stack else None
-    if region is None or "manual" not in (region.mode, region.declared):
+    mode, written = _modes(region)
+    if "manual" not in (mode, written):
         raise ValueError(_OUTSIDE_MANUAL)
     target = as_ir_value(dst)
     # M0 holds an LDS address: an element (a number) or a view of other memory has none.
@@ -119,8 +138,8 @@ def write_m0(dst):
     ):
         raise _source_error([(_NOT_VIEW, _user_places())])
     address = as_ir_value(Int32(primitive.ptrtoint(_pointer(dst))))
-    if region.mode != "manual":
-        # A switch made the region "auto": the compiler's order, so the compiler's M0 write (check_writes
+    if mode != "manual":
+        # A switch made the code "auto": the compiler's order, so the compiler's M0 write (check_writes
         # gives the copies the "no M0" state); any other use of the value still sees the address.
         _writes().append((address, target, None))
         return Int32(address)
