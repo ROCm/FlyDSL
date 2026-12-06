@@ -1267,7 +1267,9 @@ def test_the_report_of_a_none_kernel_has_the_front_ends_words(monkeypatch, tmp_p
     assert (raw["finding_count"], raw["finding_counts"], raw["findings"]) == (0, {}, [])
 
     text = region_report.format_report(report)
-    assert 'region "k": none, 5 instructions, 20 bytes, emitted as written\n' in text
+    assert re.search(
+        r'region "k" \(test_region_none\.py:\d+\): none, 5 instructions, 20 bytes, emitted as written\n', text
+    )
     assert "  launch registers: s4\n  undefined reads: none\n  registers written: s5 scc\n" in text
     assert "  highest register: VGPR -, AGPR -, SGPR 5\n" in text
     assert "16 SGPRs (from the hint)\n" in text and "VGPRs (from the code), 0 AGPRs (from the code)" in text

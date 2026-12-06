@@ -19,6 +19,7 @@ Look at:
 ``plain_kernel`` computes the same without a region: it has no region report, so nothing names its waits.
 """
 
+import re
 import sys
 import warnings
 
@@ -112,13 +113,15 @@ def compile_demo() -> None:
     assert f"not added; {call}" in messages[0], "the warning gives the call to write"
     assert "The code was built without them" in messages[0], "the warning says what the binary lacks"
     # gfx942 and gfx950: nothing was added, the report holds the need as a finding.
-    not_added = 'region "clamp": needs, not added: s_waitcnt vmcnt(0)'
-    assert not_added in rr.format_report(report), "the text report has the line of the need"
+    # The label names the line of the with statement beside the region's name.
+    not_added = r'region "clamp" \(02-check_and_hazards\.py:\d+\): needs, not added: s_waitcnt vmcnt\(0\)'
+    found = re.search(not_added, rr.format_report(report))
+    assert found, "the text report has the line of the need"
     assert region["compiler_adds"] is False and _added_lines(region) == [(1, "s_nop 1", "author")], region[
         "added_lines"
     ]
     assert [(f["kind"], f["pos"], f["would_add"]) for f in region["findings"]] == [("wait", 1, "s_waitcnt vmcnt(0)")]
-    print("report:", not_added)
+    print("report:", found.group(0))
 
     print('\n== 2. hazards="error": a flydsl.RegionError with the same lines, no binary')
     try:

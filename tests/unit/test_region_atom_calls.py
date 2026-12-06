@@ -7,6 +7,8 @@ The region places what is written; one op that the compiler expands into several
 instructions in the order of the expansion. Compile-only (host tensors are compile placeholders): no device.
 """
 
+import re
+
 import pytest
 
 import flydsl.compiler as flyc
@@ -86,7 +88,10 @@ def test_a_copy_of_four_atoms_in_a_manual_region_warns_with_its_count_and_the_cu
         compiled = _compile(_launcher("four", "manual"))
     (text,) = [str(w.message) for w in caught if _HEAD in str(w.message)]
     where = _line_of("fx.copy(atom, g_a, r_a)")
-    assert f'region "body": the fx.copy at {where} is 4 atom calls' in text, text
+    assert re.search(
+        r'region "body" \(test_region_atom_calls\.py:\d+\): ' + re.escape(f"the fx.copy at {where} is 4 atom calls"),
+        text,
+    ), text
     assert "fix: write one fx.copy per atom" in text, text
     (report,) = compiled.region_reports().values()
     assert report["regions"][0]["atom_calls"] == [{"op": "fx.copy", "src": where, "ops": 1, "calls": 4}]

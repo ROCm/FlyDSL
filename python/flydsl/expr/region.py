@@ -547,6 +547,9 @@ def none_region():
 def kernel_regions(func_op) -> list:
     """The regions recorded on a kernel's ``gpu.func``: dicts with id, name, mode, compiler, hazards, lock, file.
 
+    ``file`` and ``line`` are where the ``with`` statement of the region is
+    written: the lock lives beside that file, and a message names the place.
+
     The entry of a ``compiler="none"`` region also has ``raw``, where each
     entry of its body is written: ``files``; ``items``, a ``[file index,
     line]`` per entry, labels included, in the order of the body; ``labels``,
@@ -833,6 +836,14 @@ def _user_file() -> str:
     while frame is not None and _is_framework_file(frame.f_code.co_filename):
         frame = frame.f_back
     return _source_path_and_positions(frame.f_code)[0] if frame is not None else ""
+
+
+def _user_line() -> int:
+    """The line of the ``with`` statement being entered: messages name it beside the region's name."""
+    frame = sys._getframe(2)
+    while frame is not None and _is_framework_file(frame.f_code.co_filename):
+        frame = frame.f_back
+    return _frame_position(frame)[1] if frame is not None else 0
 
 
 def _kernel_config():
@@ -1125,6 +1136,7 @@ class region:
         if switched:
             noted[(symbol, self.id)] = switched
         self._file = _user_file()
+        self._line = _user_line()
         self._block = ir.InsertionPoint.current.block
         self._begin = self._kept = None
         # reg.anchor in a check region: (the value it was given, the anchor's last op, where it is written).
@@ -1229,6 +1241,7 @@ class region:
             "hazards": self.hazards,
             "lock": self.lock,
             "file": self._file,
+            "line": self._line,
         }
         if self.hoist:
             entry["hoist"] = True  # left out otherwise: the table of a region that does not ask is unchanged

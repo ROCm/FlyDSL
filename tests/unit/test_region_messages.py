@@ -851,4 +851,6 @@ def test_a_compiled_kernel_prints_its_region_report():
     (report,) = compiled.region_reports().values()
     assert compiled.region_report_text() == rr.format_report(report)
     text = compiled.region_report_text(listing=True, plan=True)
-    assert text == rr.format_report(report, listing=True, plan=True) and 'region "hot": listing' in text
+    assert text == rr.format_report(report, listing=True, plan=True) and re.search(
+        r'region "hot" \(test_region_messages\.py:\d+\): listing', text
+    )

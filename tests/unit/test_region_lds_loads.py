@@ -10,6 +10,7 @@ Compile-only (host tensors are compile placeholders): no device.
 """
 
 import contextlib
+import re
 import warnings
 
 import pytest
@@ -195,16 +196,20 @@ def test_a_load_by_an_integer_address_in_a_kernel_of_two_variables_warns_with_th
         compiled = _compile(_launcher(compiler=compiler))
     (text,) = _found(caught)
     where = _line_of("# the load into LDS")
-    assert (
-        f'region "load": 1 load into LDS at {where} has no alias scope (address made from an integer), '
-        "in a kernel with 2 LDS variables: an LDS read that has a scope, as LLVM gives each LDS variable, "
-        "does not wait for it\nfix: give the load a scope: make its LDS address an offset of its variable "
-        "(fx.add_offset on the variable's pointer, not inttoptr)"
-    ) in text, text
+    assert re.search(
+        r'region "load" \(test_region_lds_loads\.py:\d+\): '
+        + re.escape(
+            f"1 load into LDS at {where} has no alias scope (address made from an integer), "
+            "in a kernel with 2 LDS variables: an LDS read that has a scope, as LLVM gives each LDS variable, "
+            "does not wait for it\nfix: give the load a scope: make its LDS address an offset of its variable "
+            "(fx.add_offset on the variable's pointer, not inttoptr)"
+        ),
+        text,
+    ), text
     (report,) = compiled.region_reports().values()
     item = {"src": where, "loads": 1, "lds_variables": 2, "cause": "integer"}
     assert report["regions"][0]["unscoped_lds_loads"] == [item]
-    assert 'region "load": 1 load into LDS at ' in rr.format_report(report)
+    assert re.search(r'region "load" \(test_region_lds_loads\.py:\d+\): 1 load into LDS at ', rr.format_report(report))
 
 
 def test_a_load_by_the_address_of_write_m0_is_reported_and_does_not_warn(recwarn):

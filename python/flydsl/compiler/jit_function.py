@@ -613,6 +613,7 @@ def _region_infos(kernel: dict) -> dict:
             entry["name"],
             lock=entry["lock"],
             kernel_file=entry["file"] or None,
+            line=entry.get("line", 0),
             mode=entry["mode"],
             compiler=entry["compiler"],
             hazards=entry["hazards"],

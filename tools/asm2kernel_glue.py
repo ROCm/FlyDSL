@@ -615,7 +615,8 @@ def piece_mode_hint(message, piece_mode):
     wrote (pin-not-met) is not changed by that."""
     names, region = [], None
     for line in message.splitlines():
-        m = re.match(r'^region "([^"]+?)(?:\.\d+)?" \((\w+)', line)
+        # The line of the region's with can stand between the name and the level: the level is the last parenthesis.
+        m = re.match(r'^region "([^"]+?)(?:\.\d+)?" (?:\([^()]*:\d+\) )?\((\w+)', line)
         if m or not line.startswith(" "):
             region = m.group(1) if m and m.group(2) == "check" else None
         elif region is not None and "(added by the compiler)" in line and region not in names:

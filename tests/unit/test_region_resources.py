@@ -8,6 +8,7 @@ are compile placeholders): no device.
 """
 
 import contextlib
+import re
 
 import pytest
 
@@ -108,16 +109,23 @@ def test_an_unbounded_resource_read_by_a_machine_instruction_warns_with_the_cure
         compiled = _compile(scope={"mode": "manual", "compiler": compiler})
     (text,) = _found(caught)
     store, made = _line_of('"BUFFER_STORE_DWORD_OFFEN", tid'), _line_of('"make_buffer_ptr": lambda')
-    assert (
-        f'region "store": 1 instruction at {store} reads the resource made at {made} with no bound (num_records '
-        "0xFFFFFFFF): the hardware does not drop an access past the end of the buffer\nfix: make the resource with "
-        "the size of its buffer: num_records_bytes=<bytes> on fx.rocdl.make_buffer_ptr, fx.rocdl.make_buffer_tensor "
-        "or fx.rocdl.cdna3.make_buffer_rsrc (cdna4 the same); a bound covers the resource, not the address "
-        "arithmetic"
-    ) in text, text
+    assert re.search(
+        r'region "store" \(test_region_resources\.py:\d+\): '
+        + re.escape(
+            f"1 instruction at {store} reads the resource made at {made} with no bound (num_records "
+            "0xFFFFFFFF): the hardware does not drop an access past the end of the buffer\nfix: make the resource "
+            "with the size of its buffer: num_records_bytes=<bytes> on fx.rocdl.make_buffer_ptr, "
+            "fx.rocdl.make_buffer_tensor or fx.rocdl.cdna3.make_buffer_rsrc (cdna4 the same); a bound covers the "
+            "resource, not the address arithmetic"
+        ),
+        text,
+    ), text
     report = _report_of(compiled)
     assert report["regions"][0]["unbounded_resources"] == [{"src": store, "made": made, "uses": 1}]
-    assert f'region "store": 1 instruction at {store} reads the resource made at ' in rr.format_report(report)
+    told = r'region "store" \(test_region_resources\.py:\d+\): ' + re.escape(
+        f"1 instruction at {store} reads the resource made at "
+    )
+    assert re.search(told, rr.format_report(report))
 
 
 @pytest.mark.parametrize("maker", sorted(_MAKERS))

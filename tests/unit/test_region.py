@@ -927,7 +927,7 @@ def test_check_rejects_arithmetic_and_registers_without_a_placement(compile_regi
     assert "check: 'v_pk_add_f32" in text and "(fadd) is not an instruction-level op" in text
     assert "unassigned: " in text and "GLOBAL_LOAD_DWORDX4" in text and "which has no placement" in text
     # The heading names the level that was written; LLVM's names of its findings stay.
-    assert re.search(r'^region "body" \(check, bb\.\d+\):$', text, re.M) and "(exact," not in text
+    assert re.search(r'^region "body" \(kernel\.py:\d+\) \(check, bb\.\d+\):$', text, re.M) and "(exact," not in text
     (body,) = failed.value.report["regions"]
     assert (body["mode"], body["compiler"], body["status"]) == ("manual", "check", "violation")
     assert not list(compile_region.cache.rglob("*.pkl"))
@@ -1547,8 +1547,10 @@ def test_a_written_wait_that_is_too_weak_is_tightened_only_under_hazards_fix(mon
         waits, region = _written_waits(fixed)
         assert waits == [(needed, "author")] and not region.get("findings")
         assert region["rewritten"] == [{"pos": 2, "written": [weak], "emitted": needed}]
-        told = f'region "loads": waits you wrote, changed by the compiler: {weak} -> {needed}'
-        assert told in region_report.format_report(_only_report(fixed)).splitlines()
+        told = r'region "loads" \(test_region\.py:\d+\): ' + re.escape(
+            f"waits you wrote, changed by the compiler: {weak} -> {needed}"
+        )
+        assert any(re.fullmatch(told, line) for line in region_report.format_report(_only_report(fixed)).splitlines())
         assert fixed.binaries() != warned.binaries()
         # The written line replaced by what the message names: nothing is needed, and the code is that
         # of "fix".
@@ -1719,7 +1721,7 @@ def test_the_errors_of_every_kernel_of_a_launch_come_before_any_warning(monkeypa
         "compile",
         classmethod(lambda cls, *a, **k: (compiles.append(1), real(cls, *a, **k))[1]),
     )
-    wait = r"region \"sum\" \(check, .*\):\n  the compiler added 's_waitcnt vmcnt\(0\)'"
+    wait = r"region \"sum\" \(kernel\.py:\d+\) \(check, .*\):\n  the compiler added 's_waitcnt vmcnt\(0\)'"
 
     def fails(compile, strict, match):
         with warnings.catch_warnings(record=True) as seen:
@@ -2592,7 +2594,7 @@ def test_the_warning_of_a_check_region_comes_with_a_check_and_not_on_every_call(
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_LOCK", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(region_mod, "_user_file", lambda: str(tmp_path / "kernel.py"))
-    wait = r"region \"sum\" \(check, .*\):\n  the compiler added 's_waitcnt vmcnt\(0\)'"
+    wait = r"region \"sum\" \(kernel\.py:\d+\) \(check, .*\):\n  the compiler added 's_waitcnt vmcnt\(0\)'"
 
     def warned(call) -> int:
         with warnings.catch_warnings(record=True) as seen:

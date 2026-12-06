@@ -16,6 +16,7 @@ Look at:
 - the last line: the same placements without a region compile too, but the kernel has no region report.
 """
 
+import re
 import sys
 import warnings
 
@@ -76,9 +77,12 @@ def _compile(launch):
 
 
 def _paragraphs(report, *heads):
-    """The paragraphs of the text report that begin with one of ``heads``."""
+    """The paragraphs of the text report that begin with one of ``heads``; each head is a regular expression."""
     text = rr.format_report(report, listing=True, plan=True)
-    return "\n".join(p.rstrip() for p in text.split("\n\n") if p.startswith(heads))
+    found = [p.rstrip() for p in text.split("\n\n") if any(re.match(head, p) for head in heads)]
+    # A label that changes form must not leave the demo printing nothing.
+    assert len(found) == len(heads), f"{len(found)} paragraphs for the heads {heads}"
+    return "\n".join(found)
 
 
 def compile_demo() -> None:
@@ -90,7 +94,9 @@ def compile_demo() -> None:
     (region,) = report["regions"]
 
     print("== the plan: " + ", ".join(f"{name} in {register}" for name, register in PLAN.items()))
-    print(_paragraphs(report, "register plan of the kernel", 'region "mix": register plan'))
+    print(
+        _paragraphs(report, "register plan of the kernel", r'region "mix" \(03-register_plan\.py:\d+\): register plan')
+    )
     pins = sorted((p["want"], p["got"], p["result"]) for p in report["plan"] if p["kind"] == "pin")
     assert pins == [(register, register, "honoured") for register in PLAN.values()], f"pins not honoured: {pins}"
     (cap,) = region["plan"]
@@ -98,7 +104,7 @@ def compile_demo() -> None:
     assert report["status"] == "ok" and (region["mode"], region["compiler"]) == ("manual", "assist")
 
     print("\n== the listing of the report: the named registers in the instructions")
-    print(_paragraphs(report, 'region "mix": listing'))
+    print(_paragraphs(report, r'region "mix" \(03-register_plan\.py:\d+\): listing'))
     code = [item["asm"] for item in region["listing"]]
     for name, register in PLAN.items():
         writers = [asm for asm in code if asm.split()[1:2] == [register + ","]]  # the first operand: the destination

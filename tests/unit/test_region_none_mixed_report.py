@@ -844,7 +844,10 @@ def test_the_report_of_a_compiled_kernel_names_its_none_regions_and_cites_their_
     assert last["read"] == [] and step["finding_count"] == len(step["findings"])
     printed = rr.format_report(report, listing=True).splitlines()
     assert f"    s81 -> value 0 ({__file__}:{_line('read s81')})" in printed
-    assert 'region "last": none, 1 instructions, 4 bytes, emitted as written' in printed
+    last_line = (
+        r'region "last" \(test_region_none_mixed_report\.py:\d+\): none, 1 instructions, 4 bytes, emitted as written'
+    )
+    assert any(re.fullmatch(last_line, line) for line in printed)
 
     # The compile checked that the report has the declared regions and no other; the same check on less.
     infos = jit_function._region_infos(kernel)

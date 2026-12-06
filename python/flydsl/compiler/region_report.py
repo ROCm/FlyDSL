@@ -330,6 +330,9 @@ class RegionInfo:
     #: as ``True`` compares, with one line per part kept in the file.
     lock: Union[bool, str] = False
     kernel_file: Optional[str] = None  # the lock lives in <kernel_file>.regions.lock
+    #: The line of the region's ``with`` statement in ``kernel_file``; 0 if not known. Messages name the region
+    #: with it, so it is no part of a lock key: an edit above the region moves it and keeps the lock.
+    line: int = 0
     mode: str = "manual"  # "auto" or "manual"
     #: What the compiler still does in a manual region. ``"assist"``: the waits
     #: and nops it added are reported. ``"check"``: ``hazards`` says what each
@@ -1118,8 +1121,12 @@ def name_report(
         _added_lines_key(region)
         rid = region.get("id")
         info = regions.get(rid)
+        # Kept with a cached artifact: the place is the one of this compile's source, or none.
+        region.pop("src", None)
         if info is not None:
             region["name"] = info.name
+            if info.kernel_file and info.line:
+                region["src"] = f"{os.path.basename(info.kernel_file)}:{info.line}"
             if info.compiler == "check":
                 # The value the compile ran with, so a report read on its own says it, written or a default.
                 region["hazards"] = info.hazards
@@ -1157,6 +1164,8 @@ def name_report(
         if info is None:
             continue
         raw["name"] = info.name
+        if info.kernel_file and info.line:
+            raw["src"] = f"{os.path.basename(info.kernel_file)}:{info.line}"
         if info.raw:
             # Every record that has a pos, in a key this version knows or not, is shown with its line.
             for records in raw.values():
@@ -1242,11 +1251,14 @@ def save_report(report: dict, directory) -> Path:
 
 
 def _label(region: dict) -> str:
+    """``region "body" (gemm.py:120) part 1.loop.1``: the name, the line of its ``with`` and the part."""
     part = f" part {region['part']}" if region.get("part") and region.get("parts", 2) > 1 else ""
+    # The part numbers come from the compiled blocks; the line of the with is what a reader can find in the source.
+    place = f" ({region['src']})" if region.get("src") else ""
     if region.get("name"):
-        return f'region "{region["name"]}"{part}'
+        return f'region "{region["name"]}"{place}{part}'
     if region.get("id") is not None:
-        return f"region #{region['id']}{part}"
+        return f"region #{region['id']}{place}{part}"
     return f"block {region.get('block', '?')}"
 
 
