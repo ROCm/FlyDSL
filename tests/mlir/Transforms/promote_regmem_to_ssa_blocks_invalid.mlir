@@ -87,6 +87,58 @@ gpu.module @region_op_after_join {
 
 // -----
 
+// A loop inside a loop, with a store in a middle block of the inner loop: the
+// outer loop's value and the inner loop's meet at the top of the inner loop.
+gpu.module @carried_around_inner_loop {
+  gpu.func @carried_around_inner_loop(%x: vector<4xi32>, %c: i1, %d: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    cf.br ^outer
+  ^outer:
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.br ^inner
+  ^inner:
+    // expected-error@+1 {{register memory is read, or written in part, where paths that left different values in it meet}}
+    %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    cf.br ^body
+  ^body:
+    %s = arith.addi %v, %v : vector<4xi32>
+    fly.ptr.store(%s, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.br ^tail
+  ^tail:
+    cf.cond_br %c, ^inner, ^latch
+  ^latch:
+    cf.cond_br %d, ^outer, ^exit
+  ^exit:
+    gpu.return
+  }
+}
+
+// -----
+
+// A region op that stores to the allocation in one arm leaves another value
+// than the path around the arm.
+gpu.module @region_op_stores_in_arm {
+  gpu.func @region_op_stores_in_arm(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %c: i1, %d: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.cond_br %c, ^arm, ^join
+  ^arm:
+    scf.if %d {
+      %a = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+      %s = arith.addi %a, %a : vector<4xi32>
+      fly.ptr.store(%s, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    }
+    cf.br ^join
+  ^join:
+    // expected-error@+1 {{register memory is read, or written in part, where paths that left different values in it meet}}
+    %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%v, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    gpu.return
+  }
+}
+
+// -----
+
 // A loop with two ways in: ^b is entered from ^a and from ^side, which leaves
 // another value.
 gpu.module @second_way_into_loop {

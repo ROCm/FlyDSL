@@ -158,3 +158,190 @@ gpu.module @loop_of_blocks {
     gpu.return
   }
 }
+
+// CHECK-LABEL: gpu.func @region_op_reads_in_arm
+// The region op in the arm only reads %reg: the arm leaves the value of the
+// entry block, and the join reads it.
+// CHECK:      %[[REG:.*]] = vector.insert_strided_slice %{{.*}}, %{{.*}}
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[ARM:.*]], ^[[JOIN:.*]]
+// CHECK-NEXT: ^[[ARM]]:
+// CHECK-NEXT: scf.if
+// CHECK-NEXT: %[[A:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK:      cf.br ^[[JOIN]]
+// CHECK-NEXT: ^[[JOIN]]:
+// CHECK-NEXT: %[[V:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK-NEXT: fly.ptr.store(%[[V]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK-NEXT: gpu.return
+// CHECK-NOT:  !fly.ptr<i32, register>
+gpu.module @region_op_reads_in_arm {
+  gpu.func @region_op_reads_in_arm(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %c: i1, %d: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.cond_br %c, ^arm, ^join
+  ^arm:
+    scf.if %d {
+      %a = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+      fly.ptr.store(%a, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    }
+    cf.br ^join
+  ^join:
+    %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%v, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    gpu.return
+  }
+}
+
+// CHECK-LABEL: gpu.func @loop_ops_read_in_arm
+// The same for an scf.for and an scf.while that only read %reg.
+// CHECK:      %[[REG:.*]] = vector.insert_strided_slice %{{.*}}, %{{.*}}
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[ARM:.*]], ^[[JOIN:.*]]
+// CHECK-NEXT: ^[[ARM]]:
+// CHECK-NEXT: scf.for %{{.*}} iter_args(%{{.*}} = %[[REG]])
+// CHECK:      scf.while (%{{.*}} = %[[REG]])
+// CHECK:      cf.br ^[[JOIN]]
+// CHECK-NEXT: ^[[JOIN]]:
+// CHECK-NEXT: %[[V:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK-NEXT: fly.ptr.store(%[[V]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK-NEXT: gpu.return
+// CHECK-NOT:  !fly.ptr<i32, register>
+gpu.module @loop_ops_read_in_arm {
+  gpu.func @loop_ops_read_in_arm(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %c: i1, %d: i1, %n: index) kernel {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.cond_br %c, ^arm, ^join
+  ^arm:
+    scf.for %i = %c0 to %n step %c1 {
+      %a = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+      fly.ptr.store(%a, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    }
+    scf.while : () -> () {
+      %b = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+      fly.ptr.store(%b, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+      scf.condition(%d)
+    } do {
+      scf.yield
+    }
+    cf.br ^join
+  ^join:
+    %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%v, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    gpu.return
+  }
+}
+
+// CHECK-LABEL: gpu.func @region_op_reads_one_stores_other
+// A region op that reads %reg and stores to %tmp: behind it %tmp has the
+// value the op carries out, and %reg the one it had in front of the op.
+// CHECK:      %[[REG:.*]] = vector.insert_strided_slice %{{.*}}, %{{.*}}
+// CHECK-NEXT: %[[TMP:.*]] = vector.insert_strided_slice %{{.*}}, %{{.*}}
+// CHECK-NEXT: %[[IF:.*]]:2 = scf.if
+// CHECK:      scf.yield %[[REG]], %[[TMP]]
+// CHECK-NEXT: }
+// CHECK-NEXT: %[[T:.*]] = vector.extract_strided_slice %[[IF]]#1
+// CHECK-NEXT: fly.ptr.store(%[[T]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK-NEXT: %[[V:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK-NEXT: fly.ptr.store(%[[V]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK-NOT:  !fly.ptr<i32, register>
+gpu.module @region_op_reads_one_stores_other {
+  gpu.func @region_op_reads_one_stores_other(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %y: vector<4xi32>, %c: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    %tmp = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    fly.ptr.store(%y, %tmp) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    scf.if %c {
+      %a = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+      %s = arith.addi %a, %a : vector<4xi32>
+      fly.ptr.store(%s, %tmp) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    }
+    %t = fly.ptr.load(%tmp) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%t, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%v, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    gpu.return
+  }
+}
+
+// CHECK-LABEL: gpu.func @read_in_one_block_loop
+// A loop of one block that only reads %reg: one value.
+// CHECK:      %[[REG:.*]] = vector.insert_strided_slice %{{.*}}, %{{.*}}
+// CHECK-NEXT: cf.br ^[[HEAD:.*]]
+// CHECK-NEXT: ^[[HEAD]]:
+// CHECK-NEXT: %[[A:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK-NEXT: fly.ptr.store(%[[A]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[HEAD]], ^[[DONE:.*]]
+// CHECK-NOT:  !fly.ptr<i32, register>
+gpu.module @read_in_one_block_loop {
+  gpu.func @read_in_one_block_loop(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %c: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.br ^head
+  ^head:
+    %a = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%a, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    cf.cond_br %c, ^head, ^done
+  ^done:
+    gpu.return
+  }
+}
+
+// CHECK-LABEL: gpu.func @region_op_reads_in_one_block_loop
+// The same with the read inside a region op: the block that closes the loop
+// leaves the value the loop was entered with.
+// CHECK:      %[[REG:.*]] = vector.insert_strided_slice %{{.*}}, %{{.*}}
+// CHECK-NEXT: cf.br ^[[HEAD:.*]]
+// CHECK-NEXT: ^[[HEAD]]:
+// CHECK-NEXT: scf.if
+// CHECK-NEXT: %[[A:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK-NEXT: fly.ptr.store(%[[A]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK:      cf.cond_br %{{.*}}, ^[[HEAD]], ^[[DONE:.*]]
+// CHECK-NOT:  !fly.ptr<i32, register>
+gpu.module @region_op_reads_in_one_block_loop {
+  gpu.func @region_op_reads_in_one_block_loop(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %c: i1, %d: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.br ^head
+  ^head:
+    scf.if %d {
+      %a = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+      fly.ptr.store(%a, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    }
+    cf.cond_br %c, ^head, ^done
+  ^done:
+    gpu.return
+  }
+}
+
+// CHECK-LABEL: gpu.func @loop_in_loop
+// The outer loop writes %reg whole in every pass and the inner loop only
+// reads it: one value at the top of the inner loop, the outer loop's store.
+// CHECK:      cf.br ^[[OUTER:.*]]
+// CHECK-NEXT: ^[[OUTER]]:
+// CHECK-NEXT: %[[NONE:.*]] = ub.poison : vector<4xi32>
+// CHECK-NEXT: %[[REG:.*]] = vector.insert_strided_slice %{{.*}}, %[[NONE]]
+// CHECK-NEXT: cf.br ^[[INNER:.*]]
+// CHECK-NEXT: ^[[INNER]]:
+// CHECK-NEXT: %[[V:.*]] = vector.extract_strided_slice %[[REG]]
+// CHECK-NEXT: fly.ptr.store(%[[V]], %{{.*}}) : (vector<4xi32>, !fly.ptr<i32, global>)
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[INNER]], ^[[LATCH:.*]]
+// CHECK-NEXT: ^[[LATCH]]:
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[OUTER]], ^[[DONE:.*]]
+// CHECK-NOT:  !fly.ptr<i32, register>
+gpu.module @loop_in_loop {
+  gpu.func @loop_in_loop(%out: !fly.ptr<i32, global>, %x: vector<4xi32>, %c: i1, %d: i1) kernel {
+    %reg = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<i32, register>
+    cf.br ^outer
+  ^outer:
+    fly.ptr.store(%x, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
+    cf.br ^inner
+  ^inner:
+    %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
+    fly.ptr.store(%v, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
+    cf.cond_br %c, ^inner, ^latch
+  ^latch:
+    cf.cond_br %d, ^outer, ^done
+  ^done:
+    gpu.return
+  }
+}

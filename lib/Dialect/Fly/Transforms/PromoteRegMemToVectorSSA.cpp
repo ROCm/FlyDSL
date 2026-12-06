@@ -867,9 +867,10 @@ private:
     RegMem2VectorSSAMap state;
   };
 
-  /// The allocations that `block` stores to, also inside its nested regions.
-  void collectStoredRoots(Block *block, DenseSet<MakePtrOp> &roots) {
-    block->walk([&](Operation *op) {
+  /// The allocations that `scope` (a block or an op) stores to, also inside
+  /// its nested regions.
+  template <typename ScopeT> void collectStoredRoots(ScopeT *scope, DenseSet<MakePtrOp> &roots) {
+    scope->walk([&](Operation *op) {
       if (auto storeOp = dyn_cast<PtrStoreOp>(op)) {
         if (auto slot = getPromotedSlot(storeOp.getPtr()))
           roots.insert(slot->first);
@@ -877,7 +878,22 @@ private:
     });
   }
 
-  /// The blocks on a path from `header` to `from`, both included.
+  /// Sets `state` after a region op to the values it carries out, which start
+  /// at `results[base]` in the order of `touchedRoots`. An allocation the op
+  /// only reads keeps the value it had before the op: a new one would differ
+  /// from the value of a path that goes around the op.
+  void takeCarriedResults(Operation *oldOp, ArrayRef<MakePtrOp> touchedRoots, ValueRange results,
+                          unsigned base, RegMem2VectorSSAMap &state) {
+    DenseSet<MakePtrOp> stored;
+    collectStoredRoots(oldOp, stored);
+    for (auto it : llvm::enumerate(touchedRoots)) {
+      if (stored.contains(it.value()))
+        state[it.value()] = cast<VectorValue>(results[base + it.index()]);
+    }
+  }
+
+  /// The blocks on a path from `header` to `from` that passes `header` only
+  /// at its start, both included.
   void collectLoopBlocks(Block *header, Block *from, DenseSet<Block *> &blocks) {
     DenseSet<Block *> reached;
     SmallVector<Block *> worklist = {header};
@@ -886,6 +902,9 @@ private:
       if (reached.insert(block).second)
         worklist.append(block->succ_begin(), block->succ_end());
     }
+    // The walk back from `from` ends at `header`: what lies in front of it is
+    // a loop around this one, whose stores reach `header` from outside.
+    blocks.insert(header);
     worklist.push_back(from);
     while (!worklist.empty()) {
       Block *block = worklist.pop_back_val();
@@ -1194,8 +1213,7 @@ private:
     }
 
     mapCarried(oldIf.getResults(), newIf.getResults(), dropped, newIf, mapping);
-    for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newIf.getResult(numKept + it.index()));
+    takeCarriedResults(oldIf, touchedRoots, newIf.getResults(), numKept, state);
 
     return success();
   }
@@ -1250,8 +1268,7 @@ private:
     scf::YieldOp::create(yieldBuilder, oldYield.getLoc(), newYieldOperands);
 
     mapCarried(oldFor.getResults(), newFor.getResults(), dropped, newFor, mapping);
-    for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newFor.getResult(numKept + it.index()));
+    takeCarriedResults(oldFor, touchedRoots, newFor.getResults(), numKept, state);
 
     return success();
   }
@@ -1357,8 +1374,7 @@ private:
     }
 
     mapCarried(oldWhile.getResults(), newWhile.getResults(), droppedAfter, newWhile, mapping);
-    for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newWhile.getResult(numKeptAfter + it.index()));
+    takeCarriedResults(oldWhile, touchedRoots, newWhile.getResults(), numKeptAfter, state);
 
     return success();
   }
