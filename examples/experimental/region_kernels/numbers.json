@@ -1,5 +1,19 @@
 {
  "gfx950": {
+  "conv3d_implicit_fp8/c128": {
+   "core": 3635,
+   "instructions": 4258,
+   "nop_lines": 304,
+   "vgpr": 256,
+   "waits": 319
+  },
+  "conv3d_implicit_fp8/c96": {
+   "core": 4247,
+   "instructions": 4878,
+   "nop_lines": 307,
+   "vgpr": 256,
+   "waits": 324
+  },
   "fp8_gemm_8wave/bench5120": {
    "core": 7017,
    "instructions": 8301,

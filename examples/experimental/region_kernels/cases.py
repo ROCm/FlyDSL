@@ -27,8 +27,14 @@ PRESHUFFLE_GEMM = {
     "bench256": (256, 2112, 7168, 64, 64, 256, 2),
     "fp8_m33": (33, 1024, 2048, 32, 64, 512, None),
 }
+# name -> (n, c, d, h, w, k, stride, padding) of a 3x3x3 filter: the first row of
+# tests/kernels/test_conv3d_implicit_fp8.py and the row with partial tiles.
+CONV3D_FP8 = {
+    "c128": (1, 128, 3, 18, 18, 128, 1, 0),
+    "c96": (1, 96, 4, 8, 9, 96, 1, 1),
+}
 # The lock keeps one configuration per kernel as text, to read in a review; the others as one digest line per part.
-FULL_LOCK = ("small512", "fp8_m33")
+FULL_LOCK = ("small512", "fp8_m33", "c128")
 
 
 def _i8(t):
@@ -87,8 +93,31 @@ def preshuffle_gemm(name):
     return launch, args
 
 
+def conv3d_implicit_fp8(name):
+    """(launcher, arguments) of one configuration of ``conv3d_implicit_fp8_region.py``, as the host wrapper of
+    ``kernels/conv/conv3d_implicit_fp8.py`` passes them: default WGM 8, no bias, the activation transposed to
+    NDHWC and the weight padded to whole K tiles."""
+    from conv3d_implicit_fp8_region import compile_conv3d_implicit_fp8
+
+    from kernels.conv.conv3d_implicit_fp8 import _pad_channels
+
+    n, c, d, h, w, k, stride, pad = CONV3D_FP8[name]
+    c = _pad_channels(c)
+    do, ho, wo = ((x + 2 * pad - 3) // stride + 1 for x in (d, h, w))
+    crs_pad = max(256, (c * 27 + 127) // 128 * 128)
+    lock = True if name in FULL_LOCK else "digest"
+    launch = compile_conv3d_implicit_fp8(n, c, d, h, w, k, 3, 3, 3, *(stride,) * 3, *(pad,) * 3, False, 8, lock=lock)
+    y = torch.zeros(n * k * do * ho * wo, dtype=torch.bfloat16)
+    x = torch.zeros(n * d * h * w * c, dtype=torch.int8)
+    weight = torch.zeros(k * crs_pad, dtype=torch.int8)
+    bias = torch.zeros(1, dtype=torch.float32)  # unread without a bias
+    args = tuple(flyc.from_torch_tensor(t) for t in (y, x, weight, bias)) + (fx.Stream(None),)
+    return launch, args
+
+
 # case name -> (architectures, builder, configuration); the case name is the configuration prefixed by the kernel.
-# Both kernels load 16 bytes per lane into LDS, which only gfx950 has; the preshuffle regions also need its
+# Every kernel loads 16 bytes per lane into LDS, which only gfx950 has; the preshuffle regions also need its
 # 16x16x128 scaled MFMA.
 CASES = {f"fp8_gemm_8wave/{name}": (("gfx950",), fp8_gemm_8wave, name) for name in FP8_GEMM_8WAVE}
 CASES.update({f"preshuffle_gemm/{name}": (("gfx950",), preshuffle_gemm, name) for name in PRESHUFFLE_GEMM})
+CASES.update({f"conv3d_implicit_fp8/{name}": (("gfx950",), conv3d_implicit_fp8, name) for name in CONV3D_FP8})

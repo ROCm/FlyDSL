@@ -17,6 +17,8 @@ those helpers give.
 | `fp8_gemm_8wave_region.py.regions.lock` | the region lock of the K pipeline, checked on every compile: the lines of `small512`, one digest line per part for the other cases; `FLYDSL_REGION_LOCK=update` rewrites it |
 | `preshuffle_gemm_region.py` | `kernels/gemm/preshuffle_gemm.py`; on gfx950 with fp8 input and `use_async_copy=True` each stage of the K loop is a manual region in the order of a schedule table, the other paths keep the hints |
 | `preshuffle_gemm_region.py.regions.lock` | its region lock, one section per stage: the lines of `fp8_m33`, one digest line per part for `bench256` |
+| `conv3d_implicit_fp8_region.py` | `kernels/conv/conv3d_implicit_fp8.py`, the K pipeline as one manual region; the A loader writes M0 before its im2col address, a B load computes the next B load's offset between its two steps |
+| `conv3d_implicit_fp8_region.py.regions.lock` | its region lock: the lines of `c128`, one digest line per part for `c96` |
 | `loaders.py` | loaders that differ from the helpers under `kernels/` |
 | `cases.py` | the configurations compiled, with host arguments for a compile without a device |
 | `compile_all.py` | compiles every case and counts its code object; `--check` compares with `numbers.json` |
