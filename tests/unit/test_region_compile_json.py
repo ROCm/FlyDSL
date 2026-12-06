@@ -4,7 +4,7 @@
 """``run_arm.py --json`` of the region-modes skill: one JSON result for a compile, whatever happens in it.
 
 Plain Python: run_arm.py's own compile is replaced by a stand-in that writes what a compile-only run writes, or
-fails the way a compile fails. The real compiles are the proof of the change, not a unit test.
+fails the way a compile fails. A real compile is not run here: it takes a build and a long time.
 """
 
 import argparse

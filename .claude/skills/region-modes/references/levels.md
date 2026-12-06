@@ -84,8 +84,10 @@ the expansion: in a manual region a `RegionWarning` (`references/report.md`); wr
   so). A dependent chain came out as written (gfx942). Read the listing when the place
   matters.
 - **Waits and hazard padding are computed by the compiler** at every level but
-  `compiler="none"`, by design: recomputed for the final order; a wait you write can only
-  add; none can be switched off. In a `compiler="none"` region nothing is added and nothing
+  `compiler="none"`, by design: recomputed for the final order; a wait you write stays as written and
+  the compiler adds what is still needed after it, so a strict one (`vmcnt(0)` in front of the readers of two
+  staggered loads) replaces the compiler's per-consumer waits (`vmcnt(2)`, then `vmcnt(0)`) with itself and serializes
+  the loads; none can be switched off. In a `compiler="none"` region nothing is added and nothing
   is a warning or an error: the waits and nops you write are the only ones in it, and the
   report lists what the compiler would have added (`references/none-level.md`); in front of a region inside other
   code the compiler adds what the code in front makes necessary, and lists it (`edge`).

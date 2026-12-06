@@ -98,7 +98,7 @@ with the waits and nops in front of A and between A and B, and none behind B (th
 (the waits and nops stay), for a fragment into which the compiler mixed instructions of the code behind it;
 `--addr` and `--func` pick a stretch of objdump text.
 
-The first line of `<name>_region.py` says `Generated: do not edit.` It means the file in `--out`: lifting again
+The head of `<name>_region.py` says which file is generated: lifting again
 with the same `--out` and `--name` writes `<name>_region.py`, `<name>_report.txt`, `<name>_report.json` and
 `<name>.expected.lst` anew, and an edit made there is lost. To change the region, copy the file next to your
 kernel and edit the copy ([`region_modes_lift_in_place.md`](region_modes_lift_in_place.md), steps 5 and 6).
@@ -115,8 +115,12 @@ What you still write is in the next section.
 
 The tool writes the region; the kernel around it is yours:
 
-- The binding of every live-in: which value is in which register at entry. The report lists them (`live-in
-  registers (13 values, 35 registers): the author binds these before the region`), each with the line that reads
+- The binding of every live-in: which value is in which register at entry. The region file's `live_ins()`
+  places them: call the region as `<name>(**live_ins(**values), name=..., lock=...)`, `values` naming the kernel value
+  of each `LIVE_IN` parameter, of any type whose bits fill its registers. Nothing checks which value goes to which
+  parameter: the lock holds registers and instruction order, so two live-ins of the same size bound the wrong way
+  round compile and pass the lock. The report lists them (`live-in
+  registers (13 values, 35 registers): live_ins() of the region file places them; the author names the kernel value of each`), each with the line that reads
   it first. Usually one placement per value, `reg.rocdl.VGPR32[a:b](value)`.
 - The use of every live-out the report marks `NOT read inside`: a kept instruction whose result nothing reads
   fails the compile.
@@ -155,7 +159,7 @@ lines and lift it with `--hazards error`; the compile fails:
 
 ```
 RegionError: a compiler="check" region needs a wait or nop that is not written: kernel lift_test_kernel_0 ...
-region "frag" (check, bb.0):
+region "frag" (<file>:<line>) (check, bb.0):
   the compiler needs 's_waitcnt lgkmcnt(2)' for pos 8 (k 25): v_mfma_f32_16x16x16_f16 v[44:47], v[100:101], v[88:89], v[44:47], not added; write fx.rocdl.wait(lgkmcnt=2) to own it
   the compiler needs 's_waitcnt lgkmcnt(2)' for pos 14 (k 39): v_mfma_f32_16x16x16_f16 v[24:27], v[104:105], v[88:89], v[24:27], not added; write fx.rocdl.wait(lgkmcnt=2) to own it
 fix: write the call each line names in the region, or change the order or the registers so that none is needed; or accept: write hazards="fix" on the region, and the compiler adds them.

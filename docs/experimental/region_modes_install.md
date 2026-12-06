@@ -13,12 +13,13 @@ runs the compile-only checks of region modes against the installed package. Noth
 ordinary install of FlyDSL is [`../installation.rst`](../installation.rst); the reference for region modes is
 [`region_modes.md`](region_modes.md).
 
-The numbers on this page are those of the wheel gate on the tag `region-v0.10`, with `patchelf` 0.19.3. The gate is run again on the tag of
-the next version, and the numbers are then replaced.
+The numbers on this page are those of a run of the steps below on the tag `region-v0.10`, with `patchelf` 0.19.3, except the first row of
+section 3, which is counted on a compile-only run of the source tree this page ships with. The steps are run again
+on the tag of the next version, and the numbers are then replaced.
 
 Words used here: a *wheel* is the installable package file built by `scripts/build_wheels.sh`; the *tag* is the
-release tag of a version; a *checkout of the tag* is a clean copy of the repository at that tag; the *gate* is the
-script that does the steps below in one run.
+release tag of a version; a *checkout of the tag* is a clean copy of the repository at that tag; the *run* is the steps
+below done in order.
 
 ## What comes from the wheel and what from a checkout
 
@@ -41,7 +42,7 @@ PYTHON_VERSIONS=3.10 MLIR_PATH=/path/to/llvm-project/mlir_install bash scripts/b
 `MLIR_PATH` defaults to `./llvm-project/mlir_install`; `scripts/build_llvm.sh` builds that install (see the
 repository `README.md`). Without `PYTHON_VERSIONS` the script builds for every Python version of its list. It
 checks the glibc of the build machine (`EXPECTED_GLIBC`, default 2.35). The build takes about 3.5 minutes against
-an existing LLVM install; the version comes from git (the gate built in a clone of the tag).
+an existing LLVM install; the version comes from git (the run built in a clone of the tag).
 
 The script builds `flydsl-<version>-cp310-cp310-linux_x86_64.whl` (83 MB) and ends with a manylinux repair
 (`auditwheel repair`), which needs `patchelf` 0.14.5 or newer on the `PATH`. The repaired
@@ -62,7 +63,7 @@ venv/bin/python -c "import flydsl; print(flydsl.__file__)"
 
 The install takes about 10 seconds and 310 MB.
 
-The wheel has no required dependencies (`install_requires` is empty); the gate made `torch` 2.8 and `numpy` 2.2.6
+The wheel has no required dependencies (`install_requires` is empty); the run made `torch` 2.8 and `numpy` 2.2.6
 visible to the venv from another environment, behind the venv's own packages. `import flydsl` imports `numpy` and
 `torch`: install both into the venv, or make them visible to it, before the import above. The printed path must be under
 `venv`: with no source tree and no `PYTHONPATH`, the package that is imported is the installed one. Run the checks with
@@ -76,9 +77,9 @@ From a checkout of the tag, with the Python of the venv (and `REF_LLVM` set for 
 venv/bin/python -I examples/experimental/region_kernels/compile_all.py --arch gfx950 --check
 ```
 
-| Check | Result at `region-v0.10` |
+| Check | Result |
 | --- | --- |
-| `compile_all.py --arch gfx950 --check` | 7 of 7 cases within `numbers.json`, 7 code objects |
+| `compile_all.py --arch gfx950 --check` | 12 of 12 cases within `numbers.json`, 12 code objects |
 | the `compile_demo()` of every `examples/experimental/region_modes/NN-*.py` (what `tests/unit/test_region_examples.py` runs) | gfx942 11 pass, gfx950 11 pass, 0 skipped (example 07 lifts and needs `REF_LLVM`) |
 | `tools/region_report.py` over the gfx942 reports | exit 1, as the reports call for: one entry is not ok, the region `mix` of example 03, a violation shown on purpose |
 | `tools/region_compare.py -- compile_all.py --arch gfx950 --case fp8_gemm_8wave/small512` | one table, for the region `kpipe`; both compiles import `flydsl` from the install |

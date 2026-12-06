@@ -161,7 +161,7 @@ that barrier stays in the stage that issues it.
 `region_report.py`, `region_compare.py` and `asm2region.py` exit 0 when all is well, 1 on a finding, a difference or an input they cannot read (one line, no traceback), and 2 only on a usage error, which includes an option that does nothing with the others given. With `--steps` or `--census` an option of the region written (`--compiler`, `--m0-nop`, `--live-out`, `--group`, ...) is refused: neither writes a region.
 
 The report's second line is the kernel's occupancy, `registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3
-waves per SIMD (registers allow 3, LDS allows 4)` (`occupancy` in the JSON); a lock section keeps it as the
+waves per SIMD (registers allow 3, LDS allows 4; waves_per_eu not set)` (`occupancy` in the JSON); a lock section keeps it as the
 comment `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=..` (only the waves are compared), and a compile
 whose registers allow another number of waves per SIMD than the locked one fails the lock check.
 
@@ -232,7 +232,7 @@ kernel (are the loads issued together, or is each one waited for?).
 ## Kernels without a loop, and loops of several blocks
 
 - `hotloop.py` without `--loop` picks the loop with the most MFMAs, which for nested loops is the outermost
-  one: list the loops and pick (`--loop N`; one loop can appear with several back edges: take the widest).
+  one: list the loops and pick (`--loop N` counts loops, innermost first; several backward branches to one head are one loop that ends at the last of them).
 - The listing ends at the first back edge: a conditional arm the compiler laid out behind it is missing.
   `buffer_load=` in the head counts `buffer_load*` only, not `global_load*`.
 - No back edge (a pipeline unrolled at trace time, a kernel of straight-line code): the listing is the whole

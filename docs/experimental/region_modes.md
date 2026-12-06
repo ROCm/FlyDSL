@@ -41,6 +41,7 @@ Pages beside this reference:
 - [`region_modes_lift_in_place.md`](region_modes_lift_in_place.md): lift a stretch of a kernel's own listing in place,
   edit it and lock it.
 - [`region_modes_limits.md`](region_modes_limits.md): the known limits, by what you are doing.
+- [`region_modes_features.md`](region_modes_features.md): which FlyDSL feature works, warns or is refused at each level.
 - [`region_modes_install.md`](region_modes_install.md): install from a wheel built at a tag, and check it.
 
 ## Modes
@@ -166,7 +167,9 @@ for k in range(0, n, 2):
   lane-mask instructions; those are in no listing. Every part is emitted once.
 - A loop is emitted in the shape it is written. `for i in range(...)` has its test at the top and keeps
   it there: one compare, and one branch back per iteration more than the rotated loop the compiler makes
-  outside a region.
+  outside a region. `fx.range(unroll=...)` and `unroll_full=True` have no effect in manual code, and a
+  `RegionWarning` says so. In an `"auto"` region, and on a loop whose body is a region, they have no effect
+  either, and nothing warns.
 - The control flow has to be made of `if` / `else` and loops with one exit. Anything else is the violation
   `shape`, which names the block.
 - A scheduling hint (`fx.rocdl.sched_group_barrier`, `sched_barrier` with a mask, `sched_mfma` and the like) in
@@ -174,7 +177,7 @@ for k in range(0, n, 2):
   inside `with fx.region.drop_hints_in_manual():` (experimental; also `from flydsl.expr.region import
   drop_hints_in_manual`): in the block a hint traced in manual-mode
   code is dropped, one traced in `"auto"` code is emitted as without the block, and `sched_barrier(0)` is emitted
-  either way. Put the block around the call of the helper only: a hint written elsewhere in the region is still
+  either way; in manual-mode code it has no effect, and a migration off hints drops it as well. Put the block around the call of the helper only: a hint written elsewhere in the region is still
   refused.
 
   ```python
@@ -259,7 +262,9 @@ for k in range(0, n, 2):
   them, also in a kernel that is `"manual"` as a whole.
 - **Waits and nops are added.** LLVM adds the `s_waitcnt` and `s_nop` the final order needs. The report lists
   them apart from the instructions, with `origin: "compiler"`; one the author wrote has `origin: "author"`.
-  A wait the author writes can only add to what LLVM requires. Write a wait with `fx.rocdl.wait(...)`
+  A wait the author writes stays as written, and LLVM adds what is still needed after it; a strict one, such as
+  `vmcnt(0)` in front of the readers of two staggered loads, replaces the per-consumer waits LLVM would have added
+  (`vmcnt(2)`, then `vmcnt(0)`) and serializes the loads. Write a wait with `fx.rocdl.wait(...)`
   (`load=`, `lds=` on every target, or a counter of the target by its name; on gfx942 and gfx950 one call is one
   `s_waitcnt`, as `fx.rocdl.s_waitcnt(...)` writes it) and a nop with `fx.rocdl.s_nop(...)`: the checker tells the author's from the compiler's by the op it came
   from; a wait written as `fx.rocdl.mir("S_WAITCNT", ...)` counts as the author's too, but under
@@ -382,7 +387,7 @@ part only). A cache hit gives the counts of its own trace; hints dropped outside
 nowhere.
 
 For a part the compiler adds nothing to (gfx942 and gfx950, `hazards="warn"` or `"error"`) the text report has
-one line under the table, `region "mma": needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the
+one line under the table, `region "mma" (<file>:<line>): needs, not added: s_waitcnt lgkmcnt(0), s_nop 15, s_nop 2`, and the
 JSON has `"compiler_adds": false` and `"findings"`: one record per need with `pass`, `kind` (`wait` or `nop`),
 `pos` (the index in `listing` of the instruction it would stand in front of; the instruction count means
 behind the last one), `asm` and `would_add` (and `hazard`, `nops` for a nop). `"entry_added"` holds records
@@ -397,12 +402,12 @@ them would be one instruction more. The text report lists such a need as `s_wait
 s_waitcnt vmcnt(63) expcnt(7) lgkmcnt(15)` (two written waits are joined by ` + `), and `needed` counts it as
 one wait. A part the compiler adds to (`hazards="fix"`) has `"rewritten"` when the compiler merged or tightened
 written waits: one record per place with `pos` (the index in `listing` of the instruction the emitted wait
-stands in front of), `written` and `emitted`, and a line for each in the text report, `region "mma": waits you
+stands in front of), `written` and `emitted`, and a line for each in the text report, `region "mma" (<file>:<line>): waits you
 wrote, changed by the compiler: s_waitcnt vmcnt(56) + s_waitcnt lgkmcnt(0) -> s_waitcnt vmcnt(56) lgkmcnt(0)`.
 It is no warning and no error.
 
 The second line of the report is the occupancy of the whole kernel: `registers 150 VGPRs, 0 AGPRs, 20
-SGPRs, LDS 16384 bytes (static LDS only): 3 waves per SIMD (registers allow 3, LDS allows 4)`. The number of waves a SIMD
+SGPRs, LDS 16384 bytes (static LDS only): 3 waves per SIMD (registers allow 3, LDS allows 4; waves_per_eu not set)`. The number of waves a SIMD
 holds follows from the highest register the kernel uses, anywhere in it (on gfx942: 512 registers per SIMD,
 in steps of 8 per wave, AGPRs counted with the VGPRs) and from its LDS. One register past a threshold costs
 a whole wave on every SIMD, which no line of a region shows; `occupancy` in the JSON has the same numbers,
@@ -418,8 +423,12 @@ Under the table each `compiler="check"` region has a line with the `hazards=` it
 "clamp": hazards="error"`, and its entry the key `"hazards"`: the value written, or where `hazards=` is left out
 the default of the target, `"warn"` on gfx942 and gfx950 and `"fix"` on any other.
 
+A region in the text of the report and of its messages is named `region "<name>" (<file>:<line>)`: the file name and
+the line of its `with` statement (`(<file>:<line>)` in the quotes of this page stands for it). A region whose line is
+unknown is named by its name alone. The line is no part of a lock: an edit above the region keeps the lock.
+
 A `compiler="check"` region is `"mode": "manual", "compiler": "check"` in the JSON, `check` in the level column
-of the table and in the region headings of messages (`region "sum" (check, bb.0):`). LLVM's own findings
+of the table and in the region headings of messages (`region "sum" (<file>:<line>) (check, bb.0):`). LLVM's own findings
 inside a message keep their names `exact:` and `unassigned:`: a finding that starts with `exact:` is about a
 `compiler="check"` region. The finding on an op that is not an instruction-level op is printed with the name of the
 level, `check: 'v_add_u32_e32 v0, v2, v0' (add) is not an instruction-level op: a compiler="check" region holds
@@ -457,6 +466,9 @@ result. In a `compiler="check"` region such ops are kept as written: not shrunk,
   the two, on gfx942 and on gfx950; put an instruction of your own there, or it adds an `s_nop`, which the
   report counts (in a `compiler="check"` region under `"warn"` or `"error"` it is a finding, and the `s_nop`
   is not added).
+- `fx.rocdl.write_m0` is accepted in manual code: in a `mode="manual"` region, and in a kernel with the compile
+  hint `region_mode="manual"` outside its regions. Where a switch makes that code `"auto"`, nothing is written
+  and each load writes M0 itself.
 - A result that nothing reads (the carry of `v_mad_u64_u32`) gets its register from `out=` like any other:
   `out=(reg.rocdl.VGPR32[20:22], reg.rocdl.SGPR32[20:22])`.
 - A value that is placed (`register_value`, `register_class[a:b](value)`) and used again where it was made
@@ -639,10 +651,10 @@ outstanding there is a `wait` finding.
 Such a kernel has no entry under `"regions"` in the JSON; the region is under `"raw"`. The example above:
 
 ```
-kernel shift_kernel_0  arch gfx942  llvm 24.0.0git+fly  mode auto  VGPR budget 256
-registers 3 VGPRs, 0 AGPRs, 7 SGPRs, LDS 0 bytes (static LDS only): 8 waves per SIMD (registers allow 8, LDS allows 8)
+kernel shift_kernel_0  arch gfx942  llvm 24.0.0git+fly  kernel mode auto  VGPR budget 256
+registers 3 VGPRs, 0 AGPRs, 7 SGPRs, LDS 0 bytes (static LDS only): 8 waves per SIMD (registers allow 8, LDS allows 8; waves_per_eu not set)
 
-region "shift": none, 14 instructions, 72 bytes, emitted as written
+region "shift" (<file>:<line>): none, 14 instructions, 72 bytes, emitted as written
   launch registers: s[0:2] v0 exec
   undefined reads: none
   registers written: s[4:6] v[1:2] scc
@@ -878,10 +890,10 @@ reads EXEC as the code in front left it, and `m0` when it reads M0 as the region
 (`format_report(report, listing=True)`):
 
 ```
-kernel scale_kernel_0  arch gfx942  llvm 24.0.0git+fly  mode auto  VGPR budget 256
-registers 103 VGPRs, 0 AGPRs, 81 SGPRs, LDS 0 bytes (static LDS only): 4 waves per SIMD (registers allow 4, LDS allows 8)
+kernel scale_kernel_0  arch gfx942  llvm 24.0.0git+fly  kernel mode auto  VGPR budget 256
+registers 103 VGPRs, 0 AGPRs, 81 SGPRs, LDS 0 bytes (static LDS only): 4 waves per SIMD (registers allow 4, LDS allows 8; waves_per_eu not set)
 
-region "scale": none, 2 instructions, 12 bytes, emitted as written
+region "scale" (<file>:<line>): none, 2 instructions, 12 bytes, emitted as written
   registers a value is bound to: v100 s80
     v100 <- value 0 (<file>:12)
     s80 <- value 1 (<file>:13)
@@ -918,7 +930,7 @@ that writes neither or names what it writes in `preserves=`. `registers written`
 `mode` when the region writes them. The example with `exec_lo` written, printed without `--listing`:
 
 ```
-region "scale": none, 3 instructions, 16 bytes, emitted as written
+region "scale" (<file>:<line>): none, 3 instructions, 16 bytes, emitted as written
   registers a value is bound to: v100 s80
   registers a value is read from: v102
   registers written: v[101:102] exec_lo
@@ -1068,10 +1080,10 @@ region reaches, without a source line. The example, printed without `--listing`;
 the wait for the load of `n`, in front of the first region that reads `s60`:
 
 ```
-kernel sum_kernel_0  arch gfx942  llvm 24.0.0git+fly  mode auto  VGPR budget 256
-registers 2 VGPRs, 0 AGPRs, 62 SGPRs, LDS 0 bytes (static LDS only): 8 waves per SIMD (registers allow 8, LDS allows 8)
+kernel sum_kernel_0  arch gfx942  llvm 24.0.0git+fly  kernel mode auto  VGPR budget 256
+registers 2 VGPRs, 0 AGPRs, 62 SGPRs, LDS 0 bytes (static LDS only): 8 waves per SIMD (registers allow 8, LDS allows 8; waves_per_eu not set)
 
-region "front": none, 1 instructions, 4 bytes, emitted as written
+region "front" (<file>:<line>): none, 1 instructions, 4 bytes, emitted as written
   registers a value is bound to: s60
   registers a value is read from: s60 s61
   registers written: s61
@@ -1080,7 +1092,7 @@ region "front": none, 1 instructions, 4 bytes, emitted as written
   findings, what the compiler would have added and did not: 0
   added by the compiler in front of the region: s_waitcnt lgkmcnt(0) [wait, si-insert-waitcnts]
 
-region "test": none, 2 instructions, 8 bytes, emitted as written
+region "test" (<file>:<line>): none, 2 instructions, 8 bytes, emitted as written
   registers a value is bound to: s60 s61
   registers a value is read from: s60 s61
   registers written: scc
@@ -1088,7 +1100,7 @@ region "test": none, 2 instructions, 8 bytes, emitted as written
   not applied: si-pre-emit-peephole
   findings, what the compiler would have added and did not: 0
 
-region "body": none, 3 instructions, 12 bytes, emitted as written
+region "body" (<file>:<line>): none, 3 instructions, 12 bytes, emitted as written
   registers a value is bound to: s60 s61
   registers a value is read from: s60 s61
   registers written: s[60:61] scc
@@ -1328,7 +1340,7 @@ Two things the listing does not carry, and the options for them:
   tool writes those nops into the region; they are counted in
   its report and are in `<name>.expected.lst`, so the region emits the listing plus the nops.
 
-What the author still writes by hand: the binding of every live-in (which value of the kernel is in which
+What the author still writes by hand: the kernel value of every live-in (`live_ins()` of the region file places it; which value of the kernel is in which
 register at the entry of the region, usually a placement per value; a live-in that the region uses inside a
 wider operand, such as two words of a buffer resource, is placed whole in front of the region and its words
 passed; a float value is passed as `.bitcast(fx.Int32)`, as the generated calls are typed `fx.Int32`), the loop control around a lifted loop body (`--loop` leaves the branch, its compare and what only

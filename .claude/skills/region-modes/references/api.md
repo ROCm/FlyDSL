@@ -64,7 +64,7 @@ not transparent: its two ends are scheduling boundaries.
 `with fx.region.drop_hints_in_manual():` (experimental; also `from flydsl.expr.region import
 drop_hints_in_manual`), a context manager: inside it a scheduling hint traced
 in manual-mode code is dropped instead of refused, one traced in `"auto"` code is emitted, and `sched_barrier(0)` is
-emitted either way. For a helper shared with auto code; keep the block around the helper's call.
+emitted either way (in manual-mode code it has no effect). For a helper shared with auto code; keep the block around the helper's call.
 
 **Instruction-level ops** (what a `manual` region orders and a `compiler="check"` region may hold): `fx.copy` of
 one atom; a load or store of a pointer or tensor (`A[i]`, `C[i] = x`, `view.load()` of one atom); `fx.gemm` on one
@@ -398,7 +398,18 @@ reaches, without a source line.
   `fx.rocdl.mir("S_WAITCNT", ...)` counts as the author's too, but under `hazards="fix"` two such waits next
   to each other are a compile error.
 - **Wide LDS accesses by name**: neighbouring LDS reads and writes are not fused in a region; write
-  `fx.rocdl.mir("DS_READ2_B64_gfx9", ...)` where the reference build had the wide form.
+  `fx.rocdl.mir("DS_READ2_B64_gfx9", ...)` where the reference build had the wide form, and
+  `DS_WRITE2_B64_gfx9` for two stores. Operands: the byte address, the two 64-bit values, the two offsets (they
+  count 8 bytes: `0, 2` is `offset1:2`), `False` for `gds`. In a `mode="manual"` region, compiled for gfx942 and
+  gfx950 (the `s_waitcnt` between the two is the wait the read needs for the write):
+
+  ```python
+  fx.rocdl.mir("DS_WRITE2_B64_gfx9", addr, x0, x1, 0, 2, False, side_effects=True)  # e.g. ds_write2_b64 v0, v[2:3], v[4:5] offset1:2
+  fx.rocdl.s_waitcnt(lgkmcnt=0)
+  pair = fx.rocdl.mir("DS_READ2_B64_gfx9", addr, 0, 2, False, type=fx.Vector[fx.Int64, 2], side_effects=True)
+  ```
+  Use `pair` behind the region (a store): a read whose result nothing uses is deleted and the report has a
+  `removed:` line for it.
 - **Arithmetic as named instructions** is ordered like a memory instruction and keeps its form:
   `fx.rocdl.mir("V_SUB_F32_e32", a, b, type=fx.Float32)`, `"V_MUL_F32_e32"`, `"V_ADD_F32_e32"`. It is the only
   way to fix the form and order of arithmetic; exact for a subtraction and a multiplication, not for a

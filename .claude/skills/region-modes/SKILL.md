@@ -47,10 +47,20 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
 `run_arm.py --case file:CASE.py --out DIR --json [--fail-on-warning]` compiles only and prints one JSON result
 (also `DIR/compile.json`): code object, listing, report, lock verdict, warnings, and why it failed (no traceback in
 the result). stdout stays empty only when the compiler aborts the process (an LLVM ERROR) or `--out` names a folder
-that `run_arm.py` did not make. The same DIR can be given again: the result says what it replaced.
+that `run_arm.py` did not make. The same DIR can be given again: the earlier run's folder is kept as `DIR.earlier-<n>`, and the last key,
+`replaced`, says what that run gave (its `ok` is that run's, not this one's).
 `unscoped_lds_loads` counts the loads into LDS of manual regions that have no alias scope, by cause; `"m0"` (an
 address from `fx.rocdl.write_m0`, `fx.copy(m0=)`) means the compiler adds no wait for a later LDS read of the
 loaded data: that wait (`s_waitcnt vmcnt`, and the barrier) is yours to write.
+
+**Quick paths**: one short page per task, three or four steps with a link to the long text.
+
+| You want to | Page |
+|---|---|
+| write a region around a hot stretch | `references/quick-write.md` |
+| migrate a kernel off scheduler hints | `references/quick-migrate.md` |
+| keep an assembly sequence in a kernel | `references/quick-assembly.md` |
+| change a few instructions of a kernel you have (lift in place) | `references/quick-lift-in-place.md` |
 
 ## 2. Python that runs while the kernel is traced
 
@@ -114,13 +124,16 @@ with fx.region("mma", mode="manual"):  # the written order is the emitted order
   tensors before the region. Write each access once and use its value.
 - **Write the order as a table** of steps and one emitter, checked by a dependency model at import, so that a
   reorder is an edit of the table: `references/schedule-table.md`.
-- **No scheduling hint in manual-mode code** (refused while tracing; `sched_barrier(0)` is allowed). A helper
+- **No scheduling hint in manual-mode code** (refused while tracing). `sched_barrier(0)` is accepted and has no effect there: the written order is final,
+  and the final ISA is the same with and without it (`references/writing.md`, "Migrating an existing kernel").
+  A migration off hints drops it too, also in a branch that this build does not trace. A helper
   shared with `auto` code: call it inside `with fx.region.drop_hints_in_manual():`.
 - **Arithmetic is not scheduled, but still the compiler's**: folded, merged, selected in another form; two
   independent steps can be merged into packed instructions behind an op written after them, and the report
   still says `order ok`. Read the listing when the place matters.
 - **Waits and nops are the compiler's** at every level but `none`: recomputed for the final order; a wait you
-  write only adds. `fx.rocdl.wait(load=0)` is `s_waitcnt vmcnt(0)` on gfx942 (`load=`, `lds=` on every target,
+  write stays as written, and a strict one (`vmcnt(0)`) leaves the compiler no per-consumer wait to add after it:
+  it can remove the compiler's waits and serialize the loads. `fx.rocdl.wait(load=0)` is `s_waitcnt vmcnt(0)` on gfx942 (`load=`, `lds=` on every target,
   or the target's counter: `vmcnt=0`); a nop is `fx.rocdl.s_nop(1)`.
 
 What the compiler no longer does in manual-mode code, and you do (the table with the symptoms:
@@ -199,7 +212,8 @@ Or keep every report and print it: `FLYDSL_REGION_REPORT=$PWD/rep` on the run, t
 `run_arm.py` keeps them in `<out>/regions`, unless `FLYDSL_REGION_REPORT` is set: then they go where it points
 (one stderr line says so). The head line's `mode` is the kernel's mode, not a region's.
 
-- Line 2 is the occupancy: `registers .. VGPRs, .. AGPRs, .. SGPRs, LDS .. bytes (static LDS only): N waves per SIMD (registers allow .., LDS allows ..)`.
+- Line 2 is the occupancy: `registers .. VGPRs, .. AGPRs, .. SGPRs, LDS .. bytes (static LDS only): N waves per SIMD (registers allow .., LDS allows ..; waves_per_eu asks for .. | waves_per_eu not set)`. When the registers allow fewer waves than `waves_per_eu` asks for, the compile passes with a
+  `flydsl.RegionWarning` that names both numbers (`waves_asked` in the JSON).
 - One row per part: mode, block, status, instructions, waits and nops as `written+added`, compiler copies,
   register footprint, `relocated` (arithmetic written there and emitted elsewhere), the order check. Under it,
   per check region, `region "clamp": hazards="error"`: the value compiled with (left out: the target's default).
@@ -290,6 +304,7 @@ the region that changes the code object must pass, a swap inside must fail. `ref
 
 | File | Load when |
 |---|---|
+| `references/quick-write.md`, `quick-migrate.md`, `quick-assembly.md`, `quick-lift-in-place.md` | the short path of a task, before the long pages |
 | `references/setup.md` | the build, the run wrapper, case files, positive controls, verifying a result |
 | `references/levels.md` | the levels, `hazards=` and the switches in full; what manual-mode code leaves to you |
 | `references/writing.md` | writing a region (control flow, parts, library code); migrating a kernel |

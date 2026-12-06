@@ -128,7 +128,7 @@ The report names what the region needs from the code around it:
 written in the region: 2 of 2 instructions, and all 1 waits and 0 nops
 cannot be written: 0
 
-live-in registers (1 values, 1 registers): the author binds these before the region
+live-in registers (1 values, 1 registers): live_ins() of the region file places them; the author names the kernel value of each
     v4           in_v4          1 x 32 bit   first read by line 1: v_mad_u64_u32 v[2:3], s[0:1], v4, 3, 7
 
 live-out registers (2 values): what the region leaves in registers it wrote
@@ -150,9 +150,9 @@ with fx.region(name, mode="manual", compiler="check", hazards="error", lock=lock
 
 ## 5. Put it in the kernel
 
-Copy `lift/stretch_region.py` next to the case file: it is your source from here on. The `Generated: do not edit.` in
-its first line is about the file in `lift/`: lifting again with `--out lift --name stretch` writes it anew, with the
-report and `stretch.expected.lst`, and an edit made there is lost. The copy is the file you edit (step 6).
+Copy `lift/stretch_region.py` next to the case file: it is your source from here on. Its head says so: lifting again
+with `--out lift --name stretch` writes the file in `lift/` anew, with the report and `stretch.expected.lst`, and an
+edit made there is lost. The copy is the file you edit (step 6).
 
 Copy `scale_case.py` to `inplace_case.py`; in its kernel, the source that made the stretch is replaced by the call.
 The live-in is bound to the register the listing has it in, with a placement, and the live-out that the code behind
@@ -232,7 +232,9 @@ the `v_lshl_add_u64` that the `diff` shows crossed the region, so the verdict is
 line for it, and `0 added, 0 removed` says that nothing was added or removed: the code moved. On a real kernel expect
 REORDERED, with `crossed the region:` lines, or DIFFERENT: a region lets no instruction cross it, and the code around it
 is scheduled and allocated anew. The `outside:` line then tells whether anything was added or removed, and
-`waits and nops outside:` whether the waits and nops outside the region changed (`--waits` makes them decide);
+`waits and nops outside:` whether the waits and nops outside the region changed (`--waits` makes them decide).
+Where the outside instructions differ, a `differences:` line counts them as moved (same text, other place),
+changed (same mnemonic, other operands), added and removed, and one row per instruction follows with that word;
 [`region_modes_limits.md`](region_modes_limits.md) says which stretches leave the rest unchanged.
 
 ## 6. Edit

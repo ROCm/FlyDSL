@@ -42,6 +42,7 @@ manual region); a *listing* is the text of compiled instructions; a *fragment* i
 | A kernel written entirely in manual mode (the kernel level, not a region) is refused on kernels with fused loads or a divergent branch: use regions | M |
 | The content and place of arithmetic stay the compiler's in manual code: the vectorizer can merge two steps and emit both at the later one, and the order column of the report does not see it | T M |
 | In manual code the compiler does not hoist invariants, keep constants across the loop, merge arithmetic shared by arms, fuse LDS accesses or reorder for waits | T M |
+| A runtime loop inside an auto or manual region is not unrolled, and `fx.range(..., unroll=4)` is accepted and changes nothing there. Without a region LLVM unrolls it (19 loads for a `for` in the kernel measured, 1 in the region). An auto region prints LLVM's remark that the loop was not unrolled; manual code gives a `RegionWarning` that `unroll=4` has no effect there. To unroll, write `range_constexpr` | T M |
 | Two LDS reads that auto code gets as one `ds_read2_b64` (LLVM's load and store optimizer merges them) stay two in manual code: write `fx.rocdl.mir("DS_READ2_B64_gfx9", addr, 0, 2, False, type=fx.Vector[fx.Int32, 4], side_effects=True)`. `flash_attn_generic` on gfx942 (B 2, S 256, 8 heads, D 128, bf16, causal: `test_lse_dense[2-256-8-8-128-dtype0-True]`), migrated to a manual region: 64 LDS reads, 62 with the form, as the hinted build | M |
 | Not detected: a target intrinsic that a pass moves to another block and loses track of | T M |
 | `hoist=True` is experimental and the repository's tests do not run it on a device. The producer of an anchored value with a second reader is not held; a manual kernel cannot ask for it; a nested region does not inherit it; not every instruction that left the loop is listed | T |
@@ -64,7 +65,7 @@ manual region); a *listing* is the text of compiled instructions; a *fragment* i
 | Limit | Scenarios |
 | --- | --- |
 | Library code inside a region (`fx.coop.BlockReduce`) fails with `removed:`: write the wide access yourself, or end the region | M |
-| No scheduling hint in manual code (`sched_barrier(0)` is allowed); a shared helper that has hints needs `drop_hints_in_manual` | M |
+| No scheduling hint in manual code (`sched_barrier(0)` is accepted and has no effect); a shared helper that has hints needs `drop_hints_in_manual` | M |
 | A check region holds no inline asm, including what `fx.rocdl.cvt_off_f32_i4` and `fx.rocdl.cvt_pk_bf16_f32` emit | M K L |
 | `keep=True` outside a region keeps the encoding, not the order | M |
 | `fx.rocdl.s_barrier()` is deleted for a one-wave work-group, except in manual code | M |
@@ -101,7 +102,7 @@ manual region); a *listing* is the text of compiled instructions; a *fragment* i
 | The gfx950 lift was checked in a generated test kernel with made-up live-ins, not in a real kernel | K |
 | `--test-kernel` (experimental) stores at most 64 words per lane and has no made-up value for a lane mask live-in | K |
 | `--stages` must divide the MMA count | K |
-| A check region is straight-line code: no dynamic loop or branch and no nested region. It may sit inside an assist manual region; an auto region inside it is refused | K L |
+| A check region is straight-line code: no dynamic loop or branch and no nested region. A runtime loop, or a branch on a lane value, in it is a `ValueError` at trace time; `pred=` and `fx.printf` expand into branches and are a `RegionError`. Write the region in the body of the loop, or end it in front of the branch. It may sit inside an assist manual region; an auto region inside it is refused | K L |
 | A switch (`FLYDSL_REGION_MODE`, the `region_mode` hint) that makes a check region auto turns its checks off for that compile | T K L |
 | `tools/asm2kernel.py` is experimental and not maintained (listing merges, `--meta`, `lift -`, `static_lds_size`); lift a hot loop with `asm2region.py` | K L |
 
@@ -115,6 +116,7 @@ manual region); a *listing* is the text of compiled instructions; a *fragment* i
 | `--lift` of `tools/asm2raw.py` lifts only counted loops: not one tested at its top, not one on a per-lane mask. A body result nothing uses shows only at `--check` (`kept as written ... would be removed`) | L |
 | A lifted region beside none regions needs an LLVM that accepts a check region with `hazards="warn"` beside them | L |
 | `compiler="none"` inside a manual region is not supported; nor is a none region in a kernel that a switch makes manual | L |
+| A none region holds `fx.rocdl.mir`, labels, `r.bind` and `r.read` only. Any other statement (a pointer load, `fx.copy`, `fx.gemm`, `fx.barrier`, `fx.rocdl.s_waitcnt`, `reg.register_value`, a runtime loop or branch) is a `DSLCompileError` that names it; `range_constexpr`, `const_expr` and a plain Python helper work. An instruction there is its name and operands, so `type=` is a `TypeError` | L |
 | Regions with exits (experimental): no loop of regions with two entries or two exit blocks, no check region with exits, no `--lift` beside exits, no save of EXEC or the mode register, not under a branch taken per lane. The written block order is kept and nothing checks the emitted order | L |
 | M0 passes from region to region only in a kernel whose compiled code writes no M0 anywhere: the check is per kernel, not per path | L |
 | None code is not checked against the hazards and waits the hardware needs, nor against the launch (work-group size, the arguments it loads); the report lists what the compiler would have added | L |
@@ -129,5 +131,5 @@ one; a text from LLVM that says "raw region" means a none region.
 
 ## Not covered here
 
-This list was read from the guide, the skill and the code. It does not cover the measuring-method limits of
+This list was read from `region_modes.md`, the skill and the code. It does not cover the measuring-method limits of
 `references/tuning.md`, nor `docs/experimental/register_allocation.md` or `machine_instructions.md`.

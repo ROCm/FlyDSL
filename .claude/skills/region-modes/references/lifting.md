@@ -13,7 +13,7 @@ below; the lift itself:
 REGION_GPU=none ${CLAUDE_SKILL_DIR}/scripts/run.sh 300 'python3 $REPO/tools/asm2region.py $PWD/frag.lst --arch gfx942 --oplist $PWD/oplist/mi-list-gfx942.tsv --out $PWD/lift --name frag --test-kernel'
 ```
 
-- **You still write** the binding of every live-in (which kernel value is in which
+- **You still write** the kernel value of every live-in (`live_ins()` of the region file places it; which kernel value is in which
   register at entry), the loop control around
   a lifted body, and the meaning of the registers: all in "What you still write by hand" below.
 - **A listing taken from inline asm can lack a hazard nop** (gfx942 and gfx950: one wait state between
@@ -70,7 +70,7 @@ line, `~` in front of waits and nops), or `-` for standard input.
 
 | File | Content |
 |---|---|
-| `<name>_region.py` | `def <name>(<live-ins>, *, name="<name>", lock=False)` (and `lds_scopes=None` with alias scopes): the region as a function, one `fx.rocdl.mir` call per line with `out=`, waits as `fx.rocdl.s_waitcnt`. `LIVE_IN`: per parameter the registers its value must be in at entry. `LIVE_OUT`: what the region leaves in the registers it wrote (the function returns them as a dict). `ACCUMULATES`: for each MFMA accumulator among the results, the live-in it started from. With `--loop`: `carry(out)`, the loop-carried arguments of the next iteration |
+| `<name>_region.py` | `def <name>(<live-ins>, *, name="<name>", lock=False)` (and `lds_scopes=None` with alias scopes): the region as a function, one `fx.rocdl.mir` call per line with `out=`, waits as `fx.rocdl.s_waitcnt`. `LIVE_IN`: per parameter the registers its value must be in at entry. `LIVE_OUT`: what the region leaves in the registers it wrote (the function returns them as a dict). `ACCUMULATES`: for each MFMA accumulator among the results, the live-in it started from. With `--loop`: `carry(out)`, the loop-carried arguments of the next iteration. `live_ins(<live-ins>, *, unplaced=())`: the live-ins placed in their registers from kernel values of any type whose bits fill them; `unplaced=` names those left unplaced (a loop result the compile cannot verify; the lock still checks them). The lock holds registers and instruction order, not which kernel value is bound to which parameter: two live-ins of the same size bound the wrong way round compile and pass it |
 | `<name>_report.txt` / `.json` | counts; the live-ins with their first reader; live-outs ("NOT read inside" ones must be used behind the region, or the compile fails); the state of the wait counters the fragment was scheduled for at its entry; every line that cannot be written, with the reason |
 | `<name>.expected.lst` | what the region has to emit, for `compare_listing.py` |
 | `<name>_test.py` | with `--test-kernel`: a case file, compile only. To see which waits and nops the compiler wants, read the `RegionWarning` of the default `hazards="warn"`, or lift with `--hazards fix` and read the report |
@@ -81,18 +81,19 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 
 ## What you still write by hand
 
-- **The binding of every live-in**: which value of the kernel is in which register at the entry of the region,
+- **The kernel value of every live-in** (`live_ins()` of the region file places it): which value of the kernel is in which register at the entry of the region,
   usually one placement per value (`reg.rocdl.VGPR32[a:b](value)`, `out=` of a load in front). In a lifted
   loop most code lines are bindings. Three rules:
   - **A live-in that is part of a wider value.** The report lists a live-in by the registers the listing
     reads (`s[8:9] in_s8_9 2 x 32 bit`); when the region uses them inside a wider operand (the buffer
     resource `s[8:11]`), the compiler holds the value as wide as that use, and a placement of the part fails
-    (a `bad-start` pin). Place the whole value in front of the region where the original has it and pass its
+    (a `bad-start` pin, or an `overlap` with another placed value inside the place of the whole register; the cure
+    of either line names the whole value). Place the whole value in front of the region where the original has it and pass its
     words: `rsrc_B = reg.rocdl.SGPR32[8:12](words)`, then
     `fx.Vector.from_elements([rsrc_B[0], rsrc_B[1]], fx.Int32)`.
     An SGPR value of 64 bits starts on an even register, one of 128 bits on a multiple of 4. The
     `bad-start` line of such a pin names the whole value and the places that fit (`references/messages.md`,
-    section 3).
+    section 3). Or lift with `--group` so that the whole value is one live-in.
   - **One register, two values.** A live-in register the region writes again (an address advanced by
     16) holds two values of one variable: place the value where it is read and again where it is
     written, rebinding the name (`x = reg.rocdl.SGPR32[2](x)` before the reads,
@@ -121,7 +122,7 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 | `--arch`, `--oplist FILE` | the target and its instruction list; without `--oplist` `llc` of `$MLIR_PATH` or `$REF_LLVM` writes it into `--out` as `machine-op-list-<arch>.tsv` (an LLVM without the extension: `asm2region: no --oplist was given and <llc> wrote no instruction list for <arch> (<why>). fix: give --oplist FILE, or set REF_LLVM to an LLVM install built with the fly-machine-op extension`). `--list` is refused: `error: --list is spelled --oplist. fix: write --oplist FILE` |
 | `--steps` | lift nothing: print the step table of the listing (below); `--out` not needed |
 | `--stages N` | with `--steps`: the loop body holds N pipeline stages of the same number of MMAs; the schedule text has one string per stage (default 1) |
-| `--slice A:B` | instructions A..B of the listing, waits and nops not counted; the waits and nops in front of A and between A and B stay |
+| `--slice A:B` | instructions A..B of the listing, both ends included, counted from 0 without waits and nops; the waits and nops in front of A and between A and B stay |
 | `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function. Of a code object `--func` is the kernel from its function symbol to its end, labels inside included; a label is `no function` there (name the kernel, the fragment by `--addr`) |
 | `--only REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
 | `--loop` | the fragment is a loop body that ends with its branch |
@@ -319,6 +320,8 @@ undefined reads: -
 - `check:` `same`, or bytes, descriptor, note and the note's register counts, each `same` or with the number of
   differences; or why the check failed.
 - `other fields (reference):` every other difference of the descriptor and the metadata note; not a verdict.
+- `warning:` a kernel whose metadata has arguments the runtime fills (`hidden_*`) gets a `warning:` line: in the
+  rebuilt kernel they are parameters that the caller must fill.
 - **A lift without `--check` verifies nothing**: the files are written, the exit status is 0.
 
 The parameters of the generated kernel are typed by size alone (the metadata has no type the file could

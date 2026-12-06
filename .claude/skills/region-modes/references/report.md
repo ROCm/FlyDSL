@@ -13,7 +13,8 @@ The tool on a folder without reports exits 1 with `cannot read the region report
 *.regions.json. fix: ...`.) The first line names the kernel: `mode` there is the kernel's mode (`auto` beside
 manual regions is the default of the code outside them), and `fenced loops %N, ...` lists the loops that hold
 manual-mode code (the compiler moves nothing out of them, except the arithmetic of a `hoist=True` region). The second line is the occupancy of
-the whole kernel, `registers .. VGPRs, .. AGPRs, .. SGPRs, LDS .. bytes (static LDS only): N waves per SIMD (registers allow .., LDS allows ..)`
+the whole kernel, `registers .. VGPRs, .. AGPRs, .. SGPRs, LDS .. bytes (static LDS only): N waves per SIMD (registers allow .., LDS allows ..; waves_per_eu asks for .. | waves_per_eu not set)`. When the registers allow fewer waves than `waves_per_eu` asks for, the compile passes with a
+`flydsl.RegionWarning` that names both numbers (`waves_asked` in the JSON).
 (`occupancy` in the JSON). It counts the LDS the kernel declares; LDS a launch gives by size (dynamic LDS) is not
 in it, so `LDS 0 bytes ... LDS allows 8` says nothing about that limit: compute it from the launch. Then one row per part: level (the compiler level of a check or none region, else the mode), status, instructions, waits and
 nops as `written+added` (added is 0 where the compiler adds nothing; a line under the table,
@@ -63,12 +64,12 @@ Then one line for each `fx.copy` or `fx.gemm` of a manual region that the compil
 | `moved: ... was written in front of '...' and is selected behind it` | instruction selection built a read again at the instruction that uses its value, behind an op written after it | write the read at its first use, or another table (`references/writing.md` item 5) |
 | `shape:` | control flow other than `if` / `else` and one-exit loops | end the region before it |
 
-The block `allowed, no action:` behind the regions is no error: by region name, `region "hot": 8 instructions
+The block `allowed, no action:` behind the regions is no error: by region name, `region "hot" (<file>:<line>): 8 instructions
 folded or merged away: shufflevector 8`, `N instructions taken out of the loop by hoist=True, then merged with
 an identical one or deleted there: ...`, `arithmetic written here and emitted outside it[; N of the M form an
 address]:` with a line for each; for the kernel `arithmetic emitted in another place than it was written`.
 A `compiler="check"` region reads `check` in the report table, in the region headings
-(`region "sum" (check, bb.0):`) and in the lock (`= check`). LLVM's findings keep their
+(`region "sum" (<file>:<line>) (check, bb.0):`) and in the lock (`= check`). LLVM's findings keep their
 names: a line starting `exact:` (or `unassigned:`) is about a `compiler="check"` region; the one on an op that is
 not an instruction-level op is printed `check: ...`.
 To make every `RegionWarning` an error: `warnings.simplefilter("error",

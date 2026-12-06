@@ -118,8 +118,18 @@ ls $FLYDSL_DUMP_DIR/*/            # expect ~18 files, 00_origin.mlir .. 17_final
 | `compile_hints` → attribute path | `rocdl.waves_per_eu` → `"amdgpu-waves-per-eu"` | **live** |
 | `compile_hints` → `opts=` CLI path | `gpu-module-to-binary{opts="..."}` | ⚠ **DEAD on AMD** |
 | `llvm_options` | LLVM `cl::opt` set in-process (or argv in external mode) | **live** |
-| `kernel_attrs` / `value_attrs` | any MLIR attr on `gpu.func`, incl. raw `passthrough` | **live** |
+| `kernel_attrs` / `value_attrs` | any MLIR attr on `gpu.func`, incl. `llvm.passthrough` (a bare `passthrough` is dropped, with a warning) | **live** |
 | ROCDL intrinsics | `llvm.amdgcn.sched.*`, `s_setprio`, `s_waitcnt` | **live** |
+
+Three checks make a hint that would do nothing a message:
+
+- A `compile_hints` key that the compiler does not read is a `ValueError` that lists the keys it reads (and the nearest
+  one, if there is one). Fix: use one of those keys, or drop the entry.
+- A bare `passthrough` value attribute warns: only `llvm.passthrough` reaches the code generator. Fix: write
+  `llvm.passthrough`.
+- A strict register pin (`sched_vgpr`, `sched_sgpr`, `sched_agpr`) that the target cannot hold, past the last register
+  of the file or in a file the target lacks, is a `ValueError` that names the last register a pin can take. The target
+  is the one of the active compile; outside a compile, or for a target the table does not know, nothing is refused.
 
 ⚠ **The `opts=` lane is discarded on AMD.** `TargetOptions::tokenizeCmdOptions()`
 is called only by the XeVM and NVVM targets; ROCDL never calls it, and
@@ -260,8 +270,7 @@ Each was verified by running `llc` against the pinned LLVM. Do not reach for the
 | `amdgpu-expert-scheduling-mode` on gfx942 | **Gate is false.** `hasExpertSchedulingMode()` is `>= GFX12`. [measured] toggling it changes nothing on gfx942/gfx950 while visibly changing gfx1250 codegen. On gfx12 it is also *additive* — it raises waitcnt count and enters hardware SCHED_MODE 2, not a free win. | removed from the gfx942 path |
 | `FLYDSL_LLVM_ENABLE_POST_MISChed` | **Casing typo**, one occurrence tree-wide; the natural `..._MISCHED` spelling did nothing. Benign by accident: the default matched intent. | spelling fixed |
 
-Also note `FLYDSL_COMPILE_OPT_LEVEL` is validated and folded into the cache key
-but has **zero consumers** — `RocmBackend.gpu_module_targets` hard-codes `O = 2`.
+Also note `FLYDSL_COMPILE_OPT_LEVEL` has **zero consumers**: it is not in the cache key and a set value warns once — `RocmBackend.gpu_module_targets` hard-codes `O = 2`.
 
 ## Step 9 — Failure-mode taxonomy
 

@@ -47,8 +47,8 @@ The detail behind the card (`SKILL.md`), which keeps the procedure.
 8. **Library code inside a region** (`fx.coop.BlockReduce`: scalar LDS reads that the
    compiler merges) fails with `removed`: write the wide access yourself, or end the region
    around the call.
-9. **No scheduling hint in manual-mode code** (refused while tracing; `sched_barrier(0)`
-   is allowed). A helper shared with `auto` code that emits hints: call it inside
+9. **No scheduling hint in manual-mode code** (refused while tracing). `sched_barrier(0)` is
+   accepted and has no effect in manual-mode code. A helper shared with `auto` code that emits hints: call it inside
    `with fx.region.drop_hints_in_manual():` (also `from flydsl.expr.region import drop_hints_in_manual`; hints dropped in manual code, emitted
    in auto code); keep the block around that call only, so a stray hint elsewhere in the
    region is still refused. The API on one page: `references/api.md`.
@@ -162,6 +162,13 @@ output, and time each step before the next.
    prints the schedule text to paste,
    `references/lifting.md`), one emitter, a dependency check; compare with `compare_listing.py` (`references/setup.md`; add `s_setprio` to `--only` where the
    kernel sets priorities) until only waits and nops differ.
+   **Drop every `sched_barrier(0)` too**, also in a branch this build does not trace (another target, a
+   `fx.const_expr` flag that is off): it is accepted in a manual region and does nothing there, so it only
+   hides that a fence was left behind. Proof that it does nothing, on a copy of
+   `examples/experimental/region_modes/00-starter.py` with `fx.rocdl.sched_barrier(0)` as the first line of the
+   region body (`FLYDSL_DUMP_IR=1 FLYDSL_DUMP_DIR=<dir>` on each build): the LLVM IR of the copy holds one
+   `llvm.amdgcn.sched.barrier(i32 0)`, the plain build none, and `cmp` of the two `17_final_isa.s` prints nothing:
+   the same final ISA.
 4. **Work off the table of `references/levels.md`**: the kernel's own waits out, invariants and shared
    arithmetic hoisted by hand, constants placed, arithmetic-heavy stretches left between
    regions. Hoist the pointer, not only the index: with the index hoisted, the shift from

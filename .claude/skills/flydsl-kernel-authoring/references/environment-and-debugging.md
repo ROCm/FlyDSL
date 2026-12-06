@@ -13,7 +13,7 @@ Produces numbered `.mlir` files per pipeline stage plus `final_isa.s`.
 | `FLYDSL_DEBUG_ENABLE_DEBUG_INFO` | false | Emit DWARF debug info (source-to-asm mapping) |
 | `FLYDSL_RUNTIME_ENABLE_CACHE` | true | Enable kernel disk caching (in-memory cache is always active) |
 | `FLYDSL_RUNTIME_CACHE_DIR` | ~/.flydsl/cache | Cache directory |
-| `FLYDSL_COMPILE_OPT_LEVEL` | 2 | Optimization level (0-3) |
+| `FLYDSL_COMPILE_OPT_LEVEL` | unset | No effect: no compile step reads it, it is not in the cache key, and a set value warns once |
 | `FLYDSL_GPU_ARCH` | auto-detect | Override GPU architecture |
 
 ### Disk Cache Invalidation
