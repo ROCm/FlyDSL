@@ -2074,7 +2074,7 @@ def test_tool_prints_tables_and_fails_on_a_violation(tmp_path, capsys):
     clean = rr.name_report(_report(), {3: rr.RegionInfo("mma")}, {11: "acc0"})
     assert tool.main([str(_write(tmp_path, clean, "clean.regions.json")), "--listing"]) == 0
     out = capsys.readouterr().out
-    assert "kernel gemm_kernel_0  arch gfx942  llvm e2ce52c885+fly  mode auto  VGPR budget 256" in out
+    assert "kernel gemm_kernel_0  arch gfx942  llvm e2ce52c885+fly  kernel mode auto  VGPR budget 256" in out
     row = next(line for line in out.splitlines() if line.startswith('region "mma"  manual'))
     assert row.split()[2:] == ["manual", "bb.5", "ok", "7", "0+1", "0+1", "0", "72", "0", "0", "ok"]
     assert "pin acc0    v64-v79  v64-v79  honoured" in out

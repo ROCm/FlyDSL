@@ -1266,7 +1266,9 @@ def _kernel_line(report: dict, explain: bool = False) -> str:
     parts = [f"kernel {report.get('kernel', '?')}", f"arch {report.get('arch', '?')}"]
     if report.get("llvm"):
         parts.append(f"llvm {report['llvm']}")
-    parts.append(f"mode {report.get('kernel_mode', '?')}")
+    # The kernel's own mode, not a region's: a kernel in mode auto can hold manual regions, and each region's
+    # line names its own mode.
+    parts.append(f"kernel mode {report.get('kernel_mode', '?')}")
     parts.append(f"VGPR budget {report.get('vgpr_budget', '?')}")
     if report.get("fenced_loops"):
         parts.append("fenced loops " + ", ".join(report["fenced_loops"]) + (_FENCED if explain else ""))
@@ -1465,8 +1467,63 @@ _BAD_START = re.compile(
 _MULTIPLE = re.compile(r"starts at a multiple of (\d+)")
 
 
+# ``... [v166-v167 was asked for a 64-bit value, which the compiler holds as words 2-3 of the 128-bit register %504
+# (...), so the whole register is asked to be at v164-v167]``: the place of a part that LLVM widened to its register.
+_WIDENED = re.compile(
+    r"\[(?P<asked>(?P<file>[sv])\d+(?:-[sv]\d+)?) was asked for a (?P<bits>\d+)-bit value, which the compiler holds as "
+    r"words? (?P<word>\d+(?:-\d+)?) of the (?P<wide>\d+)-bit register %\d+ .*?so the whole register is asked to be at "
+    r"(?P<whole>[sv](?P<wlo>\d+)(?:-[sv](?P<whi>\d+))?)\]"
+)
+_OVERLAP_RANGES = re.compile(r"overlap: (\S+) and (\S+) share a register")
+_ASKED_RANGE = re.compile(r"([sv])(\d+)(?:-[sv](\d+))?$")
+
+
+def _registers(text: str) -> set:
+    found = _ASKED_RANGE.match(text)
+    if not found:
+        return set()
+    lo = int(found.group(2))
+    return {(found.group(1), r) for r in range(lo, int(found.group(3) or lo) + 1)}
+
+
+def _widened_overlap_cure(line: str) -> Optional[str]:
+    """The cure of an overlap that only the widened place of a part makes. The places asked for share no register,
+    so moving them apart does not end it, and two parts widened to one place read like two values of one variable."""
+    ranges = _OVERLAP_RANGES.search(line)
+    parts = list(_WIDENED.finditer(line))
+    if not ranges or not parts:
+        return None
+    asked, left = [], list(ranges.groups())
+    for part in parts[:2]:
+        if part["whole"] in left:
+            left.remove(part["whole"])
+        asked.append(part["asked"])
+    asked += left
+    if len(asked) != 2 or _registers(asked[0]) & _registers(asked[1]):
+        return None
+    found, other = parts[0], asked[1]
+    cls = "SGPR32" if found["file"] == "s" else "VGPR32"
+    lo = int(found["wlo"])
+    hi = int(found["whi"] or lo)
+    count = int(found["wide"]) // int(found["bits"])
+    names = ", ".join("abcd"[:count]) if count <= 4 else "a, b, ..."
+    reads = ", ".join(f"w[{i}]" for i in range(count)) if count <= 4 else "w[0], w[1], ..."
+    word, wide, whole = found["word"], found["wide"], found["whole"]
+    return (
+        f"fix: {found['asked']} is {'words' if '-' in word else 'word'} {word} of a {wide}-bit register that the "
+        f"compiler keeps whole at {whole}, and that register, not the place asked for, shares a register with "
+        f"{other}. Make what the region reads at {whole} one {wide}-bit value and place it whole "
+        f"(`w = reg.rocdl.{cls}[{lo}:{hi + 1}](fx.Vector.from_elements([{names}]))`, the parts in the order of "
+        f"their registers), then read {reads} where the parts were read; or place the {wide}-bit value the part "
+        f"comes from whole at a place that shares no register with {other}."
+    )
+
+
 def _overlap_cure(line: str) -> str:
-    """The cure of an ``overlap`` line: LLVM's text says which of its two cases it is."""
+    """The cure of an ``overlap`` line: LLVM's text says which of its cases it is."""
+    widened = _widened_overlap_cure(line)
+    if widened:
+        return widened
     cls = "SGPR32" if re.search(r"overlap: s\d", line) else "VGPR32"
     if "two values of one placed variable" in line:
         # A placed variable that is advanced: the pin of its old value is read after the new one is made.
