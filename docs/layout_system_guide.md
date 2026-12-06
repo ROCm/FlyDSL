@@ -465,6 +465,10 @@ Supports:
 - `str`, `type` — embedded as static text
 - DSL types with `__extract_to_ir_values__` — auto-unwrapped
 
+When stdout is a pipe or a file (Jupyter, redirected logs), the C `stdout` stream is fully
+buffered and device prints appear only when the process exits. Set
+`FLYDSL_RUNTIME_LINE_BUFFERED_STDOUT=1` before the first kernel runs to line-buffer it.
+
 ---
 
 ## 13. Decision tree
