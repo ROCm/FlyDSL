@@ -63,7 +63,9 @@ instruction does not end the program, a kernel whose arguments the hardware prel
 kernel whose descriptor enters it elsewhere than at its symbol (the entry rounded down to 256 bytes). A
 function without a kernel descriptor is not a kernel and is only named. One difference from LLVM's bytes is
 lifted: bit 13 or 14 set in the first word of a v_mfma_scale_f32_16x16x128_f8f6f4, which LLVM's encoding of
-it does not use; a `note:` line counts these instructions, and the rebuilt kernel has 0 there.
+it does not use; a `note:` line counts these instructions, and the rebuilt kernel has 0 there. Arguments that
+the runtime fills (a `hidden_*` kind in the metadata) are parameters of the rebuilt kernel, which the caller fills:
+a `warning:` line names them, and nothing else is done about them.
 
 Experimental, like the rest of region modes (docs/experimental/region_modes.md).
 """
@@ -160,13 +162,23 @@ def candidates(table: dict, encoding: str) -> list:
 def complete(operands, row: Row):
     """The operands the assembler gives, as the description of ``row`` takes them, or None.
 
-    The assembler leaves out an operand that is the old value of a definition, and writes an
-    immediate that the encoding has no field for: one more than the description has, or the copy of
-    the modifier bits that it keeps in op_sel, op_sel_hi, neg_lo and neg_hi.
+    The assembler leaves out an operand that is the old value of a definition, or writes 0 in its place
+    (the bit set and clear instructions: ``s_bitset1_b32 s5, 13`` reads s5), and writes an immediate that
+    the encoding has no field for: one more than the description has, or the copy of the modifier bits
+    that it keeps in op_sel, op_sel_hi, neg_lo and neg_hi.
     """
     operands = list(operands)
     while len(operands) > len(row.operands) and operands[-1] == ("imm", 0):
         operands.pop()
+    # A register operand that is the old value of a definition is that register, whatever the assembler wrote.
+    for index, definition in row.tied.items():
+        if (
+            index < len(operands)
+            and definition < len(operands)
+            and operands[index] == ("imm", 0)
+            and not row.operands[index].startswith("imm")
+        ):
+            operands[index] = operands[definition]
     while len(operands) < len(row.operands):
         index = len(operands)
         if index in row.tied and row.tied[index] < len(operands):
@@ -359,6 +371,7 @@ class Lifted:
         self.labels = {}  # address -> name
         self.problems = []  # why the region cannot be the kernel
         self.notes = []  # what the reader should know
+        self.warnings = []  # what the rebuilt kernel does otherwise than the original, though it is the same code
 
 
 def _label(addr: int) -> str:
@@ -458,7 +471,45 @@ def lift(func: Function, insts, table: dict) -> Lifted:
             register_counts(descriptor_fields(func.descriptor))
         except ValueError as err:
             out.problems.append(str(err))
+    filled = runtime_filled(func)
+    if filled:
+        out.warnings.append(RUNTIME_FILLED.format(args=filled[0], params=filled[1]))
     return out
+
+
+RUNTIME_FILLED = (
+    "the runtime fills {args}; the rebuilt kernel has them as the parameters {params}, which the caller fills and "
+    "the runtime does not (its metadata lists them as plain arguments). fix: pass each of these parameters, in "
+    "the launch, the value the runtime gives it"
+)
+
+
+def runtime_filled(func: Function):
+    """``(the hidden_* arguments, the parameters that hold them)`` as text, or None.
+
+    The runtime writes an argument of a ``hidden_*`` kind (the work-group count, the work-group size, ...) into
+    the argument segment itself; the rebuilt kernel's metadata names none of that kind, so the runtime leaves
+    those bytes to the caller. A kernel that reads one of them reads what the caller passed.
+    """
+    try:
+        params = parameters(func)
+    except (ValueError, KeyError, TypeError):
+        return None  # metadata the layout refuses is reported where the parameters are written
+    hidden = [a for a in (func.metadata or {}).get(".args", []) if str(a.get(".value_kind", "")).startswith("hidden_")]
+    if not params or not hidden:
+        return None
+    spans, pos = [], 0
+    for name, nbytes in params:
+        spans.append((pos, pos + nbytes, name))
+        pos += nbytes
+    args, names = [], []
+    for arg in sorted(hidden, key=lambda a: a[".offset"]):
+        start, end = arg[".offset"], arg[".offset"] + arg[".size"]
+        held = [name for first, last, name in spans if first < end and start < last]
+        if held:
+            args.append(f"{arg['.value_kind']} (offset {start})")
+            names += [name for name in held if name not in names]
+    return (", ".join(args), ", ".join(names)) if args else None
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1152,6 +1203,7 @@ def report_text(lifted: Lifted, result) -> str:
     if identity(result):
         lines += [identity(result), launch_state(result)]
     lines += [f"note: {n}" for n in lifted.notes]
+    lines += [f"warning: {w}" for w in lifted.warnings]
     lines += [f"NOT LIFTED: {p}" for p in lifted.problems]
     if result:
         # One line per difference, `part: field: original -> rebuilt`.

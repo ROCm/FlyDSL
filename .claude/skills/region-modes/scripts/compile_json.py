@@ -4,13 +4,17 @@
 
 The compile is run_arm.py's own ``--compile-only`` run; this module only wraps it. stdout holds the JSON and
 nothing else (every other line goes to stderr); ``<out>/compile.json`` holds the same. No result at all, stdout
-empty: a compiler that aborts the process (an LLVM ERROR), and an --out that run_arm.py did not make. Keys:
+empty: a compiler that aborts the process (an LLVM ERROR), and an --out that run_arm.py did not make.
+
+An --out that an earlier run made is not deleted: it is renamed ``<out>.earlier-<n>`` (n = 1, 2, ..., the first
+name free), stderr says so, and the key ``replaced`` describes that earlier run. Keys:
 
     ok          true when the compile passed, its lock with it, and (with --fail-on-warning) no RegionWarning
     failed      null, or why not: "compile", "lock", "warning", "arch"
     error       null, or the message of the failure (no traceback)
     case, arch, out
-    replaced    null, or what the earlier run in the same --out was: {"code_object_sha256", "ok"}
+    replaced    null, or the earlier run that --out held, now in <out>.earlier-<n>: {"code_object_sha256", "ok"}
+                of that run. Its "ok" is the earlier run's; whether this run passed is the "ok" at the top. Last key.
     code_objects  {name: {file, bytes, sha256}}
     hotloop     {listing, whole_function, counts}: the hot loop, or the whole function of a kernel without a loop
     report      {files: [*.regions.json], text: report.txt, the text tools/region_report.py prints}
@@ -30,7 +34,6 @@ import contextlib
 import io
 import json
 import os
-import shutil
 import sys
 import tempfile
 import time
@@ -64,8 +67,26 @@ def _usage(ap, a):
         ap.error("--json compiles only, so no --time and no --save-output. fix: drop them, or drop --json")
 
 
+def _keep_earlier(path):
+    """Rename the folder of an earlier run to the first free ``<path>.earlier-<n>``; returns the new path.
+
+    A caller that gives the same --out again still has the outputs of the run before: its listing and code object
+    are what the new ones are compared with.
+    """
+    n = 1
+    while True:
+        kept = path.with_name(f"{path.name}.earlier-{n}")
+        try:
+            kept.mkdir()  # claims the name, also against a run started at the same time
+        except FileExistsError:
+            n += 1
+            continue
+        path.replace(kept)  # an empty directory is replaced by a rename on POSIX
+        return kept
+
+
 def _take_out(out):
-    """Make ``out`` free for this run: ``(path, what it held)``; only a folder run_arm.py made is replaced."""
+    """Make ``out`` free for this run: ``(path, what it held)``; only a folder run_arm.py made is moved aside."""
     if out is None:
         path = Path(tempfile.mkdtemp(prefix="run_arm-", dir=Path.cwd()))
         path.rmdir()  # run_arm.py makes it
@@ -94,7 +115,14 @@ def _take_out(out):
         }
     else:
         replaced = {"code_object_sha256": None, "ok": earlier.get("ok")}
-    shutil.rmtree(path)
+    kept = _keep_earlier(path)
+    was = {True: "passed", False: "failed"}.get(replaced["ok"], "left no result")
+    print(
+        f'run_arm: --out {path} held an earlier run, which {was}; it is kept as {kept}. "replaced" in the result '
+        'describes that run; this run\'s own result is the "ok" at the top. accept: delete the earlier folder when '
+        "it is no longer needed",
+        file=sys.stderr,
+    )
     return path, replaced
 
 
@@ -239,7 +267,6 @@ def run(ap, a, argv, run_arm_main):
         "case": a.case,
         "arch": arch,
         "out": str(out),
-        "replaced": replaced,
         "code_objects": done.get("code_objects", {}),
         "hotloop": (
             {
@@ -254,6 +281,8 @@ def run(ap, a, argv, run_arm_main):
         "lock": lock,
         "warnings": region_warnings,
         "unscoped_lds_loads": _unscoped_lds_loads(reports),
+        # Last, and apart from this run's keys: its "ok" is the earlier run's and was read as this run's.
+        "replaced": replaced,
     }
     text = json.dumps(result, indent=1)
     if out.is_dir():

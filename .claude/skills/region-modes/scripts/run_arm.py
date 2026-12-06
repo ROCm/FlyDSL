@@ -26,7 +26,7 @@ listing are still taken from the compile, and --expect-arch checks its target.
 
 --json compiles only and prints one JSON result: code object, hot-loop listing, region report, lock verdict,
 warnings, and why it failed if it did (compile_json.py). It can be repeated: an --out that an earlier run made
-is replaced, and the result says what it held.
+is renamed <out>.earlier-<n>, not deleted, and the result's last key, "replaced", says what that earlier run gave.
 
 A case's make_inputs may return "hints", the compile hints of the host wrapper
 (record_launch.py): the compile is made under them, and result.json keeps them.
@@ -69,7 +69,7 @@ def main(argv=None) -> int:
         "--json",
         action="store_true",
         help="compile only and print one JSON result (also <out>/compile.json); an --out of an earlier run is "
-        "replaced (compile_json.py)",
+        "renamed <out>.earlier-<n> and described by the result's last key, replaced (compile_json.py)",
     )
     ap.add_argument("--fail-on-warning", action="store_true", help="with --json: a RegionWarning fails the result")
     a = ap.parse_args(argv)

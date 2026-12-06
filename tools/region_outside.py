@@ -35,11 +35,16 @@ mnemonics in front of the region (or behind it) differ as multisets, then up to 
 
 Under every verdict but EQUAL a line ``outside: <n> instructions, <a> added, <r> removed`` counts by mnemonic
 against ORIG's n outside instructions; 0 added and 0 removed means nothing was added or removed: the code moved.
+Where the outside instructions differ, a line ``differences: <m> moved, <c> changed, <a> added, <r> removed``
+follows, then one row per instruction that is not in its place (the first 20), tagged by the same four words:
+``moved`` the same text at another place, ``changed`` the same mnemonic with other operands, ``added`` only in NEW,
+``removed`` only in ORIG. Its added and removed are the ones above.
 
 The ``~`` lines in front of each outside instruction are compared under every verdict: an instruction matched in
-order (as in the differences printed) with its own, a stretch that does not match as one. They are reported, and
+order with its own, a stretch that does not match as one. They are reported, and
 decide the result only with ``--waits``. The ``~`` lines in front of the region's first instruction
-belong to the region. Inside the region the tool counts the instructions edited against the stretch A:B.
+belong to the region. Inside the region the tool counts the instructions edited against the stretch A:B, one
+for each instruction moved, changed, added or removed (the same four words), and names the four counts.
 
 Exit status: 0 EQUAL (with ``--waits``: and the same waits and nops); 1 any other verdict, or an input that cannot
 be read or does not fit the slices; 2 usage.
@@ -186,17 +191,60 @@ def _split(insts, waits, first, last):
     return seq[:first] + seq[last + 1 :], waits[:first] + waits[last + 1 :], where, seq[first : last + 1]
 
 
-def _differences(x, y, wx, wy):
-    lines = []
+_CLASSES = ("moved", "changed", "added", "removed")
+
+
+def classify(x, y):
+    """``[(class, index in x or None, index in y or None)]``: each instruction not matched in order, in NEW's order.
+
+    The instructions the order match leaves over are paired on their own: the same text first (``moved``), then the
+    same mnemonic (``changed``); what is left is ``removed`` (ORIG) or ``added`` (NEW). A move is one row, not an
+    instruction removed at one place and added at another, and the added and removed left over are the ones that
+    :func:`added_removed` counts by mnemonic. The pairs that share most operands, then the nearest, are taken first,
+    so a changed register pairs with the instruction it was.
+    """
+    left_x, free = [], []  # (index, the place in NEW it stands at or in front of)
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, x, y, autojunk=False).get_opcodes():
-        if tag == "equal":
-            continue
-        for k in range(max(i2 - i1, j2 - j1)):
-            if len(lines) >= _SHOW:
-                return lines + ["  ..."]
-            o = f"{wx[i1 + k]:<12} {x[i1 + k]}" if i1 + k < i2 else "-"
-            n = f"{wy[j1 + k]:<12} {y[j1 + k]}" if j1 + k < j2 else "-"
-            lines.append(f"  {tag:<8} orig: {o:<60} new: {n}")
+        if tag != "equal":
+            left_x += [(i, min(j1 + i - i1, j2)) for i in range(i1, i2)]
+            free += range(j1, j2)
+    rows = []
+    for cls, key in (("moved", lambda inst: inst), ("changed", _mnemonic)):
+        # Over all pairs at once: the best pair is taken first, whichever of its two instructions comes first.
+        pairs = sorted(
+            (-len(set(x[i].split()[1:]) & set(y[j].split()[1:])), abs(j - at), n, j)
+            for n, (i, at) in enumerate(left_x)
+            for j in free
+            if key(y[j]) == key(x[i])
+        )
+        taken = {}
+        for _shared, _far, n, j in pairs:
+            if n not in taken and j not in taken.values():
+                taken[n] = j
+        rows += [(j, cls, left_x[n][0], j) for n, j in taken.items()]
+        free = [j for j in free if j not in taken.values()]
+        left_x = [entry for n, entry in enumerate(left_x) if n not in taken]
+    rows += [(at, "removed", i, None) for i, at in left_x] + [(j, "added", None, j) for j in free]
+    return [(cls, i, j) for _at, cls, i, j in sorted(rows, key=lambda r: (r[0], r[2] is None))]
+
+
+def counts(rows):
+    """The four counts of :func:`classify` rows, in the order of their words."""
+    have = Counter(cls for cls, _i, _j in rows)
+    return [(have[cls], cls) for cls in _CLASSES]
+
+
+def _differences(x, y, wx, wy):
+    rows = classify(x, y)
+    if not rows:  # the same sequence: only a crossing of the region, named on its own lines
+        return []
+    lines = ["differences: " + ", ".join(f"{n} {cls}" for n, cls in counts(rows))]
+    for cls, i, j in rows:
+        if len(lines) > _SHOW:
+            return lines + ["  ..."]
+        o = f"{wx[i]:<12} {x[i]}" if i is not None else "-"
+        n = f"{wy[j]:<12} {y[j]}" if j is not None else "-"
+        lines.append(f"  {cls:<8} orig: {o:<60} new: {n}")
     return lines
 
 
@@ -307,18 +355,19 @@ def main(argv):
     wait_diff = _wait_differences(ox, nx, owx, nwx, owhere)
     if otail != ntail:
         wait_diff.append(("end", otail, ntail))
-    edited = sum(
-        max(i2 - i1, j2 - j1)
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, oreg, nreg, autojunk=False).get_opcodes()
-        if tag != "equal"
-    )
+    edits = counts(classify(oreg, nreg))
+    edited = sum(n for n, _cls in edits)
     ok = found == "EQUAL" and not (args.waits and wait_diff)
 
     print(
         f"outside the region: {len(ox)} instructions in ORIG ({a} before, {len(oi) - b - 1} after), "
         f"{len(nx)} in NEW ({c} before, {len(ni) - d - 1} after)"
     )
-    print(f"region: ORIG {a}:{b} ({len(oreg)} instructions), NEW {c}:{d} ({len(nreg)} instructions), {edited} edited")
+    named = f" ({', '.join(f'{n} {cls}' for n, cls in edits)})" if edited else ""
+    print(
+        f"region: ORIG {a}:{b} ({len(oreg)} instructions), NEW {c}:{d} ({len(nreg)} instructions), {edited} edited"
+        f"{named}"
+    )
     print(f"verdict outside: {found}")
     if found != "EQUAL":
         added, removed = added_removed(ox, nx)

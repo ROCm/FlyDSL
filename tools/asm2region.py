@@ -2084,7 +2084,14 @@ def emit_region(a, insts, flow, name, src, skip=None):
     widths = sorted({v.n for v in flow.values if v.type.startswith("W")})
     L = []
     level = "manual" if a.compiler == "assist" else 'compiler="check"'
-    L.append(f'"""The `{level}` region "{name}", lifted from {src} by asm2region.py. Generated: do not edit.')
+    # The file in --out is written anew by every lift with the same --out and --name; the header says so, because
+    # the lifting pages tell the user to edit a copy of it, not this file.
+    L.append(f'"""The `{level}` region "{name}", lifted from {src} by asm2region.py.')
+    L.append("")
+    L.append(
+        "Generated: lifting again with the same --out and --name writes this file anew. "
+        "To change the region, copy it next to your kernel and edit the copy."
+    )
     L.append("")
     L.append(
         f"{sum(1 for i in insts if i.kind == 'mi')} instructions, {sum(1 for i in insts if i.kind == 'wait')} waits, "
@@ -3188,8 +3195,8 @@ def main(argv=None):
     ap.add_argument(
         "--slice",
         metavar="A:B",
-        help="instructions A..B of the listing, waits and nops not counted; the waits and nops in front of A and "
-        "between A and B stay",
+        help="instructions A..B of the listing, both ends included (5:7 is three instructions), counted from 0 with "
+        "waits and nops not counted; the waits and nops in front of A and between A and B stay",
     )
     ap.add_argument(
         "--only",

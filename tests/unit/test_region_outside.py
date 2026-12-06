@@ -100,7 +100,7 @@ def test_two_instructions_swapped_behind_the_region_are_reordered_and_shown(tmp_
     # The move is shown where it happened: one instruction out of its place and into another.
     shown = out.split("verdict outside:")[1].splitlines()
     moved = [line.split()[0] for line in shown if "v_add_u32_e32 v13, v12, v1" in line]
-    assert moved == ["insert", "delete"]
+    assert moved == ["moved"]
     assert out.rstrip().endswith("result: FAIL")
 
 
