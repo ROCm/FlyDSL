@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-06T12:54:14Z",
+ "updated": "2026-12-06T12:59:23Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47652041068,
+   "pr": null,
+   "commit": "2bdfc131db98543e0415b16c1cb3cb4654c8e681",
+   "branch": "main",
+   "event": "push",
+   "title": "[LLVM] Fixed #1544. Backport the gfx950 v_pk_{add,mul,fma}_f32 op_sel\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652041068",
+   "created_at": "2026-12-06T12:56:16Z",
+   "updated_at": "2026-12-06T12:56:48Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47647544875,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Kernel][Bugfix] Round bf16 P to nearest on gfx950 in the generic fla\u2026",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647544875",
    "created_at": "2026-12-06T12:08:06Z",
-   "updated_at": "2026-12-06T12:32:59Z",
+   "updated_at": "2026-12-06T12:56:38Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -2107,51 +2122,6 @@
      "started_at": "2026-12-01T04:04:59Z",
      "completed_at": "2026-12-01T04:38:40Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46570116786/job/142386647038"
-    }
-   ]
-  },
-  {
-   "run_id": 46569041372,
-   "pr": null,
-   "commit": "bbb8377378cdc1f29ad495ce7f3815f93e85a681",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46569041372",
-   "created_at": "2026-12-01T03:30:35Z",
-   "updated_at": "2026-12-01T05:32:54Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T03:53:56Z",
-     "completed_at": "2026-12-01T04:19:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46569041372/job/142383217975",
-     "machine": "smci355-ccs-aus-m12-29",
-     "host_model": "MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T03:50:32Z",
-     "completed_at": "2026-12-01T04:03:28Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46569041372/job/142383217985"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-01T03:51:08Z",
-     "completed_at": "2026-12-01T04:18:27Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46569041372/job/142383218121"
     }
    ]
   }
