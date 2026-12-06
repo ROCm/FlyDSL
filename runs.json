@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-06T13:59:50Z",
+ "updated": "2026-12-06T14:16:35Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,10 +20,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-06T13:35:56Z",
-     "completed_at": null,
+     "completed_at": "2026-12-06T14:02:46Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652900909/job/146102023622"
     },
     {
@@ -53,20 +53,20 @@
    "branch": "chore/bump-0.6.0",
    "event": "pull_request",
    "title": "[Misc] Bump version to 0.6.0",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589",
    "created_at": "2026-12-06T12:59:04Z",
-   "updated_at": "2026-12-06T13:28:46Z",
+   "updated_at": "2026-12-06T14:13:36Z",
    "actor": "coderfeli",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-06T13:19:36Z",
-     "completed_at": null,
+     "completed_at": "2026-12-06T14:13:35Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589/job/146097023321"
     },
     {
