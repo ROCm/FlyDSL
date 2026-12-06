@@ -31,6 +31,7 @@ from flydsl.compiler.backends.rocm import (
     RocmBackend,
 )
 from flydsl.compiler.kernel_function import CompilationContext
+from flydsl.compiler.llvm_options import internal_llvm_options
 from flydsl.experimental import register_allocation as reg
 
 torch = pytest.importorskip("torch")
@@ -579,7 +580,8 @@ def test_an_instruction_moved_out_of_its_loop_is_reported(compile_region, monkey
 def test_a_manual_loop_without_its_fence_is_reported(compile_region):
     # 31 drops bit 32, the loop metadata that keeps loop-invariant code motion off the loop.
     with pytest.raises(flydsl.RegionError, match="loop-fence: the loop at bb.* does not carry its fence"):
-        compile_region(region={"mode": "manual"}, hints={"llvm_options": {"amdgpu-fly-manual-fences": 31}})
+        with internal_llvm_options({"amdgpu-fly-manual-fences": 31}):
+            compile_region(region={"mode": "manual"})
 
 
 def test_the_level_decides_what_a_wait_the_compiler_needs_becomes(compile_region):
@@ -1107,7 +1109,8 @@ def test_regions_nest_and_the_inner_one_overrides(compile_region):
 def test_a_violation_raises_and_the_binary_is_not_cached(compile_region):
     # Without tags the checker cannot tell instructions apart and says so: a violation.
     with pytest.raises(flydsl.RegionError, match="identity"):
-        compile_region(region={"mode": "manual"}, hints={"llvm_options": {"amdgpu-fly-region-tags": False}})
+        with internal_llvm_options({"amdgpu-fly-region-tags": False}):
+            compile_region(region={"mode": "manual"})
     assert compile_region.counter["n"] == 1
     assert not list(compile_region.cache.rglob("*.pkl"))
 

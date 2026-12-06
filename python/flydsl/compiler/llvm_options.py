@@ -5,10 +5,13 @@
 
 import warnings
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Dict, Iterable, Union
 
 _fly_module = None
 _UNKNOWN_OPTION_PREFIX = "Unknown LLVM option"
+#: Options of the compiles inside ``internal_llvm_options`` blocks, innermost last.
+_INTERNAL = ContextVar("flydsl_internal_llvm_options", default=None)
 
 
 def _get_fly_module():
@@ -81,3 +84,26 @@ def llvm_options(opts: Dict[str, Union[bool, int, str]], required: Iterable[str]
                 _fly.set_llvm_option_int(name, old)
             else:
                 _fly.set_llvm_option_str(name, old)
+
+
+@contextmanager
+def internal_llvm_options(opts: Dict[str, Union[bool, int, str]]):
+    """Set LLVM options, ``amdgpu-fly-*`` names included, for every compile inside the block.
+
+    For FlyDSL's own tools and tests only; no stability promise. The compile
+    hint ``llvm_options`` refuses the switches of FlyDSL's LLVM extensions: a
+    compile sets the ones it needs from what the kernel holds, and the rest
+    are guards and test switches. These options are merged into the compile's
+    LLVM options, and so into its cache key, over the hint and under the
+    switches the compile requires.
+    """
+    token = _INTERNAL.set({**(_INTERNAL.get() or {}), **opts})
+    try:
+        yield
+    finally:
+        _INTERNAL.reset(token)
+
+
+def current_internal_llvm_options() -> dict:
+    """The options of the enclosing ``internal_llvm_options`` blocks; empty outside one."""
+    return dict(_INTERNAL.get() or {})

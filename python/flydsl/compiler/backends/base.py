@@ -107,6 +107,10 @@ class BaseBackend(metaclass=ABCMeta):
         """
         return {}
 
+    def check_llvm_options(self, llvm_options: dict) -> None:
+        """Raise ``ValueError`` for an option the compile hint ``llvm_options`` may not name."""
+        return None
+
     #: LLVM option that takes the path prefix of the region reports; None without region support.
     region_report_llvm_option = None
 

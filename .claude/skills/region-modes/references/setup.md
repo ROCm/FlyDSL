@@ -24,7 +24,8 @@ report path; for a kernel that uses `fx.rocdl.mir`, `-amdgpu-fly-machine-op`,
 `-amdgpu-fly-machine-op-warn` and `-amdgpu-fly-mir-fixes`; for a region written `hoist=True`,
 `-amdgpu-fly-manual-hoist=1` (an LLVM without `fly-region-manual-hoist` refuses that compile with a
 `RuntimeError` that names the switch). A kernel that uses none of this compiles to
-the same bytes as on an LLVM without the extensions.
+the same bytes as on an LLVM without the extensions. The compile hint `llvm_options`
+refuses every `amdgpu-fly-` name with a `ValueError` that names what sets it.
 
 Check (compile only, no device):
 

@@ -30,6 +30,7 @@ def main(argv=None) -> int:
 
     import flydsl.compiler as flyc
     import flydsl.expr as fx
+    from flydsl.compiler.llvm_options import internal_llvm_options
 
     os.makedirs(os.path.dirname(out), exist_ok=True)
 
@@ -43,8 +44,9 @@ def main(argv=None) -> int:
         kernel(A).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
 
     buf = torch.zeros(64, dtype=torch.int32)
-    hints = {"llvm_options": {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": out}}
-    flyc.compile[hints](launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
+    # The compile hint llvm_options refuses the switches of FlyDSL's LLVM extensions.
+    with internal_llvm_options({"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": out}):
+        flyc.compile(launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
     if not os.path.isfile(out) or os.path.getsize(out) == 0:
         sys.exit(f"write_oplist: the compile did not write {out} (was a warm JIT cache used?)")
     with open(out) as fh:

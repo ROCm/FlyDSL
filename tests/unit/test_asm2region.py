@@ -220,6 +220,7 @@ import torch
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl.compiler.llvm_options import internal_llvm_options
 
 
 @flyc.kernel
@@ -234,8 +235,8 @@ def launch(A: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
 
 
 buf = torch.zeros(64, dtype=torch.int32)
-hints = {"llvm_options": {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": sys.argv[1]}}
-flyc.compile[hints](launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
+with internal_llvm_options({"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": sys.argv[1]}):
+    flyc.compile(launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), compile_only=True)
 """
 
 

@@ -17,13 +17,14 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import rocdl
+from flydsl.compiler.llvm_options import internal_llvm_options
 from flydsl.experimental import register_allocation as reg
 from tests.language.conftest import frontend_only_jit  # noqa: F401  (autouse: L1a cases skip backend compile)
 from tests.language.lang_utils import source_ir
 
 pytestmark = pytest.mark.l1a_compile_no_target_dialect
 
-REGPLAN = {"llvm_options": {"amdgpu-fly-regplan": True, "amdgpu-fly-regplan-print": True}}
+REGPLAN = {"amdgpu-fly-regplan": True, "amdgpu-fly-regplan-print": True}
 _PLACED_POINTER = re.compile(
     r"fly\.register_value\(%\S+\) \{[^}]*startIdx = (\d+) : i32\} : \(!fly\.ptr<f32, #fly_rocdl\.buffer_desc>\)"
 )
@@ -55,7 +56,7 @@ def needs_regplan(test):
     return skip(lowers(test))
 
 
-def _compile(kernel, hints=None, dtype="float32"):
+def _compile(kernel, options=None, dtype="float32"):
     """Compile ``kernel(X, Y)`` on two 4x4 tensors; returns the launch wrapper and the result."""
     torch = pytest.importorskip("torch")
 
@@ -65,8 +66,8 @@ def _compile(kernel, hints=None, dtype="float32"):
 
     x = torch.zeros(4, 4, dtype=getattr(torch, dtype))
     y = torch.zeros(4, 4, dtype=getattr(torch, dtype))
-    compiler = flyc.compile[hints] if hints else flyc.compile
-    return launch, compiler(launch, flyc.from_dlpack(x), flyc.from_dlpack(y), compile_only=True)
+    with internal_llvm_options(options or {}):
+        return launch, flyc.compile(launch, flyc.from_dlpack(x), flyc.from_dlpack(y), compile_only=True)
 
 
 def _trace(kernel):
@@ -224,11 +225,11 @@ def test_copy_through_the_tensor_a_resource_was_placed_from(release, monkeypatch
         _copy_rows(placed, gy)
         _copy_rows(gx, gy)
 
-    hints = {"llvm_options": dict(REGPLAN["llvm_options"])}
+    options = dict(REGPLAN)
     if not release:
         # The control: the plan changes no hint, and the two values compete for s36-s39.
-        hints["llvm_options"]["amdgpu-fly-regplan-chain"] = False
-    _, compiled = _compile(kernel, hints)
+        options["amdgpu-fly-regplan-chain"] = False
+    _, compiled = _compile(kernel, options)
     assert all(len(blob) > 0 for blob in compiled.binaries().values())
     report = capfd.readouterr().err
     if release:

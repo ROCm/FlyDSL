@@ -60,6 +60,7 @@ from .kernel_function import (
     get_gpu_module_body,
     merge_compile_hints,
 )
+from .llvm_options import current_internal_llvm_options
 from .protocol import (
     JitArgument,
     c_abi_spec,
@@ -529,9 +530,14 @@ class PipelineConfig:
 def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -> PipelineConfig:
     """Return pipeline configuration including optional external split."""
     llvm_opts = compile_hints.get("llvm_options")
+    if llvm_opts:
+        backend.check_llvm_options(llvm_opts)
+    internal = current_internal_llvm_options()
+    if internal:
+        llvm_opts = {**(llvm_opts or {}), **internal}
     required = backend.required_llvm_options(module, compile_hints=compile_hints)
     if required:
-        # A hint that needs an LLVM switch overrides the same key in llvm_options.
+        # A switch the compile needs overrides the same key set by internal_llvm_options.
         llvm_opts = {**(llvm_opts or {}), **required}
     regions = dict(
         region_kernels=backend.region_kernels(module, compile_hints=compile_hints) if module is not None else None,

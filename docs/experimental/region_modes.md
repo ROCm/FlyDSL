@@ -1204,9 +1204,10 @@ python3 tools/asm2region.py <listing> --steps [--stages N] [--slice A:B] [--loop
 front of waits and nops. `--func <kernel>` picks a function of objdump text (default: the largest) and
 `--addr A:B` a range of addresses. Of a code object, `--func <kernel>` is the kernel from its function
 symbol to its end, the labels inside it included; a label is no function there (`no function`): name the
-kernel, and the fragment by `--addr`. `<list>` is the table of instruction names and operand classes of the LLVM in use;
-a compile with the hint `llvm_options={"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": <file>}`
-writes it for the arch it compiles for. Without `--oplist` the tool has `llc` of `$MLIR_PATH` or `$REF_LLVM`
+kernel, and the fragment by `--addr`. `<list>` is the table of instruction names and operand classes of the LLVM in use,
+which `llc` writes with `-amdgpu-fly-machine-op-list=<file>`; without an `llc`, the script
+`.claude/skills/region-modes/scripts/write_oplist.py` of the repository writes it through a compile, for the arch in
+`FLYDSL_GPU_ARCH`. Without `--oplist` the tool has `llc` of `$MLIR_PATH` or `$REF_LLVM`
 write it into `--out` as `machine-op-list-<arch>.tsv`; when that LLVM cannot, the error is `asm2region: no
 --oplist was given and <llc> wrote no instruction list for <arch> (<why>). fix: give --oplist FILE, or set
 REF_LLVM to an LLVM install built with the fly-machine-op extension`. `--list` is refused with `error: --list is

@@ -53,6 +53,37 @@ REGION_ACCESSES_LLVM_SWITCH = "amdgpu-fly-region-accesses"
 #: Under it, loop-invariant arithmetic of a region written ``hoist=True`` may leave its loop; 0 (the default) is
 #: none, 1 as the regions say. An unsigned cl::opt: the value passed is an int.
 HOIST_LLVM_SWITCH = "amdgpu-fly-manual-hoist"
+#: The switches of the LLVM extensions that a compile sets from what the kernel holds, and the way a kernel asks
+#: for each; ``RocmBackend.check_llvm_options`` refuses them, and every other ``amdgpu-fly-`` name, in the
+#: compile hint ``llvm_options``.
+FLY_LLVM_PREFIX = "amdgpu-fly-"
+_CHECKED = 'FlyDSL sets it for a kernel with a region, a register group or the compile hint region_mode="manual"'
+_FLY_SWITCH_CURES = {
+    **dict.fromkeys(
+        (
+            REGION_MODES_LLVM_SWITCH,
+            REGPLAN_LLVM_SWITCH,
+            REGION_PLAN_LLVM_SWITCH,
+            REGION_SPANS_LLVM_SWITCH,
+            REGION_ACCESSES_LLVM_SWITCH,
+            "amdgpu-fly-region-report",
+        ),
+        _CHECKED,
+    ),
+    "amdgpu-fly-regplan-print": "its records are in the region report of a kernel with a region, a register group "
+    'or the compile hint region_mode="manual": a placement not met is a RegionError, '
+    "and compiled.region_report_text(plan=True) prints the plan",
+    HOIST_LLVM_SWITCH: "FlyDSL sets it for a region written fx.region(..., hoist=True)",
+    **dict.fromkeys(
+        ("amdgpu-fly-machine-op", "amdgpu-fly-machine-op-warn", "amdgpu-fly-mir-fixes"),
+        "FlyDSL sets it for a kernel that uses fx.rocdl.mir",
+    ),
+    "amdgpu-fly-machine-op-list": "tools/asm2region.py without --oplist has llc write the list; without an llc, "
+    ".claude/skills/region-modes/scripts/write_oplist.py of the repository writes it through a compile",
+    "amdgpu-fly-mir-raw-region-m0-order": "it is a switch of llc for an A/B measurement on the dumped LLVM IR "
+    "(llc -amdgpu-fly-mir-raw-region-m0-order=false); FlyDSL has no option for it",
+}
+_FLY_SWITCH_OTHER = "no compile hint sets it; it is a switch for testing the compiler"
 #: ``gpu.func`` attribute written by ``register_allocation.cap``: a JSON list of
 #: ``{"region", "vgprs", "agprs"}``; and the function attribute that carries the
 #: caps to LLVM by region id, ``"<id>:<vgprs>:<agprs>,..."`` with -1 for no bound.
@@ -809,6 +840,28 @@ class RocmBackend(BaseBackend):
                 {"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-warn": True, "amdgpu-fly-mir-fixes": True}
             )
         return options
+
+    def check_llvm_options(self, llvm_options: dict) -> None:
+        """Refuse the ``amdgpu-fly-`` names in the compile hint ``llvm_options`` with a ``ValueError``.
+
+        They are the switches of FlyDSL's LLVM extensions. Set by hand they
+        hold for the whole module, apart from the region report and the lock,
+        and the guards and test switches among them turn off what the checks of
+        a region rely on. The ones a kernel needs are set from what it holds
+        (``required_llvm_options``).
+        """
+        names = sorted(name for name in llvm_options if str(name).startswith(FLY_LLVM_PREFIX))
+        if not names:
+            return
+        quoted = ", ".join(f'"{name}"' for name in names)
+        if len(names) == 1:
+            head = f"{quoted} is a switch of FlyDSL's own LLVM extensions and is not taken from llvm_options"
+            cure = f"drop it; {_FLY_SWITCH_CURES.get(names[0], _FLY_SWITCH_OTHER)}"
+        else:
+            head = f"{quoted} are switches of FlyDSL's own LLVM extensions and are not taken from llvm_options"
+            cures = "; ".join(f'"{name}": {_FLY_SWITCH_CURES.get(name, _FLY_SWITCH_OTHER)}' for name in names)
+            cure = f"drop them; {cures}"
+        raise ValueError(f"compile hint llvm_options: {head}. fix: {cure}")
 
     def gpu_module_targets(self, *, compile_hints: dict, link_libs: Sequence[str] = ()) -> List[str]:
         # The one #rocdl.target, carrying every compile option

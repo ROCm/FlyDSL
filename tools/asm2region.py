@@ -27,9 +27,7 @@ BAR as the skill's references/schedule-table.md writes a hot loop, RB, RO, S bes
 
 The instruction names and their operand classes are not built in: they are read from the list that LLVM
 writes with -amdgpu-fly-machine-op-list (--oplist). Without --oplist the tool has llc write the list for
-the arch into --out (llc of $MLIR_PATH or $REF_LLVM). A compile with the hint
-llvm_options={"amdgpu-fly-machine-op": True, "amdgpu-fly-machine-op-list": <file>} writes the same list
-for the arch it compiles for.
+the arch into --out (llc of $MLIR_PATH or $REF_LLVM).
 
 See docs/experimental/region_modes.md, "Lifting assembly into a region".
 """

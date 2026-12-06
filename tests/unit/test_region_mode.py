@@ -28,7 +28,7 @@ from flydsl.compiler.backends.rocm import (
 )
 from flydsl.compiler.jit_function import _artifact_cache_key, _create_mlir_context, _pipeline_fragments_for_mode
 from flydsl.compiler.kernel_function import CompilationContext
-from flydsl.compiler.llvm_options import llvm_options
+from flydsl.compiler.llvm_options import internal_llvm_options, llvm_options
 from flydsl.experimental import register_allocation as reg
 from flydsl.runtime.device import get_rocm_arch
 
@@ -122,9 +122,10 @@ def test_manual_turns_the_llvm_switch_on():
     cfg = _pipeline_fragments_for_mode(backend, compile_hints=hints)
     assert cfg.llvm_opts == {"enable-post-misched": False, **switches}
     assert cfg.required_llvm_opts == tuple(switches)
-    # The hint wins over the same key written into llvm_options.
-    off = {"region_mode": "manual", "llvm_options": {REGION_MODES_LLVM_SWITCH: False}}
-    assert _pipeline_fragments_for_mode(backend, compile_hints=off).llvm_opts == switches
+    # The switch the hint needs wins over the same key set for FlyDSL's own tests.
+    with internal_llvm_options({REGION_MODES_LLVM_SWITCH: False}):
+        manual = {"region_mode": "manual"}
+        assert _pipeline_fragments_for_mode(backend, compile_hints=manual).llvm_opts == switches
 
 
 def test_manual_kernel_must_be_confirmed_by_a_region_report():

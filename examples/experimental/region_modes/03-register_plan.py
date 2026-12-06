@@ -119,7 +119,7 @@ def compile_demo() -> None:
 
     print("\n== without a region")
     assert plain.region_reports() == {}, "a kernel without a region has no region report"
-    print("plain_kernel, same placements: no region report; only the switch amdgpu-fly-regplan records one not met")
+    print("plain_kernel, same placements: no region report; without a region or a register group nothing checks them")
 
 
 def run_demo() -> bool:

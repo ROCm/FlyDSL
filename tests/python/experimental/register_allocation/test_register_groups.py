@@ -16,13 +16,14 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import rocdl
+from flydsl.compiler.llvm_options import internal_llvm_options
 from flydsl.experimental import register_allocation as reg
 from tests.language.conftest import frontend_only_jit  # noqa: F401  (autouse: L1a cases skip backend compile)
 from tests.language.lang_utils import launch_ir, source_ir
 
 pytestmark = pytest.mark.l1a_compile_no_target_dialect
 
-REGPLAN = {"llvm_options": {"amdgpu-fly-regplan": True, "amdgpu-fly-regplan-print": True}}
+REGPLAN = {"amdgpu-fly-regplan": True, "amdgpu-fly-regplan-print": True}
 
 
 def _llvm_has_option(name):
@@ -67,7 +68,7 @@ def _reported_members(report):
     return members
 
 
-def _compile(kernel, hints=REGPLAN):
+def _compile(kernel, options=REGPLAN):
     torch = pytest.importorskip("torch")
 
     @flyc.jit
@@ -76,8 +77,8 @@ def _compile(kernel, hints=REGPLAN):
 
     x = torch.zeros(128, dtype=torch.int32)
     y = torch.zeros(128, dtype=torch.int32)
-    compiler = flyc.compile[hints] if hints else flyc.compile
-    return compiler(launch, flyc.from_dlpack(x), flyc.from_dlpack(y), compile_only=True)
+    with internal_llvm_options(options or {}):
+        return flyc.compile(launch, flyc.from_dlpack(x), flyc.from_dlpack(y), compile_only=True)
 
 
 def test_group_api_is_exported_with_the_package():
@@ -404,10 +405,10 @@ def test_cap_is_part_of_the_cache_key(monkeypatch, tmp_path):
 
         return kernel
 
-    _compile(build(128), hints=None)
+    _compile(build(128), options=None)
     assert len(compiles) == 1
     # The control: an identical kernel, traced afresh, is served from the disk cache.
-    _compile(build(128), hints=None)
+    _compile(build(128), options=None)
     assert len(compiles) == 1
-    _compile(build(64), hints=None)
+    _compile(build(64), options=None)
     assert len(compiles) == 2

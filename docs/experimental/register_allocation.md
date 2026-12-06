@@ -266,9 +266,9 @@ reg.cap("mma", vgprs=128)              # region "mma" stays below v128
   of its `gpu.func`, for the check after allocation that knows the regions; this package does not
   check it. Being part of the kernel, a cap is part of the JIT cache key.
 
-The groups need the `fly-regplan` LLVM extension and its switch, passed as the compile hint
-`llvm_options={"amdgpu-fly-regplan": True}`. On an LLVM built without the extension a kernel that
-declares a group does not lower. Without the switch the groups compile and have no effect.
+The groups need the `fly-regplan` LLVM extension. FlyDSL turns its switch on for a kernel that
+declares a group or a cap, has a region, or is compiled with the hint `region_mode="manual"`; on an
+LLVM built without the extension such a kernel does not compile.
 
 `reg.register_plan()` returns the groups and caps of the `@flyc.jit` function being compiled. Each
 member of a group has a tag, which is how reports name it; `describe_tag(tag)` maps a tag back to
@@ -276,10 +276,12 @@ the group name and member. `reg.kernel_caps(func_op)` returns the caps of one ke
 
 ## What the register plan checks
 
-With the switch `llvm_options={"amdgpu-fly-regplan": True}`, LLVM records every placement it cannot
-meet, each with the function's VGPR, SGPR and AGPR budget. The budget follows from the kernel's
-work-group size: a placement in `v130` is fine with a budget of 256 and past a budget of 128.
-`"amdgpu-fly-regplan-print": True` prints the records to stderr.
+For such a kernel LLVM records every placement it cannot meet, each with the function's VGPR, SGPR
+and AGPR budget. The budget follows from the kernel's work-group size: a placement in `v130` is fine
+with a budget of 256 and past a budget of 128. The records are in the kernel's region report: a
+placement that is not met fails the compile with a `RegionError` that names it, and
+`compiled.region_report_text(plan=True)` prints the plan. A kernel with none of these has its
+placements as hints that nothing checks.
 
 | Record        | Meaning                                                                                           |
 | ------------- | ------------------------------------------------------------------------------------------------- |
