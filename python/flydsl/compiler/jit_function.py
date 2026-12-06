@@ -151,7 +151,6 @@ def _create_mlir_context(*, load_dialects=True):
 # resolved GPUTarget*. Their current values enter the hot cache key so
 # cross-process / cross-config artifacts don't collide.
 _CACHE_INVALIDATING_ENV_VARS = (
-    "FLYDSL_COMPILE_OPT_LEVEL",
     "FLYDSL_COMPILE_BACKEND",
     "FLYDSL_COMPILE_LLVM_DIR",
     "FLYDSL_DEBUG_ENABLE_DEBUG_INFO",
@@ -186,10 +185,29 @@ _TARGET_CACHE_INVALIDATING_ENV_VARS_ENCODED = {
 }
 
 
+# Set in the environment but read by no compile step: it neither changes the code nor belongs in a cache key.
+_INERT_ENV_VAR = "FLYDSL_COMPILE_OPT_LEVEL"
+_inert_env_warned = False
+
+
+def _warn_inert_env() -> None:
+    global _inert_env_warned
+    if _inert_env_warned or _INERT_ENV_VAR not in os.environ:
+        return
+    _inert_env_warned = True
+    warnings.warn(
+        f"{_INERT_ENV_VAR} is set and has no effect: the compiler always optimizes at the same level and no "
+        "compile step reads the variable. fix: unset it; to change the generated code use compile hints "
+        "(waves_per_eu, llvm_options)",
+        stacklevel=3,
+    )
+
+
 def _cache_invalidating_env_values(target=None) -> tuple:
     # Re-read on every call: users may mutate os.environ mid-process (e.g.
-    # toggling FLYDSL_COMPILE_OPT_LEVEL between runs) and any caching here
+    # toggling FLYDSL_DEBUG_ENABLE_DEBUG_INFO between runs) and any caching here
     # would freeze the first observed values into every subsequent cache key.
+    _warn_inert_env()
     # ``target`` is a GPUTarget or an arch string. Target-specific vars are
     # appended only when that arch is the one they affect.
     arch = getattr(target, "arch", target)
