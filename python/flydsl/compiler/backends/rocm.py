@@ -352,7 +352,9 @@ class RocmBackend(BaseBackend):
             f"gpu.module(convert-scf-to-cf,cse,"
             f"convert-rocdl-math-ops,"
             f"convert-gpu-to-rocdl{{chipset={chipset} index-bitwidth=0 runtime=HIP use-bare-ptr-memref-call-conv=true}},"
-            f"fly-rocdl-cluster-attr)",
+            f"fly-rocdl-cluster-attr,"
+            # gfx1250-strict has no 32x16x128 f4 WMMA; split it into 16x16x128 f8f6f4.
+            f"fly-rocdl-split-f4-wmma)",
         ]
         binary_prep_fragments = [
             # gpu.module bodies already went through convert-scf-to-cf above; only host functions remain.
