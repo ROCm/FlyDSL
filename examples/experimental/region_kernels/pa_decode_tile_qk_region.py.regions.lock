@@ -1,0 +1,122 @@
+# FlyDSL region lock, format 4. One section per locked region, one ": <part>" block per
+# part of it, in the order of the part names. Checked on every compile; a
+# difference is a RegionError. Rewrite with FLYDSL_REGION_LOCK=update.
+# A register written <class>%<n> is one nobody planned: it stands for a value,
+# numbered by first appearance in the part, so the lock holds which value feeds
+# which instruction and not which register the allocator chose. Planned
+# registers, and every register of a section marked "= check" or "= literal",
+# are literal.
+# Lines starting with "~" are what the compiler added when the lock was written:
+# waits, nops and copies between unplanned registers. A change of them is a
+# RegionWarning (a copy is compared without its register numbers); a change of the
+# waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
+# A part of a region locked with lock="digest" is one line "= digest sha256:<hex>
+# lines=<n> waits=<n> nops=<n> copies=<n>": the hash of the part's lines without
+# the "~" ones, and how many "~" lines of each kind it had. A difference names the
+# part; a change of the counts alone is a RegionWarning; lock=True shows the lines.
+
+[pa_decode_tile_kernel_0/qk@gfx942#d237faa2-54a9a9af]
+# FP8_MAX=240.0, KV_BUF_STRIDE=2048, MFMA_K=16, M_TILES=1, NP=4, NWARP=4, NWARP_PAD=5, N_SUBCHUNKS=12, PAGES_PER_CHUNK=1, QCHUNK=12, QKHE_LOOP=3, QK_CHUNK_ELEMS=16, QP_ELEM_BYTES=2, RGROUP_QUARTERS=4, SP_ROW_BYTES=528, TILE_TOK=256, TOK_PER_WARP=64, TOTAL_ROWS=16, VHE_CHUNKS=2, arch='gfx942', block_size=64, f32=4, head_dim=192, is_bf16_kv=True, lock=True, per_token_kv=False, query_group_size=16, query_length=1, sKScale_off=15312, sLmax_off=14656, sLsum_off=14976, sP_off=6144, sQscale_off=14592, sVPage_off=15296, sVScaleMax_off=15312, sVScale_off=16336, softmax_scale=0.07216878364870322, trans_v=True, v_head_dim=128
+# occupancy: vgprs=256 agprs=12 sgprs=54 lds=15312 waves=1 lds_waves=4
+= check
+: 0
+v_mfma_f32_16x16x16_bf16 v[4:7], v[60:61], v[164:165], 0
+v_mfma_f32_16x16x16_bf16 v[8:11], v[72:73], v[164:165], 0
+v_mfma_f32_16x16x16_bf16 v[12:15], v[100:101], v[164:165], 0
+v_mfma_f32_16x16x16_bf16 v[0:3], v[58:59], v[166:167], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[62:63], v[166:167], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[74:75], v[166:167], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[102:103], v[166:167], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[64:65], v[168:169], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[68:69], v[168:169], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[108:109], v[168:169], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[116:117], v[168:169], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[66:67], v[170:171], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[70:71], v[170:171], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[110:111], v[170:171], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[118:119], v[170:171], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[76:77], v[172:173], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[80:81], v[172:173], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[120:121], v[172:173], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[124:125], v[172:173], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[78:79], v[174:175], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[82:83], v[174:175], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[122:123], v[174:175], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[126:127], v[174:175], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[84:85], v[156:157], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[88:89], v[156:157], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[128:129], v[156:157], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[132:133], v[156:157], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[86:87], v[158:159], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[90:91], v[158:159], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[130:131], v[158:159], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[134:135], v[158:159], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[92:93], v[152:153], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[96:97], v[152:153], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[136:137], v[152:153], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[140:141], v[152:153], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[94:95], v[154:155], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[98:99], v[154:155], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[138:139], v[154:155], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[142:143], v[154:155], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[104:105], v[160:161], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[112:113], v[160:161], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[144:145], v[160:161], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[148:149], v[160:161], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[106:107], v[162:163], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[114:115], v[162:163], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[146:147], v[162:163], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[150:151], v[162:163], v[12:15]
+
+[pa_decode_tile_kernel_0/qk@gfx950#d237faa2-3870ffce]
+# FP8_MAX=448.0, KV_BUF_STRIDE=2048, MFMA_K=16, M_TILES=1, NP=4, NWARP=4, NWARP_PAD=5, N_SUBCHUNKS=12, PAGES_PER_CHUNK=1, QCHUNK=12, QKHE_LOOP=3, QK_CHUNK_ELEMS=16, QP_ELEM_BYTES=2, RGROUP_QUARTERS=4, SP_ROW_BYTES=528, TILE_TOK=256, TOK_PER_WARP=64, TOTAL_ROWS=16, VHE_CHUNKS=2, arch='gfx950', block_size=64, f32=4, head_dim=192, is_bf16_kv=True, lock=True, per_token_kv=False, query_group_size=16, query_length=1, sKScale_off=15312, sLmax_off=14656, sLsum_off=14976, sP_off=6144, sQscale_off=14592, sVPage_off=15296, sVScaleMax_off=15312, sVScale_off=16336, softmax_scale=0.07216878364870322, trans_v=True, v_head_dim=128
+# occupancy: vgprs=256 agprs=8 sgprs=52 lds=15312 waves=1 lds_waves=8
+= check
+: 0
+v_mfma_f32_16x16x16_bf16 v[4:7], v[56:57], v[160:161], 0
+v_mfma_f32_16x16x16_bf16 v[8:11], v[68:69], v[160:161], 0
+v_mfma_f32_16x16x16_bf16 v[12:15], v[96:97], v[160:161], 0
+v_mfma_f32_16x16x16_bf16 v[0:3], v[54:55], v[162:163], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[58:59], v[162:163], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[70:71], v[162:163], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[98:99], v[162:163], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[60:61], v[164:165], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[64:65], v[164:165], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[104:105], v[164:165], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[112:113], v[164:165], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[62:63], v[166:167], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[66:67], v[166:167], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[106:107], v[166:167], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[114:115], v[166:167], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[72:73], v[168:169], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[76:77], v[168:169], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[116:117], v[168:169], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[120:121], v[168:169], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[74:75], v[170:171], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[78:79], v[170:171], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[118:119], v[170:171], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[122:123], v[170:171], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[80:81], v[152:153], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[84:85], v[152:153], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[124:125], v[152:153], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[128:129], v[152:153], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[82:83], v[154:155], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[86:87], v[154:155], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[126:127], v[154:155], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[130:131], v[154:155], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[88:89], v[148:149], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[92:93], v[148:149], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[132:133], v[148:149], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[136:137], v[148:149], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[90:91], v[150:151], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[94:95], v[150:151], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[134:135], v[150:151], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[138:139], v[150:151], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[100:101], v[156:157], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[108:109], v[156:157], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[140:141], v[156:157], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[144:145], v[156:157], v[12:15]
+v_mfma_f32_16x16x16_bf16 v[0:3], v[102:103], v[158:159], v[0:3]
+v_mfma_f32_16x16x16_bf16 v[4:7], v[110:111], v[158:159], v[4:7]
+v_mfma_f32_16x16x16_bf16 v[8:11], v[142:143], v[158:159], v[8:11]
+v_mfma_f32_16x16x16_bf16 v[12:15], v[146:147], v[158:159], v[12:15]

@@ -1,4 +1,27 @@
 {
+ "gfx942": {
+  "flash_attn_generic/s256": {
+   "core": 1338,
+   "instructions": 1706,
+   "nop_lines": 308,
+   "vgpr": 276,
+   "waits": 60
+  },
+  "moe_gemm2_lift/t8": {
+   "core": 170,
+   "instructions": 450,
+   "nop_lines": 261,
+   "vgpr": 38,
+   "waits": 19
+  },
+  "pa_decode_tile_qk/bf16_v128": {
+   "core": 778,
+   "instructions": 1119,
+   "nop_lines": 303,
+   "vgpr": 268,
+   "waits": 38
+  }
+ },
  "gfx950": {
   "conv3d_implicit_fp8/c128": {
    "core": 3635,
@@ -13,6 +36,13 @@
    "nop_lines": 307,
    "vgpr": 256,
    "waits": 324
+  },
+  "flash_attn_generic/s256": {
+   "core": 1080,
+   "instructions": 1482,
+   "nop_lines": 359,
+   "vgpr": 208,
+   "waits": 43
   },
   "fp8_gemm_8wave/bench5120": {
    "core": 7017,
@@ -48,6 +78,20 @@
    "nop_lines": 542,
    "vgpr": 248,
    "waits": 728
+  },
+  "moe_gemm2_lift/t8": {
+   "core": 171,
+   "instructions": 449,
+   "nop_lines": 258,
+   "vgpr": 36,
+   "waits": 20
+  },
+  "pa_decode_tile_qk/bf16_v128": {
+   "core": 686,
+   "instructions": 1020,
+   "nop_lines": 303,
+   "vgpr": 264,
+   "waits": 31
   },
   "preshuffle_gemm/bench256": {
    "core": 1337,

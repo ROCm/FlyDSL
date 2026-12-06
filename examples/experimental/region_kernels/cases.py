@@ -7,6 +7,8 @@ The arguments are host tensors: they only stand for the kernel's arguments (dtyp
 the weights), nothing is allocated on a device and nothing is launched.
 """
 
+import os
+
 import torch
 
 import flydsl.compiler as flyc
@@ -33,8 +35,23 @@ CONV3D_FP8 = {
     "c128": (1, 128, 3, 18, 18, 128, 1, 0),
     "c96": (1, 96, 4, 8, 9, 96, 1, 1),
 }
+# name -> (num_seqs, context, block_size, query heads, kv heads, head_dim, v_head_dim, num_partitions, query_length):
+# the BF16 row of tests/kernels/test_pa.py (test_tile_pa_vectorized_5d_matches_torch, head size 192, v_head_dim 128).
+PA_DECODE_BF16 = {
+    "bf16_v128": (2, 1027, 64, 16, 1, 192, 128, 4, 1),
+}
+# name -> (tokens, model_dim, inter_dim, experts, topk, tile_m, tile_n, tile_k), fp8 input, bf16 output accumulated
+# with atomics, routed weight applied: the shape of test_moe_gemm2_numeric of tests/kernels/test_moe_gemm_2stage.py.
+MOE_GEMM2_LIFT = {
+    "t8": (8, 256, 128, 4, 2, 16, 64, 128),
+}
+# name -> (batch, seq_len, heads, kv_heads, head_dim, block_m, flat_work_group_size): bf16, causal, with LSE, the
+# N32 tile; the shape of tests/kernels/test_flash_attn_fwd.py::test_lse_dense[2-256-8-8-128-dtype0-True].
+FLASH_ATTN_GENERIC = {
+    "s256": (2, 256, 8, 8, 128, 64, 128),
+}
 # The lock keeps one configuration per kernel as text, to read in a review; the others as one digest line per part.
-FULL_LOCK = ("small512", "fp8_m33", "c128")
+FULL_LOCK = ("small512", "fp8_m33", "c128", "bf16_v128", "t8", "s256")
 
 
 def _i8(t):
@@ -115,9 +132,124 @@ def conv3d_implicit_fp8(name):
     return launch, args
 
 
+def pa_decode_tile_qk(name):
+    """(launcher, arguments) of one configuration of ``pa_decode_tile_qk_region.py``, as ``pa_decode_tile`` of
+    ``kernels/attention/pa_decode_tile.py`` passes them for BF16 KV: the vectorized 5D K and V caches, the query
+    in place of the K and V scales, the partial results flattened."""
+    from pa_decode_tile_qk_region import compile_pa_decode_tile
+
+    nseq, ctx, bs, hq, hkv, d, dv, nparts, ql = PA_DECODE_BF16[name]
+    lock = True if name in FULL_LOCK else "digest"
+    launch = compile_pa_decode_tile(
+        head_dim=d,
+        v_head_dim=dv,
+        query_group_size=hq // hkv,
+        block_size=bs,
+        num_partitions=nparts,
+        softmax_scale=d**-0.5,
+        query_dtype="bf16",
+        query_length=ql,
+        kv_dtype="bf16",
+        lock=lock,
+    )["launch"]
+    blocks = nseq * ((ctx + bs - 1) // bs)
+    rows = ql * (hq // hkv)
+    q = torch.zeros((nseq * ql, hq, d), dtype=torch.bfloat16)
+    k_cache = torch.zeros((blocks, hkv, d // 8, bs, 8), dtype=torch.bfloat16)
+    v_cache = torch.zeros((blocks, hkv, bs // 8, dv, 8), dtype=torch.bfloat16)
+    out = torch.zeros((nseq * ql, hq, dv), dtype=torch.bfloat16)
+    pmax = torch.zeros(nseq * hkv * nparts * rows)
+    psum = torch.zeros(nseq * hkv * nparts * rows)
+    pout = torch.zeros(nseq * hkv * nparts * rows * dv, dtype=torch.bfloat16)
+    tables = torch.arange(blocks, dtype=torch.int32).reshape(nseq, -1)
+    ctx_lens = torch.full((nseq,), ctx, dtype=torch.int32)
+    args = (out, pmax, psum, pout, q, k_cache, v_cache, tables, ctx_lens, q, q)
+    args += (tables.shape[1], nseq, hkv, 0, 0, int(q.stride(0)), int(q.stride(1)), fx.Stream(None))
+    return launch, args
+
+
+def moe_gemm2_lift(name):
+    """(launcher, arguments) of one configuration of ``moe_gemm2_lift_region.py``, as the test passes them: the
+    routing buffers at the sizes of its sorting (all zero), the fp8 type of the architecture."""
+    from moe_gemm2_lift_region import compile_moe_gemm2
+
+    tokens, model_dim, inter_dim, experts, topk, tile_m, tile_n, tile_k = MOE_GEMM2_LIFT[name]
+    launch = compile_moe_gemm2(
+        model_dim=model_dim,
+        inter_dim=inter_dim,
+        experts=experts,
+        topk=topk,
+        tile_m=tile_m,
+        tile_n=tile_n,
+        tile_k=tile_k,
+        doweight_stage2=True,
+        out_dtype="bf16",
+        accumulate=True,
+        in_dtype="fp8",
+        lock=name in FULL_LOCK,
+    )
+    fp8 = torch.float8_e4m3fn if "gfx95" in os.environ.get("FLYDSL_GPU_ARCH", "") else torch.float8_e4m3fnuz
+    padded = tokens * topk + experts * tile_m - topk
+    blocks = (padded + tile_m - 1) // tile_m
+    out = torch.zeros((tokens, model_dim), dtype=torch.bfloat16)
+    x = torch.zeros(tokens * topk * inter_dim, dtype=fp8)
+    w = torch.zeros(experts * model_dim * inter_dim, dtype=fp8)
+    args = (
+        out,
+        x,
+        w,
+        torch.zeros(tokens * topk, dtype=torch.float32),
+        torch.zeros(experts * model_dim, dtype=torch.float32),
+        torch.zeros(padded, dtype=torch.int32),
+        torch.zeros(blocks, dtype=torch.int32),
+        torch.zeros(padded, dtype=torch.float32),
+        torch.zeros(1, dtype=torch.int32),
+        tokens,
+        model_dim,
+        inter_dim,
+        blocks,
+        fx.Stream(None),
+    )
+    return launch, args
+
+
+def flash_attn_generic(name):
+    """(launcher, arguments) of one configuration of ``flash_attn_generic_region.py``: the kernel's jit with the
+    compile hints its launcher sets, and the arguments of the dense launch (the unused slots take the output)."""
+    from flash_attn_generic_region import build_flash_attn_func_module
+
+    b, s, h, hkv, d, block_m, fwg = FLASH_ATTN_GENERIC[name]
+    lock = True if name in FULL_LOCK else "digest"
+    launch = build_flash_attn_func_module(
+        num_heads=h,
+        head_dim=d,
+        causal=True,
+        dtype_str="bf16",
+        num_kv_heads=hkv,
+        block_m=block_m,
+        flat_work_group_size=fwg,
+        path_tag="N32",
+        return_lse=True,
+        lock=lock,
+    )
+    cells = dict(zip(launch.__code__.co_freevars, (c.cell_contents for c in launch.__closure__)))
+    jit = flyc.compile[cells["_fmha_compile_hints"]](cells["launch_flash_attn_generic"])
+    q = torch.zeros(b, s, h, d, dtype=torch.bfloat16)
+    k = torch.zeros(b, s, hkv, d, dtype=torch.bfloat16)
+    v = torch.zeros(b, s, hkv, d, dtype=torch.bfloat16)
+    o = torch.zeros(b, s, h, d, dtype=torch.bfloat16)
+    lse = torch.zeros(b, h, s, dtype=torch.float32)
+    return jit, (q, k, v, o, lse, o, o, o, 0, b, s, s, fx.Stream(None))
+
+
 # case name -> (architectures, builder, configuration); the case name is the configuration prefixed by the kernel.
-# Every kernel loads 16 bytes per lane into LDS, which only gfx950 has; the preshuffle regions also need its
-# 16x16x128 scaled MFMA.
+# The GEMM and conv kernels load 16 bytes per lane into LDS, which only gfx950 has; the preshuffle regions also need
+# its 16x16x128 scaled MFMA. The paged-attention, MoE stage-2 and flash-attention files compile for gfx942 too.
 CASES = {f"fp8_gemm_8wave/{name}": (("gfx950",), fp8_gemm_8wave, name) for name in FP8_GEMM_8WAVE}
 CASES.update({f"preshuffle_gemm/{name}": (("gfx950",), preshuffle_gemm, name) for name in PRESHUFFLE_GEMM})
 CASES.update({f"conv3d_implicit_fp8/{name}": (("gfx950",), conv3d_implicit_fp8, name) for name in CONV3D_FP8})
+CASES.update({f"pa_decode_tile_qk/{name}": (("gfx942", "gfx950"), pa_decode_tile_qk, name) for name in PA_DECODE_BF16})
+CASES.update({f"moe_gemm2_lift/{name}": (("gfx942", "gfx950"), moe_gemm2_lift, name) for name in MOE_GEMM2_LIFT})
+CASES.update(
+    {f"flash_attn_generic/{name}": (("gfx942", "gfx950"), flash_attn_generic, name) for name in FLASH_ATTN_GENERIC}
+)

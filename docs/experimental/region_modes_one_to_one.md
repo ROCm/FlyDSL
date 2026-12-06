@@ -102,6 +102,13 @@ The first line of `<name>_region.py` says `Generated: do not edit.` It means the
 with the same `--out` and `--name` writes `<name>_region.py`, `<name>_report.txt`, `<name>_report.json` and
 `<name>.expected.lst` anew, and an edit made there is lost. To change the region, copy the file next to your
 kernel and edit the copy ([`region_modes_lift_in_place.md`](region_modes_lift_in_place.md), steps 5 and 6).
+
+A real kernel lifted this way is
+[`pa_decode_tile_qk_region.py`](../../examples/experimental/region_kernels/pa_decode_tile_qk_region.py): the
+paged-attention decode kernel of `kernels/attention/` with the QK chain of its KV loop, 47 MFMA, kept one to one as a
+check region for one BF16 configuration, on gfx942 and gfx950, and its lock. The lifted lines are written there as
+the loop they are, with a table of the registers of each target. What keeping the stretch costs the code around it
+is in [`region_modes_limits.md`](region_modes_limits.md) ("Lifting in place and none regions").
 What you still write is in the next section.
 
 ## What you still write

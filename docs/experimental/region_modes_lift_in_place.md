@@ -299,11 +299,24 @@ If the change is intended, rewrite the lock with FLYDSL_REGION_LOCK=update.
 The lock keeps the region, not the code around it: the order of the auto code behind the region is what step 5
 compared.
 
+## The same in a real kernel
+
+[`moe_gemm2_lift_region.py`](../../examples/experimental/region_kernels/moe_gemm2_lift_region.py) is MoE GEMM
+stage 2 of `kernels/moe/moe_gemm_2stage/` with this path taken: the epilogue math of one fragment (six
+`v_pk_mul_f32`, four `v_add_u32`, two `v_perm_b32`, after the last MFMA) lifted from the kernel's own listing,
+gfx942 and gfx950. The live-ins are the accumulator, the scales and the routed weight, each bound with a placement as
+in step 5. The edit puts two pairs of independent instructions in another order. Step 5's comparison of that kernel
+with the original gives `outside: 158 instructions, 0 added, 0 removed` on gfx942, with 11 instructions that cross
+the region and waits and nops that differ at 7 places, so the verdict is `DIFFERENT`. The last MFMA now sits right in
+front of the region, and the region starts with the `s_nop 3` its result needs. On a gfx942 device the output of the
+test's configuration is bitwise equal to the original's. The file and its lock are in
+`examples/experimental/region_kernels/`.
+
 ## What this walk-through does not show
 
-- A loop, memory and MMAs. A stretch of a hot loop has many live-ins; the binding of each is a placement like the
-  one above, and most lines of the in-place kernel are such bindings (`region_modes_one_to_one.md`, "What you still
-  write").
+- A loop and memory inside the stretch. A stretch of a hot loop has many live-ins; the binding of each is a placement
+  like the one above, and most lines of the in-place kernel are such bindings (`region_modes_one_to_one.md`, "What
+  you still write").
 - The stretch found on a device (step 2), and the result of the edited kernel on a device.
 - gfx950: the same commands compile for it with `--arch gfx950` and `FLYDSL_GPU_ARCH=gfx950`; a listing is for one
   target, so lift again from the gfx950 build.

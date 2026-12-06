@@ -1,0 +1,60 @@
+# FlyDSL region lock, format 4. One section per locked region, one ": <part>" block per
+# part of it, in the order of the part names. Checked on every compile; a
+# difference is a RegionError. Rewrite with FLYDSL_REGION_LOCK=update.
+# A register written <class>%<n> is one nobody planned: it stands for a value,
+# numbered by first appearance in the part, so the lock holds which value feeds
+# which instruction and not which register the allocator chose. Planned
+# registers, and every register of a section marked "= check" or "= literal",
+# are literal.
+# Lines starting with "~" are what the compiler added when the lock was written:
+# waits, nops and copies between unplanned registers. A change of them is a
+# RegionWarning (a copy is compared without its register numbers); a change of the
+# waves per SIMD that the registers of the kernel allow ("# occupancy:") is an error.
+# A part of a region locked with lock="digest" is one line "= digest sha256:<hex>
+# lines=<n> waits=<n> nops=<n> copies=<n>": the hash of the part's lines without
+# the "~" ones, and how many "~" lines of each kind it had. A difference names the
+# part; a change of the counts alone is a RegionWarning; lock=True shows the lines.
+
+[moe_gemm2_0/epilogue@gfx942#cf9aa625-c5146a8b]
+# BM=16, K=128, N=256, TOPK=2, _needs_global_atomic_bf16=True, acc_dtype=None, accumulate=True, contiguous_n=64, experts=4, is_int4=False, out_bytes=2, out_is_f32=False
+# occupancy: vgprs=38 agprs=0 sgprs=20 lds=4096 waves=8 lds_waves=8
+= check
+: 0
+s_nop 3
+s_waitcnt vmcnt(1)
+s_nop 1
+v_pk_mul_f32 v[8:9], v[12:13], v[8:9]
+v_pk_mul_f32 v[6:7], v[10:11], v[6:7]
+v_pk_mul_f32 v[8:9], v[8:9], v[14:15] op_sel_hi:[1,0]
+v_pk_mul_f32 v[6:7], v[6:7], v[14:15] op_sel_hi:[1,0]
+s_waitcnt vmcnt(0)
+v_pk_mul_f32 v[8:9], v[4:5], v[8:9] op_sel_hi:[0,1]
+v_pk_mul_f32 v[4:5], v[4:5], v[6:7] op_sel_hi:[0,1]
+v_add_u32_e32 v4, 0x8000, v4
+v_add_u32_e32 v6, 0x8000, v8
+v_add_u32_e32 v7, 0x8000, v9
+v_add_u32_e32 v8, 0x8000, v5
+v_perm_b32 v4, v8, v4, s2
+v_perm_b32 v5, v7, v6, s2
+
+[moe_gemm2_0/epilogue@gfx950#e39e6f7d-b9de7119]
+# BM=16, K=128, N=256, TOPK=2, _needs_global_atomic_bf16=False, acc_dtype=None, accumulate=True, contiguous_n=64, experts=4, is_int4=False, out_bytes=2, out_is_f32=False
+# occupancy: vgprs=36 agprs=0 sgprs=20 lds=4096 waves=8 lds_waves=8
+= check
+: 0
+s_nop 3
+s_waitcnt vmcnt(1)
+s_nop 2
+v_pk_mul_f32 v[8:9], v[12:13], v[8:9]
+v_pk_mul_f32 v[6:7], v[10:11], v[6:7]
+v_pk_mul_f32 v[8:9], v[8:9], v[14:15] op_sel_hi:[1,0]
+v_pk_mul_f32 v[6:7], v[6:7], v[14:15] op_sel_hi:[1,0]
+s_waitcnt vmcnt(0)
+v_pk_mul_f32 v[8:9], v[4:5], v[8:9] op_sel_hi:[0,1]
+v_pk_mul_f32 v[4:5], v[4:5], v[6:7] op_sel_hi:[0,1]
+v_add_u32_e32 v4, 0x8000, v4
+v_add_u32_e32 v6, 0x8000, v8
+v_add_u32_e32 v7, 0x8000, v9
+v_add_u32_e32 v8, 0x8000, v5
+v_perm_b32 v4, v8, v4, s3
+v_perm_b32 v5, v7, v6, s3
