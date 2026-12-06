@@ -581,7 +581,8 @@ at the end of the kernel.
 
 ### What LLVM refuses
 
-Every refusal is a `flydsl.RegionError` with LLVM's text (`fly.mir.raw: raw region <id>: ...`), the Python
+Every refusal is a `flydsl.RegionError` with LLVM's text (`fly.mir.raw: none region <id>: ...`, in which the
+error says none region where LLVM says raw region), the Python
 line of the instruction it names (of the `with` statement when it names none), a `note:` line that names
 the region, and for a refusal about the launch or the descriptor a `note:` line that names the compile hint
 to change; the same when code generation
@@ -605,8 +606,8 @@ The list grows with the LLVM in use. For example, the kernel above with `"s9"` i
 with `{"launch_ids": {"workgroup": "", "dispatch_ptr": True, "dispatch_id": True}}`:
 
 ```
-in function shift_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: raw region 1: pos 2 ('V_LSHL_OR_B32_e64'): reads s9 at launch: the hardware loads the dispatch pointer in s[0:1], the kernel argument pointer in s[2:3], the dispatch id in s[4:5], and a register behind them only with another input enabled; off: the queue pointer, the private segment size, the work-group id x, the work-group id y, the work-group id z, the work-group info
-  note: raw region 1 is the region "shift"
+in function shift_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: none region 1: pos 2 ('V_LSHL_OR_B32_e64'): reads s9 at launch: the hardware loads the dispatch pointer in s[0:1], the kernel argument pointer in s[2:3], the dispatch id in s[4:5], and a register behind them only with another input enabled; off: the queue pointer, the private segment size, the work-group id x, the work-group id y, the work-group id z, the work-group info
+  note: none region 1 is the region "shift"
   note: compile hint launch_ids: what the hardware loads into registers at launch (keys "workgroup", "workitem", "dispatch_ptr", "queue_ptr", "dispatch_id"). Turn on the input the instruction reads, as in flyc.compile[{"launch_ids": {"workgroup": "xyz", "workitem": "x"}}]
 ```
 
@@ -775,8 +776,8 @@ position among the binds, counted from 0 as in the report. The example with `"v1
 line 16:
 
 ```
-RegionError: in function scale_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: raw region 1: the value read from v103 is neither written by the raw region on every path nor bound
-  note: raw region 1 is the region "scale"
+RegionError: in function scale_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: none region 1: the value read from v103 is neither written by the none region on every path nor bound
+  note: none region 1 is the region "scale"
 
 DSL Traceback (most recent operation last):
   File "<file>", line 16
@@ -785,21 +786,21 @@ DSL Traceback (most recent operation last):
 ```
 
 Other texts: `the read of s[82:83]: the type i32 has 32 bits and the register s[82:83] has 64`, `reads s80
-before the raw region writes it (first at pos 0 ('V_MUL_LO_U32_e64')), and no value is bound to it`, `reads scc
-before the raw region writes it (first at pos 0 ('S_CSELECT_B32')): a flag cannot be passed into a raw region`,
-`pos 1 ('S_ENDPGM'): a raw region inside other code cannot end the program or branch through a register` (also
-for `S_SETPC_B64`), `pos 0 ('S_SET_GPR_IDX_ON'): the indexed-register mode is not supported in a raw region
+before the none region writes it (first at pos 0 ('V_MUL_LO_U32_e64')), and no value is bound to it`, `reads scc
+before the none region writes it (first at pos 0 ('S_CSELECT_B32')): a flag cannot be passed into a none region`,
+`pos 1 ('S_ENDPGM'): a none region inside other code cannot end the program or branch through a register` (also
+for `S_SETPC_B64`), `pos 0 ('S_SET_GPR_IDX_ON'): the indexed-register mode is not supported in a none region
 inside other code yet`. A flag does not go out either: `r.read` takes no named register. A value of SCC
 that kept code computes in front of a region that writes SCC and reads behind it is refused too, as a
 `DSLCompileError` whose text names the none region and whose notes name both regions: `fly.mir:
 'S_ADDC_U32' is kept as written, but the value of SCC needs an instruction in front of it that is not
-written: raw region 2 writes SCC between the instruction that computes the value and the one that reads
+written: none region 2 writes SCC between the instruction that computes the value and the one that reads
 it`. A value the register plan placed in a register that a region writes while the value is still used
-behind it fails the region check (`region check failed`): the line of the plan ends `raw region 1 writes
-s85, where a placed value is live across it`, and the line under it names the region (`raw region 1 is the
+behind it fails the region check (`region check failed`): the line of the plan ends `none region 1 writes
+s85, where a placed value is live across it`, and the line under it names the region (`none region 1 is the
 region "step"`). The kernel of the first section with
 `fx.rocdl.s_waitcnt(vmcnt=0)` in front of its region is a region inside other code, and its `S_ENDPGM` is
-refused: `pos 13 ('S_ENDPGM'): a raw region inside other code cannot end the program or branch through a
+refused: `pos 13 ('S_ENDPGM'): a none region inside other code cannot end the program or branch through a
 register`. When the kernel's only region has no bind and no read and is written with `preserves=`, that
 refusal of its `S_ENDPGM` has one more note: `note: region "k" is a region inside other code because it is
 written with preserves=("exec",). If the region is meant to be the whole kernel, leave preserves= out and write
@@ -812,16 +813,16 @@ they left it. Over a region with exits this holds per way: over the end of a reg
 `m0` stands where the region writes it on every path to that end or to the branches that name that exit. A
 call of a function or inline assembly between them ends it. The region report lists `"m0"` under
 `read_first` of such a region. Any other read of `m0` before a write is refused with the text of a flag
-above (`reads m0 before the raw region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw
+above (`reads m0 before the none region writes it (first at pos 1 ('S_ADD_U32')): M0 cannot be passed into a raw
 region. fix: write M0 inside the region before this instruction`). An instruction of the compiler that writes M0 (instruction selection lowers some
 operations, a message or a load into LDS among them, to a write of M0) is not seen by that analysis; a call
 of a function anywhere in the kernel, and inline assembly that names `m0` among what it writes (`~{m0}`),
 count as such a write (the text then names `'SI_CALL'` / `'INLINEASM'`). The check of the emitted code
 refuses the kernel instead where such an instruction stands on a way from the none region that writes M0 to
-the one that reads it: `raw region 10: reads m0 as the raw regions in front of it left it, and 'S_MOV_B32',
-outside the raw regions, writes m0 on a way to that read (an instruction selection made, a call, or inline
-assembly that names m0). fix: write m0 in the raw region that reads it, or move that code in front of the
-raw region that writes m0`.
+the one that reads it: `none region 10: reads m0 as the none regions in front of it left it, and 'S_MOV_B32',
+outside the none regions, writes m0 on a way to that read (an instruction selection made, a call, or inline
+assembly that names m0). fix: write m0 in the none region that reads it, or move that code in front of the
+none region that writes m0`.
 
 **EXEC and the mode register.** A region inside other code may write EXEC and the fields of the mode register
 that `S_SETREG` writes. The compiler then saves each in front of the region and restores it behind, so that
@@ -1109,8 +1110,8 @@ LLVM refuses a read that a region does not serve, as a `flydsl.RegionError` with
 example with `done.read("s63", fx.Int32)` on line 29:
 
 ```
-RegionError: in function sum_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: raw region 2: the raw region reaches the read of s63 in the block %9 over its exit 0 and does not leave s63 there: it neither writes it on every path nor has a value bound to it
-  note: raw region 2 is the region "test"
+RegionError: in function sum_kernel_0 void (ptr addrspace(1), <{ <{ i32 }> }>, i32): fly.mir.raw: none region 2: the none region reaches the read of s63 in the block %9 over its exit 0 and does not leave s63 there: it neither writes it on every path nor has a value bound to it
+  note: none region 2 is the region "test"
 
 DSL Traceback (most recent operation last):
   File "<file>", line 29
@@ -1120,15 +1121,15 @@ DSL Traceback (most recent operation last):
 
 Where the text fits the reads of two places, the line is the `with` of the region that leads to them and a
 note names both (`the text does not say which read of s61 it is about: the one at place "body"
-(<file>:<line>) or the one at place "done" (<file>:<line>)`). Other texts: `a raw region with
+(<file>:<line>) or the one at place "done" (<file>:<line>)`). Other texts: `a none region with
 exits that writes EXEC or the mode register preserves them ("exec", "mode"): the compiler does not save them
-around a raw region with exits yet`; `the raw region with exits is not in the code that is selected: it
+around a none region with exits yet`; `the none region with exits is not in the code that is selected: it
 stands where the compiler builds the branches of the function anew (under a branch that is taken per lane),
 or where no path leads`; `a pin of the register plan on s61 stands between the start of the block %tail and
 the read of s61` (the same for a call, inline assembly and another region in front of a read).
 
 Two shapes of a loop of regions are refused. LLVM's text is `the read of s60 stands in the block %over that
-is also reached from code that is no raw region, the block %loop.exit.guard` (or `%irr.guard`), and behind
+is also reached from code outside the none regions, the block %loop.exit.guard` (or `%irr.guard`), and behind
 the note that names the region a second note names the class:
 
 | Class | The loop of regions | The note |
@@ -1530,12 +1531,12 @@ argument pointer in `s[0:1]`, the work-group ids x / x, y / x, y, z and the work
 rounding mode or a private segment, which no compile hint sets (`NOT SPLIT: the launch state cannot be
 reproduced: ...`, naming each with its descriptor field, and the reason on every line of `--ranges`); and
 what LLVM refuses in a region inside other code, in LLVM's words, such as a flag read across a cut: `NOT
-SPLIT: range1: LLVM refuses: reads scc before the raw region writes it (first at pos 0 ('S_ADDC_U32')): a
-flag cannot be passed into a raw region`. An empty or malformed `--split` argument is a usage error, exit
+SPLIT: range1: LLVM refuses: reads scc before the none region writes it (first at pos 0 ('S_ADDC_U32')): a
+flag cannot be passed into a none region`. An empty or malformed `--split` argument is a usage error, exit
 status 2. A kernel with a branch through a register is not lifted at all. A register that a region writes
 on one path only and a later region reads is refused by LLVM when the written file is compiled: `--check`
 then reports `check: the FlyDSL kernel did not compile`, `detail: range1: LLVM refuses: the value read from
-s85 is neither written by the raw region on every path nor bound` and `SPLIT FAILED: it did not compile;
+s85 is neither written by the none region on every path nor bound` and `SPLIT FAILED: it did not compile;
 my_kernel.split.py and its code object are not kept`.
 
 The compile hints `launch_ids` and `descriptor_*` are not written in a split kernel (a region inside other
@@ -1967,8 +1968,8 @@ switch name that is no region) comes before any check: made an error, it stops t
 | `plan: ...` | a placement, group or cap of the register plan was not met |
 | `a compiler="check" region needs a wait or nop that is not written` | under `hazards="error"`: the compiler needed a wait or nop in the region that the author did not write (on gfx942 and gfx950 none is added) |
 | `region lock check failed` | a locked region differs from its lock in what it compares as emitted or as values, or in the waves per SIMD; the instructions are named and a diff follows, and a change of what the compiler added is listed with them |
-| `fly.mir.raw: raw region <id>: ...` | LLVM refused an instruction of a `compiler="none"` region, what a whole kernel of that level reads at launch or declares, or a value bound to or read from a region inside other code (section `compiler="none"`) |
-| `fly.mir.raw: raw region <id>: the read of <register> stands in the block ... that is also reached from code that is no raw region, the block %loop.exit.guard` (or `%irr.guard`), with the note `two exit blocks: ...` (or `two entries: ...`) | a loop of `compiler="none"` regions with exits leaves for two places (`two exit blocks`) or is entered at two of its regions (`two entries`): the compiler leaves or enters such a loop through a block of its own, and a read at a place cannot stand behind it. Write the loop with one place it leaves for and one region it is entered at, or as one region ("A region with exits: places") |
+| `fly.mir.raw: none region <id>: ...` | LLVM refused an instruction of a `compiler="none"` region, what a whole kernel of that level reads at launch or declares, or a value bound to or read from a region inside other code (section `compiler="none"`) |
+| `fly.mir.raw: none region <id>: the read of <register> stands in the block ... that is also reached from code outside the none regions, the block %loop.exit.guard` (or `%irr.guard`), with the note `two exit blocks: ...` (or `two entries: ...`) | a loop of `compiler="none"` regions with exits leaves for two places (`two exit blocks`) or is entered at two of its regions (`two entries`): the compiler leaves or enters such a loop through a block of its own, and a read at a place cannot stand behind it. Write the loop with one place it leaves for and one region it is entered at, or as one region ("A region with exits: places") |
 
 Trace-time errors (before anything is compiled) follow Python's rule: an unknown or removed keyword, or an argument of
 the wrong type, is a `TypeError`; a wrong value is a `ValueError`. They are: a region name that does not match `[A-Za-z_][A-Za-z0-9_-]*`;

@@ -11,6 +11,7 @@ ops.
 """
 
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -234,14 +235,18 @@ def test_every_declared_none_region_has_its_object_and_every_object_was_declared
         rr.check_complete(_report(_object(4)), declared, "auto")
     assert str(missing.value) == (
         'region "head" (id 6) was declared compiler="none", but the region report of mix_0 has no such region '
-        "under 'raw_regions'"
+        "under 'raw_regions'. "
+        "fix: compile with the LLVM build that goes with this FlyDSL (the region pass of another build writes a "
+        "report for other code), and keep the report with FLYDSL_REGION_REPORT=<folder> to see what it holds"
     )
     # An object nobody declared was written for other code.
     with pytest.raises(rr.RegionError) as undeclared:
         rr.check_complete(report, {4: _none("tail")}, "auto")
     assert str(undeclared.value) == (
         "the region report of mix_0 has a compiler=\"none\" region (id 6) under 'raw_regions', but no such region "
-        "was declared"
+        "was declared. "
+        "fix: compile with the LLVM build that goes with this FlyDSL (the region pass of another build writes a "
+        "report for other code), and keep the report with FLYDSL_REGION_REPORT=<folder> to see what it holds"
     )
     assert undeclared.value.report is report
     # The same for the object of a kernel that is one such region.
@@ -506,16 +511,21 @@ def _places(error):
     return [(record.chain[0].filename, record.chain[0].line) for record in error.diagnostics]
 
 
+def _relayed(text):
+    """LLVM's text as the error relays it: a region of compiler="none" is a none region."""
+    return re.sub(r"\braw (regions?)\b", r"none \1", text)
+
+
 @by_hand
 @pytest.mark.parametrize("text", list(_REFUSED))
 def test_a_refusal_about_a_region_names_it_and_cites_the_line_of_what_the_text_names(text):
     message = f"{_MIX}raw region 4: {text}"
     error = rr.raw_refusal(_refusals(message), KERNELS)
     (record,) = error.diagnostics
-    assert type(error) is rr.RegionError and record.message == message
+    assert type(error) is rr.RegionError and record.message == _relayed(message)
     assert record.chain == [SourceFrame(*_REFUSED[text])]
-    assert record.notes == ['raw region 4 is the region "tail"']
-    assert str(error).splitlines()[:2] == [message, '  note: raw region 4 is the region "tail"']
+    assert record.notes == ['none region 4 is the region "tail"']
+    assert str(error).splitlines()[:2] == [_relayed(message), '  note: none region 4 is the region "tail"']
 
 
 @by_hand
@@ -533,12 +543,12 @@ def test_the_number_of_the_region_selects_its_table():
     error = rr.raw_refusal(_refusals(*texts), KERNELS)
     assert _places(error) == list(texts.values())
     assert [record.notes for record in error.diagnostics] == [
-        ['raw region 6 is the region "head"'],
-        ['raw region 6 is the region "head"'],
-        ['raw region 6 is the region "head"'],
-        ['raw region 2 is the region "only"'],
-        ['raw region 4 is the region "tail"'],
-        ['raw region 2 is the region "only"'],
+        ['none region 6 is the region "head"'],
+        ['none region 6 is the region "head"'],
+        ['none region 6 is the region "head"'],
+        ['none region 2 is the region "only"'],
+        ['none region 4 is the region "tail"'],
+        ['none region 2 is the region "only"'],
     ]
 
 
@@ -579,12 +589,12 @@ def test_a_text_that_names_no_position_has_the_line_of_the_region_and_the_names_
     assert type(error) is rr.RegionError and _places(error) == [_WITH, ("other.py", 4), _WITH]
     # A note for each number, once, in front of a hint of the backend.
     assert [record.notes for record in error.diagnostics] == [
-        ['raw region 4 is the region "tail"', 'region 3 is the region "mma"'],
-        ['raw region 6 is the region "head"', 'region 3 is the region "mma"'],
-        ['raw region 4 is the region "tail"', "the hint"],
+        ['none region 4 is the region "tail"', 'region 3 is the region "mma"'],
+        ['none region 6 is the region "head"', 'region 3 is the region "mma"'],
+        ['none region 4 is the region "tail"', "the hint"],
     ]
     # LLVM's text is the text of the error.
-    assert all(text in str(error) for text in (beside, inside, used))
+    assert all(_relayed(text) in str(error) for text in (beside, inside, used))
     # The same records again: no note twice.
     again = rr.raw_refusal(error.diagnostics, KERNELS, lambda text: "the hint" if used == text else None)
     assert [len(record.notes) for record in again.diagnostics] == [2, 2, 2]
@@ -613,7 +623,7 @@ def test_the_table_of_a_region_reaches_the_reader_and_the_refusal_as_the_front_e
     text = f"{_MIX}raw region 4: the read of s[82:83] {_NOT_BEHIND}"
     error = jit_function._llvm_failure(config, _refusals(text))
     assert type(error) is rr.RegionError and _places(error) == [_READ_1]
-    assert error.diagnostics[0].notes == ['raw region 4 is the region "tail"']
+    assert error.diagnostics[0].notes == ['none region 4 is the region "tail"']
 
 
 _PIN = "pin-not-met: v101 was asked for, v1 was given, at 'renamable $vgpr1 = V_SCHEDULE_VGPR_B32 killed $vgpr1'"
@@ -644,9 +654,9 @@ def test_a_refusal_about_other_code_that_names_a_none_region_gets_its_name_and_i
     # The error is the one of that text without the region: only the note and the line are new.
     plain = jit_function._llvm_failure(config, [DiagRecord("other")])
     assert type(error) is type(plain) is jit_function.DSLCompileError
-    assert record.message == text and record.notes == ['raw region 4 is the region "tail"']
+    assert record.message == _relayed(text) and record.notes == ['none region 4 is the region "tail"']
     assert record.chain == [SourceFrame(*_WITH)]
-    assert str(error).splitlines()[:2] == [text, '  note: raw region 4 is the region "tail"']
+    assert str(error).splitlines()[:2] == [_relayed(text), '  note: none region 4 is the region "tail"']
     # The place a diagnostic came with stays; a region the kernel does not have, and other code, get nothing.
     placed = jit_function._llvm_failure(config, _refusals(text)).diagnostics[0]
     assert placed.chain == [SourceFrame("op.py", 1)] and placed.notes == record.notes
@@ -655,14 +665,74 @@ def test_a_refusal_about_other_code_that_names_a_none_region_gets_its_name_and_i
         assert untouched.diagnostics[0].chain == [] and untouched.diagnostics[0].notes == []
 
 
+#: Texts of LLVM that end without a cure, each with the message it is relayed as.
+_WITHOUT_A_CURE = [
+    (
+        "in function f void (): fly.mir: 'S_MOV_B32' takes no alias scopes: they are for an instruction that reads "
+        "or writes LDS",
+        "in function f void (): fly.mir: 'S_MOV_B32' takes no alias scopes: they are for an instruction that reads "
+        "or writes LDS. fix: leave alias= out of this call",
+    ),
+    (
+        "in function f void (): fly.mir: 'BUFFER_LOAD_DWORD_LDS_OFFEN' needs the alias scope of the LDS it writes, "
+        "not only the scopes it does not alias",
+        "in function f void (): fly.mir: 'BUFFER_LOAD_DWORD_LDS_OFFEN' needs the alias scope of the LDS it writes, "
+        "not only the scopes it does not alias. fix: name the scope of the LDS it writes in the first list of "
+        "alias=(scopes, noalias), or leave alias= out",
+    ),
+    (
+        "in function f void (): fly.mir: 'S_MOV_B32' is kept as written, but no result of it is used and the "
+        "instruction would be removed",
+        "in function f void (): fly.mir: 'S_MOV_B32' is kept as written, but no result of it is used and the "
+        "instruction would be removed. fix: use a result of it, or drop the call",
+    ),
+    (
+        "in function f void (): fly.mir: 'V_CMP_LT_I32_e32' is kept as written but is not in the emitted code: "
+        "nothing uses a result of it, so it was removed",
+        "in function f void (): fly.mir: 'V_CMP_LT_I32_e32' is kept as written but is not in the emitted code: "
+        "nothing uses a result of it, so it was removed. fix: use a result of it, or drop the call",
+    ),
+    (
+        "in function f void (): fly.mir.raw: raw region 10: reads m0 as the raw regions in front of it left it, and "
+        "'SI_CALL' in this function, outside the raw regions, writes m0 (an instruction selection made, a call, or "
+        "inline assembly that names m0): write m0 in the raw region that reads it, or take that code out of the "
+        "kernel",
+        "in function f void (): fly.mir.raw: none region 10: reads m0 as the none regions in front of it left it, "
+        "and 'SI_CALL' in this function, outside the none regions, writes m0 (an instruction selection made, a "
+        "call, or inline assembly that names m0). fix: write m0 in the none region that reads it, or take the "
+        "instruction in quotes out of the kernel",
+    ),
+]
+
+
+@by_hand
+@pytest.mark.parametrize(
+    "text, relayed",
+    _WITHOUT_A_CURE,
+    ids=["alias scopes on no LDS", "no scope of the LDS", "would be removed", "was removed", "m0"],
+)
+def test_a_text_of_llvm_without_a_cure_is_relayed_with_one(text, relayed):
+    config = jit_function.PipelineConfig([], None, None, None, False, region_kernels=KERNELS)
+    error = jit_function._llvm_failure(config, [DiagRecord(text)])
+    (record,) = error.diagnostics
+    assert record.message == relayed and record.notes == []
+    # A text relayed once is relayed as it is.
+    rr.name_refusals(error.diagnostics, KERNELS)
+    assert record.message == relayed and record.notes == []
+
+
 @by_hand
 @pytest.mark.parametrize("why", _IN_THE_WAY["not placed"], ids=["live across", "holds what it wrote"])
 def test_a_plan_item_that_names_a_none_region_is_followed_by_the_name_of_the_region(tmp_path, why):
     item = {"kind": "pin", "tag": 7, "want": "v101", "got": "v1", "result": "violated", "why": why}
     written = {**_report(_object(4), _bare(6), regions=[_ordinary(3)]), "status": "violated", "plan": [item]}
     path = _write(tmp_path, written)
-    problem = f"  plan: pin #7 wants v101, got v1: {why}"
-    named = '    raw region 4 is the region "tail"'
+    cure = (
+        ". fix: place the value that holds the register (this line names it) somewhere else and use only the "
+        "placed one, or ask for another register."
+    )
+    problem = f"  plan: pin #7 wants v101, got v1: {_relayed(why)}{cure}"
+    named = '    none region 4 is the region "tail"'
 
     def failed(report):
         with pytest.raises(rr.RegionError) as no:
@@ -691,9 +761,10 @@ def test_a_plan_item_that_names_a_none_region_is_followed_by_the_name_of_the_reg
     # A report that is not named, a region the kernel does not have, and other code: the text alone.
     assert failed(rr.load_report(path)) == ["kernel:", problem]
     for other in _OTHER:
-        changed = {**written, "plan": [{**item, "why": why.replace("raw region 4", other)}]}
+        changed_why = why.replace("raw region 4", other)
+        changed = {**written, "plan": [{**item, "why": changed_why}]}
         report = rr.name_report(rr.load_report(_write(tmp_path, changed)), {4: _none("tail"), 6: _none("head")})
-        assert failed(report) == ["kernel:", problem.replace("raw region 4", other)]
+        assert failed(report) == ["kernel:", f"  plan: pin #7 wants v101, got v1: {_relayed(changed_why)}{cure}"]
 
 
 # --------------------------------------------------------------------------- #
@@ -900,12 +971,12 @@ def _reads_unwritten(a, n):
         (
             _reads_unbound,
             "the second instruction",
-            "reads s86 before the raw region writes it (first at pos 1 ('S_ADD_U32'))",
+            "reads s86 before the none region writes it (first at pos 1 ('S_ADD_U32'))",
         ),
         (
             _reads_unwritten,
             "the second read",
-            "the value read from s85 is neither written by the raw region on every path nor bound",
+            "the value read from s85 is neither written by the none region on every path nor bound",
         ),
     ],
     ids=["bind", "instruction", "read"],
@@ -916,9 +987,9 @@ def test_what_llvm_refuses_of_a_compiled_region_names_it_and_cites_the_bind_the_
     with pytest.raises(rr.RegionError) as no:
         _compile(monkeypatch, body)
     (record,) = no.value.diagnostics
-    assert f"fly.mir.raw: raw region 2: {text}" in record.message
+    assert f"fly.mir.raw: none region 2: {text}" in record.message
     assert [(frame.filename, frame.line) for frame in record.chain] == [(__file__, _line(mark))]
-    assert record.notes == ['raw region 2 is the region "step"']
+    assert record.notes == ['none region 2 is the region "step"']
 
 
 def _placed_across(a, n):
@@ -941,8 +1012,11 @@ def test_a_placed_value_a_compiled_none_region_is_in_the_way_of_is_reported_with
     lines = str(no.value).splitlines()
     assert lines[0].startswith("region check failed: ") and lines[1] == "kernel:"
     assert lines[2].startswith("  plan: pin of ") and " wants s85, got s" in lines[2]
-    assert lines[2].endswith("; raw region 1 writes s85, where a placed value is live across it")
-    assert lines[3] == '    raw region 1 is the region "step"'
+    assert lines[2].endswith(
+        "; none region 1 writes s85, where a placed value is live across it. fix: place the value that holds the "
+        "register (this line names it) somewhere else and use only the placed one, or ask for another register."
+    )
+    assert lines[3] == '    none region 1 is the region "step"'
 
 
 def _beside_a_checked_region(**hazards):

@@ -1702,8 +1702,8 @@ def test_a_flag_read_across_a_cut_is_refused_in_llvms_words(llvm):
     assert verdict.split("  ")[:2] == ["3 instructions", "can be cut"]
     rc, printed = _cut(llvm, original, work / "out", "carry_kernel", [loop])
     assert rc == 1 and printed.splitlines()[-1] == (
-        "NOT SPLIT: range1: LLVM refuses: reads scc before the raw region writes it (first at pos 0 "
-        "('S_ADDC_U32')): a flag cannot be passed into a raw region"
+        "NOT SPLIT: range1: LLVM refuses: reads scc before the none region writes it (first at pos 0 "
+        "('S_ADDC_U32')): a flag cannot be passed into a none region"
     ), printed
     assert not [path.name for path in (work / "out").iterdir() if split.SUFFIX in path.name or path.is_dir()]
 
@@ -1718,7 +1718,7 @@ def test_a_refusal_of_the_result_is_said_in_llvms_words_and_fails_the_check(llvm
     assert rc == 1 and report.splitlines()[2:] == [
         "check: the FlyDSL kernel did not compile",
         "  detail: exit status 1",
-        "  detail: range1: LLVM refuses: the value read from s85 is neither written by the raw region on every "
+        "  detail: range1: LLVM refuses: the value read from s85 is neither written by the none region on every "
         "path nor bound",
         f"SPLIT FAILED: it did not compile; one_way_kernel{split.SUFFIX}.py and its code object are not kept",
     ], report

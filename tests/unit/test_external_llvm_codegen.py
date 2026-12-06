@@ -434,7 +434,10 @@ def test_a_refusal_of_the_external_tool_is_a_region_error_at_the_python_line(tmp
     (line,) = [n for n, text in enumerate(lines, 1) if text.endswith("  # here: " + "what the tool refuses")]
     (record,) = failed.value.diagnostics
     assert [(frame.filename, frame.line) for frame in record.chain] == [(__file__, line)]
-    assert record.message == f"in function _written_on_registers_0 void (i64): {_RAW_REFUSAL}"
+    assert record.message == (
+        "in function _written_on_registers_0 void (i64): fly.mir.raw: none region 1: pos 1 ('S_ENDPGM'): reads s4 "
+        "at launch: the hardware loads nothing there"
+    )
     # A read of a register the hardware does not load names the hint that turns the load on.
     assert "note: compile hint launch_ids: " in str(failed.value)
     assert 'fx.rocdl.mir("S_ENDPGM", 0)' in str(failed.value)

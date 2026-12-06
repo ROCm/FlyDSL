@@ -147,14 +147,16 @@ the short forms (`v_cmp_lt_i32_e32 vcc, ...` and `v_cndmask_b32_e32 ..., vcc`).
 
 ## A load into LDS and the waits
 
-A load into LDS written with `mir` is a write to LDS for the compiler's waits. Without alias information
-every later LDS read or write waits for it: `s_waitcnt vmcnt(0)` in front of the access.
+A load into LDS written with `mir` is a write to LDS for the compiler's waits. The compiler adds the wait
+(`s_waitcnt vmcnt`) in front of an LDS read or write only where it finds that the access may depend on the
+load, and it does not always find that: a load written without `alias=` is not waited for by a read that has
+alias information of its own, such as the scope LLVM gives each LDS variable of a kernel that has two or more.
 
 `alias=(scopes, noalias)` gives the instruction alias scopes: the scopes of the LDS it accesses and the
 scopes it does not touch. They are the attributes that `alias_scopes` and `noalias_scopes` are on a load
 and on `raw_ptr_buffer_load_lds`, so one set of scopes serves the named loads, the intrinsic loads and the
-LDS reads and writes of a kernel. A later LDS read or write then waits for the load only if it may alias
-it by its own scopes, or if it has none.
+LDS reads and writes of a kernel. Alias scopes only tell the compiler that two LDS accesses do not alias,
+so it adds no wait between them.
 
 ```python
 domain = '#llvm.alias_scope_domain<id = "my_kernel.lds">'
@@ -169,9 +171,10 @@ load.attributes["alias_scopes"] = ir.ArrayAttr.get([buf[1]])     # reads buffer 
 load.attributes["noalias_scopes"] = ir.ArrayAttr.get([buf[0]])   # no wait for the load above
 ```
 
-The scopes are a promise that the compiler does not check. For every read they declare apart from a
-load, the wait is the author's: the kernel needs its own `s_waitcnt` (and barrier) before it reads what
-the load wrote, as it does when the load is inline assembly. Write that wait with `fx.rocdl.wait(...)`
+The scopes are a promise that the compiler does not check, and the region report does not show a wait that
+is missing: nothing flags it. Where a read does depend on the load, the wait is the author's: the kernel
+needs its own `s_waitcnt` (and barrier) before it reads what the load wrote, as it does when the load is
+inline assembly; or give the load and the read scopes that say they alias. Write that wait with `fx.rocdl.wait(...)`
 (a nop with `fx.rocdl.s_nop(...)`). In a region a wait written as `fx.rocdl.mir("S_WAITCNT", ...)` counts
 as the author's too, but under `hazards="fix"` two such waits next to each other are a compile error. A
 named LDS read or write (`DS_READ_*`, `DS_WRITE_*`) takes `alias=` in the same way; any other instruction

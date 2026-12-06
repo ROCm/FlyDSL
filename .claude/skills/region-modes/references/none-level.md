@@ -103,10 +103,10 @@ C[i] = y
   exits; a call or inline asm between them ends it); `read_first` lists `"m0"`. The check of
   the emitted code refuses it when any instruction of the compiler in the kernel writes M0,
   per kernel, not per path; a call of a function anywhere in the kernel and inline asm that
-  names `m0` count as such a write (`'SI_CALL'` / `'INLINEASM'` in the text): `raw region N:
-  reads m0 as the raw regions in front of it left it, and '<OPC>' in this function, outside
-  the raw regions, writes m0 (...): write m0 in the raw region that reads it, or take that
-  code out of the kernel`.
+  names `m0` count as such a write (`'SI_CALL'` / `'INLINEASM'` in the text): `none region N:
+  reads m0 as the none regions in front of it left it, and '<OPC>' in this function, outside
+  the none regions, writes m0 (...). fix: write m0 in the none region that reads it, or take
+  the instruction in quotes out of the kernel`.
 - The report has each such region under `raw_regions` with `bound`, `read`, `saved` and
   `edge`: what the compiler added at the region's edge, kind `save`, `restore`, `copy`,
   `wait`, `nop` or `fixup`, printed as `added by the compiler in front of the region:

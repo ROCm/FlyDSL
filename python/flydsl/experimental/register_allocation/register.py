@@ -92,7 +92,9 @@ class RegisterClass:
         if not isinstance(registers, slice):
             registers = slice(registers, registers + 1)
         if registers.start is None or registers.stop is None or registers.step is not None:
-            raise ValueError("a register range takes a start and a stop, and no step")
+            raise ValueError(
+                "a register range takes a start and a stop, and no step. fix: write the range as [start:stop]"
+            )
         return RegisterRange(self, registers.start, registers.stop - registers.start)
 
 
@@ -131,8 +133,11 @@ class RegisterRange:
             bits = ty.element_type.width * prod(ty.shape) if isinstance(ty, ir.VectorType) else ty.width
         capacity = self.count * self.register_class.register_bits
         if bits > capacity:
+            name = self.register_class.name
+            needed = -(-bits // self.register_class.register_bits)
             raise ValueError(
-                f"{self.register_class.name}[{self.start}:{self.stop}] holds {capacity} bits, but the value has {bits}"
+                f"{name}[{self.start}:{self.stop}] holds {capacity} bits, but the value has {bits}. "
+                f"fix: write a range of at least {needed} registers, {name}[{self.start}:{self.start + needed}]"
             )
         return register_value(value, self.register_class, start_idx=self.start)
 
@@ -164,7 +169,10 @@ class RegisterAllocator(Arena):
 
         bits = register_class.register_bits
         if bits % 8:
-            raise ValueError("RegisterAllocator requires byte-addressable register class members")
+            raise ValueError(
+                "RegisterAllocator requires byte-addressable register class members. "
+                "fix: use a register class whose registers are a whole number of bytes, such as VGPR32"
+            )
         self.register_class = register_class
         self.start_idx = start_idx
         self._register_bytes = bits // 8
@@ -173,7 +181,10 @@ class RegisterAllocator(Arena):
     @property
     def base_ptr(self):
         """Not available: each allocation has its own pointer."""
-        raise RuntimeError("RegisterAllocator creates an independent pointer for each allocation")
+        raise RuntimeError(
+            "RegisterAllocator creates an independent pointer for each allocation. "
+            "fix: use the storage that allocate() returns for the allocation"
+        )
 
     @dsl_loc_tracing
     def allocate(self, storable_or_int, alignment=None):
@@ -271,7 +282,10 @@ def register_place(
     if not hasattr(value.type, "address_space") or not is_generic_address_space(
         value.type.address_space, fly.AddressSpace.Register
     ):
-        raise ValueError("register_place requires a register-memory pointer or tensor")
+        raise ValueError(
+            "register_place requires a register-memory pointer or tensor. "
+            "fix: pass register memory, such as a fragment or the storage that RegisterAllocator.allocate returns"
+        )
     fly.register_place(value, register_class=register_class.ir_attr(), start_idx=start_idx)
 
 
@@ -397,7 +411,10 @@ def _pin_words(value):
         vt = None
     bits = vt.element_type.width * vt.shape[0] if vt is not None else getattr(value.type, "width", None)
     if bits is None or bits % 32:
-        raise ValueError(f'an anchor in a compiler="check" region takes whole 32-bit words, got {value.type}')
+        raise ValueError(
+            f'an anchor in a compiler="check" region takes whole 32-bit words, got {value.type}. '
+            "fix: anchor a value of 32, 64, 96 ... bits, such as an Int32 or a vector of 32-bit words"
+        )
     if bits == 32 and vt is None:
         return rocdl_ops.sched_vgpr(value.type, value)
     words = ir.VectorType.get([bits // 32], i32)
@@ -515,12 +532,14 @@ def _tag_group(kind, name, members):
     from ...expr.typing import as_dsl_value, as_ir_value, is_generic_address_space
 
     if name is not None and (not isinstance(name, str) or not name):
-        raise ValueError(f"the name of a {kind} group is a nonempty string")
+        raise ValueError(
+            f"the name of a {kind} group is a nonempty string. fix: pass a nonempty string as name=, or leave it out"
+        )
     members = list(members)
     if len(members) < 2:
-        raise ValueError(f"reg.{kind} takes at least two members")
+        raise ValueError(f"reg.{kind} takes at least two members. fix: pass two or more values, or leave the group out")
     if len(members) > _MAX_MEMBERS:
-        raise ValueError(f"reg.{kind} takes at most {_MAX_MEMBERS} members")
+        raise ValueError(f"reg.{kind} takes at most {_MAX_MEMBERS} members. fix: split the members into more groups")
 
     # Check every member before anything is emitted.
     ir_values = []
@@ -529,17 +548,25 @@ def _tag_group(kind, name, members):
         ty = ir_value.type
         if hasattr(ty, "address_space"):
             if not is_generic_address_space(ty.address_space, fly.AddressSpace.Register):
-                raise ValueError(f"reg.{kind} takes register memory or SSA values, not other memory")
+                raise ValueError(
+                    f"reg.{kind} takes register memory or SSA values, not other memory. "
+                    "fix: pass register memory, such as a fragment, or the values read from the other memory"
+                )
         else:
             bits = ty.element_type.width * prod(ty.shape) if isinstance(ty, ir.VectorType) else ty.width
             if bits % 32:
-                raise ValueError(f"reg.{kind} takes values of whole 32-bit registers, but a value has {bits} bits")
+                raise ValueError(
+                    f"reg.{kind} takes values of whole 32-bit registers, but a value has {bits} bits. "
+                    "fix: pass values of 32, 64, 96 ... bits, such as an Int32 or a vector of 32-bit words"
+                )
         ir_values.append(ir_value)
 
     plan = register_plan()
     number = len(plan.groups) + 1
     if number >= _MAX_GROUPS:
-        raise ValueError(f"a kernel has at most {_MAX_GROUPS - 1} register groups")
+        raise ValueError(
+            f"a kernel has at most {_MAX_GROUPS - 1} register groups. fix: declare fewer groups in the kernel"
+        )
     tags = tuple(pack_tag(kind, number, index) for index in range(len(members)))
     plan.groups.append(RegisterGroup(kind, number, name, tags))
 
@@ -674,7 +701,10 @@ def cap(region: str, *, vgprs: Optional[int] = None, agprs: Optional[int] = None
     func = _enclosing_kernel()
     caps = kernel_caps(func)
     if any(existing.region == region for existing in caps):
-        raise ValueError(f"region {region!r} already has a cap")
+        raise ValueError(
+            f"region {region!r} already has a cap. fix: write one reg.cap for the region, with vgprs= and agprs= "
+            "in the same call"
+        )
     caps.append(RegisterCap(region, vgprs, agprs))
     func.attributes[CAPS_ATTR] = ir.StringAttr.get(json.dumps([asdict(entry) for entry in caps], sort_keys=True))
     plan.caps.append(caps[-1])

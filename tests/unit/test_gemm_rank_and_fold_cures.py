@@ -137,6 +137,18 @@ def test_a_slice_among_whole_fragments_is_told_both_forms(compile_variant):
     assert text.endswith(f"fix: for the whole tile, {_TILED_CURE}; for one atom, make D and B and C {_ONE_ATOM_CURE}")
 
 
+def test_a_c_of_one_atom_with_fewer_values_than_the_accumulator_is_named_at_the_call(compile_variant):
+    # The 32x32 atom holds 16 values per thread; the tuple index keeps 4 of them.
+    with pytest.raises(ValueError, match="GEMM of one atom") as error:
+        compile_variant("c_indexed_with_a_tuple", 32)
+    assert str(error.value) == (
+        "GEMM of one atom: D has 4 values, but the atom's accumulator holds 16 per thread. fix: pass the whole "
+        "accumulator of one atom, made rank 1: `fx.make_view(fx.get_iter(acc), fx.coalesce(acc.layout))` of "
+        "`acc = frag_C[None, m, n]`"
+    )
+    assert compile_variant("c_viewed_as_one_mode", 32)
+
+
 def _fold_warnings(compile_variant, variant):
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")

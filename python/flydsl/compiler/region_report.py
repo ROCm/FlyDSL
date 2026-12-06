@@ -544,6 +544,27 @@ _RAW_NUMBERED = re.compile(r"\b((?:raw )?region) (\d+)\b")
 #: The mark of a text of LLVM about an instruction written on values that it rejected: such a text may name
 #: a none region as what is in the way.
 _RAW_OUTSIDE_MARK = "fly.mir: "
+#: Texts of LLVM's that end without a cure, and the cure a relayed one gets. LLVM's own texts stay as they are.
+_LLVM_CURES = (
+    (
+        "' takes no alias scopes: they are for an instruction that reads or writes LDS",
+        "fix: leave alias= out of this call",
+    ),
+    (
+        "' needs the alias scope of the LDS it writes, not only the scopes it does not alias",
+        "fix: name the scope of the LDS it writes in the first list of alias=(scopes, noalias), or leave alias= out",
+    ),
+    (
+        "' is kept as written, but no result of it is used and the instruction would be removed",
+        "fix: use a result of it, or drop the call",
+    ),
+    ("' is kept as written but is not in the emitted code", "fix: use a result of it, or drop the call"),
+)
+#: The end of LLVM's text of a none region that reads m0 behind other code that writes it: a cure without "fix:".
+_LLVM_M0_CURE = ": write m0 in the raw region that reads it, or take that code out of the kernel"
+#: LLVM calls a region of compiler="none" a raw region.
+_LLVM_RAW_WORD = re.compile(r"\braw (regions?)\b")
+_NONE_WORD = re.compile(r"\bnone (regions?)\b")
 #: The number a text of LLVM gives the first value a region binds: as the report and the region table, from 0.
 _RAW_VALUE_BASE = 0
 #: The text of LLVM for a region inside other code that ends the program, and the note for the only region of a
@@ -610,6 +631,9 @@ def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict
         mark = next((mark for mark in (RAW_REJECTION_MARK, _RAW_OUTSIDE_MARK) if mark in record.message), None)
         if mark is None:
             continue  # another diagnostic of the same run: it keeps the place it came with
+        # A record relayed before is read as it came, so that it gets no note twice.
+        record.message = _llvm_word(record.message)
+        record.notes = [_llvm_word(note) for note in record.notes]
         text = record.message.partition(mark)[2]
         function = _RAW_FUNCTION.search(record.message)
         entries = _raw_entries(kernels or {}, function and function.group(1))
@@ -657,6 +681,41 @@ def name_refusals(records: Sequence[object], kernels: Optional[Mapping[str, dict
         note = hint(record.message) if hint and mark == RAW_REJECTION_MARK else None
         if note and note not in record.notes:
             record.notes.append(note)
+    _relay_cures(records)
+
+
+def _relay_cures(records: Sequence[object]) -> None:
+    """Each text of LLVM in ``records`` in the words of the front end, with a cure where LLVM gives none.
+
+    Last, as the texts are read above in LLVM's words. A record of another
+    diagnostic is left as it came.
+    """
+    for record in records:
+        if not any(mark in record.message for mark in (RAW_REJECTION_MARK, _RAW_OUTSIDE_MARK)):
+            continue
+        text = record.message.rstrip()
+        if _LLVM_M0_CURE in text:
+            text = text.replace(
+                _LLVM_M0_CURE, ". fix:" + _LLVM_M0_CURE[1:].replace(" that code", " the instruction in quotes")
+            )
+        cure = next((cure for said, cure in _LLVM_CURES if said in text), None)
+        if cure and "fix:" not in text:
+            text = f"{text.rstrip('.')}. {cure}"
+        record.message = _none_word(text)
+        record.notes = [_none_word(note) for note in record.notes]
+
+
+def _none_word(text: str) -> str:
+    """A text of LLVM's in the word of the front end: a region of compiler="none" is a none region."""
+    # "code that is no none region" would not read: it is the code outside them.
+    text = text.replace("code that is no raw region", "code outside the none regions")
+    return _LLVM_RAW_WORD.sub(r"none \1", text)
+
+
+def _llvm_word(text: str) -> str:
+    """A text :func:`_none_word` relayed, back in the words of LLVM, which the reads of a text expect."""
+    text = text.replace("code outside the none regions", "code that is no raw region")
+    return _NONE_WORD.sub(r"raw \1", text)
 
 
 def _raw_refusal_line(table: Mapping[str, object], text: str) -> Tuple[str, int]:
@@ -962,18 +1021,22 @@ def load_report(path) -> dict:
             f"cannot read the region report {path}: {exc}. fix: pass a *.regions.json file, or the folder "
             "that holds them: the folder FLYDSL_REGION_REPORT names, or `regions` in the folder a run wrote"
         ) from exc
+    cure = (
+        "fix: pass a *.regions.json file as a compile wrote it (the folder FLYDSL_REGION_REPORT names keeps one "
+        "for every compile), not one that was edited or written by something else"
+    )
     if not isinstance(report, dict) or not isinstance(report.get("regions"), list):
-        raise RegionError(f"malformed region report {path}: expected one object with a 'regions' list")
+        raise RegionError(f"malformed region report {path}: expected one object with a 'regions' list. {cure}")
     words = {_reported_mode(mode, compiler): (mode, compiler) for mode, compiler in _LEVELS}
     for region in report["regions"]:
         if not isinstance(region, dict) or "status" not in region:
-            raise RegionError(f"malformed region report {path}: a region entry has no 'status'")
+            raise RegionError(f"malformed region report {path}: a region entry has no 'status'. {cure}")
         _added_lines_key(region)
         if "mode" in region and "compiler" not in region:
             if region["mode"] not in words:
                 raise RegionError(
                     f"malformed region report {path}: a region entry has the mode {region['mode']!r}, "
-                    f"expected one of {', '.join(words)}"
+                    f"expected one of {', '.join(words)}. {cure}"
                 )
             region["mode"], region["compiler"] = words[region["mode"]]
     for raw in raw_regions(report).values():
@@ -981,7 +1044,9 @@ def load_report(path) -> dict:
         raw["mode"], raw["compiler"] = _RAW_LEVEL
         findings = raw.get("findings", [])
         if not isinstance(findings, list) or not all(isinstance(finding, dict) for finding in findings):
-            raise RegionError(f"malformed region report {path}: 'findings' of a none region is not a list of objects")
+            raise RegionError(
+                f"malformed region report {path}: 'findings' of a none region is not a list of objects. {cure}"
+            )
         raw["finding_counts"] = _finding_counts(findings)
         raw["finding_count"] = len(findings)
     return report
@@ -1344,6 +1409,12 @@ _KIND_CURES = {
     "bad-start": "fix: ask for a place at which the whole register that holds the value starts at a multiple of its size in words, or place that whole value.",
     "overlap": "fix: give the two values places that share no register, or end the last read of one before the other is written.",
     "not one instruction": "fix: compute the value in front of the region and read it there, or keep its parts in registers of their own (`reg.rocdl.SGPR32[n]`, `reg.rocdl.VGPR32[n]`) and read the parts in the region, not a value built of them.",
+    "past-file": "fix: place the value at a register inside the register file this line names.",
+    "reserved": "fix: ask for a register that this line does not name as reserved.",
+    "two-places": "fix: place the wide value once and leave its words unplaced; to put one word in another register, write the copy as `fx.rocdl.mir`.",
+    "pin-not-met": "fix: place the value that holds the register (this line names it) somewhere else and use only the placed one, or ask for another register.",
+    "shape": "fix: end the region in front of the control flow it cannot hold (a loop with a second exit, a switch) and begin a new region behind it.",
+    "one-block": "fix: use an LLVM that has the fly-region-spans extension and do not turn its switch off.",
 }
 # Which kind a line of the region check is, by how it begins.
 _KIND_OF_LINE = (
@@ -1358,6 +1429,12 @@ _KIND_OF_LINE = (
     ("bad-start", re.compile(r"plan: .*: bad-start: ")),
     ("overlap", re.compile(r"plan: .*: overlap: ")),
     ("not one instruction", re.compile(r"(?:exact|check): .* is not an instruction-level op")),
+    ("past-file", re.compile(r"plan: .*: past-file\b")),
+    ("reserved", re.compile(r"plan: .*: reserved: ")),
+    ("two-places", re.compile(r"plan: .*: two-places\b")),
+    ("pin-not-met", re.compile(r"plan: .*: pin-not-met\b")),
+    ("shape", re.compile(r"shape: ")),
+    ("one-block", re.compile(r"one-block: ")),
 )
 # The code generator's lines name a compiler="check" region "exact"; the report uses the level's name.
 _EXACT_HEAD = re.compile(r"^(\s*)exact: (.* is not an instruction-level op: )an exact region ")
@@ -1552,10 +1629,14 @@ def check_report(report: dict) -> None:
     for where, problems in blocks:
         lines.append(f"{where}:")
         # Fail closed: a violation the report does not explain is still a violation.
-        for problem in _cured(problems, seen) or ["status is not 'ok', but the report names no failed check"]:
-            lines.append(f"  {problem}")
+        unnamed = (
+            "status is not 'ok', but the report names no failed check. fix: keep the region report with "
+            "FLYDSL_REGION_REPORT=<folder> and read the item of the kernel or of a region whose result is not 'ok'"
+        )
+        for problem in _cured(problems, seen) or [unnamed]:
+            lines.append(f"  {_none_word(problem)}")
             # LLVM knows a none region that is in the way by its number: a line says which region that is.
-            lines.extend(f"    {name}" for name in _name_regions(problem, named))
+            lines.extend(f"    {_none_word(name)}" for name in _name_regions(problem, named))
     raise RegionError("\n".join(lines), report=report)
 
 
@@ -1783,10 +1864,14 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
     that has a ``compiler="none"`` region nobody declared.
     """
     kernel = report.get("kernel", "?")
+    cure = (
+        "fix: compile with the LLVM build that goes with this FlyDSL (the region pass of another build writes a "
+        "report for other code), and keep the report with FLYDSL_REGION_REPORT=<folder> to see what it holds"
+    )
     if kernel_mode is not None and report.get("kernel_mode") != kernel_mode:
         raise RegionError(
             f"the region report of {kernel} says kernel mode {report.get('kernel_mode')!r}, "
-            f"the kernel was traced with {kernel_mode!r}",
+            f"the kernel was traced with {kernel_mode!r}. {cure}",
             report=report,
         )
     parts = region_parts(report)
@@ -1799,13 +1884,14 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
             if rid not in raw:
                 raise RegionError(
                     f'region "{info.name}" (id {rid}) was declared compiler="none", but the region report of '
-                    f"{kernel} has no such region under {under!r}",
+                    f"{kernel} has no such region under {under!r}. {cure}",
                     report=report,
                 )
             continue
         if rid not in parts:
             raise RegionError(
-                f'region "{info.name}" (id {rid}) was declared, but the region report of {kernel} has no such region',
+                f'region "{info.name}" (id {rid}) was declared, but the region report of {kernel} has no such region. '
+                f"{cure}",
                 report=report,
             )
         declared = _level({"mode": info.mode, "compiler": info.compiler})
@@ -1813,14 +1899,16 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
             if _level(part) != declared:
                 raise RegionError(
                     f'region "{info.name}" was declared {declared!r}, the region report of {kernel} '
-                    f"says {_level(part)!r}",
+                    f"says {_level(part)!r}. {cure}",
                     report=report,
                 )
         if info.compiler == "check" and len(parts[rid]) > 1:
             names = ", ".join(str(part.get("part")) for part in parts[rid])
             raise RegionError(
                 f'region "{info.name}" is compiler="check" and has {len(parts[rid])} parts ({names}): '
-                "such a region is straight-line code in one block, without a branch, a loop or a region inside",
+                "such a region is straight-line code in one block, without a branch, a loop or a region inside. "
+                'fix: end the region in front of the branch or loop, or write compiler="assist" on it, which may '
+                "hold them",
                 report=report,
             )
     for rid in raw:
@@ -1828,7 +1916,7 @@ def check_complete(report: dict, regions: Mapping[int, RegionInfo], kernel_mode:
         if rid not in regions:
             raise RegionError(
                 f'the region report of {kernel} has a compiler="none" region (id {rid}) under {under!r}, but no '
-                "such region was declared",
+                f"such region was declared. {cure}",
                 report=report,
             )
 
@@ -2534,7 +2622,10 @@ def _read_lock(path) -> Tuple[int, Dict[str, List[str]]]:
     except FileNotFoundError:
         return LOCK_FORMAT, sections
     except (OSError, ValueError) as exc:
-        raise RegionError(f"cannot read the region lock {path}: {exc}") from exc
+        raise RegionError(
+            f"cannot read the region lock {path}: {exc}. fix: make the file readable and compile again, or delete "
+            "it and write it again with FLYDSL_REGION_LOCK=update"
+        ) from exc
     if not text.strip():
         return LOCK_FORMAT, sections
     first = _LOCK_FORMAT_LINE.match(text.lstrip())
@@ -2546,7 +2637,10 @@ def _read_lock(path) -> Tuple[int, Dict[str, List[str]]]:
         if line.startswith("[") and line.endswith("]"):
             current = sections.setdefault(line[1:-1], [])
         elif current is None:
-            raise RegionError(f"malformed region lock {path}: {line!r} is outside a section")
+            raise RegionError(
+                f"malformed region lock {path}: {line!r} is outside a section. fix: delete the lines in front of the "
+                "first [section] header, or delete the file and write it again with FLYDSL_REGION_LOCK=update"
+            )
         else:
             current.append(line)
     return fmt, sections
@@ -2587,7 +2681,10 @@ def _read_comments(path) -> Dict[str, List[str]]:
     except FileNotFoundError:
         return comments
     except (OSError, ValueError) as exc:
-        raise RegionError(f"cannot read the region lock {path}: {exc}") from exc
+        raise RegionError(
+            f"cannot read the region lock {path}: {exc}. fix: make the file readable and compile again, or delete "
+            "it and write it again with FLYDSL_REGION_LOCK=update"
+        ) from exc
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("[") and line.endswith("]"):

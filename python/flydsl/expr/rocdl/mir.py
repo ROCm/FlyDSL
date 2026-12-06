@@ -52,7 +52,10 @@ def _ods(name):
 
     op = getattr(_rocdl, name, None)
     if op is None:
-        raise AttributeError(f"ROCDL op not found: {name} (needs the local fly-machine-op LLVM patch)")
+        raise AttributeError(
+            f"ROCDL op not found: {name} (needs the local fly-machine-op LLVM patch). "
+            "fix: build FlyDSL with an LLVM that has the fly-machine-op patch (thirdparty/llvm-extensions)"
+        )
     return op
 
 
@@ -119,10 +122,15 @@ def _on_registers(region, opcode, operands, keywords) -> None:
         if isinstance(operand, bool) or not isinstance(operand, (str, int)):
             raise TypeError(
                 f'mir: operand {number} of {opcode} is a {type(operand).__name__}: in the compiler="none" region '
-                f'"{region.name}" an operand is a register or a label (str) or an immediate (int), not a value'
+                f'"{region.name}" an operand is a register or a label (str) or an immediate (int), not a value. '
+                'fix: write a register name ("v100"), a label or an int here; a value goes into the region with '
+                "r.bind and out of it with r.read"
             )
         if isinstance(operand, int) and not -(1 << 63) <= operand < (1 << 64):
-            raise ValueError(f"mir: operand {number} of {opcode} does not fit 64 bits: {operand}")
+            raise ValueError(
+                f"mir: operand {number} of {opcode} does not fit 64 bits: {operand}. "
+                "fix: write an immediate from -2**63 to 2**64 - 1"
+            )
     region._instruction(opcode, operands)
 
 
@@ -209,22 +217,26 @@ def mir(opcode, *operands, type=None, out=None, side_effects=None, keep=None, sc
     position of the write among the other instructions matters. VCC cannot be
     connected on a wave32 target.
 
-    **A load into LDS and the waits.** A load into LDS written this way is a
-    write to LDS for the compiler's waits: every later LDS read or write
-    waits for it (``s_waitcnt vmcnt(0)``). ``alias=(scopes, noalias)`` gives
-    the instruction the alias scopes that ``alias_scopes`` and
+    **A load into LDS and the waits.** The compiler adds the wait for a load
+    into LDS (``s_waitcnt vmcnt``) in front of an LDS read or write only where
+    it finds that the access may depend on the load, and it does not always
+    find that: a load written without ``alias=`` is not waited for by a read
+    that has alias information of its own, such as the scope LLVM gives each
+    LDS variable of a kernel that has two or more. ``alias=(scopes, noalias)``
+    gives the instruction the alias scopes that ``alias_scopes`` and
     ``noalias_scopes`` are on a load or on ``raw_ptr_buffer_load_lds``: the
-    scopes of the LDS it accesses and the scopes it does not touch. A later
-    LDS read or write then waits for the load only if it may alias it by its
-    own scopes, or if it has none::
+    scopes of the LDS it accesses and the scopes it does not touch. Alias
+    scopes only tell the compiler that two LDS accesses do not alias, so it
+    adds no wait between them::
 
         buf = [ir.Attribute.parse(f'#llvm.alias_scope<id = "k.buf{i}", domain = {domain}>') for i in range(2)]
         fx.rocdl.mir("BUFFER_LOAD_DWORDX4_LDS_OFFEN", voffset, rsrc, soffset, 0, 0, False, False, m0=m0,
                     alias=([buf[0]], [buf[1]]))  # a read tagged buf[1] does not wait for it
 
-    The scopes are a promise that nothing checks. For every read they
-    declare apart from a load, the wait is the author's: the kernel has to
-    have its own ``s_waitcnt`` before it reads what the load wrote.
+    The scopes are a promise that nothing checks, and the region report does
+    not show a wait that is missing: nothing flags it. Where a read does depend
+    on the load, write the wait yourself, ``fx.rocdl.wait(...)`` in front of the
+    read, or give the load and the read scopes that say they alias.
 
     **A result that is not used.** ``out=`` places a result for the code
     that reads it. Where nothing reads the result, the registers of ``out=``
@@ -354,10 +366,16 @@ def mir(opcode, *operands, type=None, out=None, side_effects=None, keep=None, sc
 
     types = [] if type is None else list(type) if isinstance(type, (tuple, list)) else [type]
     if len(types) > 2:
-        raise ValueError(f"mir: an instruction has at most two results, got {len(types)} types")
+        raise ValueError(
+            f"mir: an instruction has at most two results, got {len(types)} types. "
+            "fix: write type= with the results the instruction has, at most two"
+        )
     outs = [None] * len(types) if out is None else list(out) if isinstance(out, (tuple, list)) else [out]
     if len(outs) != len(types):
-        raise ValueError(f"mir: out names {len(outs)} register(s) for {len(types)} result(s)")
+        raise ValueError(
+            f"mir: out names {len(outs)} register(s) for {len(types)} result(s). "
+            "fix: write one entry of out= for each type in type=, None for a result that needs no register"
+        )
     if keep is None:
         keep = getattr(_kept, "enabled", False)
     elif not keep and current_compiler() == "check":
@@ -368,7 +386,10 @@ def mir(opcode, *operands, type=None, out=None, side_effects=None, keep=None, sc
     if side_effects is None:
         side_effects = keep or not types
     if not types and not side_effects:
-        raise ValueError("mir: an instruction without a result has side effects")
+        raise ValueError(
+            "mir: an instruction without a result has side effects. "
+            "fix: leave side_effects=False out, or write type= for the result"
+        )
     # Without side effects two identical ops are one before LLVM ever selects them.
     if keep and not side_effects:
         raise ValueError("mir: keep=True needs side_effects=True")
@@ -397,7 +418,10 @@ def mir(opcode, *operands, type=None, out=None, side_effects=None, keep=None, sc
         if not isinstance(alias, (tuple, list)) or len(alias) != 2:
             raise ValueError("mir: alias= takes a pair (scopes, noalias) of alias-scope attribute lists")
         if not side_effects:
-            raise ValueError("mir: alias= is for an instruction that reads or writes LDS, which has side effects")
+            raise ValueError(
+                "mir: alias= is for an instruction that reads or writes LDS, which has side effects. "
+                "fix: write side_effects=True with alias=, or leave alias= out"
+            )
         attrs["alias_scopes"], attrs["noalias_scopes"] = (_scope_array(scopes) for scopes in alias)
     if side_effects:
         emitted = _ods("fly_mir_se")(result_types, opcode, values, keep=keep or None, **attrs)

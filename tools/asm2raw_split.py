@@ -933,8 +933,9 @@ def write(lifted, arch: str, regions, labels: dict, wires=None, launch=(), helpe
 # What LLVM says of the regions
 
 _VALUE_REGISTER = re.compile(r"([sva])(?:(\d+)|\[(\d+):(\d+)\])")
-_REFUSAL = re.compile(r"fly\.mir\.raw: raw region (\d+): (.*)")
-_REGION_NAME = re.compile(r'raw region (\d+) is the region "([^"]+)"')
+# LLVM says "raw region", the error of the compile relays it as "none region".
+_REFUSAL = re.compile(r"fly\.mir\.raw: (?:raw|none) region (\d+): (.*)")
+_REGION_NAME = re.compile(r'(?:raw|none) region (\d+) is the region "([^"]+)"')
 
 
 def singles(names):
@@ -954,7 +955,7 @@ def refusals(stderr: str) -> list:
     """[(the region's name, LLVM's text)] of every region that LLVM refused in a compile."""
     named = dict(_REGION_NAME.findall(stderr))
     found = (_REFUSAL.search(line) for line in stderr.splitlines())
-    return [(named.get(m.group(1), f"raw region {m.group(1)}"), m.group(2).strip()) for m in found if m]
+    return [(named.get(m.group(1), f"none region {m.group(1)}"), m.group(2).strip()) for m in found if m]
 
 
 def compile_py(py_path: str, built: str, arch: str, workdir: str):

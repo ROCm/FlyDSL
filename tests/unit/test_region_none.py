@@ -782,7 +782,9 @@ def test_the_none_level_goes_with_a_written_manual_mode(mode):
     arguments = {} if mode is None else {"mode": mode}
     with pytest.raises(ValueError, match='compiler= goes with a written mode="manual"') as no:
         fx.region("k", compiler="none", **arguments)
-    assert str(no.value).endswith(f"got mode={mode!r}, compiler='none'")
+    assert str(no.value).endswith(
+        f"got mode={mode!r}, compiler='none'. fix: write mode=\"manual\" on the region, or leave compiler= out"
+    )
 
 
 @pytest.mark.parametrize("switch", ["k=auto", "k=manual", "*=auto,k=manual"])
@@ -862,7 +864,7 @@ def test_what_llvm_refuses_is_a_region_error_with_its_text_at_the_line_of_the_in
         _compile(monkeypatch, _with(*instruction), IDS)
     message = _refused(no, "refused by llvm")
     # An item counts the label in front of the instruction; the line is the one of the instruction.
-    assert f"fly.mir.raw: raw region 1: item 2: {text}" in message
+    assert f"fly.mir.raw: none region 1: item 2: {text}" in message
     assert "DSL Traceback (most recent operation last):" in message and "fx.rocdl.mir(*instruction)" in message
 
 
@@ -886,7 +888,7 @@ def test_a_branch_reaches_as_far_as_its_field_and_no_further(monkeypatch):
         _compile(monkeypatch, _reach(32768))
     # A pos counts instructions only: the label in front of the branch is not one.
     message = _refused(no, "branch out of reach")
-    assert "raw region 1: pos 0 ('S_BRANCH'): the label 'end' is 131076 bytes ahead, out of the reach" in message
+    assert "none region 1: pos 0 ('S_BRANCH'): the label 'end' is 131076 bytes ahead, out of the reach" in message
 
 
 def test_a_read_of_v1_at_launch_is_refused_where_the_target_packs_the_work_item_ids(monkeypatch):
@@ -900,7 +902,7 @@ def test_a_read_of_v1_at_launch_is_refused_where_the_target_packs_the_work_item_
         _compile(monkeypatch, body, {"launch_ids": {"workitem": "xyz"}})
     message = _refused(no, "reads v1 at launch")
     assert (
-        "raw region 1: pos 0 ('V_ADD_U32_e64'): reads v1 at launch: this target packs the work-item ids into v0 "
+        "none region 1: pos 0 ('V_ADD_U32_e64'): reads v1 at launch: this target packs the work-item ids into v0 "
         "and loads no id into v1" in message
     )
 
@@ -924,7 +926,7 @@ def test_a_read_of_a_register_the_hardware_does_not_load_names_its_line_and_the_
     with pytest.raises(region_report.RegionError) as no:
         _compile(monkeypatch, _reads_an_id, hints)
     message = _refused(no, "reads the id z")
-    assert "raw region 1: pos 2 ('S_CMP_LT_U32'): reads s4 at launch: the hardware loads" in message
+    assert "none region 1: pos 2 ('S_CMP_LT_U32'): reads s4 at launch: the hardware loads" in message
     assert "note: compile hint launch_ids: what the hardware loads into registers at launch" in message
     assert _raw(_compile(monkeypatch, _reads_an_id, IDS))["launch_registers"] == ["s4"]
 
@@ -976,7 +978,7 @@ def test_a_descriptor_hint_below_the_use_names_the_register_the_hint_and_the_lin
     with pytest.raises(region_report.RegionError) as no:
         _compile(monkeypatch, _uses(*instruction), {hint: count})
     message = _refused(no, "beyond the declared count")
-    assert f"raw region 1: pos 1 ('{instruction[0]}'): {text}" in message
+    assert f"none region 1: pos 1 ('{instruction[0]}'): {text}" in message
     assert f"note: compile hint {hint}: the registers the kernel descriptor declares" in message
     # One more, and the descriptor declares the register.
     declared = _raw(_compile(monkeypatch, _uses(*instruction), {hint: count + 1}))["descriptor"]
@@ -992,7 +994,7 @@ def test_a_refusal_that_names_no_instruction_is_at_the_with_statement(monkeypatc
     with pytest.raises(region_report.RegionError) as no:
         _compile(monkeypatch, body, {"descriptor_vgprs": 0})
     message = _refused(no, "the region itself")
-    assert 'raw region 1: "amdgpu-fly-mir-raw-vgprs"="0": expected the number of vector registers' in message
+    assert 'none region 1: "amdgpu-fly-mir-raw-vgprs"="0": expected the number of vector registers' in message
     assert "note: compile hint descriptor_vgprs: the registers the kernel descriptor declares" in message
 
 
@@ -1018,7 +1020,7 @@ def test_the_kernel_of_a_refusal_is_the_function_llvm_names(monkeypatch):
     with pytest.raises(region_report.RegionError) as no:
         flyc.compile(launch, 0, 5, compile_only=True)
     message = _refused(no, "in the second kernel")
-    assert "in function second_" in message and "raw region 1: item 0: unknown machine instruction" in message
+    assert "in function second_" in message and "none region 1: item 0: unknown machine instruction" in message
 
 
 def test_a_refused_kernel_leaves_no_object(monkeypatch, tmp_path):
@@ -1466,25 +1468,25 @@ _EXTERNAL = {
         _with("S_NO_SUCH", "s5"),
         IDS,
         "refused by llvm",
-        "raw region 1: item 2: unknown machine instruction 'S_NO_SUCH'",
+        "none region 1: item 2: unknown machine instruction 'S_NO_SUCH'",
     ),
     "a branch out of reach": (
         _reach(32768),
         None,
         "branch out of reach",
-        "raw region 1: pos 0 ('S_BRANCH'): the label 'end' is 131076 bytes ahead, out of the reach",
+        "none region 1: pos 0 ('S_BRANCH'): the label 'end' is 131076 bytes ahead, out of the reach",
     ),
     "a register the hardware does not load": (
         _reads_an_id,
         None,
         "reads the id z",
-        "raw region 1: pos 2 ('S_CMP_LT_U32'): reads s4 at launch: the hardware loads",
+        "none region 1: pos 2 ('S_CMP_LT_U32'): reads s4 at launch: the hardware loads",
     ),
     "a register beyond the declared count": (
         _uses("S_MOV_B32", "s20", 0),
         {"descriptor_sgprs": 20},
         "beyond the declared count",
-        'raw region 1: pos 1 (\'S_MOV_B32\'): uses s20: "amdgpu-fly-mir-raw-sgprs"="20" declares s0 to s19',
+        'none region 1: pos 1 (\'S_MOV_B32\'): uses s20: "amdgpu-fly-mir-raw-sgprs"="20" declares s0 to s19',
     ),
 }
 

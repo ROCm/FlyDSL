@@ -1147,6 +1147,18 @@ def copy(copy_atom, src, dst, *, pred=None, **kwargs):
     return fly.copy(copy_atom.set_value(kwargs) if kwargs else copy_atom, src, dst, pred=pred)
 
 
+def _static_count(int_tuple_type):
+    """The product of the leaves of a shape type, or ``None`` if one of them is not static."""
+    if not int_tuple_type.is_static:
+        return None
+    if int_tuple_type.is_leaf:
+        return int_tuple_type.get_static_leaf_int
+    count = 1
+    for i in builtins.range(int_tuple_type.rank):
+        count *= _static_count(int_tuple_type.at(i))
+    return count
+
+
 @dsl_loc_tracing
 def gemm(
     mma_atom,
@@ -1207,6 +1219,18 @@ def gemm(
             # Ranks 1 and 3 mixed: either a whole operand or a slice was meant.
             cure = f"for the whole tile, {tiled}; for one atom, {one_atom}"
         raise ValueError(f"GEMM requires rank-1 fragments or rank-2/3 A/B with rank-3 C/D, got {got}. fix: {cure}")
+
+    if ranks[0] == 1 and isinstance(mma_atom, MmaAtom):
+        # Otherwise the lowering of the atom call fails as a legalization that names neither the call nor C.
+        values = _static_count(mma_atom.type.tv_layout_c.shape.at(1))
+        for name, tensor in (("D", d), ("C", c)):
+            count = _static_count(size(tensor.shape).type)
+            if values and count and count != values:
+                raise ValueError(
+                    f"GEMM of one atom: {name} has {count} values, but the atom's accumulator holds {values} per "
+                    "thread. fix: pass the whole accumulator of one atom, made rank 1: "
+                    "`fx.make_view(fx.get_iter(acc), fx.coalesce(acc.layout))` of `acc = frag_C[None, m, n]`"
+                )
 
     if ranks[0] == 3:
 

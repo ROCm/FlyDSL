@@ -321,7 +321,7 @@ def test_an_int_is_the_constant_of_one_register_or_of_a_pair(monkeypatch, regist
 def test_an_int_fits_its_register(monkeypatch, register, value, bits):
     with pytest.raises(ValueError, match=f'of region "k": {value} does not fit the {bits} bits of ') as no:
         _prepare(monkeypatch, _binds(register, value))
-    assert str(no.value).endswith(f"bits of {register}")
+    assert str(no.value).endswith(f"bits of {register}. fix: bind a value from {-(2 ** (bits - 1))} to {2**bits - 1}")
 
 
 def test_bind_is_for_a_none_region_and_written_inside_it(monkeypatch):
@@ -807,7 +807,9 @@ def test_what_llvm_refuses_of_a_read_is_an_error_of_the_compile(monkeypatch):
             r.read("s85", fx.Int32)
 
     # Which registers the region writes is LLVM's to say: nothing in the front end knows.
-    with pytest.raises(region_report.RegionError, match="the value read from s85 is neither written by the raw region"):
+    with pytest.raises(
+        region_report.RegionError, match="the value read from s85 is neither written by the none region"
+    ):
         _compile(monkeypatch, body)
 
 

@@ -424,10 +424,10 @@ REGION_GPU=none $RUN 600 'python3 $REPO/tools/asm2raw.py $PWD/kernel.co --out $P
   x, y, z and the work-item id x, or with a rounding mode or a private segment (`the launch state cannot be
   reproduced: ...`, each named with its descriptor field, also the reason on every `--ranges` line); what
   LLVM refuses in a region inside other code, in its words (`range1: LLVM refuses: reads scc before the raw
-  region writes it ...: a flag cannot be passed into a raw region`). An empty or malformed `--split`
+  region writes it ...: a flag cannot be passed into a none region`). An empty or malformed `--split`
   argument is a usage error (exit 2). A branch through a register is not lifted at all. A register one
   region writes on one path only and a later one reads fails only at `--check`: `the value read from s85 is
-  neither written by the raw region on every path nor bound`, `SPLIT FAILED: it did not compile;
+  neither written by the none region on every path nor bound`, `SPLIT FAILED: it did not compile;
   my_kernel.split.py and its code object are not kept`.
 - Expect: `launch_ids` and `descriptor_*` are not written in a split kernel, so the descriptor's register
   counts are the compiler's; read `register counts (reference)` as a reference, not a difference. Most

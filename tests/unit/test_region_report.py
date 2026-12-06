@@ -2415,11 +2415,12 @@ def test_a_refusal_of_llvm_gets_the_line_of_what_it_names():
     assert [(record.chain[0].filename, record.chain[0].line) for record in error.diagnostics] == list(lines.values())
     assert all(len(record.chain) == 1 for record in error.diagnostics)
     # LLVM knows the region by its number: a note says which region of the kernel that is, in front of a hint.
-    name, hint = 'raw region 1 is the region "count"', "the hint"
-    notes = [[name], [name], [name, hint], [name], ['raw region 1 is the region "k"'], [name], []]
+    name, hint = 'none region 1 is the region "count"', "the hint"
+    notes = [[name], [name], [name, hint], [name], ['none region 1 is the region "k"'], [name], []]
     assert [record.notes for record in error.diagnostics] == notes
-    # LLVM's text is the text of the error.
-    assert all(text in str(error) for text in lines) and "  note: the hint" in str(error)
+    # LLVM's text is the text of the error, in the words of the front end.
+    relayed = [re.sub(r"\braw (regions?)\b", r"none \1", text) for text in lines]
+    assert all(text in str(error) for text in relayed) and "  note: the hint" in str(error)
 
     # Nothing says where: the place the diagnostic came with stays.
     unplaced = rr.raw_refusal(

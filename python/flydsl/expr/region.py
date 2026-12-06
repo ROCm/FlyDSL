@@ -335,7 +335,8 @@ def _parse_modes(spec, source: str) -> dict:
             raise retired('the switch value "exact"', source)
         if mode in COMPILERS:
             raise ValueError(
-                f"{source}: {mode!r} is a compiler level, which is written in the source (compiler=); {_SWITCH_SETS}"
+                f"{source}: {mode!r} is a compiler level, which is written in the source (compiler=); {_SWITCH_SETS}. "
+                f'fix: write "manual" or "auto" in the switch, and write compiler={mode!r} on the region in the source'
             )
         if name == "*":
             raise ValueError(f'{source}: a kernel\'s mode must be "auto" or "manual", got {mode!r}')
@@ -385,7 +386,9 @@ def check_switch_names(compile_hints: dict, bases) -> None:
         missing = sorted(name for name in named if name != "*" and name not in bases)
         if not missing:
             continue
-        text = f"{source}: no region is named {', '.join(map(repr, missing))}; {there}"
+        names = ", ".join(map(repr, missing))
+        how = "name one of them" if bases else "write the region in the kernel with fx.region(...)"
+        text = f"{source}: no region is named {names}; {there}. fix: {how}, or drop {names} from {source}"
         if source == _HINT:
             raise ValueError(text)
         warnings.warn(RegionWarning(text), stacklevel=2)
@@ -645,7 +648,10 @@ def _bound_value(call: str, name: str, register: str, value):
                 f"(32 bits) or of a pair (64). Bind a value of the size of {register}"
             )
         if not -(1 << (bits - 1)) <= value < (1 << bits):
-            raise ValueError(f"{where}: {value} does not fit the {bits} bits of {register}")
+            raise ValueError(
+                f"{where}: {value} does not fit the {bits} bits of {register}. "
+                f"fix: bind a value from {-(1 << (bits - 1))} to {(1 << bits) - 1}"
+            )
         from .._mlir.dialects import arith
 
         # A pattern with the top bit set is that constant: the type has no sign.
@@ -943,7 +949,7 @@ class region:
         if compiler is not _NOT_WRITTEN and mode != "manual":
             raise ValueError(
                 f'region "{name}": compiler= goes with a written mode="manual", got mode={mode!r}, '
-                f"compiler={compiler!r}"
+                f'compiler={compiler!r}. fix: write mode="manual" on the region, or leave compiler= out'
             )
         if hazards is not _NOT_WRITTEN and hazards not in HAZARDS:
             raise _refused(hazards, str)(f"region hazards must be one of {', '.join(HAZARDS)}, got {hazards!r}")
@@ -992,12 +998,13 @@ class region:
                 f'region "{name}": hoist=True is written only with mode="manual" and compiler="assist", got '
                 f"mode={mode!r}, compiler={level!r}: "
                 + (
-                    'write mode="manual" on the region itself'
+                    'mode= is not written. fix: write mode="manual" on the region itself, or leave hoist= out'
                     if mode is None
                     else (
-                        'in "auto" code the compiler moves loop invariants anyway'
+                        'in "auto" code the compiler moves loop invariants anyway. fix: leave hoist= out'
                         if mode != "manual"
-                        else f'a compiler="{level}" region is emitted as written, nothing leaves it'
+                        else f'a compiler="{level}" region is emitted as written, nothing leaves it. '
+                        'fix: leave hoist= out, or write compiler="assist"'
                     )
                 )
             )
@@ -1044,12 +1051,15 @@ class region:
         if outer is not None and outer.compiler == "check":
             raise ValueError(
                 f'region "{self.base_name}" is inside the compiler="check" region "{outer.name}": '
-                "such a region is straight-line code and holds no other region"
+                "such a region is straight-line code and holds no other region. "
+                f'fix: write region "{self.base_name}" in front of or behind region "{outer.name}", not inside it'
             )
         if outer is not None and outer.compiler == COMPILER_NONE:
             raise ValueError(
                 f'region "{self.base_name}" is inside the compiler="{COMPILER_NONE}" region "{outer.name}": '
-                "such a region holds machine instructions (fx.rocdl.mir), labels, r.bind and r.read, and no other region"
+                "such a region holds machine instructions (fx.rocdl.mir), labels, r.bind and r.read, and no other "
+                f'region. fix: write region "{self.base_name}" in front of or behind region "{outer.name}", '
+                "not inside it"
             )
         if outer is not None and self.declared_compiler == COMPILER_NONE:
             raise ValueError(
@@ -1163,7 +1173,8 @@ class region:
         if block != self._block:
             raise ValueError(
                 f'region "{self.name}" ends in another block than it begins in: a region begins and ends at the '
-                "same level of the code, around the branches and loops it holds"
+                "same level of the code, around the branches and loops it holds. fix: write each branch or loop "
+                "wholly inside the with block or wholly outside it"
             )
         if self.compiler == "check":
             inside = False
@@ -1173,7 +1184,8 @@ class region:
                 elif inside and len(op.operation.regions):
                     raise ValueError(
                         f'region "{self.name}" is compiler="check" and must be straight-line code without a '
-                        f"dynamic loop or branch: {op.operation.name} is inside it"
+                        f"dynamic loop or branch: {op.operation.name} is inside it. fix: end the region in front of "
+                        'the loop or branch, or write compiler="assist" on it, which may hold them'
                     )
                 elif inside and op.operation.name == "llvm.inline_asm":
                     # The op of a raw builder has no source line of its own: the message quotes its text.
@@ -1261,7 +1273,10 @@ class region:
                 f'compiler="{COMPILER_NONE}"). Region "{self.base_name}" is compiler="{self.declared_compiler}"'
             )
         if none_region() is not self:
-            raise ValueError(f'{what} is written inside the with block of region "{self.base_name}"')
+            raise ValueError(
+                f'{what} is written inside the with block of region "{self.base_name}". fix: move the call into '
+                "that with block, or call it on the region it is for"
+            )
 
     def _order(self, what: str, bind: bool = False) -> None:
         """The order of what a ``compiler="none"`` region holds, in one place: binds, instructions and labels, reads."""
@@ -1287,7 +1302,10 @@ class region:
         if not isinstance(name, str) or not _LABEL.match(name):
             raise _refused(name, str)(f"label: a label is a name that matches {_LABEL.pattern}, got {name!r}")
         if name in self._labels:
-            raise ValueError(f'label: {name!r} is defined twice in region "{self.name}"')
+            raise ValueError(
+                f'label: {name!r} is defined twice in region "{self.name}". fix: give each label of the region '
+                "a name of its own"
+            )
         self._nothing_else()
         self._labels.add(name)
         self._items.append((name, _user_position()))
@@ -1330,7 +1348,8 @@ class region:
         if self._block.owner.operation.name != "gpu.func":
             raise ValueError(
                 f'r.exit("{name}"): region "{self.name}" stands under an if or in a loop: a region with an exit is a '
-                "statement at the top level of the kernel"
+                "statement at the top level of the kernel. fix: write the region at the top level of the kernel, "
+                "not under an if or in a loop"
             )
         made = _Exit(name)
         made.region = self
@@ -1353,7 +1372,10 @@ class region:
         call = f'r.bind("{register}", ...)'
         self._order(call, bind=True)
         if any(register == bound for bound, _value, _place in self._bound):
-            raise ValueError(f'{call}: {register} is bound twice in region "{self.name}": a register is bound once')
+            raise ValueError(
+                f'{call}: {register} is bound twice in region "{self.name}": a register is bound once. '
+                "fix: drop one of the two binds, or bind the second value to another register"
+            )
         self._nothing_else()
         self._bound.append((register, _bound_value(call, self.name, register, value), _user_position()))
         # The constant of a Python int is the region's own.
@@ -1557,18 +1579,20 @@ class place:
         if stack:
             raise ValueError(
                 f'fx.place("{name}") is a statement at the top level of the kernel: it stands inside the region '
-                f'"{stack[-1].name}". End the region in front of it'
+                f'"{stack[-1].name}". fix: end the region in front of it'
             )
         func = _enclosing_kernel()
         block = ir.InsertionPoint.current.block
         if block.owner.operation.name != "gpu.func":
             raise ValueError(
-                f'fx.place("{name}") is a statement at the top level of the kernel: it stands under an if or in a loop'
+                f'fx.place("{name}") is a statement at the top level of the kernel: it stands under an if or in a '
+                "loop. fix: write it at the top level of the kernel"
             )
         state = _kernel_places(func)
         if name in state.places:
             raise ValueError(
-                f'fx.place("{name}"): the kernel has a place "{name}" already: a place name is used once in a kernel'
+                f'fx.place("{name}"): the kernel has a place "{name}" already: a place name is used once in a kernel. '
+                "fix: give the second place another name"
             )
         self.name = name
         self._position = _user_position()

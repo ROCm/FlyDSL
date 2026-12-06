@@ -863,7 +863,10 @@ def test_a_switch_that_names_no_region_is_an_error_for_the_hint_and_a_warning_fo
         # a helper traced twice declares "mma" and "mma.2", and a switch names both as "mma".
         monkeypatch.delenv("FLYDSL_REGION_MODE")
         region_mod.check_switch_names({"region_mode": "mma=manual,epi=auto"}, ["mma", "mma", "epi"])
-    with pytest.raises(ValueError, match="no region is named 'mma.2'; the regions of this compile are: epi, mma$"):
+    with pytest.raises(
+        ValueError,
+        match="no region is named 'mma.2'; the regions of this compile are: epi, mma\\. fix: name one of them",
+    ):
         region_mod.check_switch_names({"region_mode": "mma.2=manual"}, ["mma", "mma", "epi"])
 
 

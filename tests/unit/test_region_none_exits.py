@@ -970,7 +970,7 @@ def test_a_read_behind_the_block_of_two_entries_keeps_its_line(monkeypatch):
     (record,) = [record for record in no.value.diagnostics if "the read of s60 " in record.message]
     (frame,) = record.chain
     assert (frame.filename, frame.line) == (__file__, _line("two ways in, read of s60 at second"))
-    assert record.notes == ['raw region 1 is the region "front"', _TWO_ENTRIES_NOTE]
+    assert record.notes == ['none region 1 is the region "front"', _TWO_ENTRIES_NOTE]
 
 
 def test_the_same_read_at_two_places_stays_two_reads(monkeypatch, tmp_path, capsys):
@@ -1069,16 +1069,16 @@ def test_the_note_of_a_shape_goes_by_the_start_of_the_name_of_the_block(block, n
     record = DiagRecord(f"in function kernel_0 void (i64, i32): fly.mir.raw: {_ALSO_REACHED}, the block {block}")
     region_report.name_refusals([record], _place_kernels())
     assert [(frame.filename, frame.line) for frame in record.chain] == [("kernel.py", 51)]
-    assert record.notes == ['raw region 3 is the region "j"'] + ([note] if note else [])
+    assert record.notes == ['none region 3 is the region "j"'] + ([note] if note else [])
     # Named once, also when the text is named again.
     region_report.name_refusals([record], _place_kernels())
-    assert record.notes == ['raw region 3 is the region "j"'] + ([note] if note else [])
+    assert record.notes == ['none region 3 is the region "j"'] + ([note] if note else [])
 
 
 def test_a_text_about_other_code_gets_no_note_of_a_shape():
     record = DiagRecord("in function kernel_0 void (i64): fly.mir: raw region 3 is in the way, the block %irr.guard")
     region_report.name_refusals([record], _place_kernels())
-    assert record.notes == ['raw region 3 is the region "j"']
+    assert record.notes == ['none region 3 is the region "j"']
 
 
 def test_the_two_shapes_have_one_definition_and_the_notes_begin_with_it():

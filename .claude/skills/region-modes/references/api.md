@@ -265,9 +265,12 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
 - gfx942 and gfx950 want one wait state between the write of M0 and a load into LDS: put an instruction of your own
   between them, or the compiler adds `s_nop 0` (counted in the report; `example_min.py lds` shows both; in a
   `compiler="check"` region under `"warn"` or `"error"` it is a finding, and the `s_nop` is not added).
-- A load into LDS without `alias=` makes every later LDS read or write wait for it (`s_waitcnt vmcnt(0)`). The
-  scopes are the kernel's own alias scopes; they are a promise nothing checks: the waits for the reads you
-  declare apart are yours.
+- A load into LDS written without `alias=` is not waited for by a read that has alias information of its own (the
+  scope LLVM gives each LDS variable of a kernel that has two or more, or scopes you wrote): the compiler adds the
+  wait (`s_waitcnt vmcnt`) only where it finds that the access may depend on the load. `alias=` gives scopes that
+  say two LDS accesses do not alias, so it adds no wait between them. The scopes are a promise nothing checks, and
+  the region report does not show a wait that is missing: where a read depends on the load, write
+  `fx.rocdl.wait(...)` in front of it, or give the load and the read scopes that say they alias.
 - When inline asm becomes `mir` in `"assist"` code or in a check region under `hazards="fix"`, delete its
   hand-written hazard nops: the compiler now sees the instructions and adds its own on top. In a
   `compiler="check"` region under `"warn"` or `"error"` on gfx942 and gfx950 the compiler adds none: keep the
