@@ -352,11 +352,9 @@ one or deleted there: ...`, and the column `hoisted` counts them with the `hoist
 left made identical and the compiler then merged is in the line `  region "<name>": N instructions folded or
 merged away: ...`. Both lines stand in the block `allowed, no action:` behind the regions, by region name (with
 `--listing` each instruction under its line); neither is the violation `removed` of an instruction-level op, and
-the status stays `ok`. A written `fx.rocdl.mir` with `side_effects=True` that nothing kept reads is said apart (one
-without `side_effects=` is deleted with no line), in front of that block:
-`<region>: removed: the fx.rocdl.mir at <where> (<ir>) is in no emitted instruction: nothing that is kept read its
-result, so it was deleted as dead code, with what only it read. fix: use its result in code that is kept, such as a
-store`; the status is unchanged.
+the status stays `ok`. A `fx.rocdl.mir` written in a manual region that is in no emitted instruction is said apart,
+in front of that block. With `side_effects=True`, deleted as dead code: `<region>: removed: the fx.rocdl.mir at <where> (<ir>) is in no emitted instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it read. fix: use its result in code that is kept, such as a store`. Without it, deleted or merged
+with an identical one before LLVM got it: `<region>: removed: the fx.rocdl.mir("<opcode>") at <file>:<line> is in no emitted instruction: nothing read its result, so the compiler deleted it before code generation, or it was identical to one written before it and became that one. fix: use its result in code that is kept, such as a store; write two identical ones once and use the value twice` (`at <file>:<line>` where the trace has one). A `RegionWarning` repeats these lines (a `RegionError` in a `compiler="check"` region); an auto region gets none, and the status is unchanged.
 
 Two lines under a part, each only where it has something to count: `<region>: m0: <n> written by write_m0(), <k>
 copied again by the compiler` (JSON `regions[].m0 = {"written": n, "recopied": k}`, both counts of the emitted

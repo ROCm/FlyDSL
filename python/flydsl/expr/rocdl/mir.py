@@ -314,7 +314,10 @@ def mir(opcode, *operands, type=None, out=None, side_effects=None, keep=None, sc
             one from being removed before instruction selection; required for
             an instruction that loads, stores or has side effects. Defaults to
             ``True`` for an instruction without a result or with ``keep``,
-            else ``False``.
+            else ``False``. It does not hold an instruction whose result
+            nothing reads: after selection that is deleted with what only it
+            read, and the region report has a ``removed:`` line; with
+            ``keep=True`` it is a compile error instead.
         keep: ``True`` keeps the instruction as written from selection to
             emission: the encoding named, the operand order given, a constant
             as the immediate it is here, no merge with another instruction. A

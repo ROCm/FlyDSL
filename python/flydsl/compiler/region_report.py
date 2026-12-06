@@ -142,6 +142,7 @@ __all__ = [
     "check_locks",
     "check_padding",
     "check_placement_copies",
+    "check_removed_mirs",
     "check_report",
     "check_written",
     "config_digest",
@@ -236,6 +237,10 @@ _RANGE = re.compile(r"\b([vsa])(\d+)(?:-[vsa]?(\d+))?\b")
 _COPY = re.compile(r"^(?:s_mov_b32|s_mov_b64|v_mov_b32_e32|v_mov_b32_e64|v_mov_b64) (\S+), (\S+)$")
 # The IR name of an instruction the author wrote as a machine instruction.
 _AUTHOR_MI = "llvm.amdgcn.fly.mir"
+# The "ir" of a removed record the front end adds: a pure fx.rocdl.mir that LLVM was never given.
+_FRONT_MI = "rocdl.fly.mir"
+# The first file and line of an MLIR location: in a call site, the line the op was written on.
+_MLIR_LOC = re.compile(r'"([^"]+)":(\d+):\d+')
 # The IR name of a register placement: an instruction selected for one is a copy into the place.
 _PLACEMENT = "llvm.amdgcn.sched."
 _RELOCATED = re.compile(r"was written in (?:part (\S+) of )?region (\d+) and is outside it")
@@ -1561,6 +1566,101 @@ def check_report(report: dict) -> None:
     raise RegionError("\n".join(lines), report=report)
 
 
+def _is_removed_mir(item: dict) -> bool:
+    ir_name = str(item.get("ir") or "")
+    return ir_name == _FRONT_MI or ir_name.startswith(_AUTHOR_MI + ".")
+
+
+def _removed_mir_line(region: dict, item: dict) -> str:
+    if item.get("ir") == _FRONT_MI:
+        at = f" at {item['src']}" if item.get("src") else ""
+        return (
+            f'{_label(region)}: removed: the fx.rocdl.mir("{item.get("asm")}"){at} is in no emitted instruction: '
+            "nothing read its result, so the compiler deleted it before code generation, or it was identical to one "
+            "written before it and became that one. fix: use its result in code that is kept, such as a store; "
+            "write two identical ones once and use the value twice"
+        )
+    return (
+        f"{_label(region)}: removed: the fx.rocdl.mir at {_where(item)} ({item['ir']}) is in no emitted "
+        "instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it "
+        "read. fix: use its result in code that is kept, such as a store"
+    )
+
+
+def _add_lost_mirs(report: dict, written: Optional[Sequence[tuple]], given: Optional[Sequence[tuple]]) -> None:
+    """Record each pure ``fx.rocdl.mir`` of a manual region that LLVM was not given in ``order.removed``.
+
+    ``written`` and ``given`` are ``[(region id, opcode, location), ...]`` of the
+    kernel as traced and as handed to LLVM. The passes in between delete one
+    whose result nothing reads and merge two identical ones; LLVM's own report
+    names only what it was given. How many of an opcode are gone is the
+    difference of the counts; the locations say which. An auto region is the
+    compiler's to change and gets no record.
+    """
+    if written is None or given is None:
+        return
+    gone = Counter(opcode for _rid, opcode, _loc in written)
+    gone.subtract(Counter(opcode for _rid, opcode, _loc in given))
+    left = Counter((opcode, loc) for _rid, opcode, loc in given)
+    unmatched = []
+    for rid, opcode, loc in written:
+        if left[(opcode, loc)] > 0:
+            left[(opcode, loc)] -= 1
+        else:
+            unmatched.append((rid, opcode, loc))
+    parts = region_parts(report)
+    for rid, opcode, loc in unmatched:
+        # A location a pass rewrote matches nothing; the count of the opcode bounds what is named.
+        if gone[opcode] <= 0:
+            continue
+        gone[opcode] -= 1
+        entries = parts.get(rid) or []
+        if not entries or entries[0].get("mode") != "manual":
+            continue
+        record = {"pos": -1, "asm": opcode, "ir": _FRONT_MI}
+        m = _MLIR_LOC.search(loc)
+        if m:
+            record["src"] = f"{os.path.basename(m.group(1))}:{m.group(2)}"
+        entries[0].setdefault("order", {}).setdefault("removed", []).append(record)
+
+
+def _removed_mir_findings(report: dict) -> Tuple[str, str]:
+    """``(warning, error)`` for the ``fx.rocdl.mir`` of manual regions that are in no emitted instruction."""
+    found: Dict[str, List[str]] = {"assist": [], "check": []}
+    for region in report["regions"]:
+        if region.get("mode") != "manual":
+            continue
+        for item in (region.get("order") or {}).get("removed") or []:
+            # What hoist=True took out of the loop and merged there is allowed: the report lists it apart.
+            if item.get("by") != _HOISTED and _is_removed_mir(item):
+                level = "check" if region.get("compiler") == "check" else "assist"
+                found[level].append(f"  {_removed_mir_line(region, item)}")
+    warning = error = ""
+    if found["assist"]:
+        warning = "\n".join(
+            [f"a fx.rocdl.mir written in a manual region is in no emitted instruction: {_kernel_line(report)}"]
+            + found["assist"]
+        )
+    if found["check"]:
+        error = "\n".join([f"region check failed: {_kernel_line(report)}"] + found["check"])
+    return warning, error
+
+
+def check_removed_mirs(report: dict) -> None:
+    """A ``fx.rocdl.mir`` of a manual region that is in no emitted instruction.
+
+    In a ``compiler="check"`` region a :class:`RegionError`; in an
+    ``"assist"`` region a :class:`RegionWarning` (the error first, as
+    :func:`check_padding`). The author named the instruction, so its absence
+    is not a fold to allow.
+    """
+    warning, error = _removed_mir_findings(report)
+    if error:
+        raise RegionError(error, report=report)
+    if warning:
+        _warn(warning)
+
+
 def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]]]) -> None:
     """Raise :class:`RegionError` if a load or store written in manual-mode code did not reach the code generator.
 
@@ -2121,14 +2221,9 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         hoisted = [item for item in removed if item.get("by") == _HOISTED]
         folded = [item for item in removed if item.get("by") != _HOISTED]
         # A written machine instruction is one the author asked for by name: its deletion is not a fold to allow.
-        mirs = [item for item in folded if str(item.get("ir") or "").startswith(_AUTHOR_MI + ".")]
+        mirs = [item for item in folded if _is_removed_mir(item)]
         folded = [item for item in folded if item not in mirs]
-        dead.extend(
-            f"{_label(region)}: removed: the fx.rocdl.mir at {_where(item)} ({item['ir']}) is in no emitted "
-            "instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it "
-            "read. fix: use its result in code that is kept, such as a store"
-            for item in mirs
-        )
+        dead.extend(_removed_mir_line(region, item) for item in mirs)
         for items, what in (
             (folded, "folded or merged away"),
             (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
@@ -2964,6 +3059,7 @@ def enforce(
     *,
     kernel_mode: Optional[str] = None,
     written: Optional[Mapping[int, Mapping[str, int]]] = None,
+    mirs: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
 ) -> dict:
     """What a compile does with its region report; raises :class:`RegionError` or returns the report.
 
@@ -2971,10 +3067,15 @@ def enforce(
     directory, then checks that it covers what was declared, the violations, the
     waits and nops the compiler needed in a ``compiler="check"`` region (a
     :class:`RegionWarning`, given last and only when nothing is wrong: a compile
-    that fails, also on its locks, gives the error and no warning), and the locks.
+    that fails, also on its locks, gives the error and no warning), the
+    ``fx.rocdl.mir`` of a manual region that is in no emitted instruction
+    (:func:`check_removed_mirs`; ``mirs`` is what the front end found traced and
+    handed to LLVM, :func:`_add_lost_mirs`), and the locks.
     The caller must not return or cache the binary when this raises.
     """
     report = name_report(load_report(report_path), regions, tags)
+    if mirs is not None:
+        _add_lost_mirs(report, *mirs)
     if env.region.report:
         save_report(report, os.path.expanduser(env.region.report))
     check_complete(report, regions or {}, kernel_mode)
@@ -2987,8 +3088,8 @@ def enforce(
         except RegionError as exc:
             problems.append(str(exc))
     warning, error = _padding_findings(report, regions or {})
-    if error:
-        problems.append(error)
+    mir_warning, mir_error = _removed_mir_findings(report)
+    problems.extend(text for text in (error, mir_error) if text)
     if problems:
         raise RegionError("\n".join(problems), report=report)
     try:
@@ -2998,6 +3099,7 @@ def enforce(
         if env.region.report:
             save_report(report, os.path.expanduser(env.region.report))
     # Last, behind the lock check too: a compile that fails gives no warning.
-    if warning:
-        _warn(warning)
+    for text in (warning, mir_warning):
+        if text:
+            _warn(text)
     return report

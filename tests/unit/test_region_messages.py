@@ -169,6 +169,8 @@ ALLOWLIST = [
     ("python/flydsl/compiler/region_report.py", "check_placement_copies", "  check: '{}' at pos {} is a copy the re"),
     ("python/flydsl/compiler/region_report.py", "check_placement_copies", "region check failed: {}\n{}"),
     ("python/flydsl/compiler/region_report.py", "check_placement_copies", "{} ({}, {}):"),
+    ("python/flydsl/compiler/region_report.py", "check_removed_mirs", "{}"),
+    ("python/flydsl/compiler/region_report.py", "check_removed_mirs", "{}"),
     ("python/flydsl/compiler/region_report.py", "check_report", "{}"),
     ("python/flydsl/compiler/region_report.py", "check_written", "region check failed: {}\n{}"),
     ("python/flydsl/compiler/region_report.py", "diff_listing", "moved: '{}' from position {} to position"),

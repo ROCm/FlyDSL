@@ -735,9 +735,9 @@ def _compile(monkeypatch, body):
     tables = {}
     enforce = jit_function._enforce_region_reports
 
-    def seen(report_dir, kernels, written=None):
+    def seen(report_dir, kernels, *rest):
         tables.update(kernels)
-        return enforce(report_dir, kernels, written)
+        return enforce(report_dir, kernels, *rest)
 
     monkeypatch.setattr(jit_function, "_enforce_region_reports", seen)
     return flyc.compile(_launcher(body), 0, 5, compile_only=True), tables

@@ -686,6 +686,32 @@ class RocmBackend(BaseBackend):
                 counts[_ir.StringAttr(func_op.attributes["sym_name"]).value] = per_region
         return counts
 
+    def region_mirs(self, module) -> dict:
+        """The pure ``fx.rocdl.mir`` ops of each kernel: ``{symbol: [(region id, opcode, location), ...]}``.
+
+        Counted twice, in the traced module and in the one handed to LLVM: an
+        MLIR pass in between deletes one whose result nothing reads and merges
+        two identical ones, and LLVM's report cannot name what it never got.
+        Region 0 is the code outside every region. In the module handed to LLVM
+        control flow is no longer structured, so its region ids mean nothing;
+        the two are matched by opcode and location.
+        """
+        from ..._mlir import ir as _ir
+
+        found = {}
+        with module.context:
+            for top in module.body.operations:
+                if top.operation.name != "gpu.module":
+                    continue
+                for func_op in top.regions[0].blocks[0].operations:
+                    if func_op.operation.name not in ("gpu.func", "llvm.func") or "sym_name" not in func_op.attributes:
+                        continue
+                    mirs: list = []
+                    _collect_mirs(func_op.regions, [], mirs)
+                    if mirs:
+                        found[_ir.StringAttr(func_op.attributes["sym_name"]).value] = mirs
+        return found
+
     def region_refusal_hint(self, text: str) -> "str | None":
         """The compile hint to change for what LLVM refused of a ``compiler="none"`` region, or ``None``.
 
@@ -896,6 +922,30 @@ def _count_accesses(regions, open_regions: list, counts: dict) -> None:
                         kind = f"{name[len('llvm.'):]}.as{space}"
                         kinds[kind] = kinds.get(kind, 0) + 1
                 _count_accesses(op.regions, open_regions, counts)
+
+
+def _collect_mirs(regions, open_regions: list, found: list) -> None:
+    """Append ``(innermost open region id, opcode, location)`` of every pure ``rocdl.fly.mir`` in ``regions``."""
+    for region in regions:
+        for block in region.blocks:
+            for op in block.operations:
+                name = op.operation.name
+                if name == "rocdl.fly.region.begin":
+                    open_regions.append(int(op.attributes["id"].value))
+                elif name == "rocdl.fly.region.end":
+                    # Unstructured control flow can list an end before its begin: the id is not read there.
+                    if open_regions:
+                        open_regions.pop()
+                elif name == "rocdl.fly.mir":
+                    opcode = _ir_string(op.attributes["opcode"])
+                    found.append((open_regions[-1] if open_regions else 0, opcode, str(op.location)))
+                _collect_mirs(op.regions, open_regions, found)
+
+
+def _ir_string(attr) -> str:
+    from ..._mlir import ir as _ir
+
+    return _ir.StringAttr(attr).value
 
 
 def _has_register_groups(func_op) -> bool:

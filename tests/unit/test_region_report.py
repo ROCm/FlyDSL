@@ -296,7 +296,64 @@ def test_a_written_machine_instruction_deleted_as_dead_code_is_a_removed_line_wi
         "fix: use its result in code that is kept, such as a store"
     ) in lines
     assert '  region "body": 1 instructions folded or merged away: shufflevector 1' in lines
-    assert report["regions"][0]["status"] == "ok", "the line says what happened; the checks are as before"
+    assert report["regions"][0]["status"] == "ok", "the status is LLVM's; check_removed_mirs decides what it becomes"
+
+
+def _removed_mir_report(level):
+    report = _report()
+    report["regions"][0]["compiler"] = level
+    report["regions"][0]["order"]["removed"] = [{"pos": -1, "k": 32, "asm": "", "ir": "llvm.amdgcn.fly.mir.se.f32"}]
+    return rr.name_report(report, {3: rr.RegionInfo("body", compiler=level)})
+
+
+def test_a_removed_machine_instruction_warns_in_an_assist_region_and_fails_a_check_region():
+    line = 'region "body": removed: the fx.rocdl.mir at pos -1 (k 32) (llvm.amdgcn.fly.mir.se.f32) is in no emitted'
+    with pytest.warns(rr.RegionWarning, match="a fx.rocdl.mir written in a manual region is in no emitted") as got:
+        rr.check_removed_mirs(_removed_mir_report("assist"))
+    assert f"\n  {line}" in str(got[0].message) and str(got[0].message).endswith("such as a store")
+    with pytest.raises(rr.RegionError, match="region check failed") as failed:
+        rr.check_removed_mirs(_removed_mir_report("check"))
+    assert f"\n  {line}" in str(failed.value)
+    # An auto region is the compiler's, and what hoist=True merged out of a loop is allowed: no finding.
+    auto = _removed_mir_report("assist")
+    auto["regions"][0]["mode"] = "auto"
+    hoisted = _removed_mir_report("check")
+    hoisted["regions"][0]["order"]["removed"][0]["by"] = "hoisted"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rr.check_removed_mirs(auto)
+        rr.check_removed_mirs(hoisted)
+
+
+def test_a_pure_machine_instruction_llvm_never_got_is_recorded_in_its_region():
+    def at(line):
+        return f'loc("/src/k.py":{line}:0)'
+
+    written = [(3, "V_ADD_U32_e64", at(12)), (3, "V_SUB_U32_e64", at(13)), (3, "V_SUB_U32_e64", at(14))]
+    report = _report()
+    rr._add_lost_mirs(report, written, [(0, "V_SUB_U32_e64", at(13))])
+    gone = [item for item in report["regions"][0]["order"]["removed"]]
+    assert gone == [
+        {"pos": -1, "asm": "V_ADD_U32_e64", "ir": "rocdl.fly.mir", "src": "k.py:12"},
+        {"pos": -1, "asm": "V_SUB_U32_e64", "ir": "rocdl.fly.mir", "src": "k.py:14"},
+    ]
+    rr.name_report(report, {3: rr.RegionInfo("body")})
+    assert (
+        'region "body": removed: the fx.rocdl.mir("V_ADD_U32_e64") at k.py:12 is in no emitted instruction: '
+        "nothing read its result, so the compiler deleted it before code generation, or it was identical to one "
+        "written before it and became that one. fix: use its result in code that is kept, such as a store; "
+        "write two identical ones once and use the value twice"
+    ) in rr.format_report(report).splitlines()
+    # A pass that rewrote a location: the count of the opcode bounds what is named.
+    report = _report()
+    rr._add_lost_mirs(report, written[1:], [(0, "V_SUB_U32_e64", "loc(fused[...])")])
+    assert len(report["regions"][0]["order"]["removed"]) == 1
+    # Nothing gone, an auto region, or a count that was not taken: no record.
+    for given, mode in ((written, "manual"), ([], "auto"), (None, "manual")):
+        report = _report()
+        report["regions"][0]["mode"] = mode
+        rr._add_lost_mirs(report, written, given)
+        assert report["regions"][0]["order"]["removed"] == [], (given, mode)
 
 
 def test_the_hoist_is_named_as_the_cause_of_what_it_took_out_and_was_merged():

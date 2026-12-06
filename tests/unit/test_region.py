@@ -1129,11 +1129,11 @@ def test_a_compile_whose_switch_was_reset_fails(compile_region, monkeypatch, reg
 def test_a_report_without_the_declared_regions_fails(compile_region, monkeypatch):
     real = jit_function._enforce_region_reports
 
-    def other_kernels_regions(report_dir, kernels, written=None):
+    def other_kernels_regions(report_dir, kernels, *rest):
         for kernel in kernels.values():
             for entry in kernel["regions"]:
                 entry["id"] += 10  # what was declared is not what the report describes
-        return real(report_dir, kernels, written)
+        return real(report_dir, kernels, *rest)
 
     monkeypatch.setattr(jit_function, "_enforce_region_reports", other_kernels_regions)
     with pytest.raises(flydsl.RegionError, match="has no such region"):
@@ -1256,9 +1256,9 @@ def test_hazards_says_what_a_wait_the_compiler_needs_becomes(monkeypatch, tmp_pa
     tables = []
     real = jit_function._enforce_region_reports
 
-    def recording(report_dir, kernels, written=None):
+    def recording(report_dir, kernels, *rest):
         tables.append([entry for kernel in kernels.values() for entry in kernel["regions"]])
-        return real(report_dir, kernels, written)
+        return real(report_dir, kernels, *rest)
 
     monkeypatch.setattr(jit_function, "_enforce_region_reports", recording)
 
@@ -3106,9 +3106,9 @@ def test_hazards_not_written_follows_the_target(monkeypatch, tmp_path, arch, wri
     tables = []
     real = jit_function._enforce_region_reports
 
-    def recording(report_dir, kernels, written=None):
+    def recording(report_dir, kernels, *rest):
         tables.append([entry for kernel in kernels.values() for entry in kernel["regions"]])
-        return real(report_dir, kernels, written)
+        return real(report_dir, kernels, *rest)
 
     monkeypatch.setattr(jit_function, "_enforce_region_reports", recording)
 

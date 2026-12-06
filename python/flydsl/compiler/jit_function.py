@@ -494,6 +494,11 @@ class PipelineConfig:
     #: the loads and stores written per region, before a later pass merges or deletes one.
     region_accesses: Optional[Callable] = None
     region_written: Optional[dict] = None
+    #: ``backend.region_mirs``, and what it found in the traced module and in the one handed to LLVM
+    #: (behind ``_HANDED_TO_LLVM``): a pure machine instruction a pass deleted or merged is in the first only.
+    region_mirs: Optional[Callable] = None
+    region_mirs_traced: Optional[dict] = None
+    region_mirs_handed: Optional[dict] = None
     #: ``backend.region_refusal_hint``: the compile hint to change for a refusal of the code generator, or None.
     region_refusal_hint: Optional[Callable] = None
 
@@ -521,6 +526,7 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_kernels=backend.region_kernels(module, compile_hints=compile_hints) if module is not None else None,
         region_report_opt=backend.region_report_llvm_option,
         region_accesses=getattr(backend, "region_accesses", None),
+        region_mirs=getattr(backend, "region_mirs", None),
         region_refusal_hint=getattr(backend, "region_refusal_hint", None),
     )
     if regions["region_kernels"] is not None:
@@ -635,12 +641,15 @@ def _say_locks_recorded(kernels: dict) -> None:
         )
 
 
-def _enforce_region_reports(report_dir: str, kernels: dict, written: Optional[dict] = None) -> dict:
+def _enforce_region_reports(
+    report_dir: str, kernels: dict, written: Optional[dict] = None, mirs: Optional[tuple] = None
+) -> dict:
     """Read and check the region report of every kernel that must have one; raise ``RegionError``.
 
     The report is the proof that the checked code generation path ran: a kernel
     without one was compiled with the switch off, whatever was asked for.
-    ``written`` is what ``backend.region_accesses`` counted for each kernel.
+    ``written`` is what ``backend.region_accesses`` counted for each kernel,
+    ``mirs`` what ``backend.region_mirs`` found traced and handed to LLVM.
     The errors of every kernel come before the ``RegionWarning`` of any.
     """
     from . import region_report as rr
@@ -661,10 +670,18 @@ def _enforce_region_reports(report_dir: str, kernels: dict, written: Optional[di
                 kernel.get("tags"),
                 kernel_mode=kernel["mode"],
                 written=(written or {}).get(symbol),
+                mirs=_kernel_mirs(mirs, symbol),
             )
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     return reports
+
+
+def _kernel_mirs(mirs: Optional[tuple], symbol: str) -> Optional[tuple]:
+    """``(traced, handed)`` of one kernel; ``None`` when either count was not taken."""
+    if not mirs or mirs[0] is None or mirs[1] is None:
+        return None
+    return mirs[0].get(symbol, []), mirs[1].get(symbol, [])
 
 
 @contextmanager
@@ -673,7 +690,12 @@ def _checked_region_reports(config: PipelineConfig, llvm_ctx, report_dir: str):
     try:
         with llvm_ctx:
             yield
-        config.region_reports = _enforce_region_reports(report_dir, config.region_kernels, config.region_written)
+        config.region_reports = _enforce_region_reports(
+            report_dir,
+            config.region_kernels,
+            config.region_written,
+            (config.region_mirs_traced, config.region_mirs_handed),
+        )
     finally:
         shutil.rmtree(report_dir, ignore_errors=True)
 
@@ -712,6 +734,8 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
                 if env.region.report:
                     rr.save_report(report, os.path.expanduser(env.region.report))
             rr.check_padding(report, infos)
+            # The stored report holds what the front end recorded of the instructions LLVM never got.
+            rr.check_removed_mirs(report)
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     # Every kernel passed: region_reports() gives what was checked, with what the lock check added.
@@ -755,28 +779,34 @@ def _region_check_key(kernels: dict) -> tuple:
     return declared, tuple(locks), env.region.lock, report, tuple(warnings.filters)
 
 
+#: The last MLIR pass: behind it the module is what LLVM is given.
+_HANDED_TO_LLVM = "reconcile-unrealized-casts"
+
+
 def _run_pipeline(
     module: ir.Module, fragments: list, *, verifier: bool, print_after_all: bool, after=None, config=None
 ) -> None:
     """Parse and run a comma-joined pass pipeline on *module*.
 
-    ``after`` is ``(pass name, callback)``: the pipeline is run in two halves,
-    cut behind the fragment that holds that pass, and the callback sees the
-    module in between. ``config`` is the compile the passes run for
-    (:func:`_run_pass_manager`).
+    ``after`` is ``[(pass name, callback), ...]``: the pipeline is cut behind
+    the fragment that holds each pass, and its callback sees the module there.
+    ``config`` is the compile the passes run for (:func:`_run_pass_manager`).
     """
-    halves = [fragments]
-    cut = next((i for i, frag in enumerate(fragments) if after and after[0] in frag), None)
-    if cut is not None:
-        halves = [fragments[: cut + 1], fragments[cut + 1 :]]
-    for index, half in enumerate(halves):
+    pieces, start = [], 0
+    for index, frag in enumerate(fragments):
+        hooks = [callback for pass_name, callback in after or () if pass_name in frag]
+        if hooks:
+            pieces.append((fragments[start : index + 1], hooks))
+            start = index + 1
+    pieces.append((fragments[start:], []))
+    for half, hooks in pieces:
         if half:
             pm = PassManager.parse(f"builtin.module({','.join(half)})")
             pm.enable_verifier(verifier)
             pm.enable_ir_printing(print_after_all=print_after_all)
             _run_pass_manager(pm, module, config)
-        if index == 0 and cut is not None:
-            after[1](module)
+        for hook in hooks:
+            hook(module)
 
 
 def _run_pass_manager(pm: PassManager, module: ir.Module, config: Optional[PipelineConfig] = None) -> None:
@@ -980,13 +1010,21 @@ class MlirCompiler:
             _llvm_ctx = _checked_region_reports(config, _llvm_ctx, report_dir)
         # The loads and stores written in each region are counted behind the conversion to ROCDL,
         # before the passes that merge identical loads and delete unused ones.
-        count_written = None
+        counts = []
         if config.region_kernels and config.region_accesses:
 
             def _count(counted_module):
                 config.region_written = config.region_accesses(counted_module)
 
-            count_written = ("convert-fly-to-rocdl", _count)
+            counts.append(("convert-fly-to-rocdl", _count))
+        config.region_mirs_traced = config.region_mirs_handed = None
+        if config.region_kernels and config.region_mirs:
+            config.region_mirs_traced = config.region_mirs(module)
+
+            def _handed(handed_module):
+                config.region_mirs_handed = config.region_mirs(handed_module)
+
+            counts.append((_HANDED_TO_LLVM, _handed))
 
         if env.debug.print_origin_ir:
             log().info(f"Origin IR: \n{module}")
@@ -1028,8 +1066,9 @@ class MlirCompiler:
                     pm = PassManager.parse(f"builtin.module({frag})")
                     pm.enable_verifier(env.debug.enable_verifier)
                     _run_pass_manager(pm, module, config)
-                    if count_written and count_written[0] in frag:
-                        count_written[1](module)
+                    for pass_name, count in counts:
+                        if pass_name in frag:
+                            count(module)
 
                     stage_asm = module.operation.get_asm(enable_debug_info=True)
                     if dump_ir:
@@ -1100,7 +1139,7 @@ class MlirCompiler:
                         pre_binary_fragments,
                         verifier=env.debug.enable_verifier,
                         print_after_all=env.debug.print_after_all,
-                        after=count_written,
+                        after=counts,
                         config=config,
                     )
 
@@ -1118,7 +1157,7 @@ class MlirCompiler:
                         fragments,
                         verifier=env.debug.enable_verifier,
                         print_after_all=env.debug.print_after_all,
-                        after=count_written,
+                        after=counts,
                         config=config,
                     )
 

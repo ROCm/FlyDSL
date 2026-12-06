@@ -39,10 +39,10 @@ Under a part, `<region>: m0: <n> written by write_m0(), <k> copied again by the 
 `<region>: hints dropped in manual code: <sum> (<op> <n>, ...)`: the scheduling hints a helper issued inside
 `fx.region.drop_hints_in_manual()` in that region (`regions[].dropped_hints`, on the region's first part; a
 cache hit gives the counts of its own trace; hints dropped outside every `fx.region` are counted nowhere).
-In front of the `allowed, no action:` block, `<region>: removed: the fx.rocdl.mir at <where> (<ir>) is in no emitted
-instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it read. fix:
-use its result in code that is kept, such as a store`: a written instruction with `side_effects=True` deleted, status
-unchanged (one without `side_effects=` is deleted with no line).
+In front of the `allowed, no action:` block, one line for each `fx.rocdl.mir` written in a manual region that is in
+no emitted instruction. With `side_effects=True`, deleted as dead code: `<region>: removed: the fx.rocdl.mir at <where> (<ir>) is in no emitted instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it read. fix: use its result in code that is kept, such as a store`. Without it, deleted or merged
+with an identical one before LLVM got it: `<region>: removed: the fx.rocdl.mir("<opcode>") at <file>:<line> is in no emitted instruction: nothing read its result, so the compiler deleted it before code generation, or it was identical to one written before it and became that one. fix: use its result in code that is kept, such as a store; write two identical ones once and use the value twice`. The line has `at <file>:<line>` where the trace has one;
+a `RegionWarning` repeats these lines (a `RegionError` in a `compiler="check"` region); an auto region gets none, and the status is unchanged.
 
 | Message starts with | Meaning | Change |
 |---|---|---|

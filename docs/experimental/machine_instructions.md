@@ -29,7 +29,7 @@ v = fx.rocdl.mir("DS_READ_B32_gfx9", addr, 0, False, type=fx.Int32, side_effects
 | `*operands`     | The operands in the instruction's order: a value for a register, a Python constant for an immediate field; a register name (a string) is an error, except in a `compiler="none"` region ([`region_modes.md`](region_modes.md)) |
 | `type=`         | The type of the result; a pair for two results; `None` for none                                                     |
 | `out=`          | The register of the result: a placement such as `reg.rocdl.VGPR32[20]`; a pair for two results; `"vcc"` writes a 64-bit scalar result (a lane mask) to VCC |
-| `side_effects=` | `True` keeps the instruction in order with memory accesses; required for a load, a store or a side effect           |
+| `side_effects=` | `True` keeps the instruction in order with memory accesses; required for a load, a store or a side effect. It does not hold an instruction whose result nothing reads: that is deleted after selection with what only it read, and the region report has a `removed:` line (with `keep=True` a compile error instead) |
 | `keep=`         | `True` keeps the instruction as written: the encoding, the operand order, its constants; a `compiler="check"` region sets it, and `keep=False` there is an error |
 | `scc=`, `vcc=`, `m0=` | The value of SCC, VCC or M0 for an instruction that reads the register implicitly                             |
 | `alias=`        | The alias scopes of an instruction that reads or writes LDS: a pair `(scopes, noalias)`                             |
