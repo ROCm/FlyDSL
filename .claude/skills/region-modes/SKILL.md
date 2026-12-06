@@ -44,6 +44,14 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
 `none` sets `COMPILE_ONLY=1` (unset it for pytest). Work outside the repository. Build check, case files, controls:
 `references/setup.md`.
 
+`run_arm.py --case file:CASE.py --out DIR --json [--fail-on-warning]` compiles only and prints one JSON result
+(also `DIR/compile.json`): code object, listing, report, lock verdict, warnings, and why it failed (no traceback in
+the result). stdout stays empty only when the compiler aborts the process (an LLVM ERROR) or `--out` names a folder
+that `run_arm.py` did not make. The same DIR can be given again: the result says what it replaced.
+`unscoped_lds_loads` counts the loads into LDS of manual regions that have no alias scope, by cause; `"m0"` (an
+address from `fx.rocdl.write_m0`, `fx.copy(m0=)`) means the compiler adds no wait for a later LDS read of the
+loaded data: that wait (`s_waitcnt vmcnt`, and the barrier) is yours to write.
+
 ## 2. Python that runs while the kernel is traced
 
 A kernel body is traced once; plain Python in it runs then, not on the device.

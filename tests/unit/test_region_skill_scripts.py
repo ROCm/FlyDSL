@@ -58,7 +58,7 @@ def test_hotloop_help_writes_nothing(tmp_path):
 
 
 # Imported by case files, not run: no command line.
-MODULES = {"gemm04.py", "record_launch.py"}
+MODULES = {"compile_json.py", "gemm04.py", "record_launch.py"}
 
 
 @pytest.mark.l0_backend_agnostic

@@ -18,10 +18,15 @@ directory, made by every run, so the same command can be run again, as tools/reg
     run_arm.py --case example04:hints --out DIR [--time] [--save-output]
     run_arm.py --case file:/path/to/case.py --out DIR --env FLYDSL_REGION_MODE=manual
     run_arm.py --case example04:hints --out DIR --compile-only --env FLYDSL_GPU_ARCH=gfx950
+    run_arm.py --case file:/path/to/case.py --out DIR --json [--fail-on-warning]
     region_compare.py -- python3 run_arm.py --case file:/path/to/case.py --compile-only
 
 --compile-only sets COMPILE_ONLY=1: nothing is launched, the code object and its
 listing are still taken from the compile, and --expect-arch checks its target.
+
+--json compiles only and prints one JSON result: code object, hot-loop listing, region report, lock verdict,
+warnings, and why it failed if it did (compile_json.py). It can be repeated: an --out that an earlier run made
+is replaced, and the result says what it held.
 
 A case's make_inputs may return "hints", the compile hints of the host wrapper
 (record_launch.py): the compile is made under them, and result.json keeps them.
@@ -60,7 +65,20 @@ def main(argv=None) -> int:
     ap.add_argument("--no-listing", action="store_true")
     ap.add_argument("--compile-only", action="store_true", help="COMPILE_ONLY=1: compile, never launch")
     ap.add_argument("--expect-arch", help="fail unless the code object targets this arch (e.g. gfx950)")
+    ap.add_argument(
+        "--json",
+        action="store_true",
+        help="compile only and print one JSON result (also <out>/compile.json); an --out of an earlier run is "
+        "replaced (compile_json.py)",
+    )
+    ap.add_argument("--fail-on-warning", action="store_true", help="with --json: a RegionWarning fails the result")
     a = ap.parse_args(argv)
+    if a.fail_on_warning and not a.json:
+        ap.error("--fail-on-warning is for a --json run. fix: add --json")
+    if a.json:
+        import compile_json
+
+        return compile_json.run(ap, a, sys.argv[1:] if argv is None else argv, main)
 
     if a.compile_only and (a.time or a.save_output):
         raise SystemExit(
