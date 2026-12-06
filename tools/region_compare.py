@@ -11,6 +11,14 @@ waits, nops. A positive number in the last column is what the manual build has m
 fewer of. The classes go by mnemonic, not by purpose: the address rows count integer add, shift, logic and multiply
 wherever they are used.
 
+``--outside`` asks another question: is everything outside one region unchanged between two builds of a kernel
+(the kernel as it was, and the kernel holding the region)? It reads two whole-function listings
+(``hotloop.py --whole``) and gives the verdict EQUAL, REORDERED, REGISTERS or DIFFERENT, with the waits and nops
+outside; ``region_compare.py --outside --help`` explains each option:
+
+    python3 tools/region_compare.py --outside ORIG.lst NEW.lst --orig-slice A:B --new-slice C:D [--waits]
+    python3 tools/region_compare.py --outside ORIG.lst NEW.lst --orig-slice A:B --report R.json --region NAME [--waits]
+
 Let the tool run the compile twice (the command is yours; it must compile the kernel and exit):
 
     python3 tools/region_compare.py -- python3 my_kernel_test.py
@@ -46,6 +54,7 @@ loop, also what was merged or deleted there). Code between the regions is not co
 A region is compared only when it is ``manual`` in the first build and ``auto`` in the second. A switch that names no
 region, or only some of them, leaves the others manual: they get a note, not a table. The ``RegionWarning`` lines of
 the compiles are printed.
+
 """
 
 import argparse
@@ -415,6 +424,12 @@ def run_twice(command, switch, keep):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "--outside" in argv[: argv.index("--") if "--" in argv else len(argv)]:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))  # region_outside.py is beside this file
+        import region_outside
+
+        argv.remove("--outside")
+        return region_outside.main(argv)
     command = []
     if "--" in argv:
         at = argv.index("--")
@@ -430,6 +445,11 @@ def main(argv=None):
     )
     ap.add_argument(
         "--keep", metavar="DIR", help="keep the two compiles' reports in a new directory under DIR (must exist)"
+    )
+    ap.add_argument(
+        "--outside",
+        action="store_true",
+        help="compare the code outside one region in two listings (options: region_compare.py --outside --help)",
     )
     args = ap.parse_args(argv)
     if command and args.reports:

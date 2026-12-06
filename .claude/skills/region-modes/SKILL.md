@@ -154,6 +154,13 @@ reads, constants, address arithmetic, waits, nops; last column manual minus auto
 loop against the reference by data flow: `hotloop.py`, `compare_listing.py --mnemonics-only`, `skeleton.py`,
 `bitident.py` (`references/setup.md`, "Verifying"); ten fresh processes whenever a wait or barrier changed.
 
+`$REPO/tools/region_compare.py --outside ORIG.lst NEW.lst --orig-slice A:B --report R.json --region NAME` says
+whether the code outside one region is unchanged between two whole-function listings (`hotloop.py --whole`): EQUAL,
+REORDERED, REGISTERS or DIFFERENT, exit 0 only for EQUAL, which also needs the same instructions in front of the
+region and behind it (one that crossed the region gives REORDERED and is named; with registers changed too it
+gives DIFFERENT and the crossing is named by mnemonic); waits and nops outside are reported,
+`--waits` makes them decide.
+
 ## 6. Read the report
 
 ```python
