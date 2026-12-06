@@ -129,6 +129,7 @@ of the `fx.copy` or `write_m0`:
 | `fx.rocdl.write_m0(dst): dst is not a view of LDS memory. fix: pass the view the copy writes to, for example fx.slice(lds_tile, (None, k))` | an element (`lds_tile[k]`) or a view of global or buffer memory | as it says |
 | `fx.copy(m0=): <atom> does not load into LDS and reads no M0. fix: drop m0=, or use fx.rocdl.BufferCopyLDS32b() / BufferCopyLDS128b()` | `m0=` on any other atom | as it says |
 | `fx.copy(m0=): dst is not the value given to fx.rocdl.write_m0(). fix: pass the same dst to both calls` | another object, also an equal slice made twice (checked by identity) | slice once, pass that variable |
+| `fx.rocdl.write_m0(dst): the fx.copy that reads it is <n> atom calls over dst, each a load into LDS at an address of its own, and M0 holds one. fix: write one fx.copy per atom, each with fx.rocdl.write_m0() of its own slice of one atom (dst[None, i]), or drop m0=` | a `dst` of several atoms (`lds_tile[0, None]` with a 32-bit atom): every load would take the address of the first | as it says |
 | `RegionWarning`: `fx.rocdl.write_m0(): the value is used by no fx.copy(m0=), so the M0 write is dropped. fix: pass it as m0=, or remove the call` | the returned value reaches no `fx.copy(m0=)` | as it says |
 | `fx.copy(m0=): the value is not one that fx.rocdl.write_m0() returned. fix: pass the value of write_m0(dst) as m0=, or drop m0=` | `m0=` given anything else: a value computed from it (`m0 + 4`), another `fx.Int32` | pass `m0` as `write_m0` returned it |
 

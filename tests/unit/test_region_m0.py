@@ -53,6 +53,11 @@ T7 = (
     "fx.rocdl.write_m0(dst): dst is not a view of LDS memory. fix: pass the view the copy writes to, for example "
     "fx.slice(lds_tile, (None, k))"
 )
+T8 = (
+    "fx.rocdl.write_m0(dst): the fx.copy that reads it is 4 atom calls over dst, each a load into LDS at an address "
+    "of its own, and M0 holds one. fix: write one fx.copy per atom, each with fx.rocdl.write_m0() of its own slice of "
+    "one atom (dst[None, i]), or drop m0="
+)
 T4 = (
     "fx.rocdl.write_m0(): the value is used by no fx.copy(m0=), so the M0 write is dropped. fix: pass it as m0=, "
     "or remove the call"
@@ -70,13 +75,14 @@ def arch(request, monkeypatch, tmp_path):
     return name
 
 
-def _compile(body):
-    """Compile a kernel of one wave whose body is ``body(lds_atom, other_atom, src, dst, make_dst)``."""
+def _compile(body, width=1):
+    """Compile a kernel of one wave whose body is ``body(lds_atom, other_atom, src, dst, make_dst)``; ``src`` holds
+    ``width`` values of a lane."""
 
     @flyc.kernel
     def kernel(A: fx.Tensor):
         tid = fx.thread_idx.x
-        src_div = fx.logical_divide(fx.rocdl.make_buffer_tensor(A), fx.make_layout(1, 1))
+        src_div = fx.logical_divide(fx.rocdl.make_buffer_tensor(A), fx.make_layout(width, 1))
         lds_atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS32b(), 32)
         other_atom = fx.make_copy_atom(fx.rocdl.BufferCopy32b(), 32)
         lds_ptr = fx.PointerType.get(fx.Int32.ir_type, 2, 4)
@@ -274,3 +280,24 @@ def test_slice_of_an_lds_tile_is_a_view(arch):
             fx.copy(lds_atom, src, dst, m0=m0, soffset=fx.Int32(0))
 
     assert _region(_compile(body))["m0"] == {"written": 1, "recopied": 0}
+
+
+@pytest.mark.parametrize("arch", ARCHES, indirect=True)
+def test_write_m0_of_a_view_of_several_atoms_is_refused(arch):
+    def body(lds_atom, other_atom, src, view, make_dst):
+        dst = fx.slice(_lds_tile(), (0, None))  # four values: four loads into LDS, one M0
+        with fx.region("loads", mode="manual"):
+            m0 = fx.rocdl.write_m0(dst)
+            fx.copy(lds_atom, src, dst, m0=m0, soffset=fx.Int32(0))
+
+    with pytest.raises(Exception) as error:
+        _compile(body, width=4)
+    assert str(error.value).count(T8) == 1, str(error.value)
+
+
+def test_a_view_of_several_atoms_without_m0_compiles(arch):
+    def body(lds_atom, other_atom, src, view, make_dst):
+        with fx.region("loads", mode="manual"):
+            fx.copy(lds_atom, src, fx.slice(_lds_tile(), (0, None)), soffset=fx.Int32(0))
+
+    assert _code_object(_compile(body, width=4))  # each load writes M0 itself

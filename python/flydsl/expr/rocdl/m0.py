@@ -22,6 +22,7 @@ The pairing is checked when the trace of the kernel is over
 (:func:`check_writes`): only then are all the copies that read a write known.
 """
 
+import math
 import warnings
 
 from ..meta import dsl_loc_tracing
@@ -47,6 +48,11 @@ _UNUSED = (
 _NOT_VIEW = (
     "fx.rocdl.write_m0(dst): dst is not a view of LDS memory. fix: pass the view the copy writes to, for example "
     "fx.slice(lds_tile, (None, k))"
+)
+_SPANS = (
+    "fx.rocdl.write_m0(dst): the fx.copy that reads it is {calls} atom calls over dst, each a load into LDS at an "
+    "address of its own, and M0 holds one. fix: write one fx.copy per atom, each with fx.rocdl.write_m0() of its "
+    "own slice of one atom (dst[None, i]), or drop m0="
 )
 _NOT_WRITTEN = (
     "fx.copy(m0=): the value is not one that fx.rocdl.write_m0() returned. fix: pass the value of write_m0(dst) "
@@ -85,7 +91,9 @@ def write_m0(dst):
 
     Args:
         dst: The view of LDS memory the copy that reads M0 writes to (an ``fx.slice`` or
-            ``fx.make_view`` result), not an element of it.
+            ``fx.make_view`` result), not an element of it. It holds one atom of the
+            copy: a copy of several atoms is several loads, each at its own address,
+            and M0 holds one, so that is refused.
 
     Returns:
         An ``Int32``: the M0 write, for ``m0=``.
@@ -128,6 +136,27 @@ def _atom_name(atom) -> str:
     return str(atom.type)
 
 
+def _static_size(shape):
+    """The number of elements of the static ``IntTupleType`` ``shape``; ``None`` where a mode is dynamic."""
+    if shape.is_leaf:
+        return shape.static_value if shape.is_static else None
+    sizes = [_static_size(shape.at(i)) for i in range(shape.rank)]
+    return None if None in sizes else math.prod(sizes)
+
+
+def _atom_calls(atom, dst):
+    """How many atom calls a ``fx.copy`` of ``atom`` writes ``dst`` with; ``None`` where a size is not static."""
+    from ..._mlir.dialects.fly import ComposedLayoutType, CopyAtomType, LayoutType, MemRefType
+
+    layout = MemRefType(dst.type).layout
+    # A swizzled view: the outer layout takes the coordinates of the copy, the inner one only moves addresses.
+    while layout.typeid == ComposedLayoutType.static_typeid:
+        layout = ComposedLayoutType(layout).outer
+    values = _static_size(LayoutType(CopyAtomType(atom.type).tv_layout_dst).shape.at(1))
+    size = _static_size(LayoutType(layout).shape)
+    return None if not values or size is None else size // values
+
+
 def _copies(state_op):
     """The ``fly.copy`` ops that take the atom ``state_op`` makes, through further state of the atom."""
     for use in state_op.result.uses:
@@ -168,6 +197,10 @@ def check_writes(states) -> None:
             # Two slices of one tensor are two values: the check is by identity, as the text says.
             if not same(copy.operands[2], dst):
                 raise _source_error([(_OTHER_DST, _op_places(copy))])
+            # Every atom call of the copy would read the one address: all but the first load to the wrong place.
+            calls = _atom_calls(atom, dst)
+            if calls and calls > 1:
+                raise _source_error([(_SPANS.format(calls=calls), _op_places(copy))])
             read[index] += 1
         if op is None:
             with ir.InsertionPoint(state), state.location:
