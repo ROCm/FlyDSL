@@ -265,12 +265,19 @@ m = fx.rocdl.mir("V_CMP_LT_I32_e64", x, 5, type=fx.Int64, out=reg.rocdl.SGPR32[4
 - gfx942 and gfx950 want one wait state between the write of M0 and a load into LDS: put an instruction of your own
   between them, or the compiler adds `s_nop 0` (counted in the report; `example_min.py lds` shows both; in a
   `compiler="check"` region under `"warn"` or `"error"` it is a finding, and the `s_nop` is not added).
-- A load into LDS written without `alias=` is not waited for by a read that has alias information of its own (the
-  scope LLVM gives each LDS variable of a kernel that has two or more, or scopes you wrote): the compiler adds the
-  wait (`s_waitcnt vmcnt`) only where it finds that the access may depend on the load. `alias=` gives scopes that
-  say two LDS accesses do not alias, so it adds no wait between them. The scopes are a promise nothing checks, and
-  the region report does not show a wait that is missing: where a read depends on the load, write
-  `fx.rocdl.wait(...)` in front of it, or give the load and the read scopes that say they alias.
+- A load into LDS written with `mir` and without `alias=` is waited for by every later LDS read: the compiler adds
+  `s_waitcnt vmcnt` in front of the first one, whichever LDS variable it reads. `alias=` narrows that: a later read
+  waits for the load only where its own scopes say it may alias the load. The scopes are a promise nothing checks,
+  and the region report does not show a wait that is missing: where a read depends on the load, give the load and
+  the read scopes that say they alias, or write `fx.rocdl.wait(...)` in front of it.
+- In a manual region of a kernel with 2 or more LDS variables, a synchronous load into LDS without a scope is a
+  `RegionWarning` (`a load into LDS written in a manual region has no alias scope`). An `fx.copy` whose LDS
+  address is an offset of its variable (`fx.add_offset(lds.a.ptr, n)`, a slice) has the variable's scope and is
+  silent; one made by `fx.inttoptr` is not (`fx.inttoptr` of the variable's own `fx.ptrtoint`, nothing added, is
+  the variable again). Asynchronous loads are not checked: their wait is `wait_asyncmark`.
+  With `fx.copy(m0=)` no scope reaches the load: no warning, a report line, and the wait is the author's.
+  The count is of the variables the kernel uses: a field of a shared struct it never touches is not one. A load
+  written as `fx.rocdl.mir` is silent (its waits: the bullet above).
 - When inline asm becomes `mir` in `"assist"` code or in a check region under `hazards="fix"`, delete its
   hand-written hazard nops: the compiler now sees the instructions and adds its own on top. In a
   `compiler="check"` region under `"warn"` or `"error"` on gfx942 and gfx950 the compiler adds none: keep the

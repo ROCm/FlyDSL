@@ -217,26 +217,29 @@ def mir(opcode, *operands, type=None, out=None, side_effects=None, keep=None, sc
     position of the write among the other instructions matters. VCC cannot be
     connected on a wave32 target.
 
-    **A load into LDS and the waits.** The compiler adds the wait for a load
-    into LDS (``s_waitcnt vmcnt``) in front of an LDS read or write only where
-    it finds that the access may depend on the load, and it does not always
-    find that: a load written without ``alias=`` is not waited for by a read
-    that has alias information of its own, such as the scope LLVM gives each
-    LDS variable of a kernel that has two or more. ``alias=(scopes, noalias)``
-    gives the instruction the alias scopes that ``alias_scopes`` and
-    ``noalias_scopes`` are on a load or on ``raw_ptr_buffer_load_lds``: the
-    scopes of the LDS it accesses and the scopes it does not touch. Alias
-    scopes only tell the compiler that two LDS accesses do not alias, so it
-    adds no wait between them::
+    **A load into LDS and the waits.** A load into LDS written without
+    ``alias=`` is waited for by every later LDS read: the compiler adds
+    ``s_waitcnt vmcnt`` in front of the first one, whichever LDS variable it
+    reads. ``alias=(scopes, noalias)`` narrows that: it gives the instruction
+    the alias scopes that ``alias_scopes`` and ``noalias_scopes`` are on a
+    load or on ``raw_ptr_buffer_load_lds`` (the scopes of the LDS it accesses
+    and the scopes it does not touch), and a later read waits for the load
+    only where its own scopes say it may alias the load::
 
         buf = [ir.Attribute.parse(f'#llvm.alias_scope<id = "k.buf{i}", domain = {domain}>') for i in range(2)]
         fx.rocdl.mir("BUFFER_LOAD_DWORDX4_LDS_OFFEN", voffset, rsrc, soffset, 0, 0, False, False, m0=m0,
                     alias=([buf[0]], [buf[1]]))  # a read tagged buf[1] does not wait for it
 
     The scopes are a promise that nothing checks, and the region report does
-    not show a wait that is missing: nothing flags it. Where a read does depend
-    on the load, write the wait yourself, ``fx.rocdl.wait(...)`` in front of the
-    read, or give the load and the read scopes that say they alias.
+    not show a wait that is missing: where a read depends on the load, give
+    the load and the read scopes that say they alias, or write
+    ``fx.rocdl.wait(...)`` in front of the read. The load into LDS that has no
+    scope is an ``fx.copy`` or rocdl load whose LDS address is made from an
+    integer or written by ``write_m0``: a later read that has a scope of its
+    own, as LLVM gives each LDS variable of a kernel that has two or more, is
+    not waited for (in a manual region an address made from an integer is a
+    ``RegionWarning``, one written by ``write_m0`` a line of the region
+    report).
 
     **A result that is not used.** ``out=`` places a result for the code
     that reads it. Where nothing reads the result, the registers of ``out=``

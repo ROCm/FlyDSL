@@ -504,6 +504,12 @@ class PipelineConfig:
     region_atom_ops: Optional[Callable] = None
     region_atoms_traced: Optional[dict] = None
     region_atoms_expanded: Optional[dict] = None
+    #: ``backend.region_lds_loads``, and what it found behind ``convert-fly-to-rocdl``: the loads into LDS
+    #: of each kernel that the compiler waits for, and whether LLVM can tell which LDS each one writes;
+    #: ``backend.region_lds_variables`` adds the LDS variables each kernel uses behind ``_HANDED_TO_LLVM``.
+    region_lds_loads: Optional[Callable] = None
+    region_lds_variables: Optional[Callable] = None
+    region_lds_found: Optional[dict] = None
     #: ``backend.region_refusal_hint``: the compile hint to change for a refusal of the code generator, or None.
     region_refusal_hint: Optional[Callable] = None
 
@@ -533,6 +539,8 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_accesses=getattr(backend, "region_accesses", None),
         region_mirs=getattr(backend, "region_mirs", None),
         region_atom_ops=getattr(backend, "region_atom_ops", None),
+        region_lds_loads=getattr(backend, "region_lds_loads", None),
+        region_lds_variables=getattr(backend, "region_lds_variables", None),
         region_refusal_hint=getattr(backend, "region_refusal_hint", None),
     )
     if regions["region_kernels"] is not None:
@@ -653,6 +661,7 @@ def _enforce_region_reports(
     written: Optional[dict] = None,
     mirs: Optional[tuple] = None,
     atoms: Optional[tuple] = None,
+    lds_loads: Optional[dict] = None,
 ) -> dict:
     """Read and check the region report of every kernel that must have one; raise ``RegionError``.
 
@@ -660,7 +669,8 @@ def _enforce_region_reports(
     without one was compiled with the switch off, whatever was asked for.
     ``written`` is what ``backend.region_accesses`` counted for each kernel,
     ``mirs`` what ``backend.region_mirs`` found traced and handed to LLVM,
-    ``atoms`` what ``backend.region_atom_ops`` found traced and expanded.
+    ``atoms`` what ``backend.region_atom_ops`` found traced and expanded,
+    ``lds_loads`` what ``backend.region_lds_loads`` found.
     The errors of every kernel come before the ``RegionWarning`` of any.
     """
     from . import region_report as rr
@@ -683,6 +693,7 @@ def _enforce_region_reports(
                 written=(written or {}).get(symbol),
                 mirs=_kernel_mirs(mirs, symbol),
                 atoms=_kernel_mirs(atoms, symbol),
+                lds_loads=(lds_loads or {}).get(symbol),
             )
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
@@ -708,6 +719,7 @@ def _checked_region_reports(config: PipelineConfig, llvm_ctx, report_dir: str):
             config.region_written,
             (config.region_mirs_traced, config.region_mirs_handed),
             (config.region_atoms_traced, config.region_atoms_expanded),
+            config.region_lds_found,
         )
     finally:
         shutil.rmtree(report_dir, ignore_errors=True)
@@ -750,6 +762,7 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
             # The stored report holds what the front end recorded of the instructions LLVM never got.
             rr.check_removed_mirs(report)
             rr.check_atom_calls(report)
+            rr.check_lds_loads(report)
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     # Every kernel passed: region_reports() gives what was checked, with what the lock check added.
@@ -1049,6 +1062,23 @@ class MlirCompiler:
                 config.region_atoms_expanded = config.region_atom_ops(expanded_module)
 
             counts.append((_ATOMS_EXPANDED, _expanded))
+        config.region_lds_found = None
+        if config.region_kernels and config.region_lds_loads:
+
+            def _lds(rocdl_module):
+                config.region_lds_found = config.region_lds_loads(rocdl_module)
+
+            counts.append(("convert-fly-to-rocdl", _lds))
+            if config.region_lds_variables:
+
+                def _variables(handed_module):
+                    # The variables LLVM gets: one whose address is taken but not used is deleted by then.
+                    if config.region_lds_found:
+                        used = config.region_lds_variables(handed_module)
+                        for symbol, found in config.region_lds_found.items():
+                            found["lds_variables"] = used.get(symbol, 0)
+
+                counts.append((_HANDED_TO_LLVM, _variables))
 
         if env.debug.print_origin_ir:
             log().info(f"Origin IR: \n{module}")

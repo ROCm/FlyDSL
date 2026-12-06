@@ -708,6 +708,36 @@ class RocmBackend(BaseBackend):
         """
         return _kernel_ops(module, _pick_atom_op)
 
+    def region_lds_loads(self, module) -> dict:
+        """The loads into LDS of each kernel that the compiler waits for.
+
+        ``{symbol: {"loads": [(region id, location, cause), ...]}}`` for the module right behind
+        ``convert-fly-to-rocdl``, where control flow is still structured; ``lds_variables`` is added from
+        :meth:`region_lds_variables`. ``cause`` is ``None`` when LLVM can tell which LDS the load writes: the
+        author gave it alias scopes, or its LDS address is an offset of an LDS variable, whose scope LLVM
+        gives it. Otherwise it says why it has none: ``"integer"`` (an address made from an integer) or
+        ``"m0"`` (the address of ``fx.rocdl.write_m0``); a read that has a scope does not wait for such a
+        load (``region_report.check_lds_loads``). Not listed: a load the compiler never waits for (an
+        asynchronous one), and one written as ``fx.rocdl.mir``: without ``alias=`` LLVM gives it a pointer
+        into any LDS, so every later LDS read waits for it.
+        """
+        found = {}
+        for symbol, func_op, lds in _kernel_funcs(module):
+            loads: list = []
+            _collect_ops(func_op.regions, [], lambda op, name: _pick_lds_load(op, name, lds), loads)
+            if loads:
+                found[symbol] = {"loads": loads}
+        return found
+
+    def region_lds_variables(self, module) -> dict:
+        """``{symbol: n}``: how many LDS variables each kernel uses in the module handed to LLVM.
+
+        Counted there and not behind ``convert-fly-to-rocdl``: a variable whose address is taken but never
+        used (a field of a shared struct the kernel does not touch) is deleted before LLVM gives the LDS
+        variables their scopes, and with one variable left LLVM gives none.
+        """
+        return {symbol: _lds_variables_used(func_op, lds) for symbol, func_op, lds in _kernel_funcs(module)}
+
     def region_refusal_hint(self, text: str) -> "str | None":
         """The compile hint to change for what LLVM refused of a ``compiler="none"`` region, or ``None``.
 
@@ -976,6 +1006,103 @@ _ATOM_OPS = {
 def _pick_atom_op(op, name):
     kind = _ATOM_OPS.get(name)
     return None if kind is None else (kind[0], str(op.location), kind[1])
+
+
+#: Loads into LDS the compiler waits for, by the operand that is their LDS address. The asynchronous ones
+#: (``*.async.*``) are waited for by the author's ``wait_asyncmark``, never by the compiler.
+_LDS_LOAD_ADDRESS = {"rocdl.raw.ptr.buffer.load.lds": 1, "rocdl.global.load.lds": 1, "rocdl.load.to.lds": 1}
+#: A machine instruction that loads into LDS: it takes its LDS address from M0, an integer.
+#: Ops through which a pointer stays an offset of the LDS variable it starts at.
+_POINTER_OFFSET_OPS = ("llvm.getelementptr", "llvm.bitcast", "llvm.addrspacecast")
+
+
+def _lds_globals(gpu_module) -> set:
+    """Names of the LDS variables (``llvm.mlir.global`` of address space 3) of a ``gpu.module``."""
+    from ..._mlir import ir as _ir
+
+    names = set()
+    for op in gpu_module.regions[0].blocks[0].operations:
+        if op.operation.name == "llvm.mlir.global" and "addr_space" in op.attributes:
+            if _ir.IntegerAttr(op.attributes["addr_space"]).value == 3:
+                names.add(_ir.StringAttr(op.attributes["sym_name"]).value)
+    return names
+
+
+def _kernel_funcs(module):
+    """``(symbol, function, names of the LDS variables of its module)`` of each kernel of the module."""
+    from ..._mlir import ir as _ir
+
+    with module.context:
+        for top in module.body.operations:
+            if top.operation.name != "gpu.module":
+                continue
+            lds = _lds_globals(top)
+            for func_op in top.regions[0].blocks[0].operations:
+                kernel = any(key in func_op.attributes for key in ("kernel", "gpu.kernel", "rocdl.kernel"))
+                if func_op.operation.name in ("gpu.func", "llvm.func") and kernel:
+                    yield _ir.StringAttr(func_op.attributes["sym_name"]).value, func_op, lds
+
+
+def _lds_variables_used(func_op, lds: set) -> int:
+    """How many LDS variables the function takes the address of."""
+    from ..._mlir import ir as _ir
+
+    used = set()
+
+    def visit(op):
+        if op.name == "llvm.mlir.addressof":
+            name = _ir.FlatSymbolRefAttr(op.attributes["global_name"]).value
+            if name in lds:
+                used.add(name)
+        return _ir.WalkResult.ADVANCE
+
+    func_op.operation.walk(visit, _ir.WalkOrder.PRE_ORDER)
+    return len(used)
+
+
+def _is_variable_offset(value, lds: set) -> bool:
+    """Whether a pointer is an LDS variable or an offset of one (not an address made from an integer)."""
+    from ..._mlir import ir as _ir
+
+    while True:
+        owner = value.owner
+        if isinstance(owner, _ir.Block):
+            return False
+        name = owner.operation.name
+        if name == "llvm.mlir.addressof":
+            return _ir.FlatSymbolRefAttr(owner.attributes["global_name"]).value in lds
+        if name == "llvm.inttoptr":
+            # LLVM folds inttoptr(ptrtoint(p)) with nothing between back to p, which keeps p's scope.
+            source = owner.operands[0].owner
+            if isinstance(source, _ir.Block) or source.operation.name != "llvm.ptrtoint":
+                return False
+            value = source.operands[0]
+            continue
+        if name not in _POINTER_OFFSET_OPS:
+            return False
+        value = owner.operands[0]
+
+
+def _is_m0_write(value) -> bool:
+    """Whether a pointer is ``inttoptr`` of the M0 write of ``fx.rocdl.write_m0`` (``fx.copy(m0=)``)."""
+    from ..._mlir import ir as _ir
+
+    owner = value.owner
+    if isinstance(owner, _ir.Block) or owner.operation.name != "llvm.inttoptr":
+        return False
+    source = owner.operands[0].owner
+    if isinstance(source, _ir.Block) or not source.operation.name.startswith("rocdl.fly.mir"):
+        return False
+    return "props" in source.attributes and "def1=m0" in str(source.attributes["props"])
+
+
+def _pick_lds_load(op, name, lds: set):
+    if name in _LDS_LOAD_ADDRESS:
+        address = op.operands[_LDS_LOAD_ADDRESS[name]]
+        if "alias_scopes" in op.attributes or _is_variable_offset(address, lds):
+            return str(op.location), None
+        return str(op.location), "m0" if _is_m0_write(address) else "integer"
+    return None
 
 
 def _ir_string(attr) -> str:

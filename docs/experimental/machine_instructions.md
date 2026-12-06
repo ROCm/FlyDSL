@@ -147,16 +147,15 @@ the short forms (`v_cmp_lt_i32_e32 vcc, ...` and `v_cndmask_b32_e32 ..., vcc`).
 
 ## A load into LDS and the waits
 
-A load into LDS written with `mir` is a write to LDS for the compiler's waits. The compiler adds the wait
-(`s_waitcnt vmcnt`) in front of an LDS read or write only where it finds that the access may depend on the
-load, and it does not always find that: a load written without `alias=` is not waited for by a read that has
-alias information of its own, such as the scope LLVM gives each LDS variable of a kernel that has two or more.
+A load into LDS written with `mir` is a write to LDS for the compiler's waits. Written without `alias=`, it
+is waited for by every later LDS read: the compiler adds `s_waitcnt vmcnt` in front of the first one,
+whichever LDS variable it reads.
 
-`alias=(scopes, noalias)` gives the instruction alias scopes: the scopes of the LDS it accesses and the
+`alias=(scopes, noalias)` narrows that. It gives the instruction alias scopes: the scopes of the LDS it accesses and the
 scopes it does not touch. They are the attributes that `alias_scopes` and `noalias_scopes` are on a load
 and on `raw_ptr_buffer_load_lds`, so one set of scopes serves the named loads, the intrinsic loads and the
-LDS reads and writes of a kernel. Alias scopes only tell the compiler that two LDS accesses do not alias,
-so it adds no wait between them.
+LDS reads and writes of a kernel. A later read then waits for the load only where its own scopes say it
+may alias the load.
 
 ```python
 domain = '#llvm.alias_scope_domain<id = "my_kernel.lds">'
@@ -179,6 +178,11 @@ inline assembly; or give the load and the read scopes that say they alias. Write
 as the author's too, but under `hazards="fix"` two such waits next to each other are a compile error. A
 named LDS read or write (`DS_READ_*`, `DS_WRITE_*`) takes `alias=` in the same way; any other instruction
 with `alias=` is a compile error, and a load into LDS needs `scopes`, not only `noalias`.
+
+The load into LDS that has no scope is an `fx.copy` or rocdl load whose LDS address is made from an integer
+or written by `write_m0`: a later read that has a scope of its own, as LLVM gives each LDS variable of a
+kernel that has two or more, is not waited for. In a manual region an address made from an integer is a
+`RegionWarning`, and one written by `write_m0` a line of the region report.
 
 ## A 128-bit operand, and a result in a fragment
 

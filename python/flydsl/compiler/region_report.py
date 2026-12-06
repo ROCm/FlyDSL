@@ -25,7 +25,8 @@ Report, one object per kernel::
                   "compiler_adds": false,
                   "findings": [{"kind": "wait", "pos": 10, "asm": "...", "would_add": "s_waitcnt lgkmcnt(0)"}],
                   "entry_added": [{"kind": "wait", "asm": "s_waitcnt vmcnt(0)"}],
-                  "atom_calls": [{"op": "fx.copy", "src": "k.py:41", "ops": 1, "calls": 8}]}]}
+                  "atom_calls": [{"op": "fx.copy", "src": "k.py:41", "ops": 1, "calls": 8}],
+                  "unscoped_lds_loads": [{"src": "k.py:52", "loads": 4, "lds_variables": 2, "cause": "integer"}]}]}
 
 ``mode`` and ``compiler`` of an entry are the front end's words, ``"auto"`` /
 ``"manual"`` and ``"assist"`` / ``"check"`` (an auto region has no level and is
@@ -145,6 +146,7 @@ __all__ = [
     "check_padding",
     "check_placement_copies",
     "check_atom_calls",
+    "check_lds_loads",
     "check_removed_mirs",
     "check_report",
     "check_written",
@@ -1814,6 +1816,91 @@ def check_atom_calls(report: dict) -> None:
         _warn(warning)
 
 
+def _add_lds_loads(report: dict, found: Optional[Mapping]) -> None:
+    """Record on the first part of a manual region each source line whose loads into LDS have no alias scope
+    (``regions[].unscoped_lds_loads``), in a kernel with two or more LDS variables.
+
+    ``found`` is ``{"lds_variables": n, "loads": [(region id, location, cause), ...]}`` of the kernel
+    (``backend.region_lds_loads``, ``backend.region_lds_variables``; ``cause`` ``None`` for a load with a
+    scope). With one LDS variable LLVM gives no access a scope, so every read waits.
+    """
+    if not found or found.get("lds_variables", 0) < 2:
+        return
+    lines = Counter((rid, loc, cause) for rid, loc, cause in found.get("loads") or [] if cause)
+    parts = region_parts(report)
+    for (rid, loc, cause), count in lines.items():
+        entries = parts.get(rid) or []
+        if not entries or entries[0].get("mode") != "manual":
+            continue
+        m = _MLIR_LOC.search(loc)
+        src = f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
+        entries[0].setdefault("unscoped_lds_loads", []).append(
+            {"src": src, "loads": count, "lds_variables": found["lds_variables"], "cause": cause}
+        )
+
+
+#: Why a load into LDS has no alias scope (``regions[].unscoped_lds_loads[].cause``). A load that takes its
+#: address from ``fx.rocdl.write_m0`` has no cure but its author's wait, and is told without a warning.
+_LDS_LOAD_CAUSES = {"integer": "address made from an integer"}
+
+
+def _lds_load_line(region: dict, item: dict) -> str:
+    at = f" at {item['src']}" if item.get("src") else ""
+    n = item.get("loads", 1)
+    what = f"{n} loads into LDS{at} have" if n > 1 else f"1 load into LDS{at} has"
+    them = "them" if n > 1 else "it"
+    return (
+        f"{_label(region)}: {what} no alias scope ({_LDS_LOAD_CAUSES.get(item.get('cause'), 'no scope given')}), "
+        f"in a kernel with {item.get('lds_variables', 2)} LDS variables: an LDS read that has a scope, as LLVM "
+        f"gives each LDS variable, does not wait for {them}"
+    )
+
+
+def _lds_m0_line(report: dict) -> str:
+    """The loads into LDS of the manual regions that take their address from ``fx.rocdl.write_m0``, or ``""``."""
+    items = [
+        item
+        for region in report["regions"]
+        if region.get("mode") == "manual"
+        for item in region.get("unscoped_lds_loads") or []
+        if item.get("cause") == "m0"
+    ]
+    if not items:
+        return ""
+    n = sum(item.get("loads", 1) for item in items)
+    loads = f"{n} loads into LDS take" if n > 1 else "1 load into LDS takes"
+    return (
+        f"{loads} the address of fx.rocdl.write_m0 (fx.copy(m0=)), in a kernel with "
+        f"{items[0].get('lds_variables', 2)} LDS variables: the compiler adds no wait for a later LDS read of "
+        f"{'them' if n > 1 else 'it'}; that wait is the kernel's to write (s_waitcnt vmcnt)"
+    )
+
+
+def check_lds_loads(report: dict) -> None:
+    """A load into LDS of a manual region with no alias scope, in a kernel with two or more LDS variables.
+
+    A :class:`RegionWarning` in an ``"assist"`` and in a ``"check"`` region:
+    the compiler adds the wait for a load into LDS only in front of an access
+    that may depend on it, and a read that has a scope (LLVM gives one to each
+    LDS variable) is not taken to depend on a load that has none. The region
+    report shows the waits the compiler added, so it cannot show this one.
+    """
+    found = "\n".join(
+        f"  {_lds_load_line(region, item)}"
+        for region in report["regions"]
+        if region.get("mode") == "manual"
+        for item in region.get("unscoped_lds_loads") or []
+        if item.get("cause") in _LDS_LOAD_CAUSES
+    )
+    if found:
+        _warn(
+            f"a load into LDS written in a manual region has no alias scope: {_kernel_line(report)}\n{found}\n"
+            "fix: give the load a scope: make its LDS address an offset of its variable (fx.add_offset on the "
+            "variable's pointer, not inttoptr); the compiler then adds the wait a read needs, and none where your "
+            "own s_waitcnt vmcnt already covers it"
+        )
+
+
 def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]]]) -> None:
     """Raise :class:`RegionError` if a load or store written in manual-mode code did not reach the code generator.
 
@@ -2385,6 +2472,8 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         folded = [item for item in folded if item not in mirs]
         dead.extend(_removed_mir_line(region, item) for item in mirs)
         dead.extend(_atom_call_line(region, item) for item in region.get("atom_calls") or [])
+        unscoped = region.get("unscoped_lds_loads") or []
+        dead.extend(_lds_load_line(region, item) for item in unscoped if item.get("cause") in _LDS_LOAD_CAUSES)
         for items, what in (
             (folded, "folded or merged away"),
             (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
@@ -2400,6 +2489,9 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
                 out.extend(f"    {_where(item)}" for item in items)
         if region.get("relocated"):
             out.extend(moved(f"{_label(region)}: arithmetic written here and emitted outside it", region["relocated"]))
+    m0 = _lds_m0_line(report)
+    if m0:
+        dead.append(m0)
     return (["", *dead] if dead else []) + (["", "allowed, no action:", *out] if out else [])
 
 
@@ -3408,6 +3500,7 @@ def enforce(
     written: Optional[Mapping[int, Mapping[str, int]]] = None,
     mirs: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
     atoms: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
+    lds_loads: Optional[Mapping] = None,
 ) -> dict:
     """What a compile does with its region report; raises :class:`RegionError` or returns the report.
 
@@ -3421,7 +3514,8 @@ def enforce(
     handed to LLVM, :func:`_add_lost_mirs`), the ``fx.copy`` / ``fx.gemm`` of a
     manual region that is several atom calls (:func:`check_atom_calls`; ``atoms``
     is what the front end found traced and expanded, :func:`_add_atom_calls`),
-    and the locks.
+    the loads into LDS of a manual region that have no alias scope (:func:`check_lds_loads`; ``lds_loads``
+    is what the front end found, :func:`_add_lds_loads`), and the locks.
     The caller must not return or cache the binary when this raises.
     """
     report = name_report(load_report(report_path), regions, tags)
@@ -3429,6 +3523,7 @@ def enforce(
         _add_lost_mirs(report, *mirs)
     if atoms is not None:
         _add_atom_calls(report, *atoms)
+    _add_lds_loads(report, lds_loads)
     if env.region.report:
         save_report(report, os.path.expanduser(env.region.report))
     check_complete(report, regions or {}, kernel_mode)
@@ -3456,4 +3551,5 @@ def enforce(
     for text in (warning, mir_warning, atom_warning):
         if text:
             _warn(text)
+    check_lds_loads(report)
     return report
