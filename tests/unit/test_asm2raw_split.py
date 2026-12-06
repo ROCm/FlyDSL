@@ -2081,7 +2081,7 @@ def test_a_region_reached_by_leaving_a_loop_and_from_another_region_reads_its_va
         try:
             tool.make_list(base.TOOLS, arch, str(listing))
         except (subprocess.CalledProcessError, RuntimeError, OSError) as err:
-            pytest.skip(f"llc has no raw level (fly.mir.raw) for {arch}: {err}")
+            pytest.skip(f"llc has no none level (fly.mir.raw) for {arch}: {err}")
         llvm = dict(llvm, list=str(listing))
     original, work = _assembled(llvm, "joined", JOINED_BEHIND, arch)
     ((loop, verdict),) = _loops(llvm, original, work / "out", "joined_kernel")

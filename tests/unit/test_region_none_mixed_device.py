@@ -3,7 +3,7 @@
 
 """``compiler="none"`` regions inside kernels with other code, launched and checked on the device.
 
-Each kernel passes values into a region written on registers (``r.bind``) and takes values out of it
+Each kernel passes values into a none region (``r.bind``) and takes values out of it
 (``r.read``). Its no-device half runs everywhere: it compiles, the region's instructions are in the code
 object once, as written, and the region report has each region with its name, its binds and its reads. The
 device half compares the output with the numbers expected and with an ordinary kernel that computes the

@@ -2461,7 +2461,7 @@ def report(a, insts, flow, src, loop_marked):
     data["nops"] = sum(1 for i in insts if i.kind == "nop")
     data["lifted"] = len(lifted)
     data["lifted_by_opcode"] = dict(Counter(i.opcode or "s_barrier" for i in lifted).most_common())
-    data["loop_control"] = [{"k": k, "asm": i.asm, "kind": i.gap or "mi", "why": i.control} for k, i in loopc]
+    data["loop_control"] = [{"k": k, "asm": i.asm, "kind": i.gap or "mi", "detail": i.control} for k, i in loopc]
     data["gaps"] = [gap_entry(k, i) for k, i in gaps]
     data["gaps_by_reason"] = dict(Counter(i.gap for _, i in gaps).most_common())
     data["live_in"] = [
@@ -2688,8 +2688,8 @@ def census(a, insts, src, extended=False):
         "source": src,
         "arch": a.arch,
         "instructions": len(real),
-        "can_be_written": len(ok),
-        "written_by_opcode": dict(Counter(i.opcode or "s_barrier" for i in ok).most_common()),
+        "liftable": len(ok),
+        "liftable_by_opcode": dict(Counter(i.opcode or "s_barrier" for i in ok).most_common()),
         "gaps_by_reason": dict(by_reason.most_common()),
         "gaps_by_reason_and_mnemonic": [
             {"reason": r, "mnemonic": m, "count": c, "example": example[(r, m)][0], "detail": example[(r, m)][1]}
@@ -3182,6 +3182,7 @@ def main(argv=None):
         "has one string per stage (default 1)",
     )
     ap.add_argument("--list", help=argparse.SUPPRESS)  # the name is --oplist in every tool: say so
+    ap.add_argument("--keep", help=argparse.SUPPRESS)  # region_compare.py --keep keeps a directory: say the name
     ap.add_argument("--func", help="objdump text: the function (default: the largest)")
     ap.add_argument("--addr", metavar="A:B", help="objdump input: the instructions at hex addresses A..B")
     ap.add_argument("--objdump", help="llvm-objdump for a code object (default: $REF_LLVM/bin/llvm-objdump)")
@@ -3192,7 +3193,7 @@ def main(argv=None):
         "between A and B stay",
     )
     ap.add_argument(
-        "--keep",
+        "--only",
         metavar="REGEX",
         help="lift only the instructions whose text matches (waits and nops stay): "
         "for a fragment into which the compiler mixed instructions of the code behind it",
@@ -3258,6 +3259,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.list is not None:
         ap.error("--list is spelled --oplist. fix: write --oplist FILE")
+    if a.keep is not None:
+        ap.error("--keep is spelled --only. fix: write --only REGEX")
     if not a.out and not a.steps:
         ap.error("no --out: only --steps prints its result. fix: write --out DIR")
     if a.stages is not None and not a.steps:
@@ -3304,10 +3307,10 @@ def main(argv=None):
         kept = [line.asm for line in lines[: next((k for k, line in enumerate(lines) if not line.pad), 0)]]
         src += f" [{a.slice}" + (f"; kept in front of {first}: " + ", ".join(kept) if kept else "") + "]"
         base = max(first, 0)
-    if a.keep:
+    if a.only:
         before = len(lines)
-        lines = [line for line in lines if line.pad or re.search(a.keep, line.asm)]
-        src += f" [--keep: {before - len(lines)} of {before} lines left out]"
+        lines = [line for line in lines if line.pad or re.search(a.only, line.asm)]
+        src += f" [--only: {before - len(lines)} of {before} lines left out]"
     if not lines:
         raise SystemExit("asm2region: no instructions")
     groups = []
@@ -3430,7 +3433,7 @@ def main(argv=None):
                     "source": src,
                     "arch": a.arch,
                     "instructions": len(real),
-                    "written": sum(1 for i in real if written(i)),
+                    "lifted": sum(1 for i in real if written(i)),
                     "pieces": [
                         {"name": n, "first_line": lo, "last_line": hi, "instructions": c}
                         | ({"skip_if": s} if s else {})

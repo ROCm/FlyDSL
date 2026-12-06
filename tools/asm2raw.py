@@ -18,7 +18,7 @@ they give the kernel back. Only --check and --compare compare.
 
 Output, in --out:
 
-    <kernel>.ll          the kernel as LLVM IR: one raw region (`llvm.amdgcn.fly.mir.raw`), for
+    <kernel>.ll          the kernel as LLVM IR: one none region (`llvm.amdgcn.fly.mir.raw`), for
                          `llc -amdgpu-fly-machine-op`
     <kernel>.py          the kernel as a FlyDSL kernel (--emit py); run as a script, it writes its code object
     <kernel>.report.txt  what was lifted and what was not, and with --check the comparison
@@ -98,7 +98,7 @@ from codeobject import (  # noqa: E402
 LAUNCH_STATE_DECIDES_EXIT = False
 
 # --------------------------------------------------------------------------------------------------
-# The instructions LLVM can hold in a raw region
+# The instructions LLVM can hold in a none region
 
 
 class Row:
@@ -128,8 +128,8 @@ def read_list(path: str) -> dict:
     with open(path) as fh:
         for line in fh:
             fields = line.rstrip("\n").split("\t")
-            # 13 columns where a raw region can hold the instruction: the name, 4 columns about a
-            # llvm.amdgcn.fly.mir.* call, then "ok" and what the raw region needs.
+            # 13 columns where a none region can hold the instruction: the name, 4 columns about a
+            # llvm.amdgcn.fly.mir.* call, then "ok" and what the none region needs.
             if len(fields) == 13 and fields[5] == "ok":
                 row = Row([fields[0]] + fields[5:])
                 by_encoding.setdefault(row.encoding, []).append(row)
@@ -145,7 +145,7 @@ def _preference(row: Row):
     2. A row that does not read M0 where another one does: an LDS access is checked against M0 before gfx9
        only, and the list gives the later form as a row of its own.
     3. The row that reads the most implicitly: nothing a form of the instruction reads is left out.
-    Rows equal in all of that are the same to a raw region; the name only makes the pick the same every time.
+    Rows equal in all of that are the same to a none region; the name only makes the pick the same every time.
     """
     return bool(row.tied), "m0" in row.reads, -len(row.reads), len(row.name), row.name
 
@@ -298,7 +298,7 @@ _ENCODING_OF_REGISTER = re.compile(r"_(?:gfxpre11|gfx11plus|gfx9plus|vi)(?=_|$)"
 
 
 def register_name(llvm_name: str) -> str:
-    """The name of a register in a raw region: "SGPR2_SGPR3" is "s[2:3]", "VCC" is "vcc"."""
+    """The name of a register in a none region: "SGPR2_SGPR3" is "s[2:3]", "VCC" is "vcc"."""
     # A register whose number depends on the target has a name per encoding.
     llvm_name = _ENCODING_OF_REGISTER.sub("", llvm_name)
     parts = llvm_name.split("_")
@@ -351,7 +351,7 @@ class Item:
 
 
 class Lifted:
-    """A kernel as a raw region: its items and the labels in front of them."""
+    """A kernel as a none region: its items and the labels in front of them."""
 
     def __init__(self, func: Function):
         self.func = func
@@ -466,7 +466,7 @@ def lift(func: Function, insts, table: dict) -> Lifted:
 
 
 def register_counts(fields: dict):
-    """(V, A, S): the VGPRs, AGPRs and SGPRs a raw region asks for ("amdgpu-fly-mir-raw-vgprs" ...).
+    """(V, A, S): the VGPRs, AGPRs and SGPRs a none region asks for ("amdgpu-fly-mir-raw-vgprs" ...).
 
     From the original descriptor, so that LLVM makes its three register-count fields back:
     accum_offset = ceil(V / 4) - 1, granulated_workitem_vgpr_count = ceil((alignTo(V, 4) + A) / 8) - 1,
@@ -513,7 +513,7 @@ def kernel_attributes(fields: dict, arch: str):
             attrs.append(f'"{attr}"')
     ids = fields["enable_vgpr_workitem_id"]
     attrs += [f'"amdgpu-no-workitem-id-{axis}"' for axis, need in (("y", 1), ("z", 2)) if ids < need]
-    # The registers the descriptor asks for, and the launch ids: LLVM takes them for a raw region.
+    # The registers the descriptor asks for, and the launch ids: LLVM takes them for a none region.
     vgprs, agprs, sgprs = register_counts(fields)
     attrs += [
         f'"amdgpu-fly-mir-raw-vgprs"="{vgprs}"',
@@ -594,7 +594,7 @@ def work_group(func: Function):
 
 
 def raw_region(lifted: Lifted):
-    """(the call, the declaration of what it calls, its metadata nodes) of the kernel as one raw region.
+    """(the call, the declaration of what it calls, its metadata nodes) of the kernel as one none region.
 
     The one place that knows the intrinsic: the text around it (write_ll) is the same for any other.
     """
@@ -635,7 +635,7 @@ def write_ll(lifted: Lifted, arch: str) -> str:
     elif flat:
         attrs.append(f'"amdgpu-flat-work-group-size"="1,{flat}"')
     reqd_md = f" !reqd_work_group_size !{len(nodes)}" if reqd else ""
-    # The parameters make the arguments of the metadata note; a raw region uses none of them (LLVM would
+    # The parameters make the arguments of the metadata note; a none region uses none of them (LLVM would
     # load them in front of it).
     lines += [
         f"define amdgpu_kernel void @{func.name}({', '.join(params)}) #0{reqd_md} {{",
@@ -798,7 +798,7 @@ def _failed(what: str, run) -> dict:
 def _checked(lifted: Lifted, built: str, tools: dict, report: str, kept: str) -> dict:
     """The comparison of the code object ``built`` with the kernel, with the region report of its compile.
 
-    A raw region is emitted as written, so the report is where a compile says what it would have added and
+    A none region is emitted as written, so the report is where a compile says what it would have added and
     whether the kernel ends: no report is a failed check.
     """
     if not os.path.exists(report):
@@ -807,7 +807,7 @@ def _checked(lifted: Lifted, built: str, tools: dict, report: str, kept: str) ->
     with open(kept) as fh:
         region = json.load(fh).get("raw")
     if region is None:
-        return {"failed": "no region report", "detail": [f'{kept} has no "raw" entry: the kernel is no raw region']}
+        return {"failed": "no region report", "detail": [f'{kept} has no "raw" entry: the kernel is not a none region']}
     return compare(lifted, built, tools, region)
 
 
@@ -1099,7 +1099,7 @@ FINDING_KINDS = ("nop", "wait", "vccz", "dcache", "mode")
 
 
 def region_lines(region: dict) -> list:
-    """What the region report says of the raw region: findings by kind, launch registers, undefined reads."""
+    """What the region report says of the none region: findings by kind, launch registers, undefined reads."""
     counts = {}
     for finding in region.get("findings", []):
         kind = finding.get("kind", "?")
@@ -1132,7 +1132,7 @@ def find_tools(llvm: str, lld: str = None) -> dict:
 
 
 def make_list(tools: dict, arch: str, path: str) -> None:
-    """Have LLVM write the list of the instructions a raw region can hold on ``arch``."""
+    """Have LLVM write the list of the instructions a none region can hold on ``arch``."""
     ir = "define void @f() {\n  ret void\n}\n"
     subprocess.run(
         [tools["llc"], "-mtriple=amdgcn-amd-amdhsa", f"-mcpu={arch}", "-amdgpu-fly-machine-op"]

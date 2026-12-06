@@ -350,7 +350,9 @@ def compile_demo() -> None:
     other = len(hot["listing"]) - len(pairs)
     print(f"... {len(pairs)} of {len(pairs)} steps are the instructions of the region, in order;")
     print(f"    {other} more instructions are the address of the next K tile, {hot['waits']} waits are the compiler's")
-    assert all(wait["origin"] == "compiler" for wait in hot["padding"]), "a wait of the region is not the compiler's"
+    assert all(
+        wait["origin"] == "compiler" for wait in hot["added_lines"]
+    ), "a wait of the region is not the compiler's"
 
     print("\n== the lock")
     if os.environ.get("FLYDSL_REGION_LOCK") == "update":  # the lock was recorded, not compared

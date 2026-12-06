@@ -15,9 +15,10 @@ manual regions is the default of the code outside them), and `fenced loops %N, .
 manual-mode code (the compiler moves nothing out of them, except the arithmetic of a `hoist=True` region). The second line is the occupancy of
 the whole kernel, `registers .. VGPRs, .. AGPRs, .. SGPRs, LDS .. bytes (static LDS only): N waves per SIMD (registers allow .., LDS allows ..)`
 (`occupancy` in the JSON). It counts the LDS the kernel declares; LDS a launch gives by size (dynamic LDS) is not
-in it, so `LDS 0 bytes ... LDS allows 8` says nothing about that limit: compute it from the launch. Then one row per part: mode, status, instructions, waits and
+in it, so `LDS 0 bytes ... LDS allows 8` says nothing about that limit: compute it from the launch. Then one row per part: level (the compiler level of a check or none region, else the mode), status, instructions, waits and
 nops as `written+added` (added is 0 where the compiler adds nothing; a line under the table,
-`needs, not added: ...`, and `findings` in the JSON list the needs), compiler copies, register
+`needs, not added: ...`, and `findings` in the JSON list the needs; each record of `added_lines` in the JSON has
+`origin`: `"author"` = written in the source, `"compiler"` = added by the compiler), compiler copies, register
 footprint, `relocated` (how many arithmetic instructions written in the part were emitted outside it; the
 `allowed, no action:` block lists them), the order check. In the listing, `src` is the source line the compile
 kept for an instruction, empty where it kept none. Under the table, per `compiler="check"` region, a line
@@ -52,7 +53,7 @@ unchanged (one without `side_effects=` is deleted with no line).
 | `added:` / `written-wait:` in a `compiler="check"` region | a pass added a wait or nop there, or changed or dropped one you wrote: a defect of the compiler, not of the source; or the wait of an `fx.memory_fence` written there, which is the compiler's | report it; for the fence, `hazards="fix"` or `compiler="assist"` |
 | `region lock check failed`: `operands changed`, `removed: ... is locked but was not emitted`, `added:`, `swapped`, `moved` | the region differs from its lock | undo, or if intended `FLYDSL_REGION_LOCK=update` |
 | `region lock: what the compiler added changed; the instructions, their order and the waves per SIMD are as locked` (a `RegionWarning`; the compile goes on) | the compiler's waits, nops or copies in a locked region (`~` lines) changed, for example after an edit in front of the region | a wait written in front of the loop or the region (`references/lock.md`), or if intended `FLYDSL_REGION_LOCK=update`; strict: the warning filter |
-| `... has no entry in ...lock`; `is a region lock of format 2` (or 1) | no section yet (new region, arch, **shape, table or factory parameter**); an old file | a table that changes from build to build: read it from a module-level table (`references/lock.md`); a new configuration: `FLYDSL_REGION_LOCK=update` |
+| `... has no section in ...lock`; `is a region lock of format 2` (or 1) | no section yet (new region, arch, **shape, table or factory parameter**); an old file | a table that changes from build to build: read it from a module-level table (`references/lock.md`); a new configuration: `FLYDSL_REGION_LOCK=update` |
 | `removed: ... is in no emitted instruction` | a written op was merged, deleted or fused: the same access twice, neighbouring stores, library code | use its value; write the wide access |
 | `removed: 'load.as1': 2 written in region "body", 1 reached code generation` | an access the front end merged with another (two identical ones; two stores in the arms of an `if` / `else`), or deleted because nothing reads it, before code generation; counted per region and kind, no line | write the access once (behind the branch for the arms) and use its value |
 | `moved: ... is outside it` | an op was taken to another block: an intrinsic read only behind an `if`, a buffer tensor made in the region | write it where it is read; make buffer tensors before the region |

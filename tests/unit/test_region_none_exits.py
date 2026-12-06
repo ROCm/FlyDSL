@@ -524,7 +524,7 @@ def test_an_exit_is_for_a_none_region_and_written_inside_it(monkeypatch):
         with fx.region("hot", mode="manual") as r:
             r.exit("out")  # line: exit of a manual region
 
-    with pytest.raises(ValueError, match="exit is for a region written on registers") as no:
+    with pytest.raises(ValueError, match="exit is for a none region") as no:
         _prepare(monkeypatch, other_level)
     assert 'Region "hot" is compiler="assist"' in str(no.value)
     assert _raised_at(no) == _line("exit of a manual region")

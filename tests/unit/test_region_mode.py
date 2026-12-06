@@ -379,5 +379,5 @@ def test_check_region_of_mir_lines_runs_as_its_auto_build(monkeypatch):
     assert report["status"] == "ok"
     (region,) = report["regions"]
     assert (region["mode"], region["compiler"], region["status"]) == ("manual", "check", "ok")
-    assert [(p["asm"], p["origin"]) for p in region["padding"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
     assert {item["result"] for item in report["plan"]} == {"honoured"}

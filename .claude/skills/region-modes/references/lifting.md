@@ -21,7 +21,7 @@ REGION_GPU=none ${CLAUDE_SKILL_DIR}/scripts/run.sh 300 'python3 $REPO/tools/asm2
   `--hazards error` refuses it; `--m0-nop` writes the nops. **Alias scopes (`--lds-alias`)
   are an unchecked promise.** A listing is for one target.
 - **A whole kernel** (`tools/asm2kernel.py`) is experimental and not maintained;
-  a whole kernel is reversed at the raw level by `tools/asm2raw.py` (`references/none-level.md`). Use
+  a whole kernel is reversed at the none level by `tools/asm2raw.py` (`references/none-level.md`). Use
   `tools/asm2region.py` for hot loops; the whole-kernel lifter and its limits:
   `references/lifting.md`.
 
@@ -123,7 +123,7 @@ region per piece (`<name>_p0`, `<name>_p1`, ...), and you write the cut line as 
 | `--stages N` | with `--steps`: the loop body holds N pipeline stages of the same number of MMAs; the schedule text has one string per stage (default 1) |
 | `--slice A:B` | instructions A..B of the listing, waits and nops not counted; the waits and nops in front of A and between A and B stay |
 | `--addr A:B`, `--func NAME`, `--objdump PATH` | objdump input: by address, by function. Of a code object `--func` is the kernel from its function symbol to its end, labels inside included; a label is `no function` there (name the kernel, the fragment by `--addr`) |
-| `--keep REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
+| `--only REGEX` | lift only the instructions whose text matches (waits and nops stay): for a fragment into which the compiler mixed instructions of the code behind it |
 | `--loop` | the fragment is a loop body that ends with its branch |
 | `--compiler check\|assist`, `--hazards warn\|error\|fix` | the level and `hazards=` written into the region (above) |
 | `--group vN:COUNT` | treat COUNT registers from vN as one live-in value |
@@ -238,7 +238,7 @@ the listing then differs by the copies; the value of earlier builds, `manual-kee
 write). `--manual BLOCK:FIRST:LAST` makes a stretch of a block a manual region of its own. The entry the listing assumes (`kernarg_segment_ptr()`, `keep_hidden_args`, `static_lds_size`, EXEC and
 the ABI) is in `docs/experimental/region_modes.md`.
 
-The whole-kernel lifter is an experiment: a whole kernel is reversed at the raw level (`compiler="none"`) by
+The whole-kernel lifter is an experiment: a whole kernel is reversed at the none level (`compiler="none"`) by
 `tools/asm2raw.py` (next section). Use `tools/asm2region.py` for hot loops. Known limits:
 
 - **A listing alone can merge two functions without a message**: when the front function ends in `s_trap`, a

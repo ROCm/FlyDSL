@@ -192,7 +192,7 @@ def dsl_ir_diagnostics(ctx):
 
 
 # Marks the diagnostic by which LLVM reports what it rejected: an op written on values (the fly-machine-op
-# patch), and an instruction or the whole of a region written on registers (the fly-mir-raw patch).
+# patch), and an instruction or the whole of a none region (the fly-mir-raw patch).
 RAW_REJECTION_MARK = "fly.mir.raw: "
 _LLVM_REJECTION_MARKS = ("fly.mir: ", RAW_REJECTION_MARK)
 _REJECTION_SEVERITIES = (ir.DiagnosticSeverity.WARNING, ir.DiagnosticSeverity.ERROR)
@@ -209,8 +209,8 @@ def llvm_rejections(ctx):
     """Collect what LLVM rejected during code generation in a ``with`` block.
 
     LLVM replaces an op it rejects, finishes code generation and reports the op
-    as a warning, so the pass succeeds. What it rejects of a region written on
-    registers it reports as an error, and the pass may succeed as well. Yields
+    as a warning, so the pass succeeds. What it rejects of a none
+    region it reports as an error, and the pass may succeed as well. Yields
     a list of :class:`DiagRecord` for the caller to raise.
     """
     records: list = []

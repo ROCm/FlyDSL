@@ -63,7 +63,7 @@ def _operand(value, where):
     if isinstance(value, str):
         raise TypeError(
             f"mir: {where} is the string {value!r}: an operand is a value or a Python constant. A register name is "
-            'an operand only in a region written on registers: fx.region(name, mode="manual", compiler="none")'
+            'an operand only in a none region: fx.region(name, mode="manual", compiler="none")'
         )
     if isinstance(value, (bool, int, float)):
         return _arith_ext.unwrap(value)

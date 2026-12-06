@@ -86,7 +86,7 @@ def _report(listing=LISTING, padding=((0, "s_waitcnt lgkmcnt(0)"), (2, "s_nop 1"
                 "vgpr_footprint": 72,
                 "agpr_footprint": 0,
                 "listing": _listing(listing),
-                "padding": [{"after_pos": pos, "asm": asm} for pos, asm in padding],
+                "added_lines": [{"after_pos": pos, "asm": asm} for pos, asm in padding],
             }
         ],
     }
@@ -590,7 +590,7 @@ def test_lock_names_unplanned_registers_as_values_and_keeps_planned_ones():
     # Every register as emitted, for lock="literal" and for a check region (lock kind "check").
     assert rr.canonical_listing(region, planned, "literal") == LISTING
     assert rr.section_lines(report, 3, "literal")[:2] == ["= literal", ": 0"]
-    # A checker that lists waits and nops inline instead of under "padding" gives the same lock.
+    # A checker that lists waits and nops inline instead of under "added_lines" gives the same lock.
     inline = _report(listing=[LISTING[0], "s_waitcnt  lgkmcnt(0)", *LISTING[1:3], "s_nop 1", *LISTING[3:]], padding=())
     for rec in inline["regions"][0]["listing"]:
         if rec["asm"].startswith("s_"):
@@ -615,7 +615,7 @@ def test_update_switch_writes_the_lock_and_a_matching_listing_passes(kernel_file
     # A file that exists without the region's section is an error, and the check leaves it as it was.
     lock.write_text("")
     with pytest.raises(
-        rr.RegionError, match=r"\[gemm_kernel_0/mma@gfx942\] has no entry in .*FLYDSL_REGION_LOCK=update"
+        rr.RegionError, match=r"\[gemm_kernel_0/mma@gfx942\] has no section in .*FLYDSL_REGION_LOCK=update"
     ):
         rr.check_locks(_report(), _regions(kernel_file))
     assert lock.read_text() == "", "a failed check must not write the lock"
@@ -665,7 +665,7 @@ def test_a_lock_file_a_first_build_wrote_takes_the_sections_it_lacks_later_in_th
         with rr.warnings_last():
             assert rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file)) == []
     assert capsys.readouterr().err == (
-        f"region lock: {lock} was written by a first build earlier in this process and had no entry for 1 region "
+        f"region lock: {lock} was written by a first build earlier in this process and had no section for 1 region "
         f"of this build; added {len(rr.section_lines(_report(), 3))} lines. Later builds are compared with it.\n"
     )
     assert rr.read_lock(lock) == {KEY: rr.section_lines(_report(), 3), second: rr.section_lines(_report(), 3)}
@@ -679,7 +679,7 @@ def test_a_lock_file_a_first_build_wrote_takes_the_sections_it_lacks_later_in_th
 def test_a_lock_file_the_process_found_does_not_take_sections_it_lacks(kernel_file, capsys):
     # Written by an update, not by a first build: as a file that was there when the process started.
     rr.check_locks(_report(), _regions(kernel_file), update=True)
-    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no entry in .*; write it with"):
+    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no section in .*; write it with"):
         with rr.warnings_last():
             rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
     assert "region lock:" not in capsys.readouterr().err
@@ -695,7 +695,7 @@ def test_a_lock_file_replaced_since_the_first_build_wrote_it_does_not_take_secti
     copy = lock.with_name(lock.name + ".copy")
     copy.write_text(lock.read_text())
     copy.replace(lock)
-    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no entry in .*; write it with"):
+    with pytest.raises(rr.RegionError, match=r"\[second_kernel_0/mma@gfx942\] has no section in .*; write it with"):
         with rr.warnings_last():
             rr.check_locks(dict(_report(), kernel="second_kernel_0"), _regions(kernel_file))
     assert "region lock:" not in capsys.readouterr().err
@@ -861,7 +861,7 @@ def test_a_change_of_what_the_compiler_added_is_a_warning_one_line_each(kernel_f
     region = rr.name_report(moved, _regions(kernel_file))["regions"][0]
     _lock_warning(moved, _regions(kernel_file))
     assert region["locked"] == {"waits": 1, "nops": 1, "copies": 0}
-    assert len(region["padding_changes"]) == 3
+    assert len(region["added_changes"]) == 3
     row = next(line for line in rr.format_report(moved).splitlines() if line.startswith('region "mma"  manual'))
     assert "0+1" in row and "0+2 (lock 1)" in row
     # One of two equal lines in one place is a change too.
@@ -935,7 +935,7 @@ def test_what_the_compiler_added_is_compared_where_the_instructions_are_the_lock
     with pytest.raises(rr.RegionError, match="no longer matches") as exc:
         rr.check_locks(shifted, _regions(kernel_file))
     assert "what the compiler added changed" not in str(exc.value)
-    assert not shifted["regions"][0].get("padding_changes")
+    assert not shifted["regions"][0].get("added_changes")
     # A nop fewer there is still a line of the error, without a place.
     fewer = _report(listing=front, padding=((1, "s_waitcnt lgkmcnt(0)"),))
     with pytest.raises(rr.RegionError, match="no longer matches") as exc:
@@ -1156,7 +1156,7 @@ def test_two_configurations_of_one_kernel_have_a_section_each(kernel_file):
     other = _report(listing=_swap(0, 3))
     rr.check_locks(_report(), first, update=True)
     # The second configuration is not locked yet, and the error says the region is locked for another one.
-    with pytest.raises(rr.RegionError, match=rf"has no entry.*locks this region for other.*#339c3ec5-{digest_a}"):
+    with pytest.raises(rr.RegionError, match=rf"has no section.*locks this region for other.*#339c3ec5-{digest_a}"):
         rr.check_locks(other, second)
     rr.check_locks(other, second, update=True)
     assert sorted(rr.read_lock(rr.lock_file(kernel_file))) == sorted(
@@ -1221,7 +1221,7 @@ def _entry(rid, part, block, lines, first=0, **more):
         "vgpr_footprint": 8,
         "agpr_footprint": 0,
         "listing": _listing(lines, first),
-        "padding": [],
+        "added_lines": [],
     }
     entry.update(more)
     return entry
@@ -1339,8 +1339,8 @@ def _padding_warning(report, regions):
 
 def test_a_check_region_warns_about_compiler_padding_and_names_the_part(kernel_file):
     report = _branch_report()
-    report["regions"][1]["padding"] = [{"after_pos": 0, "asm": "s_waitcnt lgkmcnt(0)", "for_pos": 1}]
-    report["regions"][3]["padding"] = [{"after_pos": 0, "asm": "s_nop 0"}]
+    report["regions"][1]["added_lines"] = [{"after_pos": 0, "asm": "s_waitcnt lgkmcnt(0)", "for_pos": 1}]
+    report["regions"][3]["added_lines"] = [{"after_pos": 0, "asm": "s_nop 0"}]
     # compiler="assist" (the default): added and reported, nothing to warn about.
     assist = {3: rr.RegionInfo("epi")}
     with warnings.catch_warnings():
@@ -1352,7 +1352,7 @@ def test_a_check_region_warns_about_compiler_padding_and_names_the_part(kernel_f
     kept = copy.deepcopy(report["regions"])
     # One warning for the kernel with every finding, not one for each; the report is as it was.
     text = _padding_warning(rr.name_report(report, regions), regions)
-    assert [entry["padding"] for entry in report["regions"]] == [entry["padding"] for entry in kept]
+    assert [entry["added_lines"] for entry in report["regions"]] == [entry["added_lines"] for entry in kept]
     head, *findings = text.splitlines()
     assert 'compiler="check"' in head and "kernel gemm_kernel_0" in head
     # The heading of a finding: the name, the part, then the level that was written and the block.
@@ -1392,15 +1392,17 @@ def test_hazards_decides_what_a_padding_finding_becomes(tmp_path):
         fixed = _report()
         fixed["regions"][0]["compiler"] = "check"
         assert (
-            rr.enforce(_write(tmp_path, fixed), regions("fix"))["regions"][0]["padding"]
-            == _report()["regions"][0]["padding"]
+            rr.enforce(_write(tmp_path, fixed), regions("fix"))["regions"][0]["added_lines"]
+            == _report()["regions"][0]["added_lines"]
         )
         # Only for a check region: in an assist one nothing is a finding, whatever the value.
         rr.check_padding(_report(), {3: rr.RegionInfo("mma", hazards="error")})
     # Each region has its own: the error holds the lines of the "error" one. A check that fails does not
     # warn: the lines of the "warn" one come with the compile that passes.
     two = _report()
-    two["regions"].append(dict(copy.deepcopy(two["regions"][0]), id=4, padding=[{"after_pos": 1, "asm": "s_nop 7"}]))
+    two["regions"].append(
+        dict(copy.deepcopy(two["regions"][0]), id=4, added_lines=[{"after_pos": 1, "asm": "s_nop 7"}])
+    )
     both = {3: regions("warn")[3], 4: rr.RegionInfo("epi", compiler="check", hazards="error")}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -1443,7 +1445,7 @@ def test_hazards_error_leaves_what_is_in_front_of_a_straight_line_region_a_warni
         with pytest.raises(rr.RegionError) as exc:
             rr.check_padding(rr.name_report(both, error), error)
     assert "s_nop 3" in str(exc.value) and "s_nop 1" not in str(exc.value)
-    assert both["regions"][0]["entry_padding"] == ["s_nop 1"]
+    assert both["regions"][0]["entry_added_lines"] == ["s_nop 1"]
     warning = _padding_warning(rr.name_report(_report(padding=((-1, "s_nop 1"),)), error), error)
     heading = 'region "mma" (manual, bb.5):'
     assert heading in warning.splitlines() and heading in str(exc.value).splitlines()
@@ -1507,19 +1509,19 @@ def test_padding_in_front_of_the_first_instruction_is_the_code_before_the_region
     text = _padding_warning(rr.name_report(report, regions), regions)
     front = "'s_nop 1' after pos -1 (in front of the first instruction of the region, "
     assert front + "for the code before the region); write fx.rocdl.s_nop(1) to own it" in text
-    assert report["regions"][0]["entry_padding"] == ["s_nop 1"]
+    assert report["regions"][0]["entry_added_lines"] == ["s_nop 1"]
     assert "in front of its first instruction, for the code before it: s_nop 1" in rr.format_report(report)
     # The same nop after the first instruction is the region's: no such note.
     behind = _report(padding=((0, "s_nop 1"),))
     assert "'s_nop 1' after pos 0; write" in _padding_warning(behind, regions)
-    assert "entry_padding" not in behind["regions"][0]
+    assert "entry_added_lines" not in behind["regions"][0]
     # In a block that branches back to itself the code before the region is the end of the same block:
     # the nop is paid on every iteration.
     looping = _report(padding=((-1, "s_nop 1"),))
     looping["regions"][0]["loop_block"] = True
     text = _padding_warning(rr.name_report(looping, regions), regions)
     assert front + "in a block that branches back to itself: paid on every iteration); write" in text
-    assert "entry_padding" not in looping["regions"][0]
+    assert "entry_added_lines" not in looping["regions"][0]
 
 
 # --------------------------------------------------------------------------- #
@@ -1549,7 +1551,7 @@ def _unpadded(findings=(), entry=(), written=()):
         instructions=len(listing),
         waits=sum(1 for _pos, asm in written if asm.startswith("s_waitcnt")),
         nops=sum(1 for _pos, asm in written if asm.startswith("s_nop")),
-        padding=[{"after_pos": pos, "asm": asm, "origin": "author"} for pos, asm in written],
+        added_lines=[{"after_pos": pos, "asm": asm, "origin": "author"} for pos, asm in written],
         compiler_adds=False,
         findings=[
             dict(
@@ -1651,7 +1653,7 @@ def test_what_the_first_instruction_of_a_loop_block_needs_is_the_regions_own():
     assert f" for pos 0 (k 0): {LISTING[0]} (gemm.py:91) " in line
     assert "(pending from the end of the same block, on every iteration)" in line
     assert line.endswith("; write fx.rocdl.wait(vmcnt=0) to own it") and text.endswith(_BUILT_WITHOUT)
-    assert "entry_padding" not in looping["regions"][0]
+    assert "entry_added_lines" not in looping["regions"][0]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(rr.RegionError, match="pending from the end of the same block, on every iteration"):
@@ -1672,7 +1674,7 @@ def test_what_the_compiler_added_in_front_of_a_region_in_a_loop_block_is_paid_on
     _head, _heading, line, tail = text.splitlines()
     own = "; write fx.rocdl.wait(vmcnt=0) first in the region to own it"
     assert line.endswith(paid + own) and tail.startswith("fix: write the call each line names in the region")
-    assert "entry_padding" not in looping["regions"][0]
+    assert "entry_added_lines" not in looping["regions"][0]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         # "error": the error with the same lines, and no warning.
@@ -1700,7 +1702,7 @@ def test_what_the_compiler_added_in_front_of_the_region_stays_a_warning():
     # It is in the code, so there is nothing to say about a code without it; written first in the region it
     # is the author's, and the warning goes.
     assert _BUILT_WITHOUT not in text and text.count("to own it") == 1
-    assert report["regions"][0]["entry_padding"] == ["s_waitcnt vmcnt(0)"]
+    assert report["regions"][0]["entry_added_lines"] == ["s_waitcnt vmcnt(0)"]
     assert "in front of its first instruction, for the code before it: s_waitcnt vmcnt(0)" in rr.format_report(report)
     # "error": the same warning, and no error.
     assert _padding_warning(_unpadded(entry=("s_waitcnt vmcnt(0)",)), _check("error")) == text
@@ -1712,7 +1714,7 @@ def test_what_the_compiler_added_in_front_of_the_region_stays_a_warning():
         with pytest.raises(rr.RegionError) as exc:
             rr.check_padding(both, _check("error"))
     assert "s_nop 3" in str(exc.value) and "s_waitcnt" not in str(exc.value)
-    assert both["regions"][0]["entry_padding"] == ["s_waitcnt vmcnt(0)"]
+    assert both["regions"][0]["entry_added_lines"] == ["s_waitcnt vmcnt(0)"]
     text = _padding_warning(both, _check())
     assert front in text and "'s_nop 3' for pos 2" in text and text.endswith(_BUILT_WITHOUT)
 
@@ -1734,7 +1736,7 @@ def test_what_the_compiler_added_in_front_of_a_later_part_is_between_the_parts()
     assert lines[4].endswith(
         "'s_nop 1' between the parts of the region; write fx.rocdl.s_nop(1) first in the region to own it"
     )
-    assert (first["entry_padding"], then["entry_padding"]) == (["s_nop 0"], ["s_nop 1"])
+    assert (first["entry_added_lines"], then["entry_added_lines"]) == (["s_nop 0"], ["s_nop 1"])
 
 
 def test_a_part_the_compiler_adds_to_is_read_as_before():
@@ -1786,7 +1788,10 @@ def test_a_compile_checks_what_was_not_added_last_and_again_on_its_kept_report(t
         kept = rr.enforce(_write(tmp_path, report), _check())
     text = str(caught[0].message)
     assert len(caught) == 1 and "'s_waitcnt lgkmcnt(0)' for pos 1" in text and "'s_nop 1' in front of" in text
-    assert (kept["regions"][0]["needed"], kept["regions"][0]["entry_padding"]) == ({"waits": 1, "nops": 0}, ["s_nop 1"])
+    assert (kept["regions"][0]["needed"], kept["regions"][0]["entry_added_lines"]) == (
+        {"waits": 1, "nops": 0},
+        ["s_nop 1"],
+    )
     # The report a compile keeps with its binary is checked on a cache hit: the same warning.
     assert _padding_warning(kept, _check()) == text
     # With a violation too: the error for the violation alone under "warn", for both under "error".
@@ -1909,7 +1914,7 @@ def test_written_waits_the_compiler_changed_are_in_the_report_and_no_finding(tmp
 
     def changed():
         report = _report(padding=())
-        report["regions"][0].update(compiler="check", waits=2, padding=copy.deepcopy(emitted))
+        report["regions"][0].update(compiler="check", waits=2, added_lines=copy.deepcopy(emitted))
         report["regions"][0]["rewritten"] = copy.deepcopy(rewritten)
         return report
 
@@ -2062,7 +2067,7 @@ def test_tool_says_that_a_lock_of_another_format_is_not_read(tmp_path, kernel_fi
 
 
 # --------------------------------------------------------------------------- #
-# A region written on registers (compiler="none")
+# A none region (compiler="none")
 # --------------------------------------------------------------------------- #
 
 #: Where a region of two instructions, a label and a third instruction is written: the label is item 2.
@@ -2091,7 +2096,7 @@ INDEXED = [{"pos": 0, "asm": "v_mov_b32_e32 v1, v0"}]
 
 
 def _raw_report(findings=(), **more):
-    """A report as LLVM writes it for a kernel that is one region written on registers."""
+    """A report as LLVM writes it for a kernel that is one none region."""
     return {
         "kernel": "count_0",
         "arch": "gfx942",
@@ -2170,7 +2175,7 @@ def test_the_reader_counts_the_findings_of_a_raw_region_whatever_their_kind(tmp_
     bare = _raw_report()
     del bare["raw"]["findings"]
     assert rr.load_report(_write(tmp_path, bare, "bare.json"))["raw"]["finding_counts"] == {}
-    with pytest.raises(rr.RegionError, match="'findings' of a raw region is not a list of objects"):
+    with pytest.raises(rr.RegionError, match="'findings' of a none region is not a list of objects"):
         rr.load_report(_write(tmp_path, _raw_report(["wait"]), "odd.json"))
 
 
@@ -2317,22 +2322,22 @@ def test_a_padding_line_that_no_call_writes_names_the_switch(asm):
 
 
 def test_each_region_says_what_it_asks_of_the_author_and_the_report_whether_anything_does():
-    """``regions[].action`` is "none", "accept" (a switch is also a cure) or "fix"; ``action_needed`` is true
+    """``regions[].action`` is "none", "switch" (a switch is also a cure) or "edit"; ``action_needed`` is true
     when any region, or the kernel's own plan, asks for something."""
     clean = rr.name_report(_report(), {3: rr.RegionInfo("mma")})
     assert clean["regions"][0]["action"] == "none" and clean["action_needed"] is False
     violation = _report()
     violation["regions"][0]["status"] = "violation"
-    assert rr.name_report(violation)["regions"][0]["action"] == "fix"
+    assert rr.name_report(violation)["regions"][0]["action"] == "edit"
     # A wait the compiler added in a check region: write it, or write hazards="fix".
     added = _report()
     added["regions"][0]["compiler"] = "check"
     marked = rr.name_report(copy.deepcopy(added), _check())
-    assert marked["regions"][0]["action"] == "accept" and marked["action_needed"] is True
+    assert marked["regions"][0]["action"] == "switch" and marked["action_needed"] is True
     assert rr.name_report(copy.deepcopy(added), _check("fix"))["action_needed"] is False
     # A wait the code was built without: the source has to change.
     needed = rr.name_report(_unpadded(findings=((1, "s_waitcnt lgkmcnt(0)"),)), _check())
-    assert needed["regions"][0]["action"] == "fix" and needed["action_needed"] is True
+    assert needed["regions"][0]["action"] == "edit" and needed["action_needed"] is True
     # The two keys are added; no other key of the report changes.
     strip = lambda rep: {k: v for k, v in rep.items() if k != "action_needed"} | {  # noqa: E731
         "regions": [{k: v for k, v in r.items() if k != "action"} for r in rep["regions"]]

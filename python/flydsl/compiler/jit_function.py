@@ -835,7 +835,7 @@ def _llvm_failure(config: PipelineConfig, rejected: list, errors=(), failure=Non
 
     ``rejected`` is what LLVM refused, ``errors`` every other error
     diagnostic, ``failure`` the exception of a run that failed. What LLVM
-    refused of a region written on registers is a ``RegionError`` with the
+    refused of a none region is a ``RegionError`` with the
     lines the instructions are written on; it goes first, the run may have
     failed because of it.
     """
@@ -844,7 +844,7 @@ def _llvm_failure(config: PipelineConfig, rejected: list, errors=(), failure=Non
     rejected = _once_each(rejected)
     if any(RAW_REJECTION_MARK in record.message for record in rejected):
         return raw_refusal([*rejected, *errors], config.region_kernels, config.region_refusal_hint)
-    # A text about other code may name a region written on registers by its number: it gets the name.
+    # A text about other code may name a none region by its number: it gets the name.
     name_refusals([*rejected, *errors], config.region_kernels)
     if failure is not None:
         return DSLCompileError(str(failure), diagnostics=list(errors))

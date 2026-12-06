@@ -146,7 +146,7 @@ def test_a_memory_fence_in_a_check_region_is_a_region_error(arch, ordering):
     for level in ({"compiler": "check", "hazards": "fix"}, {"compiler": "assist"}):
         region = _only_region(_compile_fence(ordering, **level))
         assert region["status"] == "ok" and len(region["listing"]) == 2
-        assert [(p["asm"], p["origin"]) for p in region["padding"]] == [(wait, "compiler")]
+        assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [(wait, "compiler")]
 
 
 def _compile_barrier(mode, threads):

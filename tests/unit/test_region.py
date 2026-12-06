@@ -320,7 +320,7 @@ def test_python_none_is_not_a_value_of_compiler_or_hazards():
     for mode in ({"mode": "manual"}, {"mode": "auto"}, {}):
         with pytest.raises(TypeError, match="compiler=None is not a level") as no:
             fx.region("body", compiler=None, **mode)
-        assert "leave it out for assist" in str(no.value) and 'the raw level is the string "none"' in str(no.value)
+        assert "leave it out for assist" in str(no.value) and 'the none level is the string "none"' in str(no.value)
     for level in ({"mode": "manual", "compiler": "check"}, {"mode": "manual"}, {}):
         with pytest.raises(TypeError, match="hazards=None is not a value") as no:
             fx.region("body", hazards=None, **level)
@@ -596,7 +596,7 @@ def test_the_level_decides_what_a_wait_the_compiler_needs_becomes(compile_region
     assert "unassigned: " in str(failed.value) and "fx.rocdl.s_waitcnt" not in str(failed.value)
     # In the report: the compiler added nothing in the region, and the wait is what the region needs.
     (body,) = failed.value.report["regions"]
-    assert body["padding"] == [] and [need["would_add"] for need in body["findings"]] == ["s_waitcnt vmcnt(0)"]
+    assert body["added_lines"] == [] and [need["would_add"] for need in body["findings"]] == ["s_waitcnt vmcnt(0)"]
     assert not list(compile_region.cache.rglob("*.pkl"))
     # So a filter that makes the warning an error cannot hide the violation behind the wait.
     with warnings.catch_warnings():
@@ -620,7 +620,7 @@ def test_the_level_decides_what_a_wait_the_compiler_needs_becomes(compile_region
         # involved either way.
         for region in ({"mode": "manual"}, {"mode": "manual", "compiler": "assist"}):
             (body,) = _only_report(compile_region(region=region))["regions"]
-            assert body["status"] == "ok" and [p["origin"] for p in body["padding"]] == ["compiler"]
+            assert body["status"] == "ok" and [p["origin"] for p in body["added_lines"]] == ["compiler"]
             assert body["added"]["waits"] == 1
         # Written or not is the same region: one compile, then the cache.
         assert compile_region.counter["n"] == failing + 1
@@ -629,7 +629,7 @@ def test_the_level_decides_what_a_wait_the_compiler_needs_becomes(compile_region
         with pytest.raises(flydsl.RegionError) as written:
             compile_region(region=CHECK, variant="wait_after_load")
     (body,) = written.value.report["regions"]
-    assert [(p["asm"], p["origin"]) for p in body["padding"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    assert [(p["asm"], p["origin"]) for p in body["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
 
 
 def test_override_switches_the_region_without_a_stale_cache_hit(compile_region, monkeypatch):
@@ -1089,7 +1089,7 @@ def test_regions_nest_and_the_inner_one_overrides(compile_region):
     outer = _parts(report, "body")
     assert inner["parent"] == next(iter(outer.values()))["id"] and inner["mode"] == "auto"
     assert list(outer) == ["0", "0+1"], "the outer region is the stretches before and after the inner one"
-    assert [(p["asm"], p["origin"]) for p in inner["padding"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    assert [(p["asm"], p["origin"]) for p in inner["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
     # A manual region inside an auto one: the override of one region by name.
     report = _only_report(compile_region(variant="nested", hints={"region_mode": "inner=manual"}))
     assert {r["mode"] for r in _parts(report, "inner").values()} == {"manual"}
@@ -1218,7 +1218,7 @@ def test_check_region_is_what_is_written(monkeypatch, tmp_path):
     assert (region["mode"], region["compiler"], region["status"]) == ("manual", "check", "ok")
     # Kept as written: the long encoding that was named, where the compiler would have shrunk it.
     assert [rec["asm"].split(",")[0] for rec in region["listing"]] == ["v_add_u32_e64 v20"]
-    assert [(p["asm"], p["origin"]) for p in region["padding"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
 
     # Without the wait the compiler adds one in front of the region, for the load that is written before
     # the region. A wait the compiler needs is a warning and in the report, and the compile goes on; this
@@ -1226,7 +1226,7 @@ def test_check_region_is_what_is_written(monkeypatch, tmp_path):
     entry = r"'s_waitcnt vmcnt\(0\)' in front of the region, for the code before the region"
     with pytest.warns(flydsl.RegionWarning, match=entry):
         (region,) = _only_report(_compile_check(written_wait=False))["regions"]
-    assert region["status"] == "ok" and region["entry_padding"] == ["s_waitcnt vmcnt(0)"]
+    assert region["status"] == "ok" and region["entry_added_lines"] == ["s_waitcnt vmcnt(0)"]
     # The category is the switch: filtered to an error the same compile fails, with the binary in the cache too.
     with warnings.catch_warnings():
         warnings.simplefilter("error", flydsl.RegionWarning)
@@ -1264,7 +1264,7 @@ def test_hazards_says_what_a_wait_the_compiler_needs_becomes(monkeypatch, tmp_pa
 
     def padding(compiled):
         (region,) = _only_report(compiled)["regions"]
-        return [(p["asm"], p["origin"]) for p in region["padding"]], region.get("entry_padding")
+        return [(p["asm"], p["origin"]) for p in region["added_lines"]], region.get("entry_added_lines")
 
     # "warn", written or not: a warning, and the compile passes. The wait is for the first instruction of
     # the region, so it is pending from the code before the region: the compiler adds it, in front of the
@@ -1353,7 +1353,7 @@ def test_a_wait_the_region_needs_is_added_only_under_hazards_fix(monkeypatch, tm
         """The waits between the markers of the region, each with who wrote it, and the entry of the report."""
         (region,) = _only_report(compiled)["regions"]
         assert region["status"] == "ok" and _asm(region) == ["ds_read_b32", "v_add_u32_e64", "v_sub_u32_e64"]
-        return [(p["asm"], p["origin"]) for p in region["padding"]], region
+        return [(p["asm"], p["origin"]) for p in region["added_lines"]], region
 
     # "fix": the compiler adds the wait in front of the first read and the report has it. Nothing is said.
     with warnings.catch_warnings():
@@ -1491,7 +1491,7 @@ def _written_waits(compiled):
     """The waits of the one region of a compile, each with who wrote it, and the entry of the report."""
     (region,) = _only_report(compiled)["regions"]
     assert region["status"] == "ok"
-    return [(p["asm"], p["origin"]) for p in region["padding"]], region
+    return [(p["asm"], p["origin"]) for p in region["added_lines"]], region
 
 
 @pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
@@ -1633,7 +1633,7 @@ def test_a_wait_behind_the_first_instruction_warns_and_only_when_the_lock_holds(
     behind = r"'s_waitcnt vmcnt\(0\)' for pos 1 .*; write fx.rocdl.wait\(vmcnt=0\) to own it"
     with pytest.warns(flydsl.RegionWarning, match=behind) as caught:
         (region,) = _only_report(_compile_two_sums())["regions"]
-    assert region["status"] == "ok" and "entry_padding" not in region
+    assert region["status"] == "ok" and "entry_added_lines" not in region
     assert "in front of the first instruction" not in str(caught[0].message)
 
     # The same region locked. A compile that fails on its lock gives the lock's error and no warning, so a
@@ -1722,7 +1722,7 @@ def test_the_errors_of_every_kernel_of_a_launch_come_before_any_warning(monkeypa
     # A compile. The kernel checked first has the warning, the one behind it has no section in the lock yet.
     lock_file.write_text("")
     for strict in (False, True):
-        fails(_two_kernels_in_one_launch(), strict, r"second_\d+/copy@gfx942.* has no entry in ")
+        fails(_two_kernels_in_one_launch(), strict, r"second_\d+/copy@gfx942.* has no section in ")
     assert len(compiles) == 2 and not list((tmp_path / "cache").rglob("*.pkl"))
 
     # Both kernels pass: the warning, on the compile and on the two kinds of cache hit. The memory of the
@@ -1828,8 +1828,8 @@ def test_padding_in_front_of_a_region_that_is_the_loop_is_paid_on_every_iteratio
 
     # hazards="fix": the compiler adds the wait in front of the first instruction, and the report has it.
     (region,) = _only_report(_compile_check_in_a_loop(written_wait=False, hazards="fix"))["regions"]
-    assert region["status"] == "ok" and region["loop_block"] is True and "entry_padding" not in region
-    assert [(p["asm"], p["origin"]) for p in region["padding"]] == [("s_waitcnt vmcnt(0)", "compiler")]
+    assert region["status"] == "ok" and region["loop_block"] is True and "entry_added_lines" not in region
+    assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [("s_waitcnt vmcnt(0)", "compiler")]
 
     # hazards="warn": the load stands in the loop block in front of the region. The compiler adds the wait
     # there, in front of the region, and the region holds what is written; the code has every wait it needs.
@@ -1839,8 +1839,8 @@ def test_padding_in_front_of_a_region_that_is_the_loop_is_paid_on_every_iteratio
     text = str(warning.message)
     assert "'s_waitcnt vmcnt(0)' in front of the region (in a block that branches back to itself: paid on" in text
     assert "paid on every iteration" in text and _BUILT_WITHOUT not in text
-    assert region["status"] == "ok" and region["loop_block"] is True and region["padding"] == []
-    assert "entry_padding" not in region and region["needed"] == {"waits": 0, "nops": 0}
+    assert region["status"] == "ok" and region["loop_block"] is True and region["added_lines"] == []
+    assert "entry_added_lines" not in region and region["needed"] == {"waits": 0, "nops": 0}
     # hazards="error": here the code before the region is the region's own block, so it is the error.
     with warnings.catch_warnings():
         warnings.simplefilter("error", flydsl.RegionWarning)
@@ -1850,7 +1850,7 @@ def test_padding_in_front_of_a_region_that_is_the_loop_is_paid_on_every_iteratio
     # The author writes the wait at the start of the region: it is the region's, and nothing is added.
     (region,) = _only_report(_compile_check_in_a_loop(written_wait=True))["regions"]
     assert region["status"] == "ok" and region["loop_block"] is True
-    assert [(p["asm"], p["origin"]) for p in region["padding"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
 
 
 @pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
@@ -1872,7 +1872,7 @@ def test_what_the_first_instruction_of_a_loop_block_needs_is_not_added(monkeypat
     assert str(warning.message).endswith(_BUILT_WITHOUT)
     (region,) = _only_report(warned)["regions"]
     assert region["status"] == "ok" and region["loop_block"] is True
-    assert region["padding"] == [] and "entry_padding" not in region
+    assert region["added_lines"] == [] and "entry_added_lines" not in region
     assert region["needed"] == {"waits": 1, "nops": 0}
 
     with warnings.catch_warnings():
@@ -1884,13 +1884,13 @@ def test_what_the_first_instruction_of_a_loop_block_needs_is_not_added(monkeypat
         # hazards="fix": the compiler adds the wait, as the first thing of the region. Another binary.
         fixed = _compile_check_in_a_loop(written_wait=False, hazards="fix", load_first=True)
         (region,) = _only_report(fixed)["regions"]
-        assert [(p["asm"], p["origin"]) for p in region["padding"]] == [("s_waitcnt vmcnt(0)", "compiler")]
+        assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [("s_waitcnt vmcnt(0)", "compiler")]
         assert fixed.binaries() != warned.binaries()
         # The author writes the wait: nothing is needed, whatever the value.
         for hazards in ("warn", "error"):
             written = _compile_check_in_a_loop(written_wait=True, hazards=hazards, load_first=True)
             (region,) = _only_report(written)["regions"]
-            assert not region["findings"] and [p["origin"] for p in region["padding"]] == ["author"]
+            assert not region["findings"] and [p["origin"] for p in region["added_lines"]] == ["author"]
 
 
 def _loads_into_lds(destinations, voffset, rsrc, soffset, between):
@@ -1960,13 +1960,13 @@ def test_m0_of_a_load_into_lds_is_written_by_the_author(monkeypatch, tmp_path):
     assert [asm.split()[0] for asm in emitted] == ["s_mov_b32", "s_add_i32", "buffer_load_dwordx4"] * 4
     assert [asm for asm in emitted if asm.startswith("s_mov_b32")] == [f"s_mov_b32 m0, s{40 + i}" for i in range(4)]
     assert all(asm.endswith(" lds") for asm in emitted if asm.startswith("buffer_load"))
-    assert region["added"]["nops"] == 0 and not [pad for pad in region["padding"] if pad["asm"].startswith("s_nop")]
+    assert region["added"]["nops"] == 0 and not [pad for pad in region["added_lines"] if pad["asm"].startswith("s_nop")]
 
     # The control: with nothing between the write of M0 and the load, the compiler adds the nop, one per load.
     adjacent = _compile_loads_into_lds(between=False)
     assert [rec["asm"].split()[0] for rec in adjacent["listing"]] == ["s_mov_b32", "buffer_load_dwordx4"] * 4
     assert adjacent["added"]["nops"] == 4
-    assert {pad["origin"] for pad in adjacent["padding"] if pad["asm"].startswith("s_nop")} == {"compiler"}
+    assert {pad["origin"] for pad in adjacent["added_lines"] if pad["asm"].startswith("s_nop")} == {"compiler"}
 
 
 @pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir"), reason="needs the fly-machine-op LLVM patch")
@@ -1979,7 +1979,7 @@ def test_a_nop_the_region_needs_is_added_only_under_hazards_fix(monkeypatch, tmp
         monkeypatch.delenv(name, raising=False)
 
     def nops(region):
-        return [pad["origin"] for pad in region["padding"] if pad["asm"].startswith("s_nop")]
+        return [pad["origin"] for pad in region["added_lines"] if pad["asm"].startswith("s_nop")]
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", flydsl.RegionWarning)
@@ -2081,7 +2081,7 @@ def test_a_check_region_inside_an_assist_one(monkeypatch, tmp_path):
     assert [rec["asm"].split(",")[0] for rec in inner["listing"]] == ["v_add_u32_e64 v20"]
 
     lock_file.write_text("")
-    with pytest.raises(flydsl.RegionError, match="has no entry in .*FLYDSL_REGION_LOCK=update"):
+    with pytest.raises(flydsl.RegionError, match="has no section in .*FLYDSL_REGION_LOCK=update"):
         _compile_check(outer=True, lock=True)
     monkeypatch.setenv("FLYDSL_REGION_LOCK", "update")
     _compile_check(outer=True, lock=True)
@@ -2196,7 +2196,7 @@ def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_
     flyc.compile(_ordered_launch((1, 2)), a)  # a first build writes the file
     # As a later process finds the file: the process that wrote it would add the section.
     region_report._created_locks.clear()
-    with pytest.raises(flydsl.RegionError, match="has no entry") as other:
+    with pytest.raises(flydsl.RegionError, match="has no section") as other:
         flyc.compile(_ordered_launch((2, 1)), a)
     text = str(other.value)
     assert "the file locks this region for other signatures or configurations: ordered_kernel" in text
@@ -2212,7 +2212,7 @@ def test_a_constant_of_a_factory_names_another_section_and_the_error_says_where_
 def test_lock_is_checked_on_a_compile_and_on_a_cache_hit(compile_region, monkeypatch):
     locked = {"mode": "manual", "lock": True}
     compile_region.lock_file.write_text("")
-    with pytest.raises(flydsl.RegionError, match="has no entry in .*FLYDSL_REGION_LOCK=update"):
+    with pytest.raises(flydsl.RegionError, match="has no section in .*FLYDSL_REGION_LOCK=update"):
         compile_region(region=locked)
     assert compile_region.counter["n"] == 1
     assert compile_region.lock_file.read_text() == "" and not list(compile_region.cache.rglob("*.pkl"))
@@ -2238,7 +2238,7 @@ def test_lock_is_checked_on_a_compile_and_on_a_cache_hit(compile_region, monkeyp
         compile_region(region=locked, variant="wait_inside")
     assert "added: position 3 's_waitcnt vmcnt(0) lgkmcnt(0)' was emitted but is not locked" in str(inside.value)
     (body,) = inside.value.report["regions"]
-    assert [p["origin"] for p in body["padding"]] == ["compiler", "author"]
+    assert [p["origin"] for p in body["added_lines"]] == ["compiler", "author"]
 
     # A deliberately altered lock fails on the cache hit, with the instruction named.
     lines = written.splitlines()

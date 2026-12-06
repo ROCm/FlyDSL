@@ -368,7 +368,7 @@ def test_jit_links_isa_left_by_a_replaced_external_codegen(tmp_path, monkeypatch
     assert 'bin = "\\7FELF' in compiled._keepalive.ir
 
 
-# A region written on registers (compiler="none"): the external tool reports what it refuses as an error line.
+# A none region (compiler="none"): the external tool reports what it refuses as an error line.
 
 _RAW_REFUSAL = "fly.mir.raw: raw region 1: pos 1 ('S_ENDPGM'): reads s4 at launch: the hardware loads nothing there"
 

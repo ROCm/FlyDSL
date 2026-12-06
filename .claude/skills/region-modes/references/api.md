@@ -105,9 +105,9 @@ without regions is reported block by block (`block bb.0`). JSON fields that scri
 `kernel_mode`, `arch`, `vgpr_budget` / `sgpr_budget` / `agpr_budget`, `occupancy` (`vgprs`, `agprs`, `sgprs`,
 `lds_bytes`, `waves_per_simd`, `waves_by_registers`, `waves_by_lds`: the whole kernel; the second line of the
 text report), `accesses` (the loads and stores the code generator was given per region), `plan` (per placement
-`kind`, `want`, `got`, `result`, `why`, `copy_of`), `relocated`, `violations`, `regions`, `action_needed` (`true` when a region or the kernel's plan asks for an action); per region entry `name`, `mode`, `block`, `hazards` (a check region only: the value written, else the target's default), `action` (`"none"`; `"accept"`: a wait or nop the compiler added in a check region, write it or write `hazards="fix"`; `"fix"`: a violation, a wait or nop the code was built without, a placement nothing verified in a kernel with a check region),
+`kind`, `want`, `got`, `result`, `why`, `copy_of`), `relocated`, `violations`, `regions`, `action_needed` (`true` when a region or the kernel's plan asks for an action); per region entry `name`, `mode`, `block`, `hazards` (a check region only: the value written, else the target's default), `action` (`"none"`; `"switch"`: a wait or nop the compiler added in a check region, write it or write `hazards="fix"`; `"edit"`: a violation, a wait or nop the code was built without, a placement nothing verified in a kernel with a check region),
 `status`, `instructions`, `waits`, `nops`, `vgpr_footprint`, `order`, `violations`, `listing` (`pos`, `k`, `asm`,
-`defs`, `ir`), `padding` (`asm`, `origin`: `author` or `compiler`, `after_pos`, `for_pos`), `relocated`,
+`defs`, `ir`), `added_lines` (`asm`, `origin`: `author` or `compiler`, `after_pos`, `for_pos`), `relocated`,
 `order.hoisted` (only in a compile with a `hoist=True` region: `pos` -1, `k`, `asm`, `ir`, `src`, `by` `"now in
 bb.N"`; the text report adds the summary column `hoisted`),
 `unplanned_registers`, `loop_block`, `lock_key`, `lock_kind`. A region of several parts has one entry per part

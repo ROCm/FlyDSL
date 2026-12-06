@@ -15,7 +15,7 @@ gpu.module @read_after_join {
     fly.ptr.store(%s, %reg) : (vector<4xi32>, !fly.ptr<i32, register>) -> ()
     cf.br ^join
   ^join:
-    // expected-error@+1 {{register memory is read, or written in part, where paths that left different values in it meet (a raw region with an exit and a place make such paths). fix: write the whole register memory after the place and before this access, or write it only before the raw region}}
+    // expected-error@+1 {{register memory is read, or written in part, where paths that left different values in it meet (a none region with an exit and a place make such paths). fix: write the whole register memory after the place and before this access, or write it only before the none region}}
     %v = fly.ptr.load(%reg) : (!fly.ptr<i32, register>) -> vector<4xi32>
     fly.ptr.store(%v, %out) : (vector<4xi32>, !fly.ptr<i32, global>) -> ()
     gpu.return

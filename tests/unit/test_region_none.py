@@ -433,7 +433,7 @@ def test_a_label_is_for_a_none_region_and_written_inside_it(monkeypatch):
         with fx.region("body", mode="manual") as r:
             r.label("loop")
 
-    with pytest.raises(ValueError, match="label is for a region written on registers") as no:
+    with pytest.raises(ValueError, match="label is for a none region") as no:
         _prepare(monkeypatch, other_level)
     assert 'compiler="none"' in str(no.value) and 'Region "body" is compiler="assist"' in str(no.value)
 
@@ -736,7 +736,7 @@ def test_a_hint_of_the_none_level_on_a_compile_without_a_none_kernel_is_an_error
         fx.rocdl.s_waitcnt(vmcnt=0)
 
     (name,) = hints
-    with pytest.raises(ValueError, match=f"{name}: for a kernel that is one region written on registers") as no:
+    with pytest.raises(ValueError, match=f"{name}: for a kernel that is one none region") as no:
         _prepare(monkeypatch, body, hints)
     assert "no kernel of this compile is one" in str(no.value)
     # Nothing was applied on the way.

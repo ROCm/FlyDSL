@@ -52,7 +52,7 @@ match decides a region's mode: its name in a switch; `*=auto` (also over a regio
 written on the region; the kernel default (`*=manual` among them). A locked region a
 switch makes `auto` is not compared with its lock (one `RegionWarning`), and
 `FLYDSL_REGION_LOCK=update` under that switch is a `RegionError`.
-`compiler="none"` (the raw level) is the whole kernel written on registers, or a region on
+`compiler="none"` (the none level) is the whole kernel written on registers, or a region on
 registers inside an `auto` kernel with values bound in and read out (`references/none-level.md`); a
 switch that names it, `hazards=` and `lock=` are errors. Kernels from earlier builds (each old spelling is an
 error that gives the line to write): `mode="exact"` is `mode="manual", compiler="check"`;

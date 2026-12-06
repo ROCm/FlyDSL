@@ -118,7 +118,7 @@ def test_an_instruction_added_to_one_build_shows_in_its_class(example, monkeypat
     region["listing"].append({"pos": 100, "k": 100, "asm": "s_mov_b64 s[10:11], 0x1000"})
     region["listing"].append({"pos": 101, "k": 101, "asm": "v_mov_b32_e32 v9, v8"})
     region["listing"].append({"pos": 102, "k": 102, "asm": "ds_read2_b64 v[0:3], v7 offset1:2"})
-    region["padding"].append({"after_pos": 4, "asm": "s_nop 3", "origin": "compiler", "for_pos": 5})
+    region["added_lines"].append({"after_pos": 4, "asm": "s_nop 3", "origin": "compiler", "for_pos": 5})
 
     assert tool.main([str(_write(tmp_path / "many", changed)), str(_write(tmp_path / "base", _as_auto(report)))]) == 0
     out = capsys.readouterr().out
@@ -308,7 +308,7 @@ def _region(rid, name, mode="manual", compiler="assist", listing=(), padding=(),
         "mode": mode,
         "compiler": compiler,
         "listing": [{"pos": i, "k": i, "asm": a, **extra} for i, (a, extra) in enumerate(listing)],
-        "padding": [{"after_pos": 0, "asm": a, "origin": o} for a, o in padding],
+        "added_lines": [{"after_pos": 0, "asm": a, "origin": o} for a, o in padding],
         "order": order or {},
     }
 
@@ -369,7 +369,7 @@ mode = os.environ.get("FLYDSL_REGION_MODE", "")
 auto = {{n for n in mode.replace("=auto", "").split(",") if n}}
 regions = [
     {{"id": i, "name": n, "mode": "auto" if n.split(".")[0] in auto else "manual", "compiler": c,
-      "listing": [], "padding": [], "order": {{}}}}
+      "listing": [], "added_lines": [], "order": {{}}}}
     for i, (n, c) in enumerate([("qk", "assist"), ("qk.2", "assist"), ("v", "check"), ("raw", "none")])
 ]
 (out / "k_kernel_0.gfx942.regions.json").write_text(

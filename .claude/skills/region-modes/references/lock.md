@@ -13,7 +13,7 @@ this process did not write on a first build (or one put in its place since) that
 region added to a locked kernel) fails: build it with `FLYDSL_REGION_LOCK=update`, as below, then without.
 A lock file this process wrote on a first build takes the sections it lacks (another arch, shape or
 configuration later in the process; its present sections are compared as always), with one line on stderr:
-`region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` A locked region that a
+`region lock: <path> was written by a first build earlier in this process and had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` A locked region that a
 switch makes `auto` is an experiment: not compared, one `RegionWarning` (`region "qk": lock not
 compared: ...`), and `FLYDSL_REGION_LOCK=update` under the switch is a `RegionError` that
 leaves the file as it is. A later call in the same process
@@ -50,7 +50,7 @@ REGION_GPU=0 $RUN 600 'python3 $TOOLS/run_arm.py --case file:$PWD/mine_case.py -
   the kernel's signature and of the plain constants (numbers, strings, booleans, `None`, and
   tuples, lists and dicts of them) the kernel function reads from the function that makes it,
   such as an argument of a factory. Another problem shape, an edited schedule table the kernel
-  reads from its factory, or a new factory parameter is "no entry", not a diff: the error lists
+  reads from its factory, or a new factory parameter is "no section", not a diff: the error lists
   the sections the file holds for the region on the same arch, when it holds any. **A value that changes from build to build, such
   as an instruction order, goes in a module-level table**, which is not part of the name: an edit
   of it is then compared with the lock. A kernel needs one section per shape it is compiled for;

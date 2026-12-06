@@ -194,7 +194,7 @@ def test_a_wait_in_a_check_region_is_the_authors_as_s_waitcnt_is(monkeypatch, tm
         (report,) = compiled.region_reports().values()
         (region,) = report["regions"]
         assert region["status"] == "ok" and not region["findings"]
-        return [(p["asm"], p["origin"]) for p in region["padding"]]
+        return [(p["asm"], p["origin"]) for p in region["added_lines"]]
 
     new = _compile_check_region(lambda: fx.rocdl.wait(load=0))
     old = _compile_check_region(lambda: fx.rocdl.s_waitcnt(vmcnt=0))

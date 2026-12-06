@@ -218,7 +218,7 @@ __all__ = ["region", "place"]
 
 MODES = ("auto", "manual")
 #: What the compiler still does in a ``"manual"`` region: the values of ``compiler=``.
-COMPILER_NONE = "none"  # the raw level; spelled here and in the annotation of ``region`` only
+COMPILER_NONE = "none"  # the none level; spelled here and in the annotation of ``region`` only
 COMPILERS = ("assist", "check", COMPILER_NONE)
 #: What a wait or nop the compiler needs in a ``compiler="check"`` region becomes: the values of ``hazards=``.
 HAZARDS = ("warn", "error", "fix")
@@ -929,7 +929,7 @@ class region:
             raise _refused(mode, str)(f"region mode must be one of {', '.join(MODES)}, got {mode!r}")
         if compiler is None:
             raise TypeError(
-                f'region "{name}": compiler=None is not a level: leave it out for assist; the raw level is the '
+                f'region "{name}": compiler=None is not a level: leave it out for assist; the none level is the '
                 f'string "{COMPILER_NONE}"'
             )
         if hazards is None:
@@ -965,7 +965,7 @@ class region:
         if preserves is not _NOT_WRITTEN and compiler != COMPILER_NONE:
             raise ValueError(
                 f'region "{name}": preserves= goes with compiler="{COMPILER_NONE}", got mode={mode!r}, '
-                f"compiler={compiler!r}: it names what a region written on registers leaves as it found it. "
+                f"compiler={compiler!r}: it names what a none region leaves as it found it. "
                 "Leave preserves= out"
             )
         # A bool, "literal" or "digest", as the annotation says: 1 is neither, although 1 == True.
@@ -1257,7 +1257,7 @@ class region:
         """``what`` is written in the ``with`` block of a ``compiler="none"`` region: anywhere else it is an error."""
         if self.declared_compiler != COMPILER_NONE:
             raise ValueError(
-                f'{what} is for a region written on registers: fx.region("{self.base_name}", mode="manual", '
+                f'{what} is for a none region: fx.region("{self.base_name}", mode="manual", '
                 f'compiler="{COMPILER_NONE}"). Region "{self.base_name}" is compiler="{self.declared_compiler}"'
             )
         if none_region() is not self:

@@ -66,8 +66,8 @@ using RegMem2VectorSSAMap = DenseMap<MakePtrOp, VectorValue>;
 /// The error for an access that needs the value of such an allocation.
 const char *const kMergedRegMem =
     "register memory is read, or written in part, where paths that left different values in it "
-    "meet (a raw region with an exit and a place make such paths). fix: write the whole register "
-    "memory after the place and before this access, or write it only before the raw region";
+    "meet (a none region with an exit and a place make such paths). fix: write the whole register "
+    "memory after the place and before this access, or write it only before the none region";
 
 /// The lanes an access covers in its allocation's vector SSA value.
 struct RegAccessInfo {

@@ -579,7 +579,7 @@ class RocmBackend(BaseBackend):
         if raw_hints and not none_kernels:
             # Never applied silently: on compiled code LLVM derives all of this from the code.
             raise ValueError(
-                f"{', '.join(raw_hints)}: for a kernel that is one region written on registers "
+                f"{', '.join(raw_hints)}: for a kernel that is one none region "
                 '(fx.region(name, mode="manual", compiler="none")), and no kernel of this compile is one. '
                 "Drop the hint"
             )
@@ -607,7 +607,7 @@ class RocmBackend(BaseBackend):
         name = self._none_level_kernel(func_op, entries[0])
         if hints:
             raise ValueError(
-                f"kernel {name}: {', '.join(hints)}: for a kernel that is one region written on registers "
+                f"kernel {name}: {', '.join(hints)}: for a kernel that is one none region "
                 f'(fx.region(name, mode="manual", compiler="none")), and region "{entries[0]["name"]}" of this '
                 "kernel stands inside other code: what the hardware loads and what the descriptor declares come "
                 "from the compiled code. Drop the hint"

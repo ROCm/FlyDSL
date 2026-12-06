@@ -299,7 +299,7 @@ def test_a_lifted_fragment_compiles_to_the_listing_it_was_lifted_from(monkeypatc
     # What was emitted is the listing: instructions, registers, and the waits, which the region writes itself.
     expected = [line.removeprefix("~ ") for line in FRAGMENT.splitlines() if not line.startswith("#")]
     assert rr.lock_lines(region, kind="literal") == expected
-    assert {pad["origin"] for pad in region["padding"]} == {"author"}
+    assert {pad["origin"] for pad in region["added_lines"]} == {"author"}
 
 
 def test_a_lifted_fragment_that_reads_and_writes_scc_vcc_and_m0(monkeypatch, tmp_path):
@@ -323,8 +323,8 @@ def test_a_lifted_fragment_that_reads_and_writes_scc_vcc_and_m0(monkeypatch, tmp
     # Every instruction of the listing is emitted as written, in its order; the compiler added nops only.
     lines = rr.lock_lines(region, kind="literal")
     assert [line for line in lines if not line.startswith("~ ")] == CARRIED.splitlines()
-    assert region["padding"] and all(
-        pad["origin"] == "compiler" and pad["asm"].startswith("s_nop") for pad in region["padding"]
+    assert region["added_lines"] and all(
+        pad["origin"] == "compiler" and pad["asm"].startswith("s_nop") for pad in region["added_lines"]
     )
 
 
@@ -780,7 +780,7 @@ def test_the_level_is_written_in_the_region_call_and_is_no_parameter(tmp_path):
     (fn,) = [f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name == "pro"]
     assert [arg.arg for arg in fn.args.kwonlyargs] == ["name", "lock"]
     assert _region_line(source) == 'with fx.region(name, mode="manual", compiler="check", lock=lock):'
-    assert "padding" not in source and "hazards" not in source
+    assert "added_lines" not in source and "hazards" not in source
     # the test kernel calls the region with its live-ins only
     assert "out = lifted.pro(**ins)" in test and "PADDING" not in test and "padding" not in test
     for hazards in ("warn", "error", "fix"):
@@ -848,7 +848,7 @@ def test_a_wait_the_region_does_not_hold_warns_by_default_and_is_the_compilers_w
         warnings.simplefilter("always")
         region = _compile(case, "late_fix")
     assert not [w for w in seen if issubclass(w.category, flydsl.RegionWarning)]
-    assert any(pad["origin"] == "compiler" and pad["asm"].startswith("s_waitcnt") for pad in region["padding"])
+    assert any(pad["origin"] == "compiler" and pad["asm"].startswith("s_waitcnt") for pad in region["added_lines"])
 
 
 def test_the_arch_of_a_code_object_is_the_one_its_elf_flags_name(tmp_path, capsys):
@@ -971,6 +971,18 @@ def test_the_instruction_list_has_one_option_name(tmp_path, capsys):
         tool.main([str(listing), "--out", str(tmp_path / "out"), "--list", str(tmp_path / "ops.tsv")])
     assert refused.value.code == 2
     assert "--list is spelled --oplist. fix: write --oplist FILE" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_instruction_filter_is_spelled_only(tmp_path, capsys):
+    """--keep is the work directory of region_compare.py; the filter of this tool says the name to write."""
+    listing = tmp_path / "frag.lst"
+    listing.write_text(FRAGMENT)
+    tool = _load(REPO_ROOT / "tools" / "asm2region.py", "asm2region_tool")
+    with pytest.raises(SystemExit) as refused:
+        tool.main([str(listing), "--out", str(tmp_path / "out"), "--keep", "v_"])
+    assert refused.value.code == 2
+    assert "--keep is spelled --only. fix: write --only REGEX" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 

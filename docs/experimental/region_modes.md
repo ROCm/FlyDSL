@@ -265,7 +265,7 @@ for k in range(0, n, 2):
   region, for the code before the region` on gfx942 and gfx950 under `"warn"` and `"error"`; on any other
   target `the compiler added '...' for pos 0 (k ...): ... (in front of the first instruction of the region,
   for the code before the region)`): it is a warning, also under `hazards="error"`, and the report has
-  it as `entry_padding` and, from the compiler, as `entry_added`. Writing the wait as the first instruction of
+  it as `entry_added_lines` and, from the compiler, as `entry_added`. Writing the wait as the first instruction of
   the region makes it the author's, and nothing is added. Where the block of the region branches back to itself
   (a loop of one block, `loop_block` in the report) and the region begins the block, nothing is added on gfx942
   and gfx950 under `"warn"` and `"error"`: what its
@@ -371,7 +371,7 @@ JSON has `"compiler_adds": false` and `"findings"`: one record per need with `pa
 `pos` (the index in `listing` of the instruction it would stand in front of; the instruction count means
 behind the last one), `asm` and `would_add` (and `hazard`, `nops` for a nop). `"entry_added"` holds records
 with `pass`, `kind` and `asm`; the kernel level has `"finding_count"`; the front end adds `needed`
-(`{"waits": n, "nops": n}`) beside `added`. A part without these keys is read from `padding`: there the
+(`{"waits": n, "nops": n}`) beside `added`. A part without these keys is read from `added_lines`: there the
 compiler added what it needed.
 
 A finding about waits written directly in front of the instruction at `pos` that are too weak for it has two
@@ -394,15 +394,15 @@ and a region lock records them (below). The LDS in that line is the static LDS o
 
 A script asks the JSON whether anything is to be done: `"action_needed"` at the top level is `true` when a
 region or the kernel's register plan asks for an action, and every entry of `"regions"` has `"action"`: `"none"`;
-`"accept"` (a wait or nop the compiler added in a `compiler="check"` region: write it, or write
-`hazards="fix"`); `"fix"` (a violation, a wait or nop the code was built without, a placement nothing verified
+`"switch"` (a wait or nop the compiler added in a `compiler="check"` region: write it, or write
+`hazards="fix"`); `"edit"` (a violation, a wait or nop the code was built without, a placement nothing verified
 in a kernel with a `compiler="check"` region).
 
 Under the table each `compiler="check"` region has a line with the `hazards=` it was compiled with, `region
 "clamp": hazards="error"`, and its entry the key `"hazards"`: the value written, or where `hazards=` is left out
 the default of the target, `"warn"` on gfx942 and gfx950 and `"fix"` on any other.
 
-A `compiler="check"` region is `"mode": "manual", "compiler": "check"` in the JSON, `check` in the mode column
+A `compiler="check"` region is `"mode": "manual", "compiler": "check"` in the JSON, `check` in the level column
 of the table and in the region headings of messages (`region "sum" (check, bb.0):`). LLVM's own findings
 inside a message keep their names `exact:` and `unassigned:`: a finding that starts with `exact:` is about a
 `compiler="check"` region. The finding on an op that is not an instruction-level op is printed with the name of the
@@ -812,7 +812,7 @@ region. fix: write M0 inside the region before this instruction`). An instructio
 operations, a message or a load into LDS among them, to a write of M0) is not seen by that analysis; a call
 of a function anywhere in the kernel, and inline assembly that names `m0` among what it writes (`~{m0}`),
 count as such a write (the text then names `'SI_CALL'` / `'INLINEASM'`). The check of the emitted code
-refuses the kernel instead where such an instruction stands on a way from the raw region that writes M0 to
+refuses the kernel instead where such an instruction stands on a way from the none region that writes M0 to
 the one that reads it: `raw region 10: reads m0 as the raw regions in front of it left it, and 'S_MOV_B32',
 outside the raw regions, writes m0 on a way to that read (an instruction selection made, a call, or inline
 assembly that names m0). fix: write m0 in the raw region that reads it, or move that code in front of the
@@ -848,7 +848,7 @@ not there twice, or when the region does not write it. Nothing checks the promis
 ```
 TypeError: region "half": preserves='exec' is not a tuple of names: write preserves=("exec", "mode") with the names the region leaves as it found them, or leave it out to promise nothing
 ValueError: region "half": preserves= takes the names "exec", "mode", got 'scc'
-ValueError: region "half": preserves= goes with compiler="none", got mode='manual', compiler=not written: it names what a region written on registers leaves as it found it. Leave preserves= out
+ValueError: region "half": preserves= goes with compiler="none", got mode='manual', compiler=not written: it names what a none region leaves as it found it. Leave preserves= out
 ```
 
 The report: the JSON of a kernel with regions inside other code has the none regions under `"raw_regions"`, one
@@ -1189,7 +1189,7 @@ as `fx.rocdl.s_waitcnt` / `s_nop` / `s_barrier`.
 
 ```
 python3 tools/asm2region.py <listing> --out <dir> --name <name> --arch <arch> [--oplist <list>]
-        [--slice A:B] [--keep REGEX] [--loop] [--compiler check|assist] [--hazards warn|error|fix]
+        [--slice A:B] [--only REGEX] [--loop] [--compiler check|assist] [--hazards warn|error|fix]
         [--lds-alias auto|apart|none] [--m0-nop] [--test-kernel]
 python3 tools/asm2region.py <listing> --steps [--stages N] [--slice A:B] [--loop] [--out <dir> --name <name>]
 ```
@@ -1717,7 +1717,7 @@ register copies the compiler added, the error ends with the option to lift again
 <piece>=assist` makes that piece a manual region with every instruction kept as written, and the listing
 then differs by the copies (`manual-keep` is refused with the line to write);
 `--manual BLOCK:FIRST:LAST` makes a stretch of a block a manual region of its
-own. The whole-kernel lifter is experimental: reversing a whole kernel is done at the raw level
+own. The whole-kernel lifter is experimental: reversing a whole kernel is done at the none level
 (`compiler="none"`) by `tools/asm2raw.py`, above. The supported tool is `tools/asm2region.py`, a fragment lifted
 into a `compiler="check"` region, for hot loops. Known limits of the whole-kernel lifter:
 
@@ -1788,10 +1788,10 @@ LLVM owns EXEC; these give a lifted kernel what the listing does with it. All na
 A build of a locked region whose lock file does not exist yet writes the file and goes on, with one line on
 stderr (no warning): `region lock: <path> did not exist; wrote it with <n> lines for <k> region[s]. Later builds are compared with it.` A lock file
 this process did not write on a first build (or one put in its place since) that has no section for the region fails (`region lock check failed`,
-`has no entry`); that section is made with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a
+`has no section`); that section is made with `FLYDSL_REGION_LOCK=update`. A lock file this process wrote on a
 first build takes the sections it lacks (another arch, shape or configuration later in the process; its present
-sections are compared as always), with one line on stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
-fix: give --lock the lock of the kernel this report is of, or write the entry with a build under
+sections are compared as always), with one line on stderr: `region lock: <path> was written by a first build earlier in this process and had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.` `tools/region_report.py --lock` says the same of a report: `[key] not in the lock file.
+fix: give --lock the lock of the kernel this report is of, or write the section with a build under
 FLYDSL_REGION_LOCK=update.`
 
 `fx.region(..., lock=True)` keeps the region in a lock file and compares it on a compile, on a disk-cache
@@ -1879,7 +1879,7 @@ s_barrier
   helper captures is not seen: give such builds different region names. A value that changes from build
   to build, such as an instruction order, goes in a module-level table: it is not part of the name, so an
   edit of it is compared with the lock. When the file locks the region under other names only, the
-  `has no entry` error lists them and says this.
+  `has no section` error lists them and says this.
 - A second comment line, `# occupancy: vgprs=.. agprs=.. sgprs=.. lds=.. waves=.. lds_waves=..`, records the registers
   and the LDS of the whole kernel and the waves per SIMD that its registers allow when the lock was written.
   Only the waves are compared: a compile whose registers allow another number fails the lock check with a

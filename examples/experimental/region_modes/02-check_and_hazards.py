@@ -85,15 +85,15 @@ def _clamp(compiled):
     return report, region
 
 
-def _padding(region):
-    return [(item["after_pos"], item["asm"], item["origin"]) for item in region["padding"]]
+def _added_lines(region):
+    return [(item["after_pos"], item["asm"], item["origin"]) for item in region["added_lines"]]
 
 
 def _show_listing(report, region):
     (listing,) = [p for p in rr.format_report(report, listing=True).split("\n\n") if ": listing" in p]
     print(listing.rstrip())
-    for after, asm, origin in _padding(region):
-        print(f"padding behind pos {after}: {asm}, origin {origin}")
+    for after, asm, origin in _added_lines(region):
+        print(f"added line behind pos {after}: {asm}, origin {origin}")
 
 
 def compile_demo() -> None:
@@ -114,7 +114,9 @@ def compile_demo() -> None:
     # gfx942 and gfx950: nothing was added, the report holds the need as a finding.
     not_added = 'region "clamp": needs, not added: s_waitcnt vmcnt(0)'
     assert not_added in rr.format_report(report), "the text report has the line of the need"
-    assert region["compiler_adds"] is False and _padding(region) == [(1, "s_nop 1", "author")], region["padding"]
+    assert region["compiler_adds"] is False and _added_lines(region) == [(1, "s_nop 1", "author")], region[
+        "added_lines"
+    ]
     assert [(f["kind"], f["pos"], f["would_add"]) for f in region["findings"]] == [("wait", 1, "s_waitcnt vmcnt(0)")]
     print("report:", not_added)
 
@@ -135,13 +137,17 @@ def compile_demo() -> None:
         fix_build = _compile("fix", own_wait=False)
         report, region = _clamp(fix_build)
         _show_listing(report, region)
-        assert _padding(region) == [(0, "s_waitcnt vmcnt(0)", "compiler"), (1, "s_nop 1", "author")], region["padding"]
+        assert _added_lines(region) == [(0, "s_waitcnt vmcnt(0)", "compiler"), (1, "s_nop 1", "author")], region[
+            "added_lines"
+        ]
 
         print('\n== 4. the call of the message written, hazards="error": it compiles, and the wait is the author\'s')
         own_build = _compile("error", own_wait=True)
         report, region = _clamp(own_build)
         _show_listing(report, region)
-        assert _padding(region) == [(0, "s_waitcnt vmcnt(0)", "author"), (1, "s_nop 1", "author")], region["padding"]
+        assert _added_lines(region) == [(0, "s_waitcnt vmcnt(0)", "author"), (1, "s_nop 1", "author")], region[
+            "added_lines"
+        ]
         assert not region["findings"], "nothing is left to write"
     code = [list(compiled.binaries().values()) for compiled in (warn_build, fix_build, own_build)]
     assert code[2] == code[1], 'the code object with the author\'s wait is not the one hazards="fix" built'

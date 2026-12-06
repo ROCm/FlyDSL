@@ -162,7 +162,7 @@ def region_counts(parts):
             instructions += 1
             rows[classify(asm)] += 1
             mnemonics[mnemonic] += 1
-        for entry in part.get("padding") or ():
+        for entry in part.get("added_lines") or ():
             pad(entry.get("asm", ""), entry.get("origin") or "compiler")
         found_order = part.get("order") or {}
         for key, found in found_order.items():

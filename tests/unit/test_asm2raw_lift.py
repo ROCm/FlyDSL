@@ -165,7 +165,7 @@ def test_the_report_names_what_the_compiler_added_to_a_lifted_region_and_its_vio
             # What the region needs: what the compiler added, and what it reports.
             "needed": {"waits": 3, "nops": 1},
             # What the author wrote is not the compiler's.
-            "padding": [
+            "added_lines": [
                 {"asm": "s_nop 0", "origin": "compiler"},
                 {"asm": "s_nop 2", "origin": "author"},
                 {"asm": "s_waitcnt vmcnt(0)", "origin": "compiler"},

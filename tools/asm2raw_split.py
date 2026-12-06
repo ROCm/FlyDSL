@@ -1359,7 +1359,7 @@ def lifted_regions(report: str, names):
             lines.append(f"lifted: {name}: not in the region report")
             continue
         # A wait or nop the compiler put into the region, and an instruction it made itself, a copy for one.
-        mine = [rec.get("asm") for rec in entry.get("padding", []) if rec.get("origin", "compiler") == "compiler"]
+        mine = [rec.get("asm") for rec in entry.get("added_lines", []) if rec.get("origin", "compiler") == "compiler"]
         mine += [rec.get("asm") for rec in entry.get("order", {}).get("created", [])]
         counts, violations = entry.get("added", {}), entry.get("violations", [])
         # What the region needs and the compiler did not add: what it reports. A region whose hazards the

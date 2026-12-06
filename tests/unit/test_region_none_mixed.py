@@ -329,7 +329,7 @@ def test_bind_is_for_a_none_region_and_written_inside_it(monkeypatch):
         with fx.region("body", mode="manual") as r:
             r.bind("s80", n)
 
-    with pytest.raises(ValueError, match="bind is for a region written on registers") as no:
+    with pytest.raises(ValueError, match="bind is for a none region") as no:
         _prepare(monkeypatch, other_level)
     assert 'Region "body" is compiler="assist"' in str(no.value)
 
@@ -397,7 +397,7 @@ def test_read_is_for_a_none_region_and_written_inside_it(monkeypatch):
         with fx.region("body", mode="manual", compiler="check") as r:
             r.read("s80", fx.Int32)
 
-    with pytest.raises(ValueError, match="read is for a region written on registers") as no:
+    with pytest.raises(ValueError, match="read is for a none region") as no:
         _prepare(monkeypatch, other_level)
     assert 'Region "body" is compiler="check"' in str(no.value)
 
@@ -753,7 +753,7 @@ def test_the_none_level_inside_other_code_is_on_two_targets(monkeypatch):
 )
 def test_the_hints_of_the_whole_kernel_level_are_not_for_a_region_inside_other_code(monkeypatch, hints):
     (name,) = hints
-    with pytest.raises(ValueError, match=f"{name}: for a kernel that is one region written on registers") as no:
+    with pytest.raises(ValueError, match=f"{name}: for a kernel that is one none region") as no:
         _prepare(monkeypatch, _between, hints)
     text = str(no.value)
     assert 'region "mid" of this kernel stands inside other code' in text and text.endswith("Drop the hint")

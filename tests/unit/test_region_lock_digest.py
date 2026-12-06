@@ -89,7 +89,7 @@ def test_what_the_compiler_added_is_not_compared_in_a_digest_part(kernel_file):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert rr.check_locks(other, _regions(kernel_file)) == []
-    assert "locked" not in other["regions"][0] and "padding_changes" not in other["regions"][0]
+    assert "locked" not in other["regions"][0] and "added_changes" not in other["regions"][0]
 
 
 def test_only_the_changed_part_of_a_region_of_several_parts_is_named(kernel_file):

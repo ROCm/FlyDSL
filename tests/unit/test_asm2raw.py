@@ -7,7 +7,7 @@ Two groups. The first is plain Python and needs nothing but the tool and the cod
 the ELF and note reader on a code object built here byte by byte, the kernel descriptor, the register counts
 and attributes, the rules of the lift on instructions written here, the two texts the tool writes, the verdict
 and the note comparison. The second builds small gfx942 kernels from the assembly texts below with llvm-mc and
-ld.lld, lifts them, compiles them again and compares; it is skipped when the LLVM tools (with the raw level)
+ld.lld, lifts them, compiles them again and compares; it is skipped when the LLVM tools (with the none level)
 are not found. Only the test of the FlyDSL route runs FlyDSL, in a process of its own; no device is needed.
 """
 
@@ -1477,7 +1477,7 @@ def _llvm_tools():
 
 
 TOOLS, LINKER, WHY = _llvm_tools()
-needs_llvm = pytest.mark.skipif(TOOLS is None, reason=f"needs the LLVM tools with the raw level: {WHY}")
+needs_llvm = pytest.mark.skipif(TOOLS is None, reason=f"needs the LLVM tools with the none level: {WHY}")
 
 
 def end_to_end(test):
@@ -1487,13 +1487,13 @@ def end_to_end(test):
 
 @pytest.fixture(scope="module")
 def llvm(tmp_path_factory):
-    """The tools and the instruction list; skips if llc has no raw level (no list written)."""
+    """The tools and the instruction list; skips if llc has no none level (no list written)."""
     work = tmp_path_factory.mktemp("asm2raw")
     listing = work / "machine-op-list-gfx942.tsv"
     try:
         tool.make_list(TOOLS, "gfx942", str(listing))
     except (subprocess.CalledProcessError, RuntimeError, OSError) as err:
-        pytest.skip(f"llc has no raw level (fly.mir.raw): {err}")
+        pytest.skip(f"llc has no none level (fly.mir.raw): {err}")
     return {"tools": TOOLS, "list": str(listing), "work": work}
 
 
@@ -2221,7 +2221,7 @@ def scaled(llvm):
     try:
         tool.make_list(TOOLS, "gfx950", str(listing))
     except (subprocess.CalledProcessError, RuntimeError, OSError) as err:
-        pytest.skip(f"llc has no raw level (fly.mir.raw) for gfx950: {err}")
+        pytest.skip(f"llc has no none level (fly.mir.raw) for gfx950: {err}")
     source, obj, original = work / "scaled.s", work / "scaled.o", work / "scaled.co"
     source.write_text(SCALED)
     mc = [TOOLS["llvm-mc"], "-triple=amdgcn-amd-amdhsa", "-mcpu=gfx950", "-filetype=obj"]

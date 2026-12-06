@@ -197,7 +197,7 @@ A build whose lock file does not exist yet writes it and goes on, with one line 
 A lock file this process did not write on a first build (or one put in its place since) that has no section
 for the region (a new shape, another arch) fails: run that build with `FLYDSL_REGION_LOCK=update`. A lock
 file this process wrote on a first build takes the sections it lacks (another arch, shape or configuration later in the process), with one line on
-stderr: `region lock: <path> was written by a first build earlier in this process and had no entry for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`
+stderr: `region lock: <path> was written by a first build earlier in this process and had no section for <k> region[s] of this build; added <n> lines. Later builds are compared with it.`
 
 ```bash
 FLYDSL_REGION_LOCK=update REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'       # write
@@ -213,7 +213,7 @@ REGION_GPU=none $RUN 600 'python3 $PWD/mine.py'                                 
 - **One section per kernel, region, arch and key.** The name of a section ends with a digest of the kernel's
   signature and of the plain constants (numbers, strings, booleans, `None`, and tuples, lists and dicts of them)
   the kernel function reads from the function that makes it, such as an argument of a factory. A new shape, or
-  an instruction order passed as a factory argument and edited, is another section: "no entry", not a diff.
+  an instruction order passed as a factory argument and edited, is another section: "no section", not a diff.
   **Read a value that changes from build to build, such as the order of a schedule table, from a module-level
   table**: it is not part of the name, so an edit of it is compared with the lock.
 - `lock="digest"` keeps one line per part, `= digest sha256:<64 hex> lines=<n>`, instead of its lines: the same
