@@ -696,21 +696,17 @@ class RocmBackend(BaseBackend):
         control flow is no longer structured, so its region ids mean nothing;
         the two are matched by opcode and location.
         """
-        from ..._mlir import ir as _ir
+        return _kernel_ops(module, _pick_mir)
 
-        found = {}
-        with module.context:
-            for top in module.body.operations:
-                if top.operation.name != "gpu.module":
-                    continue
-                for func_op in top.regions[0].blocks[0].operations:
-                    if func_op.operation.name not in ("gpu.func", "llvm.func") or "sym_name" not in func_op.attributes:
-                        continue
-                    mirs: list = []
-                    _collect_mirs(func_op.regions, [], mirs)
-                    if mirs:
-                        found[_ir.StringAttr(func_op.attributes["sym_name"]).value] = mirs
-        return found
+    def region_atom_ops(self, module) -> dict:
+        """``fx.copy`` / ``fx.gemm`` ops and atom calls of each kernel: ``{symbol: [(region id, "fx.copy" |
+        "fx.gemm", location, is atom call), ...]}``.
+
+        Counted in the traced module and behind the pass that expands a copy or
+        a gemm into its atom calls: an expansion of one written op into several
+        calls is what the region cannot place.
+        """
+        return _kernel_ops(module, _pick_atom_op)
 
     def region_refusal_hint(self, text: str) -> "str | None":
         """The compile hint to change for what LLVM refused of a ``compiler="none"`` region, or ``None``.
@@ -924,8 +920,26 @@ def _count_accesses(regions, open_regions: list, counts: dict) -> None:
                 _count_accesses(op.regions, open_regions, counts)
 
 
-def _collect_mirs(regions, open_regions: list, found: list) -> None:
-    """Append ``(innermost open region id, opcode, location)`` of every pure ``rocdl.fly.mir`` in ``regions``."""
+def _kernel_ops(module, pick) -> dict:
+    """``{symbol: [(innermost open region id, *pick(op)), ...]}`` of the ops of each kernel that ``pick`` takes."""
+    from ..._mlir import ir as _ir
+
+    found = {}
+    with module.context:
+        for top in module.body.operations:
+            if top.operation.name != "gpu.module":
+                continue
+            for func_op in top.regions[0].blocks[0].operations:
+                if func_op.operation.name not in ("gpu.func", "llvm.func") or "sym_name" not in func_op.attributes:
+                    continue
+                ops: list = []
+                _collect_ops(func_op.regions, [], pick, ops)
+                if ops:
+                    found[_ir.StringAttr(func_op.attributes["sym_name"]).value] = ops
+    return found
+
+
+def _collect_ops(regions, open_regions: list, pick, found: list) -> None:
     for region in regions:
         for block in region.blocks:
             for op in block.operations:
@@ -936,10 +950,32 @@ def _collect_mirs(regions, open_regions: list, found: list) -> None:
                     # Unstructured control flow can list an end before its begin: the id is not read there.
                     if open_regions:
                         open_regions.pop()
-                elif name == "rocdl.fly.mir":
-                    opcode = _ir_string(op.attributes["opcode"])
-                    found.append((open_regions[-1] if open_regions else 0, opcode, str(op.location)))
-                _collect_mirs(op.regions, open_regions, found)
+                else:
+                    picked = pick(op, name)
+                    if picked is not None:
+                        found.append((open_regions[-1] if open_regions else 0, *picked))
+                _collect_ops(op.regions, open_regions, pick, found)
+
+
+def _pick_mir(op, name):
+    if name == "rocdl.fly.mir":
+        return _ir_string(op.attributes["opcode"]), str(op.location)
+    return None
+
+
+_ATOM_OPS = {
+    "fly.copy": ("fx.copy", False),
+    "fly.gemm": ("fx.gemm", False),
+    "fly.copy_atom_call": ("fx.copy", True),
+    "fly.copy_atom_call_ssa": ("fx.copy", True),
+    "fly.mma_atom_call": ("fx.gemm", True),
+    "fly.mma_atom_call_ssa": ("fx.gemm", True),
+}
+
+
+def _pick_atom_op(op, name):
+    kind = _ATOM_OPS.get(name)
+    return None if kind is None else (kind[0], str(op.location), kind[1])
 
 
 def _ir_string(attr) -> str:

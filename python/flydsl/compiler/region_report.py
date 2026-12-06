@@ -24,7 +24,8 @@ Report, one object per kernel::
                   "added_lines": [{"after_pos": 9, "asm": "s_waitcnt lgkmcnt(0)", "origin": "compiler", "for_pos": 10}],
                   "compiler_adds": false,
                   "findings": [{"kind": "wait", "pos": 10, "asm": "...", "would_add": "s_waitcnt lgkmcnt(0)"}],
-                  "entry_added": [{"kind": "wait", "asm": "s_waitcnt vmcnt(0)"}]}]}
+                  "entry_added": [{"kind": "wait", "asm": "s_waitcnt vmcnt(0)"}],
+                  "atom_calls": [{"op": "fx.copy", "src": "k.py:41", "ops": 1, "calls": 8}]}]}
 
 ``mode`` and ``compiler`` of an entry are the front end's words, ``"auto"`` /
 ``"manual"`` and ``"assist"`` / ``"check"`` (an auto region has no level and is
@@ -142,6 +143,7 @@ __all__ = [
     "check_locks",
     "check_padding",
     "check_placement_copies",
+    "check_atom_calls",
     "check_removed_mirs",
     "check_report",
     "check_written",
@@ -1661,6 +1663,85 @@ def check_removed_mirs(report: dict) -> None:
         _warn(warning)
 
 
+_ATOM_CURES = {
+    "fx.copy": (
+        "fix: write one fx.copy per atom, on slices that hold the values of one atom (`src[None, i]`, "
+        "`dst[None, i]`), and place each one"
+    ),
+    "fx.gemm": (
+        "fix: write one fx.gemm per atom, on rank-1 slices of the fragments (`d[None, m, n]`, `a[None, m, k]`, "
+        "`b[None, n, k]`, `c[None, m, n]`), and place each one"
+    ),
+}
+
+
+def _add_atom_calls(report: dict, traced: Optional[Sequence[tuple]], expanded: Optional[Sequence[tuple]]) -> None:
+    """Record on the first part of a manual region each source line whose ``fx.copy`` / ``fx.gemm`` became more
+    atom calls than there are ops (``regions[].atom_calls``).
+
+    ``traced`` and ``expanded`` are ``[(region id, "fx.copy" | "fx.gemm", location, is atom call), ...]`` of the
+    kernel as traced and behind the pass that expands the ops into atom calls. An atom call written as one is in
+    both and counts for no op.
+    """
+    if traced is None or expanded is None:
+        return
+    ops = Counter((rid, op, loc) for rid, op, loc, call in traced if not call)
+    called = Counter((rid, op, loc) for rid, op, loc, call in traced if call)
+    calls = Counter((rid, op, loc) for rid, op, loc, call in expanded if call)
+    parts = region_parts(report)
+    for (rid, op, loc), count in ops.items():
+        made = calls[(rid, op, loc)] - called[(rid, op, loc)]
+        entries = parts.get(rid) or []
+        if made <= count or not entries or entries[0].get("mode") != "manual":
+            continue
+        m = _MLIR_LOC.search(loc)
+        src = f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
+        entries[0].setdefault("atom_calls", []).append({"op": op, "src": src, "ops": count, "calls": made})
+
+
+def _atom_call_line(region: dict, item: dict) -> str:
+    at = f" at {item['src']}" if item.get("src") else ""
+    what = f"{item['ops']} {item['op']}{at} are" if item.get("ops", 1) > 1 else f"the {item['op']}{at} is"
+    return (
+        f"{_label(region)}: {what} {item['calls']} atom calls, emitted in the order the expansion takes, which "
+        f"the region does not place. {_ATOM_CURES.get(item['op'], _ATOM_CURES['fx.copy'])}"
+    )
+
+
+def _atom_call_findings(report: dict) -> Tuple[str, str]:
+    """``(warning, error)`` for the ``fx.copy`` / ``fx.gemm`` of manual regions that are several atom calls."""
+    found: Dict[str, List[str]] = {"assist": [], "check": []}
+    for region in report["regions"]:
+        if region.get("mode") != "manual":
+            continue
+        for item in region.get("atom_calls") or []:
+            level = "check" if region.get("compiler") == "check" else "assist"
+            found[level].append(f"  {_atom_call_line(region, item)}")
+    warning = error = ""
+    if found["assist"]:
+        warning = "\n".join(
+            [f"a fx.copy or fx.gemm in a manual region is several atom calls: {_kernel_line(report)}"] + found["assist"]
+        )
+    if found["check"]:
+        error = "\n".join([f"region check failed: {_kernel_line(report)}"] + found["check"])
+    return warning, error
+
+
+def check_atom_calls(report: dict) -> None:
+    """A ``fx.copy`` / ``fx.gemm`` of a manual region that is several atom calls (``regions[].atom_calls``).
+
+    In a ``compiler="check"`` region a :class:`RegionError`; in an
+    ``"assist"`` region a :class:`RegionWarning`. The region places what is
+    written, and one op written is several instructions in an order it does
+    not show.
+    """
+    warning, error = _atom_call_findings(report)
+    if error:
+        raise RegionError(error, report=report)
+    if warning:
+        _warn(warning)
+
+
 def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]]]) -> None:
     """Raise :class:`RegionError` if a load or store written in manual-mode code did not reach the code generator.
 
@@ -2224,6 +2305,7 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         mirs = [item for item in folded if _is_removed_mir(item)]
         folded = [item for item in folded if item not in mirs]
         dead.extend(_removed_mir_line(region, item) for item in mirs)
+        dead.extend(_atom_call_line(region, item) for item in region.get("atom_calls") or [])
         for items, what in (
             (folded, "folded or merged away"),
             (hoisted, "taken out of the loop by hoist=True, then merged with an identical one or deleted there"),
@@ -3060,6 +3142,7 @@ def enforce(
     kernel_mode: Optional[str] = None,
     written: Optional[Mapping[int, Mapping[str, int]]] = None,
     mirs: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
+    atoms: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
 ) -> dict:
     """What a compile does with its region report; raises :class:`RegionError` or returns the report.
 
@@ -3070,12 +3153,17 @@ def enforce(
     that fails, also on its locks, gives the error and no warning), the
     ``fx.rocdl.mir`` of a manual region that is in no emitted instruction
     (:func:`check_removed_mirs`; ``mirs`` is what the front end found traced and
-    handed to LLVM, :func:`_add_lost_mirs`), and the locks.
+    handed to LLVM, :func:`_add_lost_mirs`), the ``fx.copy`` / ``fx.gemm`` of a
+    manual region that is several atom calls (:func:`check_atom_calls`; ``atoms``
+    is what the front end found traced and expanded, :func:`_add_atom_calls`),
+    and the locks.
     The caller must not return or cache the binary when this raises.
     """
     report = name_report(load_report(report_path), regions, tags)
     if mirs is not None:
         _add_lost_mirs(report, *mirs)
+    if atoms is not None:
+        _add_atom_calls(report, *atoms)
     if env.region.report:
         save_report(report, os.path.expanduser(env.region.report))
     check_complete(report, regions or {}, kernel_mode)
@@ -3089,7 +3177,8 @@ def enforce(
             problems.append(str(exc))
     warning, error = _padding_findings(report, regions or {})
     mir_warning, mir_error = _removed_mir_findings(report)
-    problems.extend(text for text in (error, mir_error) if text)
+    atom_warning, atom_error = _atom_call_findings(report)
+    problems.extend(text for text in (error, mir_error, atom_error) if text)
     if problems:
         raise RegionError("\n".join(problems), report=report)
     try:
@@ -3099,7 +3188,7 @@ def enforce(
         if env.region.report:
             save_report(report, os.path.expanduser(env.region.report))
     # Last, behind the lock check too: a compile that fails gives no warning.
-    for text in (warning, mir_warning):
+    for text in (warning, mir_warning, atom_warning):
         if text:
             _warn(text)
     return report

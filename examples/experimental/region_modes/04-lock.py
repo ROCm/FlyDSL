@@ -67,6 +67,12 @@ def one_atom_views(src_A, dst_A, src_B, dst_B, frag_A, frag_B, frag_C):
     return view
 
 
+def one_atom_stores(src_C, dst_C):
+    """The store of C as one copy per atom (a value), in the order the expansion of a single copy of C takes: a
+    copy of several atoms in a manual region is a ``flydsl.RegionWarning``, as the region places none of them."""
+    return ((src_C[(None, k), i, j], dst_C[(None, k), i, j]) for j in range(2) for i in range(2) for k in range(4))
+
+
 def emit(table, view, mma_atom, copy_atom):
     """One call per step, in the order of the table."""
     for step in table.split():
@@ -104,7 +110,8 @@ def tile_kernel(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor):
     if _traced["between"] is not None:
         fx.rocdl.s_nop(_traced["between"])  # outside both regions
     with fx.region("store", mode="manual", lock="literal"):  # every register is compared as emitted
-        fx.copy(copy_atom, src_C, dst_C, pred=None)
+        for src, dst in one_atom_stores(src_C, dst_C):  # each sliced just before its copy, as the expansion does
+            fx.copy(copy_atom, src, dst, pred=None)
 
 
 @flyc.jit

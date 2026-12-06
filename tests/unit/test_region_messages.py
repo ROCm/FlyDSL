@@ -146,6 +146,8 @@ ALLOWLIST = [
     ("python/flydsl/compiler/region_report.py", "_violation_lines", "{}"),
     ("python/flydsl/compiler/region_report.py", "_violation_lines", "{}: {}: {}\n"),
     ("python/flydsl/compiler/region_report.py", "_warn", "{}"),
+    ("python/flydsl/compiler/region_report.py", "check_atom_calls", "{}"),
+    ("python/flydsl/compiler/region_report.py", "check_atom_calls", "{}"),
     ("python/flydsl/compiler/region_report.py", "check_complete", 'region "{}" (id {}) was declared compile'),
     ("python/flydsl/compiler/region_report.py", "check_complete", 'region "{}" (id {}) was declared, but th'),
     ("python/flydsl/compiler/region_report.py", "check_complete", 'region "{}" is compiler="check" and has '),

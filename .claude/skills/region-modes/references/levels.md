@@ -63,7 +63,8 @@ there `padding="report"` is `hazards="fix"`, `padding="error"` is `hazards="erro
 An **instruction-level op** is what you write as one instruction: a memory access
 (`fx.copy` of one atom, a load or store of a pointer or tensor), one MMA (`fx.gemm` on one
 atom), a wait, nop or barrier, an `fx.rocdl.mir` op. Arithmetic is not one, unless written
-as `fx.rocdl.mir`.
+as `fx.rocdl.mir`. A `fx.copy` or `fx.gemm` over several atoms is several instructions in the order of
+the expansion: in a manual region a `RegionWarning` (`references/report.md`); write one per atom.
 
 - **Default: `manual` regions around the stretches of the hot loop where the order of
   memory accesses and MMAs matters, in an `auto` kernel.** Not the whole loop body when it

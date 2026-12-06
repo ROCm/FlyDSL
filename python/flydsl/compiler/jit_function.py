@@ -499,6 +499,11 @@ class PipelineConfig:
     region_mirs: Optional[Callable] = None
     region_mirs_traced: Optional[dict] = None
     region_mirs_handed: Optional[dict] = None
+    #: ``backend.region_atom_ops``, and what it found in the traced module and behind ``_ATOMS_EXPANDED``:
+    #: one ``fx.copy`` / ``fx.gemm`` that became several atom calls.
+    region_atom_ops: Optional[Callable] = None
+    region_atoms_traced: Optional[dict] = None
+    region_atoms_expanded: Optional[dict] = None
     #: ``backend.region_refusal_hint``: the compile hint to change for a refusal of the code generator, or None.
     region_refusal_hint: Optional[Callable] = None
 
@@ -527,6 +532,7 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_report_opt=backend.region_report_llvm_option,
         region_accesses=getattr(backend, "region_accesses", None),
         region_mirs=getattr(backend, "region_mirs", None),
+        region_atom_ops=getattr(backend, "region_atom_ops", None),
         region_refusal_hint=getattr(backend, "region_refusal_hint", None),
     )
     if regions["region_kernels"] is not None:
@@ -642,14 +648,19 @@ def _say_locks_recorded(kernels: dict) -> None:
 
 
 def _enforce_region_reports(
-    report_dir: str, kernels: dict, written: Optional[dict] = None, mirs: Optional[tuple] = None
+    report_dir: str,
+    kernels: dict,
+    written: Optional[dict] = None,
+    mirs: Optional[tuple] = None,
+    atoms: Optional[tuple] = None,
 ) -> dict:
     """Read and check the region report of every kernel that must have one; raise ``RegionError``.
 
     The report is the proof that the checked code generation path ran: a kernel
     without one was compiled with the switch off, whatever was asked for.
     ``written`` is what ``backend.region_accesses`` counted for each kernel,
-    ``mirs`` what ``backend.region_mirs`` found traced and handed to LLVM.
+    ``mirs`` what ``backend.region_mirs`` found traced and handed to LLVM,
+    ``atoms`` what ``backend.region_atom_ops`` found traced and expanded.
     The errors of every kernel come before the ``RegionWarning`` of any.
     """
     from . import region_report as rr
@@ -671,6 +682,7 @@ def _enforce_region_reports(
                 kernel_mode=kernel["mode"],
                 written=(written or {}).get(symbol),
                 mirs=_kernel_mirs(mirs, symbol),
+                atoms=_kernel_mirs(atoms, symbol),
             )
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
@@ -678,7 +690,7 @@ def _enforce_region_reports(
 
 
 def _kernel_mirs(mirs: Optional[tuple], symbol: str) -> Optional[tuple]:
-    """``(traced, handed)`` of one kernel; ``None`` when either count was not taken."""
+    """The two counts of one kernel; ``None`` when either was not taken."""
     if not mirs or mirs[0] is None or mirs[1] is None:
         return None
     return mirs[0].get(symbol, []), mirs[1].get(symbol, [])
@@ -695,6 +707,7 @@ def _checked_region_reports(config: PipelineConfig, llvm_ctx, report_dir: str):
             config.region_kernels,
             config.region_written,
             (config.region_mirs_traced, config.region_mirs_handed),
+            (config.region_atoms_traced, config.region_atoms_expanded),
         )
     finally:
         shutil.rmtree(report_dir, ignore_errors=True)
@@ -736,6 +749,7 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
             rr.check_padding(report, infos)
             # The stored report holds what the front end recorded of the instructions LLVM never got.
             rr.check_removed_mirs(report)
+            rr.check_atom_calls(report)
         _say_locks_skipped(kernels)
         _say_locks_recorded(kernels)
     # Every kernel passed: region_reports() gives what was checked, with what the lock check added.
@@ -781,6 +795,8 @@ def _region_check_key(kernels: dict) -> tuple:
 
 #: The last MLIR pass: behind it the module is what LLVM is given.
 _HANDED_TO_LLVM = "reconcile-unrealized-casts"
+#: The pass that expands ``fly.copy`` and ``fly.gemm`` into their atom calls.
+_ATOMS_EXPANDED = "fly-layout-lowering"
 
 
 def _run_pipeline(
@@ -1025,6 +1041,14 @@ class MlirCompiler:
                 config.region_mirs_handed = config.region_mirs(handed_module)
 
             counts.append((_HANDED_TO_LLVM, _handed))
+        config.region_atoms_traced = config.region_atoms_expanded = None
+        if config.region_kernels and config.region_atom_ops:
+            config.region_atoms_traced = config.region_atom_ops(module)
+
+            def _expanded(expanded_module):
+                config.region_atoms_expanded = config.region_atom_ops(expanded_module)
+
+            counts.append((_ATOMS_EXPANDED, _expanded))
 
         if env.debug.print_origin_ir:
             log().info(f"Origin IR: \n{module}")

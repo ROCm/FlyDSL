@@ -37,8 +37,11 @@ removed without a deprecation period.
 | `"auto"` | kernel, region | nothing; the region is only named in the report | nothing. The two ends of the region are scheduling boundaries, so the code differs from the same kernel without it |
 | `"manual"` | kernel, region | the order of the instructions | every instruction-level op is emitted once, in the block it was written in, in the written order |
 
-An instruction-level op is what the author wrote as one instruction: a memory access (`fx.copy`, a load or
-store of a pointer or tensor), an MMA, a wait or nop, an `fx.rocdl.mir` op. Arithmetic is not (see below).
+An instruction-level op is what the author wrote as one instruction: a memory access (`fx.copy` of one atom, a
+load or store of a pointer or tensor), an MMA (`fx.gemm` of one atom), a wait or nop, an `fx.rocdl.mir` op.
+Arithmetic is not (see below). A `fx.copy` or `fx.gemm` over several atoms is several instructions in the
+order the compiler expands it, which a manual region does not place: the region report has a line for it
+(below). Write one per atom, on slices of one atom (`src[None, i]`).
 
 Everything but the name is given by keyword. Leave `mode=`, `compiler=` and `hazards=` out for their
 defaults: `None` is refused there.
@@ -355,6 +358,8 @@ merged away: ...`. Both lines stand in the block `allowed, no action:` behind th
 the status stays `ok`. A `fx.rocdl.mir` written in a manual region that is in no emitted instruction is said apart,
 in front of that block. With `side_effects=True`, deleted as dead code: `<region>: removed: the fx.rocdl.mir at <where> (<ir>) is in no emitted instruction: nothing that is kept read its result, so it was deleted as dead code, with what only it read. fix: use its result in code that is kept, such as a store`. Without it, deleted or merged
 with an identical one before LLVM got it: `<region>: removed: the fx.rocdl.mir("<opcode>") at <file>:<line> is in no emitted instruction: nothing read its result, so the compiler deleted it before code generation, or it was identical to one written before it and became that one. fix: use its result in code that is kept, such as a store; write two identical ones once and use the value twice` (`at <file>:<line>` where the trace has one). A `RegionWarning` repeats these lines (a `RegionError` in a `compiler="check"` region); an auto region gets none, and the status is unchanged.
+
+Then one line for each `fx.copy` or `fx.gemm` of a manual region that the compiler expands into more atom calls than were written at its line: `<region>: the fx.copy at <file>:<line> is <n> atom calls, emitted in the order the expansion takes, which the region does not place. fix: write one fx.copy per atom, on slices that hold the values of one atom (`src[None, i]`, `dst[None, i]`), and place each one` (`<k> fx.copy at ... are` where one line holds k of them; for `fx.gemm` the cure names rank-1 slices of the fragments (`d[None, m, n]`, `a[None, m, k]`, `b[None, n, k]`, `c[None, m, n]`)). JSON `regions[].atom_calls = [{"op": "fx.copy", "src": "k.py:41", "ops": 1, "calls": 8}]` on the region's first part: `ops` ops written at that line, `calls` atom calls the compiler made of them. A `RegionWarning` repeats these lines (a `RegionError` in a `compiler="check"` region), a cache hit too; an auto region gets none, and the status is unchanged.
 
 Two lines under a part, each only where it has something to count: `<region>: m0: <n> written by write_m0(), <k>
 copied again by the compiler` (JSON `regions[].m0 = {"written": n, "recopied": k}`, both counts of the emitted
