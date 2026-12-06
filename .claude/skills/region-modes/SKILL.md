@@ -169,6 +169,10 @@ region and behind it (one that crossed the region gives REORDERED and is named; 
 gives DIFFERENT and the crossing is named by mnemonic); waits and nops outside are reported,
 `--waits` makes them decide.
 
+`hotloop.py CO --whole --json F.json --report R.json` (or `waitnop.py LISTING.lst`) counts nops under the
+instruction behind them, waits by counter, per loop and per region part. A count by neighbour is a count, not a
+cause: a nop stands in front of an instruction; the hazard it covers can lie with one before it.
+
 ## 6. Read the report
 
 ```python

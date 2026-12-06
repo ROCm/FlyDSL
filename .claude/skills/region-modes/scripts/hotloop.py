@@ -20,6 +20,13 @@ Usage:
     hotloop.py <code object> --slice A:B --out FRAG.lst     instructions A..B of the hot loop, both ends
                                                             included, counted from 0 without waits and nops,
                                                             with the '~' lines in front of A and between them
+    hotloop.py <code object> --whole --json F.json --report R.json
+                                                            F.json key waits_nops: nops by the instruction behind
+                                                            them, waits by counter, per loop and per region part
+                                                            (waitnop.py; the same from a listing file)
+
+A count by neighbour is a count, not a cause: a nop counted under the instruction behind it stands there; the
+hazard it covers can lie with an instruction before it.
 """
 
 import argparse
@@ -310,7 +317,14 @@ def main(argv=None) -> int:
         "behind s_endpgm is left out)",
     )
     ap.add_argument("--out", help="write the listing here (default: stdout)")
-    ap.add_argument("--json", help="write counts and metadata here")
+    ap.add_argument(
+        "--json",
+        help="write counts and metadata here, with waits_nops: nops by the instruction behind them and waits by counter "
+        "(a count by neighbour, not a cause)",
+    )
+    ap.add_argument(
+        "--report", metavar="R.json", help="with --json: the build's *.regions.json, for waits_nops per region"
+    )
     ap.add_argument(
         "--slice",
         metavar="A:B",
@@ -319,6 +333,8 @@ def main(argv=None) -> int:
         "A and B stay, and the slice is reported on stderr with the text of both ends",
     )
     a = ap.parse_args(argv)
+    if a.report and not a.json:
+        ap.error("--report counts per region into the --json file. fix: add --json F.json")
     info = extract(a.code_object, a.func, a.loop, a.whole)
     if a.slice:
         first, last = (int(v) for v in a.slice.split(":"))
@@ -332,6 +348,10 @@ def main(argv=None) -> int:
     else:
         sys.stdout.write(text)
     if a.json:
+        import waitnop
+
+        report = waitnop.load_report(a.report) if a.report else None
+        info["waits_nops"] = waitnop.waits_nops(info["lines"], report)
         json.dump({k: v for k, v in info.items() if k != "lines"}, open(a.json, "w"), indent=1)
     return 0
 
