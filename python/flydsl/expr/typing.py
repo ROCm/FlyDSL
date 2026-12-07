@@ -1186,6 +1186,10 @@ class Tensor(BuiltinDslType):
         else:
             memref_store(value, self, coord)
 
+    # Not iterable. Without this, iteration falls back to the sequence protocol (self[0], self[1], ...), which never
+    # ends because __getitem__ does not raise IndexError.
+    __iter__ = None
+
     @dsl_loc_tracing
     def load(self):
         return memref_load_vec(self)
