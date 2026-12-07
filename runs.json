@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-07T23:00:50Z",
+ "updated": "2026-12-07T23:41:41Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "perf/gfx1250-rmsnorm-vector-tail",
    "event": "pull_request",
    "title": "[Kernel][Perf] Tune RMSNorm for gfx1250: BF16 hardware conversion, early loads, small-N kernel choice",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346",
    "created_at": "2026-12-07T22:47:22Z",
-   "updated_at": "2026-12-07T22:49:21Z",
+   "updated_at": "2026-12-07T23:39:56Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T23:05:37Z",
+     "completed_at": "2026-12-07T23:37:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346/job/147053037772"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T23:04:39Z",
+     "completed_at": "2026-12-07T23:13:48Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346/job/147053037789"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-07T23:04:59Z",
+     "completed_at": "2026-12-07T23:06:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346/job/147053037857"
+    }
+   ]
   },
   {
    "run_id": 47937679144,
@@ -29,9 +57,37 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144",
    "created_at": "2026-12-07T22:46:56Z",
-   "updated_at": "2026-12-07T22:48:41Z",
+   "updated_at": "2026-12-07T23:34:23Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T23:12:39Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057453986"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T23:24:26Z",
+     "completed_at": "2026-12-07T23:33:58Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057454002"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T23:12:25Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057454174"
+    }
+   ]
   },
   {
    "run_id": 47921951059,
