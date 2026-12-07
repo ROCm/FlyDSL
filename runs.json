@@ -1,8 +1,69 @@
 {
  "schema": 1,
- "updated": "2026-12-07T13:19:14Z",
+ "updated": "2026-12-07T17:05:00Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47850190381,
+   "pr": null,
+   "commit": "4b731f028904bddde98674080d710e089670a66b",
+   "branch": "main",
+   "event": "push",
+   "title": "[CI] Publish to PyPI once the wheels are built (#1590)",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47850190381",
+   "created_at": "2026-12-07T15:07:43Z",
+   "updated_at": "2026-12-07T16:34:18Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T15:42:34Z",
+     "completed_at": "2026-12-07T15:57:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47850190381/job/146761613471"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T15:50:31Z",
+     "completed_at": "2026-12-07T16:16:18Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47850190381/job/146761613577"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T15:43:49Z",
+     "completed_at": "2026-12-07T16:17:04Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47850190381/job/146761613609",
+     "machine": "gbt350-odcdh1-b10-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
+  {
+   "run_id": 47850078139,
+   "pr": null,
+   "commit": "ce786c02b2bdc24672774fe4d14ef3f6fba7b09a",
+   "branch": "main",
+   "event": "push",
+   "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agp\u2026",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47850078139",
+   "created_at": "2026-12-07T15:07:11Z",
+   "updated_at": "2026-12-07T15:08:00Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47806908182,
    "pr": 1585,
@@ -112,7 +173,7 @@
   },
   {
    "run_id": 47794506414,
-   "pr": 1558,
+   "pr": null,
    "commit": "fcdb75f97d1634191924dc64c2cbb43130e25706",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -306,7 +367,7 @@
   },
   {
    "run_id": 47788467836,
-   "pr": 1558,
+   "pr": null,
    "commit": "f5eb0da34f1d97fd1effcb6b1b5c01da4e50718f",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -349,7 +410,7 @@
   },
   {
    "run_id": 47787885285,
-   "pr": 1558,
+   "pr": null,
    "commit": "d9bc48b5879ac8e391f9c6a0b1b01830eef44d6a",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -407,7 +468,7 @@
   },
   {
    "run_id": 47783842871,
-   "pr": 1558,
+   "pr": null,
    "commit": "485d0912c8f6e7366aa05c8dbd80d8452299bfe5",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -450,7 +511,7 @@
   },
   {
    "run_id": 47781891063,
-   "pr": 1558,
+   "pr": null,
    "commit": "fefae614c6600766d76389d413ec88d82846dadd",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -465,7 +526,7 @@
   },
   {
    "run_id": 47779909984,
-   "pr": 1558,
+   "pr": null,
    "commit": "b5689dfa8289c9cb8ebef5ec9ba40c91ed44810f",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -572,7 +633,7 @@
   },
   {
    "run_id": 47777349349,
-   "pr": 1558,
+   "pr": null,
    "commit": "2b6486c7a5c30e913c79d978f86e8b54603be860",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -633,7 +694,7 @@
   },
   {
    "run_id": 47774706825,
-   "pr": 1558,
+   "pr": null,
    "commit": "24cb79333476a6d83f40fa7c6457ee0abe7f4906",
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
@@ -1831,98 +1892,6 @@
      "started_at": "2026-12-04T09:06:37Z",
      "completed_at": "2026-12-04T10:43:28Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47300128561/job/144940049155"
-    }
-   ]
-  },
-  {
-   "run_id": 47290434799,
-   "pr": 1567,
-   "commit": "93e7e77b3a4ff9f195bd25dba6b4076dfb40a66b",
-   "branch": "phil/gfx950-pk-f32-invalid-op-sel",
-   "event": "pull_request",
-   "title": "[LLVM] Backport the gfx950 v_pk_{add,mul,fma}_f32 op_sel fix",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799",
-   "created_at": "2026-12-04T07:35:24Z",
-   "updated_at": "2026-12-04T11:13:14Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-04T10:40:59Z",
-     "completed_at": "2026-12-04T11:13:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799/job/144986684584",
-     "machine": "gbt350-odcdh1-b08-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-04T08:16:14Z",
-     "completed_at": "2026-12-04T10:32:15Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799/job/144986685948"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-04T08:15:38Z",
-     "completed_at": "2026-12-04T08:31:46Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47290434799/job/144986686265"
-    }
-   ]
-  },
-  {
-   "run_id": 47281413750,
-   "pr": null,
-   "commit": "547fbc2deb9e7274bf7a2408a64bff2dcc25bafe",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Raise the errors a pass reports without failing (#1566)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47281413750",
-   "created_at": "2026-12-04T06:27:06Z",
-   "updated_at": "2026-12-04T09:01:58Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-04T06:50:36Z",
-     "completed_at": "2026-12-04T07:13:58Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47281413750/job/144877663626"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-04T06:50:42Z",
-     "completed_at": "2026-12-04T07:16:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47281413750/job/144877663652",
-     "machine": "cv350-1e707-c03-2",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-04T06:53:53Z",
-     "completed_at": "2026-12-04T07:48:50Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47281413750/job/144877663674"
     }
    ]
   }
