@@ -956,7 +956,7 @@ jobs:
 
       - name: Start CI container
         run: |
-          bash flydsl-test/scripts/ci_wait_for_docker.sh
+          bash flydsl-test/scripts/ci_docker_pull.sh "${DOCKER_IMAGE}"
 
           echo "Clean up containers..."
           docker ps -aq -f name=flydsl_test | xargs -r docker stop | xargs -r docker rm || true
@@ -1152,12 +1152,12 @@ jobs:
               || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     name: ${{ matrix.name }} unit tests
     # The downstream repos are tested at main against moving images and break
-    # there on their own, so scripts/ci_downstream.sh counts a failing test only
-    # if the image's own FlyDSL passes it. Informational on PRs: such a test may
-    # already fail on main, so the failure is not necessarily this change's. The
-    # nightly fails on them, which the README's Downstream badge shows. The GPU
-    # runners are scarce, so these run nightly, on manual dispatch, and on PRs
-    # labelled 'downstream' only.
+    # there on their own, so scripts/ci_downstream.sh does not count a test that
+    # fails the same way with the image's own FlyDSL. Informational on PRs: a
+    # test that does count may already fail on main, so it is not necessarily
+    # this change's. The nightly fails on them, which the README's Downstream
+    # badge shows. The GPU runners are scarce, so these run nightly, on manual
+    # dispatch, and on PRs labelled 'downstream' only.
     continue-on-error: ${{ github.event_name != 'schedule' }}
     # A fresh image pull alone can take most of an hour on these runners.
     timeout-minutes: 120
@@ -1267,7 +1267,7 @@ jobs:
           IMAGE: ${{ steps.image.outputs.image }}
         run: |
           set -euo pipefail
-          bash flydsl-ci/scripts/ci_downstream.sh pull "${IMAGE}"
+          bash flydsl-ci/scripts/ci_docker_pull.sh "${IMAGE}"
           docker rm -f "${CI_CONTAINER}" >/dev/null 2>&1 || true
           if [ -f /etc/podinfo/gha-render-devices ]; then
             ci_device_flags="$(</etc/podinfo/gha-render-devices)"
@@ -1438,7 +1438,7 @@ jobs:
             | grep -oE '"name": *"nightly-aiter-[0-9a-f]+-vllm-[0-9a-f]+"' | cut -d'"' -f4 | head -n1)"
           [ -n "${tag}" ] || { echo "No nightly rocm/vllm-dev image found"; exit 1; }
           image="rocm/vllm-dev:${tag}"
-          bash flydsl-ci/scripts/ci_downstream.sh pull "${image}"
+          bash flydsl-ci/scripts/ci_docker_pull.sh "${image}"
           commit="$(docker inspect -f '{{ index .Config.Labels "vllm.commit" }}' "${image}")"
           [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || { echo "${image} has no vllm.commit label"; exit 1; }
           echo "image=${image}" >>"${GITHUB_OUTPUT}"
