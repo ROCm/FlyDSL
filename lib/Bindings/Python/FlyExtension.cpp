@@ -1251,6 +1251,24 @@ NB_MODULE(_mlirDialectsFly, m) {
       },
       "name"_a, "value"_a, "Set an LLVM string cl::opt at runtime; returns the previous value.");
 
+  m.def(
+      "set_codegen_option",
+      [](const std::string &name, const std::string &value) -> int {
+        return flydslSetCodeGenOption(name.c_str(), value.c_str());
+      },
+      "name"_a, "value"_a,
+      "Set an LLVM CodeGenOption by name. Returns 0 on success, 1 if unknown, 2 if invalid value.");
+
+  m.def(
+      "save_codegen_options",
+      []() -> uintptr_t { return reinterpret_cast<uintptr_t>(flydslSaveCodeGenOptions()); },
+      "Snapshot CodeGenOptions::Global; returns an opaque handle.");
+
+  m.def(
+      "restore_codegen_options",
+      [](uintptr_t handle) { flydslRestoreCodeGenOptions(reinterpret_cast<void *>(handle)); },
+      "handle"_a, "Restore CodeGenOptions::Global from a snapshot and free it.");
+
   static constexpr auto appendTo = [](MlirStringRef str, void *userData) {
     static_cast<std::string *>(userData)->append(str.data, str.length);
   };

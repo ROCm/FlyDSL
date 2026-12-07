@@ -7,6 +7,13 @@
 
 #include "LlvmConfig/llvm.h"
 
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+#include "CodeGenOptions.h"
+#include "llvm/Option/ArgList.h"
+#include "llvm/Option/OptTable.h"
+#include "llvm/Option/Option.h"
+#endif
+
 #include "llvm/Support/CommandLine.h"
 
 #include <cstdlib>
@@ -84,5 +91,45 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
 }
 
 __attribute__((visibility("default"))) void flydslFreeLLVMOptionStr(char *str) { std::free(str); }
+
+// ---------------------------------------------------------------------------
+// CodeGenOptions (TableGen'd struct, not cl::opt)
+// ---------------------------------------------------------------------------
+
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+
+__attribute__((visibility("default"))) int flydslSetCodeGenOption(const char *name,
+                                                                  const char *value) {
+  std::string arg = std::string("-") + name + "=" + value;
+  const char *args[] = {arg.c_str()};
+  opt::InputArgList list(args, args + 1);
+  unsigned consumed = 0;
+  auto a = CodeGenOptions::optTable().ParseOneArg(list, consumed);
+  if (!a || a->getOption().getKind() == opt::Option::UnknownClass)
+    return 1;
+  BumpPtrAllocator alloc;
+  if (!CodeGenOptions::Global.apply(*a, alloc))
+    return 2;
+  return 0;
+}
+
+__attribute__((visibility("default"))) void *flydslSaveCodeGenOptions() {
+  return new CodeGenOptions(CodeGenOptions::Global);
+}
+
+__attribute__((visibility("default"))) void flydslRestoreCodeGenOptions(void *snapshot) {
+  CodeGenOptions::Global = *static_cast<CodeGenOptions *>(snapshot);
+  delete static_cast<CodeGenOptions *>(snapshot);
+}
+
+#else
+
+__attribute__((visibility("default"))) int flydslSetCodeGenOption(const char *, const char *) {
+  return 1; // not available
+}
+__attribute__((visibility("default"))) void *flydslSaveCodeGenOptions() { return nullptr; }
+__attribute__((visibility("default"))) void flydslRestoreCodeGenOptions(void *) {}
+
+#endif // FLYDSL_HAS_CODEGEN_OPTIONS
 
 } // extern "C"

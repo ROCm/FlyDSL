@@ -113,12 +113,36 @@ cd "${BUILD_DIR}"
 # provided as a CMake cache variable or environment variable.
 HIP_PLATFORM="${HIP_PLATFORM:-amd}"
 
+# ---------------------------------------------------------------------------
+# Discover LLVM source / build trees for private CodeGenOptions header.
+# Only needed at compile time; the wheel ships the resulting .so.
+# ---------------------------------------------------------------------------
+_llvm_codegen_args=()
+_mlir_parent="$(cd "${MLIR_PATH}/.." && pwd)"
+for _src_candidate in \
+    "${_mlir_parent}/llvm" \
+    "${_mlir_parent}/../llvm"; do
+  if [ -f "${_src_candidate}/lib/CodeGen/CodeGenOptions.h" ]; then
+    _llvm_codegen_args+=("-DFLYDSL_LLVM_SRC_DIR=$(cd "${_src_candidate}" && pwd)")
+    break
+  fi
+done
+for _build_candidate in \
+    "${_mlir_parent}/build-flydsl" \
+    "${_mlir_parent}"; do
+  if [ -f "${_build_candidate}/lib/CodeGen/CodeGenOptions.inc" ]; then
+    _llvm_codegen_args+=("-DFLYDSL_LLVM_BUILD_DIR=$(cd "${_build_candidate}" && pwd)")
+    break
+  fi
+done
+
 cmake_args=(
   -G "${GENERATOR}"
   "${REPO_ROOT}"
   -DMLIR_DIR="${MLIR_PATH}/lib/cmake/mlir"
   "${FLY_PYTHON_CMAKE_ARGS[@]}"
   -DHIP_PLATFORM="${HIP_PLATFORM}"
+  "${_llvm_codegen_args[@]}"
 )
 
 echo "Configuring CMake..."
