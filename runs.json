@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-07T06:26:03Z",
+ "updated": "2026-12-07T06:45:43Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Bugfix] Apply LLVM library options such as disable-machine-licm agai\u2026",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739",
    "created_at": "2026-12-07T06:05:59Z",
-   "updated_at": "2026-12-07T06:22:02Z",
+   "updated_at": "2026-12-07T06:33:55Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -38,10 +38,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-07T06:22:02Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T06:23:48Z",
+     "completed_at": "2026-12-07T06:33:29Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739/job/146442217725"
     }
    ]
