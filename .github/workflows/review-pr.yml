@@ -83,7 +83,7 @@ jobs:
       FLYDSL_REVIEW_SANDBOX_IMAGE: ${{ vars.FLYDSL_REVIEW_SANDBOX_IMAGE || 'rocm/sgl-dev:v0.5.21-rocm720-mi35x-20261009' }}
     steps:
       - name: Check out the review tooling from main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           # The agents' sandbox mounts this checkout, so no token may be left in .git/config.
@@ -128,7 +128,7 @@ jobs:
 
       - name: Upload the card
         if: always() && env.REVIEW_TMP != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: review-pr-card-${{ github.run_attempt }}
           path: ${{ env.REVIEW_TMP }}/out/
@@ -151,7 +151,7 @@ jobs:
     steps:
       - name: Download the card
         if: needs.review.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: review-pr-card-${{ github.run_attempt }}
           path: card

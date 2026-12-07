@@ -28,7 +28,7 @@ jobs:
       CONTAINER_NAME: flydsl_coop_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.runner }}_${{ matrix.shard }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         env:
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
           GIT_CONFIG_NOSYSTEM: '1'
@@ -41,7 +41,7 @@ jobs:
         run: rm -rf dist
 
       - name: Download release wheel artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: flydsl-wheels
           path: dist
