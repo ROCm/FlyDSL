@@ -1,22 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
-# CodeGenOptions is a private LLVM header (llvm/lib/CodeGen/CodeGenOptions.h)
-# with a generated .inc (build-dir/lib/CodeGen/CodeGenOptions.inc).  Neither is
-# installed, so callers must pass the LLVM source and build trees explicitly:
+# LLVM library-options structs (CodeGenOptions, ScalarOptions, …) live in
+# private headers with generated .inc files.  Neither is installed, so callers
+# pass the LLVM source and build trees explicitly:
 #   -DFLYDSL_LLVM_SRC_DIR=<llvm-project>/llvm
 #   -DFLYDSL_LLVM_BUILD_DIR=<llvm-project>/build-flydsl
 # build.sh auto-detects both from MLIR_PATH when available.
 set(FLYDSL_LLVM_SRC_DIR "" CACHE PATH "LLVM source tree (contains lib/CodeGen/CodeGenOptions.h)")
 set(FLYDSL_LLVM_BUILD_DIR "" CACHE PATH "LLVM build tree (contains lib/CodeGen/CodeGenOptions.inc)")
 
-set(_CODEGEN_SRC_DIR "")
-set(_CODEGEN_BUILD_DIR "")
-if(FLYDSL_LLVM_SRC_DIR AND EXISTS "${FLYDSL_LLVM_SRC_DIR}/lib/CodeGen/CodeGenOptions.h")
-  get_filename_component(_CODEGEN_SRC_DIR "${FLYDSL_LLVM_SRC_DIR}/lib/CodeGen" ABSOLUTE)
+set(_LIB_OPT_INCLUDE_DIRS "")
+set(_LIB_OPT_DEFINITIONS "")
+
+# CodeGenOptions (disable-machine-sink, disable-machine-licm, …)
+if(FLYDSL_LLVM_SRC_DIR AND FLYDSL_LLVM_BUILD_DIR
+    AND EXISTS "${FLYDSL_LLVM_SRC_DIR}/lib/CodeGen/CodeGenOptions.h"
+    AND EXISTS "${FLYDSL_LLVM_BUILD_DIR}/lib/CodeGen/CodeGenOptions.inc")
+  list(APPEND _LIB_OPT_INCLUDE_DIRS
+    "${FLYDSL_LLVM_SRC_DIR}/lib/CodeGen" "${FLYDSL_LLVM_BUILD_DIR}/lib/CodeGen")
+  list(APPEND _LIB_OPT_DEFINITIONS FLYDSL_HAS_CODEGEN_OPTIONS)
+  message(STATUS "CodeGenOptions: found")
+else()
+  message(STATUS "CodeGenOptions: not found (disabled)")
 endif()
-if(FLYDSL_LLVM_BUILD_DIR AND EXISTS "${FLYDSL_LLVM_BUILD_DIR}/lib/CodeGen/CodeGenOptions.inc")
-  get_filename_component(_CODEGEN_BUILD_DIR "${FLYDSL_LLVM_BUILD_DIR}/lib/CodeGen" ABSOLUTE)
+
+# ScalarOptions (lsr-drop-solution, …)
+if(FLYDSL_LLVM_SRC_DIR AND FLYDSL_LLVM_BUILD_DIR
+    AND EXISTS "${FLYDSL_LLVM_SRC_DIR}/lib/Transforms/Scalar/ScalarOptions.h"
+    AND EXISTS "${FLYDSL_LLVM_BUILD_DIR}/lib/Transforms/Scalar/ScalarOptions.inc")
+  list(APPEND _LIB_OPT_INCLUDE_DIRS
+    "${FLYDSL_LLVM_SRC_DIR}/lib/Transforms/Scalar"
+    "${FLYDSL_LLVM_BUILD_DIR}/lib/Transforms/Scalar")
+  list(APPEND _LIB_OPT_DEFINITIONS FLYDSL_HAS_SCALAR_OPTIONS)
+  message(STATUS "ScalarOptions: found")
+else()
+  message(STATUS "ScalarOptions: not found (disabled)")
 endif()
 
 add_mlir_public_c_api_library(MLIRCPILLVMOption
@@ -26,12 +45,7 @@ add_mlir_public_c_api_library(MLIRCPILLVMOption
   LLVMOption
   LLVMCodeGen
 )
-if(_CODEGEN_SRC_DIR AND _CODEGEN_BUILD_DIR)
-  message(STATUS "CodeGenOptions: ${_CODEGEN_SRC_DIR} / ${_CODEGEN_BUILD_DIR}")
-  target_include_directories(obj.MLIRCPILLVMOption PRIVATE
-    "${_CODEGEN_SRC_DIR}" "${_CODEGEN_BUILD_DIR}")
-  target_compile_definitions(obj.MLIRCPILLVMOption PRIVATE FLYDSL_HAS_CODEGEN_OPTIONS)
-else()
-  message(STATUS "CodeGenOptions private header not found; "
-                 "codegen-option snapshot/restore disabled")
+if(_LIB_OPT_INCLUDE_DIRS)
+  target_include_directories(obj.MLIRCPILLVMOption PRIVATE ${_LIB_OPT_INCLUDE_DIRS})
+  target_compile_definitions(obj.MLIRCPILLVMOption PRIVATE ${_LIB_OPT_DEFINITIONS})
 endif()

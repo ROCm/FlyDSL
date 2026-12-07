@@ -7,11 +7,17 @@
 
 #include "LlvmConfig/llvm.h"
 
-#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
-#include "CodeGenOptions.h"
+#if defined(FLYDSL_HAS_CODEGEN_OPTIONS) || defined(FLYDSL_HAS_SCALAR_OPTIONS)
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
+#endif
+
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+#include "CodeGenOptions.h"
+#endif
+#ifdef FLYDSL_HAS_SCALAR_OPTIONS
+#include "ScalarOptions.h"
 #endif
 
 #include "llvm/Support/CommandLine.h"
@@ -36,6 +42,35 @@ cl::Option *findOption(const std::string &name) {
 /// LLVM is built without RTTI, so dynamic_cast is unavailable; we use the
 /// ValueExpected flag as a proxy for the underlying C++ type.
 bool isBoolOption(cl::Option *opt) { return opt->getValueExpectedFlag() != cl::ValueRequired; }
+
+#if defined(FLYDSL_HAS_CODEGEN_OPTIONS) || defined(FLYDSL_HAS_SCALAR_OPTIONS)
+/// Try to set an option in a single TableGen'd Options struct.
+/// Returns 0 on success, 1 if the option is unknown to this table, 2 if the
+/// value is invalid.
+template <typename T>
+int trySetLibraryOption(const char *name, const char *value) {
+  std::string arg = std::string("-") + name + "=" + value;
+  const char *args[] = {arg.c_str()};
+  opt::InputArgList list(args, args + 1);
+  unsigned consumed = 0;
+  auto a = T::optTable().ParseOneArg(list, consumed);
+  if (!a || a->getOption().getKind() == opt::Option::UnknownClass)
+    return 1;
+  BumpPtrAllocator alloc;
+  if (!T::Global.apply(*a, alloc))
+    return 2;
+  return 0;
+}
+
+struct LibraryOptionsSnapshot {
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+  CodeGenOptions codegen;
+#endif
+#ifdef FLYDSL_HAS_SCALAR_OPTIONS
+  ScalarOptions scalar;
+#endif
+};
+#endif
 
 } // namespace
 
@@ -93,33 +128,47 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
 __attribute__((visibility("default"))) void flydslFreeLLVMOptionStr(char *str) { std::free(str); }
 
 // ---------------------------------------------------------------------------
-// CodeGenOptions (TableGen'd struct, not cl::opt)
+// Library options (TableGen'd structs: CodeGenOptions, ScalarOptions, …)
 // ---------------------------------------------------------------------------
 
-#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+#if defined(FLYDSL_HAS_CODEGEN_OPTIONS) || defined(FLYDSL_HAS_SCALAR_OPTIONS)
 
 __attribute__((visibility("default"))) int flydslSetCodeGenOption(const char *name,
                                                                   const char *value) {
-  std::string arg = std::string("-") + name + "=" + value;
-  const char *args[] = {arg.c_str()};
-  opt::InputArgList list(args, args + 1);
-  unsigned consumed = 0;
-  auto a = CodeGenOptions::optTable().ParseOneArg(list, consumed);
-  if (!a || a->getOption().getKind() == opt::Option::UnknownClass)
-    return 1;
-  BumpPtrAllocator alloc;
-  if (!CodeGenOptions::Global.apply(*a, alloc))
-    return 2;
-  return 0;
+  int rc;
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+  rc = trySetLibraryOption<CodeGenOptions>(name, value);
+  if (rc != 1)
+    return rc;
+#endif
+#ifdef FLYDSL_HAS_SCALAR_OPTIONS
+  rc = trySetLibraryOption<ScalarOptions>(name, value);
+  if (rc != 1)
+    return rc;
+#endif
+  return 1;
 }
 
 __attribute__((visibility("default"))) void *flydslSaveCodeGenOptions() {
-  return new CodeGenOptions(CodeGenOptions::Global);
+  auto *snap = new LibraryOptionsSnapshot();
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+  snap->codegen = CodeGenOptions::Global;
+#endif
+#ifdef FLYDSL_HAS_SCALAR_OPTIONS
+  snap->scalar = ScalarOptions::Global;
+#endif
+  return snap;
 }
 
 __attribute__((visibility("default"))) void flydslRestoreCodeGenOptions(void *snapshot) {
-  CodeGenOptions::Global = *static_cast<CodeGenOptions *>(snapshot);
-  delete static_cast<CodeGenOptions *>(snapshot);
+  auto *snap = static_cast<LibraryOptionsSnapshot *>(snapshot);
+#ifdef FLYDSL_HAS_CODEGEN_OPTIONS
+  CodeGenOptions::Global = snap->codegen;
+#endif
+#ifdef FLYDSL_HAS_SCALAR_OPTIONS
+  ScalarOptions::Global = snap->scalar;
+#endif
+  delete snap;
 }
 
 #else
@@ -130,6 +179,6 @@ __attribute__((visibility("default"))) int flydslSetCodeGenOption(const char *, 
 __attribute__((visibility("default"))) void *flydslSaveCodeGenOptions() { return nullptr; }
 __attribute__((visibility("default"))) void flydslRestoreCodeGenOptions(void *) {}
 
-#endif // FLYDSL_HAS_CODEGEN_OPTIONS
+#endif
 
 } // extern "C"
