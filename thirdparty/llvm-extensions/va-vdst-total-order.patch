@@ -1,11 +1,17 @@
 diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
-index 1226ea0ac5..9c64b82187 100644
+index 1226ea0ac5..98ad0337e5 100644
 --- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
-@@ -60,6 +60,14 @@ static cl::opt<bool> ExpertSchedulingModeFlag(
+@@ -60,6 +60,20 @@ static cl::opt<bool> ExpertSchedulingModeFlag(
      cl::desc("Enable expert scheduling mode 2 for all functions (GFX12+ only)"),
      cl::init(false), cl::Hidden);
  
++static cl::opt<bool> SkipImplicitSuperRegFlag(
++    "amdgpu-waitcnt-skip-implicit-superreg",
++    cl::desc("Ignore implicit super-register operands when scoring VA_VDST and "
++             "VM_VSRC, as the other counters already do"),
++    cl::init(true), cl::Hidden);
++
 +static cl::opt<bool> VaVdstTotalOrderFlag(
 +    "amdgpu-waitcnt-va-vdst-total-order",
 +    cl::desc("Keep the computed distance for a VA_VDST wait whose span is "
@@ -17,7 +23,7 @@ index 1226ea0ac5..9c64b82187 100644
  namespace {
  
  template <typename EmitWaitcntFn>
-@@ -106,6 +114,30 @@ static constexpr VMEMID toVMEMID(MCRegUnit RU) {
+@@ -106,6 +120,30 @@ static constexpr VMEMID toVMEMID(MCRegUnit RU) {
    return static_cast<unsigned>(RU);
  }
  
@@ -48,7 +54,7 @@ index 1226ea0ac5..9c64b82187 100644
  } // namespace
  
  namespace {
-@@ -543,6 +575,12 @@ private:
+@@ -543,6 +581,12 @@ private:
      return It != VMem.end() ? It->second.Scores[T] : 0;
    }
  
@@ -61,7 +67,7 @@ index 1226ea0ac5..9c64b82187 100644
  public:
    // Do some internal consistency checks.
    void verify() {
-@@ -555,6 +593,41 @@ public:
+@@ -555,6 +599,41 @@ public:
    bool merge(const WaitcntBrackets &Other);
  
    bool counterOutOfOrder(AMDGPU::InstCounterType T) const;
@@ -103,7 +109,7 @@ index 1226ea0ac5..9c64b82187 100644
    void simplifyWaitcnt(AMDGPU::Waitcnt &Wait) const {
      simplifyWaitcnt(Wait, Wait);
    }
-@@ -681,6 +754,24 @@ private:
+@@ -681,6 +760,24 @@ private:
      return Context->getLimits().get(T);
    }
  
@@ -128,7 +134,7 @@ index 1226ea0ac5..9c64b82187 100644
    struct MergeInfo {
      unsigned OldLB;
      unsigned OtherLB;
-@@ -691,7 +782,8 @@ private:
+@@ -691,7 +788,8 @@ private:
    using CounterValueArray = std::array<unsigned, AMDGPU::NUM_INST_CNTS>;
  
    void determineWaitForScore(AMDGPU::InstCounterType T, unsigned Score,
@@ -138,7 +144,7 @@ index 1226ea0ac5..9c64b82187 100644
  
    static bool mergeScore(const MergeInfo &M, unsigned &Score,
                           unsigned OtherScore);
-@@ -754,6 +846,14 @@ private:
+@@ -754,6 +852,14 @@ private:
    unsigned LastFlatLoadCnt = 0;
    // Remember the last GDS operation.
    unsigned LastGDS = 0;
@@ -153,7 +159,7 @@ index 1226ea0ac5..9c64b82187 100644
  
    // The score tracking logic is fragmented as follows:
    // - VMem: VGPR RegUnits and LDS DMA IDs, see the VMEMID encoding.
-@@ -771,6 +871,10 @@ private:
+@@ -771,6 +877,10 @@ private:
    struct VMEMInfo {
      // Scores for all instruction counters. Zero-initialized.
      CounterValueArray Scores{};
@@ -164,7 +170,7 @@ index 1226ea0ac5..9c64b82187 100644
      // For VGPRs, we need to track an additional fine-grained set of pending
      // events.
      HWEvents VGPRPendingEvents;
-@@ -889,6 +993,24 @@ bool WaitcntBrackets::hasPointSamplePendingVmemTypes(const MachineInstr &MI,
+@@ -889,6 +999,24 @@ bool WaitcntBrackets::hasPointSamplePendingVmemTypes(const MachineInstr &MI,
    return hasDifferentVGPRPendingEvents(Reg, HWEvents::VMEM_READ_ACCESS);
  }
  
@@ -189,7 +195,7 @@ index 1226ea0ac5..9c64b82187 100644
  void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
    assert(E.size() == 1 && "Expected singular event!");
    AMDGPU::InstCounterType T = Context->getCounterFromEvent(E);
-@@ -916,6 +1038,19 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+@@ -916,6 +1044,19 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
    const MachineRegisterInfo &MRI = Context->MRI;
    const SIInstrInfo &TII = Context->TII;
  
@@ -209,7 +215,30 @@ index 1226ea0ac5..9c64b82187 100644
    if (T == AMDGPU::EXP_CNT) {
      // Put score on the source vgprs. If this is a store, just use those
      // specific register(s).
-@@ -1016,8 +1151,14 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+@@ -1003,10 +1144,21 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+   } else if (T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR ||
+              T == AMDGPU::VM_VSRC) {
+     // Match the score to the VGPR destination or source registers as
+-    // appropriate
++    // appropriate.
++    //
++    // Only the explicit operands are really accessed. A copy out of a wide
++    // tuple, and a spill store, carry an implicit use or def of the whole
++    // super-register for liveness accounting, and scoring that invents a
++    // dependency on registers the instruction never touches. Instructions
++    // that index the register file do access the whole implicit
++    // super-register, but they take the index in M0, so leave those alone.
++    const bool SkipImplicit =
++        SkipImplicitSuperRegFlag && !Inst.readsRegister(AMDGPU::M0, &TRI);
+     for (const MachineOperand &Op : Inst.operands()) {
+       if (!Op.isReg())
+         continue;
++      if (SkipImplicit && Op.isImplicit())
++        continue;
+ 
+       // Skip based on counter type and operand type
+       if (T == AMDGPU::VA_VDST_RD && Op.isDef())
+@@ -1016,8 +1168,14 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
        if (T == AMDGPU::VM_VSRC && Op.isDef())
          continue;
  
@@ -226,7 +255,7 @@ index 1226ea0ac5..9c64b82187 100644
      }
    } else /* LGKM_CNT || EXP_CNT || VS_CNT || NUM_INST_CNTS */ {
      // Match the score to the destination registers.
-@@ -1366,7 +1507,8 @@ void WaitcntBrackets::purgeEmptyTrackingData() {
+@@ -1366,7 +1524,8 @@ void WaitcntBrackets::purgeEmptyTrackingData() {
  
  void WaitcntBrackets::determineWaitForScore(AMDGPU::InstCounterType T,
                                              unsigned ScoreToWait,
@@ -236,7 +265,7 @@ index 1226ea0ac5..9c64b82187 100644
    const unsigned LB = getScoreLB(T);
    const unsigned UB = getScoreUB(T);
  
-@@ -1379,10 +1521,14 @@ void WaitcntBrackets::determineWaitForScore(AMDGPU::InstCounterType T,
+@@ -1379,10 +1538,14 @@ void WaitcntBrackets::determineWaitForScore(AMDGPU::InstCounterType T,
        // to force a waitcnt 0.
        Wait.add(T, 0);
      } else if (counterOutOfOrder(T)) {
@@ -255,7 +284,7 @@ index 1226ea0ac5..9c64b82187 100644
      } else {
        // If a counter has been maxed out avoid overflow by waiting for
        // MAX(CounterType) - 1 instead.
-@@ -1489,10 +1635,11 @@ void WaitcntBrackets::determineWaitForPhysReg(AMDGPU::InstCounterType T,
+@@ -1489,10 +1652,11 @@ void WaitcntBrackets::determineWaitForPhysReg(AMDGPU::InstCounterType T,
      bool IsVGPR = Context->TRI.isVectorRegister(Context->MRI, Reg);
      if (IsVGPR)
        Reg = determineVGPR16Dependency(MI, T, Reg);
@@ -269,7 +298,7 @@ index 1226ea0ac5..9c64b82187 100644
    }
  }
  
-@@ -1539,7 +1686,11 @@ void WaitcntBrackets::applyWaitcnt(AMDGPU::InstCounterType T, unsigned Count) {
+@@ -1539,7 +1703,11 @@ void WaitcntBrackets::applyWaitcnt(AMDGPU::InstCounterType T, unsigned Count) {
    if (Count >= UB)
      return;
    if (Count != 0) {
@@ -282,7 +311,7 @@ index 1226ea0ac5..9c64b82187 100644
        return;
      setScoreLB(T, std::max(getScoreLB(T), UB - Count));
    } else {
-@@ -2910,6 +3061,13 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
+@@ -2910,6 +3078,13 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
        StrictDom |= mergeScore(M, LastGDS, Other.LastGDS);
      }
  
@@ -296,7 +325,7 @@ index 1226ea0ac5..9c64b82187 100644
      if (T == AMDGPU::KM_CNT) {
        StrictDom |= mergeScore(M, SCCScore, Other.SCCScore);
        if (Other.hasPendingEvent(HWEvents::SCC_WRITE)) {
-@@ -2921,8 +3079,22 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
+@@ -2921,8 +3096,22 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
        }
      }
  
