@@ -33,6 +33,8 @@ if [ -d "${ci_wheel_dir}/base" ]; then
 fi
 (cd "${ci_wheel_dir}/tools" && sha256sum -c SHA256SUMS)
 
+bash "$(dirname "${BASH_SOURCE[0]}")/ci_wait_for_docker.sh"
+
 # Remove only this job's container. Other runs and runner slots may share Docker.
 docker rm -f "${CI_CONTAINER}" >/dev/null 2>&1 || true
 if [ -f /etc/podinfo/gha-render-devices ]; then
