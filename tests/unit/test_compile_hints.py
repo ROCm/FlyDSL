@@ -89,6 +89,22 @@ class TestLLVMOptionBindings:
         with pytest.raises(RuntimeError, match="Unknown LLVM option"):
             _fly.set_llvm_option_bool("this-option-does-not-exist-xyz", True)
 
+    def test_codegen_option(self):
+        """disable-machine-licm is a CodeGenOption, not a cl::opt."""
+        _fly = self._get_fly()
+        with pytest.raises(RuntimeError, match="Unknown LLVM option"):
+            _fly.set_llvm_option_bool("disable-machine-licm", True)
+        assert _fly.set_codegen_option("disable-machine-licm", "true") == 0
+        assert _fly.set_codegen_option("this-option-does-not-exist-xyz", "true") == 1
+        assert _fly.set_codegen_option("disable-machine-licm", "maybe") == 2
+
+    def test_codegen_option_snapshot_restore(self):
+        """save/restore round-trips CodeGenOptions::Global."""
+        _fly = self._get_fly()
+        snapshot = _fly.save_codegen_options()
+        _fly.set_codegen_option("disable-machine-licm", "true")
+        _fly.restore_codegen_options(snapshot)
+
 
 # ──────────────────────────────────────────────────────────────
 # Tests: llvm_options context manager
@@ -138,7 +154,7 @@ class TestLLVMOptionsContextManager:
     def test_unknown_option_warns_and_is_skipped(self):
         from flydsl.compiler.llvm_options import llvm_options
 
-        # Options moved to TableGen (not cl::opt) must not abort compilation.
+        # Truly unknown options must not abort compilation.
         with pytest.warns(RuntimeWarning, match="Unknown LLVM option"):
             with llvm_options({"this-option-does-not-exist-xyz": True, "enable-post-misched": False}):
                 pass
@@ -146,6 +162,45 @@ class TestLLVMOptionsContextManager:
         from flydsl._mlir._mlir_libs import _mlirDialectsFly
 
         assert _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", True) is True
+
+    def test_codegen_option_is_applied_not_skipped(self):
+        import warnings
+
+        from flydsl.compiler.llvm_options import llvm_options
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with llvm_options({"disable-machine-licm": True, "disable-machine-sink": True}):
+                pass
+
+    def test_codegen_option_scope_keeps_enclosing_cl_opts(self):
+        from flydsl.compiler.llvm_options import llvm_options
+
+        _fly = TestLLVMOptionBindings._get_fly()
+        with llvm_options({"enable-post-misched": False}):
+            with llvm_options({"disable-machine-licm": True}):
+                pass
+            # Leaving the inner scope must NOT disturb the outer cl::opt.
+            assert _fly.set_llvm_option_bool("enable-post-misched", False) is False
+        assert _fly.set_llvm_option_bool("enable-post-misched", True) is True
+
+    def test_codegen_option_reaches_codegen(self, capfd, monkeypatch):
+        """print-after-isel (a CodeGenOption) dumps MIR only inside its scope."""
+        monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+        @flyc.jit
+        def hinted(stream: fx.Stream = fx.Stream(None)):
+            _noop_kernel().launch(grid=(1, 1, 1), block=(32, 1, 1), stream=stream)
+
+        @flyc.jit
+        def plain(stream: fx.Stream = fx.Stream(None)):
+            _noop_kernel().launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+        flyc.compile[{"llvm_options": {"print-after-isel": True}}](hinted)()
+        assert "After Instruction Selection" in capfd.readouterr().err
+
+        plain()
+        assert "After Instruction Selection" not in capfd.readouterr().err
 
 
 # ──────────────────────────────────────────────────────────────

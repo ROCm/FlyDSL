@@ -269,6 +269,29 @@ if [[ "${LLVM_PACKAGE_INSTALL}" == "1" ]]; then
     exit 1
   fi
 
+  # Bundle the private headers FlyDSL needs for CodeGenOptions / ScalarOptions
+  # support.  These are not installed by LLVM's cmake --install, but the wheel
+  # build needs them at compile time and the CI cache only ships the install
+  # prefix.  A few KB each; both the .h (source) and .inc (generated) go into
+  # the same subtree so FLYDSL_LLVM_SRC_DIR and FLYDSL_LLVM_BUILD_DIR can both
+  # point here.
+  _priv="${LLVM_INSTALL_DIR}/_llvm_private"
+  for _pair in \
+      "${LLVM_SRC_DIR}/llvm/lib/CodeGen/CodeGenOptions.h:${_priv}/lib/CodeGen/CodeGenOptions.h" \
+      "${LLVM_BUILD_DIR}/lib/CodeGen/CodeGenOptions.inc:${_priv}/lib/CodeGen/CodeGenOptions.inc" \
+      "${LLVM_SRC_DIR}/llvm/lib/Transforms/Scalar/ScalarOptions.h:${_priv}/lib/Transforms/Scalar/ScalarOptions.h" \
+      "${LLVM_BUILD_DIR}/lib/Transforms/Scalar/ScalarOptions.inc:${_priv}/lib/Transforms/Scalar/ScalarOptions.inc"; do
+    _src="${_pair%%:*}"
+    _dst="${_pair##*:}"
+    if [ -f "${_src}" ]; then
+      mkdir -p "$(dirname "${_dst}")"
+      cp "${_src}" "${_dst}"
+    fi
+  done
+  if [ -d "${_priv}" ]; then
+    echo "Bundled private headers into ${_priv}"
+  fi
+
   # The install tree is ~80% bin/, and those binaries carry a symbol table the
   # build does not need: stripping takes ~20% off the tarball, which the CI
   # cache transfers on every job. Static archives are left alone - they gained
