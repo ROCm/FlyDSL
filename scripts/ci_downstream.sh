@@ -17,6 +17,7 @@ set -euo pipefail
 stock=/flydsl-stock
 report=/downstream/report.xml
 stock_report=/downstream/report-stock.xml
+stock_collect_report=/downstream/report-stock-collect.xml
 
 # ci_downstream.py runs in the container, which has no FlyDSL checkout.
 helper() {
@@ -52,16 +53,24 @@ run)
   echo "Tests failed; rerunning them with the image's own FlyDSL."
   docker exec "${CI_CONTAINER}" python3 -m pip uninstall -y flydsl
   helper restore "${stock}"
-  docker exec "${CI_CONTAINER}" rm -f "${stock_report}"
-  only_failed="$(helper rerun-args "${report}")"
-  rerun=0
-  run_tests "--junitxml=${stock_report}" "${only_failed}" || rerun=$?
-  # The two reports are compared below, so its status matters only when it is
-  # not pytest's "all passed" or "tests failed": the rerun did not finish then.
-  if [ "${rerun}" -gt 1 ]; then
-    echo "::warning::The rerun with the image's own FlyDSL ended with exit status ${rerun}; a test it did not reach counts against the CI wheel."
-  fi
-  helper compare "${report}" "${stock_report}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  docker exec "${CI_CONTAINER}" rm -f "${stock_report}" "${stock_collect_report}"
+  # Only the failed tests run again. A file that failed to collect is looked up
+  # in a collection of every file, as in the first run: what importing one file
+  # reports can depend on the files imported before it.
+  for pass in $(helper rerun-passes "${report}"); do
+    case "${pass}" in
+    collect) options="--junitxml=${stock_collect_report} --collect-only -qqq" ;;
+    tests) options="--junitxml=${stock_report} --last-failed --last-failed-no-failures none" ;;
+    esac
+    rerun=0
+    run_tests "${options}" || rerun=$?
+    # The reports are compared below, so the status matters only when it is not
+    # pytest's "all passed" or "tests failed": the rerun did not finish then.
+    if [ "${rerun}" -gt 1 ]; then
+      echo "::warning::The rerun with the image's own FlyDSL ended with exit status ${rerun}; a test it did not reach counts against the CI wheel."
+    fi
+  done
+  helper compare "${report}" "${stock_report}" "${stock_collect_report}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   ;;
 
 *)

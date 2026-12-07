@@ -13,11 +13,12 @@ import xml.etree.ElementTree as ET
 
 # pytest gives every file that fails to collect this JUnit message.
 COLLECTION_FAILURE = "collection failure"
-# What two runs of one failure spell differently: object addresses, and the
-# number of pytest's temporary directory.
+# What two runs of one failure spell differently: the address in an object's
+# repr, the id in a mock's, and the number of pytest's temporary directory.
 VOLATILE = (
-    (re.compile(r"0x[0-9a-fA-F]{9,}"), "0x..."),
-    (re.compile(r"(/pytest-of-[^/\s]+/pytest-)\d+"), r"\1N"),
+    (re.compile(r"( at )0x[0-9a-fA-F]+"), r"\g<1>0x..."),
+    (re.compile(r"( id=')\d+(')"), r"\g<1>...\g<2>"),
+    (re.compile(r"(/pytest-of-[^/\s]+/pytest-)\d+"), r"\g<1>N"),
 )
 
 
@@ -74,33 +75,46 @@ def failures(path):
     return {test: tuple(sorted(phases)) for test, phases in found.items()}
 
 
-def rerun_args(report):
-    """Print the pytest options that rerun the failed tests of ``report``, and nothing else."""
-    kinds = {message.startswith(COLLECTION_FAILURE) for phases in failures(report).values() for _, message in phases}
-    if kinds == {True}:
-        # No test failed, only files failed to collect: --last-failed would then run every test.
-        print("--collect-only")
-    else:
-        print("--last-failed --last-failed-no-failures none")
+def is_collection(phases):
+    return any(message.startswith(COLLECTION_FAILURE) for _, message in phases)
+
+
+def rerun_passes(report):
+    """Print the reruns that ``report`` calls for, one a line.
+
+    ``collect`` for files that failed to collect, ``tests`` for tests that failed.
+    """
+    found = failures(report).values()
+    if any(is_collection(phases) for phases in found):
+        print("collect")
+    if not all(is_collection(phases) for phases in found):
+        print("tests")
 
 
 def annotate(level, message):
     print(f"::{level}::{message}", file=sys.stderr)
 
 
-def compare(report, stock_report):
+def compare(report, stock_report, stock_collect_report):
     """Fail unless every test that failed with the CI wheel fails the same way with the image's FlyDSL.
 
-    Writes a Markdown summary to stdout and the annotations to stderr.
+    ``stock_report`` is the rerun of the failed tests, ``stock_collect_report``
+    the collection of every file. Writes a Markdown summary to stdout and the
+    annotations to stderr.
     """
-    with_wheel, with_stock = failures(report), failures(stock_report)
+    with_wheel = failures(report)
     if not with_wheel:
         annotate("error", "pytest reported failed tests, but its JUnit report names none")
         sys.exit(1)
-    # Only the same failure is excused. A test that passes, is skipped or is not
-    # reached with the image's FlyDSL, or fails there in another way, may well be
+    with_stock = {test: phases for test, phases in failures(stock_report).items() if not is_collection(phases)}
+    with_stock.update(
+        (test, phases) for test, phases in failures(stock_collect_report).items() if is_collection(phases)
+    )
+    # Only the same failure is excused: every phase that failed with the wheel
+    # failed with the image's FlyDSL, with the same message. A test that passes,
+    # is skipped or is not reached there, or fails in another way, may well be
     # broken by the wheel.
-    ours = sorted(test for test, failure in with_wheel.items() if with_stock.get(test) != failure)
+    ours = sorted(test for test, phases in with_wheel.items() if not set(phases) <= set(with_stock.get(test, ())))
     theirs = sorted(set(with_wheel) - set(ours))
     if theirs:
         title = f"{len(theirs)} test(s) fail the same way with the image's own FlyDSL: not counted against the CI wheel"
@@ -117,19 +131,18 @@ def compare(report, stock_report):
             if test not in with_stock:
                 print("  - with the image's FlyDSL: did not fail")
                 continue
-            # Kind and message, down to the first line that differs.
-            wheel, stock = (
-                "\n".join(f"{kind}: {message}" for kind, message in phases).splitlines()
-                for phases in (with_wheel[test], with_stock[test])
-            )
-            for a, b in itertools.zip_longest(wheel, stock, fillvalue="(no further failure)"):
+            # The first phase that did not fail this way with the image's FlyDSL,
+            # down to the first line that differs from the same phase there.
+            kind, message = next(phase for phase in with_wheel[test] if phase not in with_stock[test])
+            stock = next((other for other_kind, other in with_stock[test] if other_kind == kind), "")
+            for a, b in itertools.zip_longest(message.splitlines(), stock.splitlines(), fillvalue=""):
                 if a != b:
-                    print(f"  - with the CI wheel: `{a}`")
-                    print(f"  - with the image's FlyDSL: `{b}`")
+                    print(f"  - with the CI wheel: {kind}: `{a}`")
+                    print(f"  - with the image's FlyDSL: `{b}`" if stock else f"  - with the image's FlyDSL: no {kind}")
                     break
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    commands = {"save": save, "restore": restore, "rerun-args": rerun_args, "compare": compare}
+    commands = {"save": save, "restore": restore, "rerun-passes": rerun_passes, "compare": compare}
     commands[sys.argv[1]](*sys.argv[2:])
