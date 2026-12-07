@@ -32,14 +32,14 @@ namespace fly_rocdl {
 
 namespace {
 
-/// Whether the gpu.module's single #rocdl.target is a gfx125x chip LLVM knows to lack
-/// wmma-f4-insts. The 16x16x128 f8f6f4 replacement exists on every gfx125x chip.
+/// Whether the gpu.module's single #rocdl.target is a gfx1250 sub-stepping LLVM knows to
+/// lack wmma-f4-insts. The 16x16x128 f8f6f4 replacement exists on every gfx1250 variant.
 bool needsSplit(gpu::GPUModuleOp module) {
   ArrayAttr targets = module.getTargetsAttr();
   if (!targets || targets.size() != 1)
     return false;
   auto target = dyn_cast<ROCDL::ROCDLTargetAttr>(targets[0]);
-  if (!target || !target.getChip().starts_with("gfx125"))
+  if (!target || !target.getChip().starts_with("gfx1250-"))
     return false;
   std::optional<bool> hasF4 = fly_rocdl::targetHasFeature(target, "wmma-f4-insts");
   return hasF4 && !*hasF4;
