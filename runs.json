@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-07T21:23:20Z",
+ "updated": "2026-12-07T21:25:23Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "dependabot/github_actions/github-actions-7ccd46e2eb",
    "event": "pull_request",
    "title": "Bump the github-actions group with 9 updates",
-   "status": "pending",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921951059",
    "created_at": "2026-12-07T21:21:27Z",
-   "updated_at": "2026-12-07T21:21:29Z",
+   "updated_at": "2026-12-07T21:21:46Z",
    "actor": "dependabot[bot]",
    "jobs": []
   },
