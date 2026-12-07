@@ -169,6 +169,23 @@ class TestMetadata:
         with pytest.raises(Exception):
             flyc.load_module(bogus)
 
+    @pytest.mark.parametrize(
+        "status, backend, expected",
+        [
+            (-1, "rocm", "module not initialized"),
+            (-2, "custom", "module not loaded on the current device"),
+            (7, "rocm", "rocm runtime error 7"),
+            (7, "custom", "custom runtime error 7"),
+            (7, None, "device runtime error 7"),
+        ],
+    )
+    def test_check_status_formats_backend_errors(self, status, backend, expected):
+        from flydsl.compiler._aot_load import _check_status
+
+        _check_status("kernel", 0, backend)
+        with pytest.raises(RuntimeError, match=f"kernel failed with status {status} \\({expected}\\)"):
+            _check_status("kernel", status, backend)
+
     def test_embedded_runtime_needs_no_platform_runtime(self):
         # The loader neither runs static constructors nor services thread-local storage.
         from flydsl.compiler._aot import _materialize_aot_runtime

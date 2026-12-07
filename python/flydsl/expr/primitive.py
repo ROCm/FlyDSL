@@ -1,15 +1,37 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright (c) 2025 FlyDSL Project Contributors
+# Copyright (c) 2026 FlyDSL Project Contributors
+
+from __future__ import annotations
 
 import builtins
 import inspect
 from enum import IntEnum
 from fractions import Fraction
 from functools import wraps
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, TypeVar, overload
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from typing import Any, Callable, Iterator, ParamSpec
+
+    from .numeric import Boolean, Int32, Int64, Integer, Numeric
+    from .typing import (
+        Basis,
+        ComposedLayout,
+        CoordSwizzle,
+        CopyAtom,
+        FastDivmodDivisor,
+        IntTuple,
+        Layout,
+        MmaAtom,
+        Pointer,
+        Swizzle,
+        Tensor,
+        Tile,
+        TiledCopy,
+        TiledMma,
+        Vector,
+    )
 
     _P = ParamSpec("_P")
 
@@ -17,32 +39,7 @@ from .._mlir import ir
 from .._mlir._mlir_libs._mlirDialectsFly import _Basis
 from .._mlir.dialects import arith as _arith
 from .._mlir.dialects import fly
-from .._mlir.dialects.fly import (
-    AddressSpace,
-    BasisType,
-    CachePolicy,
-    ComposedLayoutType,
-    CoordSwizzleType,
-    CoordTensorType,
-    CopyAtomType,
-    CopyOpUniversalAtomicType,
-    CopyOpUniversalCopyType,
-    FastDivModType,
-    GemmTraversalOrder,
-    IntTupleType,
-    LayoutType,
-    MemRefType,
-    MmaAtomType,
-    MmaOperand,
-    MmaOpUniversalFMAType,
-    PointerType,
-    SwizzleType,
-    TiledCopyType,
-    TiledMmaType,
-    TileType,
-    #
-    has_none,
-)
+from .._mlir.dialects.fly import AddressSpace, CachePolicy, GemmTraversalOrder, MmaOperand
 from .._mlir.extras import types as T
 from .enum import AtomicOp, SyncScope
 from .meta import dsl_loc_tracing, dsl_wrap_result
@@ -73,6 +70,7 @@ __all__ = [
     "CopyOpUniversalAtomicType",
     "MmaOpUniversalFMAType",
     "FastDivModType",
+    "LayoutT",
     # UniversalOps
     "UniversalCopy",
     "UniversalCopy8b",
@@ -203,8 +201,15 @@ __all__ = [
     "make_tile",
 ]
 
+LayoutT = TypeVar("LayoutT", bound="Layout | ComposedLayout | Tensor")
+"""A layout or tensor type kept from argument to result; dividing a ``Tensor`` gives a ``Tensor``, a ``Layout`` a ``Layout``."""
 
-UniversalCopy = lambda bit_size: CopyOpUniversalCopyType.get(bit_size)
+
+def UniversalCopy(bit_size: int) -> CopyOpUniversalCopyType:
+    """Copy op that moves ``bit_size`` bits per atom call with plain loads and stores; pass it to ``make_copy_atom``."""
+    return CopyOpUniversalCopyType.get(bit_size)
+
+
 UniversalCopy8b = lambda: CopyOpUniversalCopyType.get(8)
 UniversalCopy16b = lambda: CopyOpUniversalCopyType.get(16)
 UniversalCopy32b = lambda: CopyOpUniversalCopyType.get(32)
@@ -212,12 +217,19 @@ UniversalCopy64b = lambda: CopyOpUniversalCopyType.get(64)
 UniversalCopy128b = lambda: CopyOpUniversalCopyType.get(128)
 
 
-def UniversalAtomic(atomic_op, val_type, syncscope=SyncScope.System):
-    """Create a target-neutral atomic copy atom.
+def UniversalAtomic(
+    atomic_op: AtomicOp,
+    val_type: type[Numeric],
+    syncscope: str = SyncScope.System,
+) -> CopyOpUniversalAtomicType:
+    """Copy op doing ``dst = atomic_op(dst, src)`` atomically per ``val_type`` element; the old value is not returned.
 
     ``syncscope`` is the LLVM atomicrmw sync scope string. It defaults to
     ``SyncScope.System``, i.e. the system scope.  Use ``fx.SyncScope`` /
-    ``fx.rocdl.SyncScope`` for the target-specific values.
+    ``fx.rocdl.SyncScope`` for the target-specific values. The update is a
+    monotonic (relaxed) atomic. Floating-point ``val_type`` supports only
+    ``AtomicOp.Add``, ``Max`` and ``Min``; ``Inc`` and ``Dec`` wrap like LLVM's
+    ``uinc_wrap`` and ``udec_wrap``.
     """
     return CopyOpUniversalAtomicType.get(int(atomic_op), val_type.ir_type, syncscope)
 
@@ -230,7 +242,10 @@ UniversalAtomicOr = lambda val_type, syncscope=SyncScope.System: UniversalAtomic
 UniversalAtomicInc = lambda val_type, syncscope=SyncScope.System: UniversalAtomic(AtomicOp.Inc, val_type, syncscope)
 UniversalAtomicDec = lambda val_type, syncscope=SyncScope.System: UniversalAtomic(AtomicOp.Dec, val_type, syncscope)
 
-UniversalFMA = lambda ty: MmaOpUniversalFMAType.get(ty.ir_type)
+
+def UniversalFMA(ty: type[Numeric]) -> MmaOpUniversalFMAType:
+    """MMA op computing ``d = a * b + c`` on one floating-point ``ty`` value per thread, for ``make_mma_atom``."""
+    return MmaOpUniversalFMAType.get(ty.ir_type)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -310,7 +325,7 @@ def coerce_int_tuple_args(*arg_names, permissive=False):
         sig = inspect.signature(fn)
 
         @wraps(fn)
-        def wrapper(*args: "_P.args", **kwargs: "_P.kwargs") -> "Any":
+        def wrapper(*args: "_P.args", **kwargs: "_P.kwargs"):
             bound = sig.bind_partial(*args, **kwargs)
             for name in arg_names:
                 v = bound.arguments.get(name)
@@ -330,24 +345,30 @@ def coerce_int_tuple_args(*arg_names, permissive=False):
 
 
 def const_expr(x):
+    """Mark the ``if``/``while`` condition ``x`` as compile-time: Python evaluates it while tracing; returns ``x``.
+
+    ``if const_expr(N > 64):`` keeps only the taken branch in the kernel; no
+    runtime branch is emitted. ``x`` must be a Python value at trace time.
+    """
     return x
 
 
-def range_constexpr(*args):
-    """Python ``range([start,] stop[, step])`` that tracing unrolls.
+def range_constexpr(*args: int) -> builtins.range:
+    """Python ``range([start,] stop[, step])``: a ``for`` loop over it is unrolled while tracing, one body per index.
 
-    The body is traced once per iteration and the loop index is a Python
-    ``int``, so it can index a Python list or drive ``const_expr``. A ``for``
-    over ``range`` is a runtime ``scf.for`` instead.
+    The loop index is a Python int, so the body can branch on it or index a
+    Python list; trace time grows with the trip count.
     """
     return builtins.range(*args)
 
 
-def range(*args, unroll=-1, unroll_full=False) -> "Iterator[Any]":
-    """Runtime loop over ``range([start,] stop[, step])``.
-
-    Write it as the iterable of a ``for`` statement in a ``@flyc.kernel`` or
-    ``@flyc.jit`` function.
+def range(
+    *args: Integer,
+    unroll: int = -1,
+    unroll_full: bool = False,
+) -> Iterator[Integer]:
+    """Run-time loop ``for i in range([start,] stop[, step])``: the body is traced once; ``i`` has the bounds' common
+    type.
 
     - ``unroll=N``: unroll by ``N`` (``N >= 2``); ``unroll=1`` disables unrolling.
     - ``unroll_full=True``: unroll completely. Needs a trip count that is a
@@ -363,8 +384,8 @@ def range(*args, unroll=-1, unroll_full=False) -> "Iterator[Any]":
     )
 
 
-def rank(int_or_tuple):
-    """Number of top-level elements of a tuple / layout.
+def rank(int_or_tuple: IntTuple | Layout | ComposedLayout | Tensor) -> int:
+    """Return the number of top-level modes of ``int_or_tuple`` as a Python int; a scalar has rank 1.
 
     A leaf integer has rank 1; each child of a nested tuple counts as one mode.
 
@@ -380,8 +401,8 @@ def rank(int_or_tuple):
     return fly.rank(int_or_tuple)
 
 
-def depth(int_or_tuple):
-    """How deeply the tuple is nested.
+def depth(int_or_tuple: IntTuple | Layout | ComposedLayout | Tensor) -> int:
+    """Return how deeply ``int_or_tuple`` nests as a Python int: 0 for a scalar, 1 for a flat tuple.
 
     A leaf integer has depth 0; a flat tuple has depth 1; each extra level of
     nesting adds one.
@@ -404,8 +425,8 @@ def depth(int_or_tuple):
 
 
 @dsl_loc_tracing
-def static(result_type):
-    """Materialize a value whose entire content is encoded in *result_type*.
+def static(result_type: ir.Type) -> IntTuple | Layout | ComposedLayout | Swizzle | CoordSwizzle | Tile:
+    """Materialize the fully static value ``result_type`` encodes as its DSL value (``Layout``, ``Swizzle``, ``Tile``, ...).
 
     Used for fully known compile-time objects: static tuples, tiles, swizzles, layout, etc.
     All information lives in the type, so no runtime operands are needed.
@@ -418,10 +439,10 @@ def static(result_type):
 
 
 @dsl_loc_tracing
-def make_int_tuple(elems):
-    """Build a (possibly nested) integer tuple from Python ints or runtime values.
+def make_int_tuple(elems: IntTuple) -> IntTuple:
+    """Build an ``IntTuple`` from the nested ``elems``: Python ints become static leaves, ``Integer`` values dynamic ones.
 
-    Integers become static entries; `ir.Value` operands become dynamic entries.
+    A scalar gives a leaf, ``(8,)`` a rank-1 tuple.
 
     Examples:
         make_int_tuple((4, 8))           -> static tuple (4, 8)
@@ -432,10 +453,11 @@ def make_int_tuple(elems):
 
 
 @dsl_loc_tracing
-def make_shape(*shape):
-    """Build a shape tuple describing the extent of each mode.
+def make_shape(*shape: IntTuple) -> IntTuple:
+    """Build a shape ``IntTuple`` with one mode per argument, so ``make_shape(8)`` is the rank-1 tuple ``(8,)``.
 
-    Supports nested shapes for hierarchical tiling.
+    Supports nested shapes for hierarchical tiling. A single ``IntTuple``
+    argument is used as the whole shape.
 
     Examples:
         make_shape(8, 16)          -> (8, 16)
@@ -446,8 +468,8 @@ def make_shape(*shape):
 
 
 @dsl_loc_tracing
-def make_stride(*stride):
-    """Build a stride tuple: the step (in elements) when moving along each mode.
+def make_stride(*stride: IntTuple) -> IntTuple:
+    """Build a stride ``IntTuple`` with one mode per argument: the step, in elements, along each mode of a shape.
 
     Nested structure must mirror the shape it will be paired with.
 
@@ -460,8 +482,8 @@ def make_stride(*stride):
 
 
 @dsl_loc_tracing
-def make_coord(*coord):
-    """Build a coordinate used for indexing / slicing a layout.
+def make_coord(*coord: IntTuple) -> IntTuple:
+    """Build a coordinate ``IntTuple`` with one mode per argument; a ``None`` mode selects the whole mode when slicing.
 
     Use `None` in a mode to mean "all positions of that mode" (a free axis).
 
@@ -474,8 +496,11 @@ def make_coord(*coord):
 
 
 @dsl_loc_tracing
-def make_layout(shape, stride):
-    """Pair a *shape* with a *stride* to describe how logical coords map to memory.
+def make_layout(
+    shape: IntTuple,
+    stride: IntTuple,
+) -> Layout:
+    """Build the layout ``shape:stride``, mapping a coordinate to ``sum(coord_i * stride_i)``; the two must be congruent.
 
     Accepts Python tuples directly (auto-converted). The mapping is:
     `index = sum(coord_i * stride_i)`.
@@ -493,13 +518,22 @@ def make_layout(shape, stride):
 
 
 @dsl_loc_tracing
-def make_layout_like(ref):
+def make_layout_like(ref: Layout) -> Layout:
+    """Return a compact layout with ``ref``'s shape and stride order; stride-0 (broadcast) modes stay 0.
+
+    Examples:
+        make_layout_like(make_layout((4, 8), (2, 16)))   -> (4,8):(1,4)
+        make_layout_like(make_layout((4, 8), (8, 1)))    -> (4,8):(8,1)
+    """
     return fly.make_layout_like(ref)
 
 
 @dsl_loc_tracing
-def make_ordered_layout(shape, order):
-    """Build a compact layout whose stride order matches *order*.
+def make_ordered_layout(
+    shape: IntTuple,
+    order: IntTuple,
+) -> Layout:
+    """Build a compact layout of ``shape`` whose stride order is ``order``: the mode with the smallest entry gets stride 1.
 
     `order[i]` says where mode *i* sits when ranking strides from fastest
     (smallest value) to slowest. Lower means more contiguous.
@@ -517,14 +551,23 @@ def make_ordered_layout(shape, order):
 
 
 @overload
-def make_composed_layout(inner, offset, outer): ...
+def make_composed_layout(
+    inner: Layout | ComposedLayout | Swizzle, offset: IntTuple, outer: Layout | ComposedLayout
+) -> ComposedLayout: ...
 @overload
-def make_composed_layout(inner, outer): ...
+def make_composed_layout(
+    inner: Layout | ComposedLayout | Swizzle, outer: Layout | ComposedLayout
+) -> ComposedLayout: ...
 @dsl_loc_tracing
-def make_composed_layout(inner, offset_or_outer, outer=None):
-    """Stack two layouts: a coord is first mapped by *outer*, then by *inner*.
+def make_composed_layout(
+    inner: Layout | ComposedLayout | Swizzle,
+    offset_or_outer: IntTuple | Layout | ComposedLayout,
+    outer: Layout | ComposedLayout | None = None,
+) -> ComposedLayout:
+    """Compose ``inner`` (a swizzle or layout) after ``outer``: coordinate ``c`` maps to ``inner(offset + outer(c))``.
 
-    An optional constant *offset* is added after the outer mapping. The outer
+    Called as ``(inner, outer)`` or ``(inner, offset, outer)``; the constant
+    ``offset`` is added after the outer mapping and defaults to zero. The outer
     mapping may itself be a composed layout, allowing composition chains.
 
     Examples:
@@ -542,12 +585,13 @@ def make_composed_layout(inner, offset_or_outer, outer=None):
 
 
 @dsl_loc_tracing
-def make_identity_layout(shape):
-    """Build the identity layout in FlyDSL's layout-algebra sense.
+def make_identity_layout(shape: IntTuple) -> Layout:
+    """Build the layout of ``shape`` that maps each coordinate to itself (basis strides ``1E0, 1E1, ...``).
 
-    The result keeps *shape* and uses basis-tuple strides derived from that
-    shape's profile (e.g. `(4, 8) -> (1E0, 1E1)`), so coordinates stay symbolic
-    instead of being collapsed to one flat linear address.
+    A view over it (``make_view((0, 0), identity)``) has coordinates as its
+    elements. The result keeps *shape* and uses basis-tuple strides derived
+    from that shape's profile (e.g. `(4, 8) -> (1E0, 1E1)`), so coordinates
+    stay symbolic instead of being collapsed to one flat linear address.
 
     Examples:
         make_identity_layout((4, 8))   -> ((4, 8), (1E0, 1E1))
@@ -559,17 +603,37 @@ def make_identity_layout(shape):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("iter", permissive=True)
-def make_view(iter, layout):
+def make_view(
+    iter: Pointer | IntTuple,
+    layout: Layout | ComposedLayout,
+) -> Tensor:
+    """Return a tensor of ``layout`` over ``iter``: memory for a ``Pointer``, coordinates for an integer tuple ``iter``.
+
+    A coordinate tensor's element at ``c`` is the coordinate ``iter + layout(c)``;
+    with an identity layout, partitioning it gives each thread its coordinates.
+    """
     return fly.make_view(iter, layout)
 
 
 @dsl_loc_tracing
-def make_fragment_layout_like(tensor):
+def make_fragment_layout_like(tensor: Tensor | Layout) -> Layout:
+    """Return a compact layout of ``tensor``'s shape for a register fragment: mode 0 first, the rest in stride order.
+
+    Mode 0 becomes column-major with stride 1; the other modes follow it in the
+    stride order they have in ``tensor``.
+    """
     return fly.make_fragment_layout_like(tensor)
 
 
 @dsl_loc_tracing
-def make_fragment_like(tensor, dtype=None):
+def make_fragment_like(
+    tensor: Tensor | Layout,
+    dtype: type[Numeric] | None = None,
+) -> Tensor:
+    """Allocate a register tensor with ``tensor``'s ``make_fragment_layout_like`` layout and ``dtype`` (default its own).
+
+    ``dtype`` is required when ``tensor`` is a ``Layout``.
+    """
     if hasattr(dtype, "ir_type"):
         dtype = dtype.ir_type
     return fly.make_fragment_like(tensor, dtype=dtype)
@@ -582,14 +646,15 @@ def make_fragment_like(tensor, dtype=None):
 
 @dsl_loc_tracing
 @dsl_wrap_result
-def get_scalar(int_tuple):
-    """Unwrap a rank-1, single-element tuple back to a plain scalar value.
+def get_scalar(int_tuple: IntTuple) -> int | Integer | Basis:
+    """Return the value of the leaf ``int_tuple``: a Python int if static, an ``Int32``/``Int64`` if dynamic.
 
-    Fails if the input has more than one leaf - use this only when you know
-    the tuple is a trivial wrapper.
+    The input must be a leaf, not a tuple (``make_coord(tid)`` is the rank-1
+    tuple ``(tid,)``). A basis leaf gives a ``Basis``; a non-``IntTuple`` input
+    is returned as is.
 
     Examples:
-        get_scalar(make_coord(tid)) -> Int32(tid)
+        get_scalar(make_int_tuple(tid)) -> Int32(tid)
         get_scalar(make_int_tuple(5)) -> 5
     """
     from .typing import IntTuple
@@ -604,8 +669,11 @@ def get_scalar(int_tuple):
 
 @dsl_loc_tracing
 @dsl_wrap_result
-def get_leaves(input, dynamic_only=False):
-    """Flatten an IntTuple into a flat sequence of leaf values.
+def get_leaves(
+    input: IntTuple,
+    dynamic_only: bool = False,
+) -> tuple[int | Integer | Basis | None, ...]:
+    """Return the leaves of ``input`` in order as a flat tuple: Python ints if static, ``Integer`` values if dynamic.
 
     Set *dynamic_only=True* to keep only runtime values and drop static
     constants - handy when you need the inputs that were passed at call time.
@@ -640,37 +708,65 @@ def get_leaves(input, dynamic_only=False):
 
 
 @dsl_loc_tracing
-def get_shape(layout):
+def get_shape(layout: Layout | ComposedLayout | Tensor) -> IntTuple:
+    """Return the shape of ``layout``, or of a tensor's layout.
+
+    :prefer: ``fx.Layout.shape``, ``fx.Tensor.shape``, ``fx.ComposedLayout.shape``; the property gives the same shape
+    """
     return fly.get_shape(layout)
 
 
 @dsl_loc_tracing
-def get_stride(layout):
+def get_stride(layout: Layout | Tensor) -> IntTuple:
+    """Return the stride of ``layout``, or of a tensor's layout; a composed layout has none.
+
+    :prefer: ``fx.Layout.stride``, ``fx.Tensor.stride``; the property gives the same stride
+    """
     return fly.get_stride(layout)
 
 
 @dsl_loc_tracing
-def get_layout(memref):
+def get_layout(memref: Tensor) -> Layout | ComposedLayout:
+    """Return the layout of the tensor ``memref``.
+
+    :prefer: ``fx.Tensor.layout``; the property gives the same layout
+    """
     return fly.get_layout(memref)
 
 
 @dsl_loc_tracing
-def get_iter(memref):
+def get_iter(memref: Tensor) -> Pointer | IntTuple:
+    """Return the iterator of the tensor ``memref``: its base ``Pointer``, or a coordinate tensor's base coordinate.
+
+    :prefer: ``fx.Tensor.iter``; the property gives the same iterator
+    """
     return fly.get_iter(memref)
 
 
 @dsl_loc_tracing
-def composed_get_inner(input):
+def composed_get_inner(input: ComposedLayout) -> Layout | ComposedLayout | Swizzle:
+    """Return the inner function (applied last) of the composed layout ``input``, such as its swizzle.
+
+    :prefer: ``fx.ComposedLayout.inner``; the property gives the same function
+    """
     return fly.composed_get_inner(input)
 
 
 @dsl_loc_tracing
-def composed_get_offset(input):
+def composed_get_offset(input: ComposedLayout) -> IntTuple:
+    """Return the offset that the composed layout ``input`` adds between its outer and inner functions.
+
+    :prefer: ``fx.ComposedLayout.offset``; the property gives the same offset
+    """
     return fly.composed_get_offset(input)
 
 
 @dsl_loc_tracing
-def composed_get_outer(input):
+def composed_get_outer(input: ComposedLayout) -> Layout | ComposedLayout:
+    """Return the outer layout (applied first) of the composed layout ``input``.
+
+    :prefer: ``fx.ComposedLayout.outer``; the property gives the same layout
+    """
     return fly.composed_get_outer(input)
 
 
@@ -681,85 +777,159 @@ def composed_get_outer(input):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def int_tuple_add(lhs, rhs):
+def int_tuple_add(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Element-wise sum of two int tuples, the shorter padded with ``0``; works when both are Python tuples.
+
+    ``a + b`` does the same when ``a`` or ``b`` is an ``IntTuple``; on two Python tuples ``+`` concatenates them.
+    """
     return fly.int_tuple_add(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def int_tuple_sub(lhs, rhs):
+def int_tuple_sub(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Element-wise difference of two int tuples, the shorter padded with ``0``; works when both are Python tuples.
+
+    ``a - b`` does the same when ``a`` or ``b`` is an ``IntTuple``.
+    """
     return fly.int_tuple_sub(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def int_tuple_mul(lhs, rhs):
+def int_tuple_mul(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Element-wise product of two int tuples, the shorter padded with ``1``; works when both are Python tuples.
+
+    ``a * b`` does the same when ``a`` or ``b`` is an ``IntTuple``; ``*`` of a Python tuple by an int repeats it.
+    """
     return fly.int_tuple_mul(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def int_tuple_div(lhs, rhs):
+def int_tuple_div(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Element-wise quotient of two int tuples, a shorter ``rhs`` padded with ``1``; works when both are Python tuples.
+
+    Integer division; ``a // b`` does the same when ``a`` or ``b`` is an ``IntTuple``.
+    """
     return fly.int_tuple_div(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def int_tuple_mod(lhs, rhs):
+def int_tuple_mod(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Element-wise remainder of two int tuples with the same profile; works when both are Python tuples.
+
+    ``a % b`` does the same when ``a`` or ``b`` is an ``IntTuple``.
+    """
     return fly.int_tuple_mod(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple")
-def int_tuple_product(int_tuple):
+def int_tuple_product(int_tuple: IntTuple) -> IntTuple:
+    """Return the product of all leaves of ``int_tuple`` as a scalar ``IntTuple``: ``((2, 4), 3)`` gives ``24``."""
     return fly.int_tuple_product(int_tuple)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple")
-def int_tuple_product_each(int_tuple):
+def int_tuple_product_each(int_tuple: IntTuple) -> IntTuple:
+    """Return the product of each top-level mode of ``int_tuple``: ``((2, 4), 3)`` gives ``(8, 3)``."""
     return fly.int_tuple_product_each(int_tuple)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def int_tuple_product_like(lhs, rhs):
+def int_tuple_product_like(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Multiply the leaves of ``lhs`` under each leaf of the profile ``rhs``: ``((2, 4), 3)`` like ``(1, 1)`` is ``(8, 3)``."""
     return fly.int_tuple_product_like(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def shape_div(lhs, rhs):
+def shape_div(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Divide the shape ``lhs`` by ``rhs`` mode by mode; a scalar ``rhs`` is used up from the left: ``(8, 6) / 4 = (2, 6)``.
+
+    A mode smaller than what is left of the divisor becomes 1:
+    ``shape_div((2, 6), 4)`` is ``(1, 3)``.
+    """
     return fly.shape_div(lhs, rhs)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("lhs", "rhs")
-def ceil_div(lhs, rhs):
+def ceil_div(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> IntTuple:
+    """Divide ``lhs`` by ``rhs`` mode by mode, rounding up; a scalar ``rhs`` is used up from the left like ``shape_div``."""
     return fly.ceil_div(lhs, rhs)
 
 
 @dsl_loc_tracing
 @dsl_wrap_result
 @coerce_int_tuple_args("lhs", "rhs")
-def elem_less(lhs, rhs):
+def elem_less(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> Boolean:
+    """Return whether every element of ``lhs`` is less than the matching element of ``rhs``, as a ``Boolean``.
+
+    The usual bounds check: ``elem_less(coord, shape)``.
+    """
     return fly.elem_less(lhs, rhs)
 
 
 @dsl_loc_tracing
 @dsl_wrap_result
 @coerce_int_tuple_args("lhs", "rhs")
-def equal(lhs, rhs):
+def equal(
+    lhs: IntTuple,
+    rhs: IntTuple,
+) -> Boolean:
+    """Return whether ``lhs`` and ``rhs`` are equal element by element, as a ``Boolean``."""
     return fly.equal(lhs, rhs)
 
 
 # ===----------------------------------------------------------------------=== #
-# IntTupleLike operations
+# IntTuple operations
 # ===----------------------------------------------------------------------=== #
 
 
 @dsl_loc_tracing
-def get(int_tuple, mode):
+def get(
+    int_tuple: IntTuple,
+    mode: int,
+) -> ir.Value | int | Integer | Basis | None:
+    """Return leaf ``mode`` of ``int_tuple`` as a scalar: an ``index``-typed value for an ``IntTuple``, else the element.
+
+    The mode must be a leaf. ``get_`` returns the mode as an ``IntTuple``
+    instead, and ``get_scalar(int_tuple[mode])`` as a DSL integer.
+
+    :meta private:
+    """
     if isinstance(int_tuple, (list, tuple)):
         return int_tuple[mode]
     selected = fly.select(int_tuple, indices=[mode])
@@ -771,7 +941,14 @@ def get(int_tuple, mode):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple", permissive=True)
-def get_(int_tuple, mode):
+def get_(
+    int_tuple: IntTuple | LayoutT,
+    mode: int | list[int],
+) -> IntTuple | LayoutT:
+    """Return mode ``mode`` of ``int_tuple``, or the nested mode at the index path ``mode`` when it is a list.
+
+    A layout or tensor gives a layout or tensor of that mode.
+    """
     if isinstance(mode, int):
         mode = [mode]
     return fly.get(int_tuple, mode)
@@ -779,43 +956,73 @@ def get_(int_tuple, mode):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple", permissive=True)
-def take(int_tuple, begin: int, end: int):
+def take(
+    int_tuple: IntTuple | LayoutT,
+    begin: int,
+    end: int,
+) -> IntTuple | LayoutT:
+    """Return modes ``[begin, end)`` of ``int_tuple``; a single mode comes back unwrapped."""
     return fly.take(int_tuple, begin=begin, end=end)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple", permissive=True)
-def select(int_tuple, indices):
+def select(
+    int_tuple: IntTuple | LayoutT,
+    indices: Sequence[int],
+) -> IntTuple | LayoutT:
+    """Return the modes of ``int_tuple`` at ``indices``, in that order: ``select(t, [2, 0])`` is ``(t[2], t[0])``."""
     return fly.select(int_tuple, indices=indices)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple", permissive=True)
-def group(int_tuple, begin: int, end: int):
+def group(
+    int_tuple: IntTuple | LayoutT,
+    begin: int,
+    end: int,
+) -> IntTuple | LayoutT:
+    """Merge modes ``[begin, end)`` of ``int_tuple`` into one nested mode: ``group((8, 6, 4), 1, 3)`` is ``(8, (6, 4))``."""
     return fly.group(int_tuple, begin=begin, end=end)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("base", "elem", permissive=True)
-def append(base, elem, *, n: int | None = None):
+def append(
+    base: IntTuple | Layout | ComposedLayout,
+    elem: IntTuple | Layout,
+    *,
+    n: int | None = None,
+) -> IntTuple | Layout | ComposedLayout:
+    """Add ``elem`` as the last mode of ``base`` (a scalar counts as rank 1); with ``n``, repeat it up to rank ``n``."""
     return fly.append(base, elem, n=n)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("base", "elem", permissive=True)
-def prepend(base, elem, *, n: int | None = None):
+def prepend(
+    base: IntTuple | Layout | ComposedLayout,
+    elem: IntTuple | Layout,
+    *,
+    n: int | None = None,
+) -> IntTuple | Layout | ComposedLayout:
+    """Add ``elem`` as the first mode of ``base`` (a scalar counts as rank 1); with ``n``, repeat it up to rank ``n``."""
     return fly.prepend(base, elem, n=n)
 
 
 @dsl_loc_tracing
-def slice(src, coord):
-    """Keep the modes where *coord* has `None` (wildcard), drop the rest.
+def slice(
+    src: IntTuple | LayoutT,
+    coord: IntTuple,
+) -> IntTuple | LayoutT:
+    """Keep the modes of ``src`` where ``coord`` is ``None`` and drop the fixed ones; a sliced tensor starts at ``coord``.
 
     A None in coord means "all of this axis"; a fixed integer picks that index
-    and the mode disappears from the result.
+    and the mode disappears from the result. A layout or tensor keeps the
+    offset of the fixed coordinate (in its pointer, or as a composed layout's offset).
 
     Examples:
-        slice((4, 8, 16), (None, 3, None))   -> (4, 16)   # mode 1 fixed, dropped
+        slice(make_int_tuple((4, 8, 16)), (None, 3, None))   -> (4, 16)   # mode 1 fixed, dropped
         slice(layout, make_coord(None, bid)) -> sub-layout for column `bid`
     """
     if not _is_int_tuple_value(coord):
@@ -825,14 +1032,17 @@ def slice(src, coord):
 
 
 @dsl_loc_tracing
-def dice(src, coord):
-    """Complement of `slice`: keep the *fixed* modes, drop the `None` (wildcard) ones.
+def dice(
+    src: IntTuple | Layout,
+    coord: IntTuple,
+) -> IntTuple | Layout:
+    """Keep the modes of ``src`` where ``coord`` is fixed and drop the ``None`` ones, the complement of ``slice``.
 
     Useful for extracting the per-tile / per-thread coordinate from a partitioned layout.
 
     Examples:
-        dice((4, 8, 16), (None, 3, None))    -> (8,)
-        dice(coord_tensor, make_coord(tid, None)) -> the thread-only part
+        dice(make_int_tuple((4, 8, 16)), (None, 3, None))    -> 8
+        dice(layout, make_coord(tid, None)) -> the thread-only part
     """
     if not _is_int_tuple_value(coord):
         coord = make_int_tuple(coord)
@@ -847,32 +1057,41 @@ def dice(src, coord):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("int_tuple", permissive=True)
-def size(int_tuple):
+def size(int_tuple: IntTuple | Layout | ComposedLayout | Tensor) -> IntTuple:
+    """Return the number of elements: the product of the shape ``int_tuple``, or of a layout's or tensor's shape."""
     return fly.size(int_tuple)
 
 
 @dsl_loc_tracing
-def coprofile(layout):
+def coprofile(layout: Layout | ComposedLayout | Tensor) -> IntTuple:
+    """Return ``layout``'s codomain profile with zero leaves: ``0`` for integer strides, ``(0, 0)`` for strides ``1E0, 1E1``."""
     return fly.coprofile(layout)
 
 
 @dsl_loc_tracing
-def coshape(layout):
+def coshape(layout: Layout | ComposedLayout | Tensor) -> IntTuple:
+    """Return the extent of ``layout``'s codomain: ``cosize`` for integer strides, one extent per basis mode otherwise."""
     return fly.coshape(layout)
 
 
 @dsl_loc_tracing
-def cosize(layout):
+def cosize(layout: Layout | ComposedLayout | Tensor) -> IntTuple:
+    """Return the size of ``layout``'s codomain, its largest offset plus one: ``(4, 8):(2, 16)`` gives ``119``."""
     return fly.cosize(layout)
 
 
 @dsl_loc_tracing
-def crd2idx(crd, layout):
-    """Map a coordinate tuple to an index through *layout*.
+def crd2idx(
+    crd: IntTuple,
+    layout: Layout | ComposedLayout,
+) -> IntTuple:
+    """Map the coordinate ``crd`` to its offset through ``layout``, ``sum(crd_i * stride_i)`` for a plain layout.
 
-    For flat layouts this reduces to the familiar `sum(coord_i * stride_i)`.
+    ``crd`` may be hierarchical, flat or a 1-D index. For flat layouts this
+    reduces to the familiar `sum(coord_i * stride_i)`.
     Nested / composed layouts recurse through sub-layouts, apply offsets, and may
     apply swizzles, so the general case is richer than a single multiply-add.
+    With basis strides (an identity layout) the result is a coordinate tuple.
 
     Examples:
         crd2idx((1, 2), make_layout((4, 8), (1, 4)))   -> 9
@@ -885,8 +1104,11 @@ def crd2idx(crd, layout):
 
 
 @dsl_loc_tracing
-def idx2crd(index, layout):
-    """Map an index back to a coordinate tuple for a plain `Layout`.
+def idx2crd(
+    index: IntTuple,
+    layout: Layout,
+) -> IntTuple:
+    """Map the offset ``index`` to its ``layout`` coordinate: ``index // stride_i % shape_i`` per leaf, nested like the shape.
 
     This is the inverse of `crd2idx` for non-composed layouts; the result keeps
     the same nested structure as the layout's shape. Composed layouts / swizzles
@@ -895,6 +1117,8 @@ def idx2crd(index, layout):
     Examples:
         idx2crd(9, make_layout((4, 8), (1, 4)))        -> (1, 2)
         idx2crd(5, make_layout((4, 8), (8, 1)))        -> (0, 5)
+
+    :prefer: ``fx.Layout.get_hier_coord``; the member form of the same operation
     """
     if not _is_int_tuple_value(index):
         index = make_int_tuple(index)
@@ -902,15 +1126,20 @@ def idx2crd(index, layout):
 
 
 @dsl_loc_tracing
-def get_flat_coord(index, layout):
-    """Map an index to a *fully flattened* coordinate, ignoring nested grouping.
+def get_flat_coord(
+    index: IntTuple,
+    layout: Layout,
+) -> IntTuple:
+    """Like ``idx2crd``, but each top-level mode's coordinate is linearized, giving one integer per mode of ``layout``.
 
-    Unlike `idx2crd`, the result is always a flat tuple of length `rank` of
-    shape's flattened form - convenient when you want per-axis coordinates.
+    A nested mode's coordinate becomes its column-major index within that mode,
+    so the result is a flat tuple of length ``rank(layout)``.
 
     Examples:
         get_flat_coord(9, make_layout((4, 8), (1, 4)))            -> (1, 2)
-        get_flat_coord(3, make_layout(((2, 2), 4), ((1, 2), 4)))  -> (1, 1, 0)
+        get_flat_coord(3, make_layout(((2, 2), 4), ((1, 2), 4)))  -> (3, 0)    # idx2crd gives ((1, 1), 0)
+
+    :prefer: ``fx.Layout.get_flat_coord``; the member form of the same operation
     """
     if not _is_int_tuple_value(index):
         index = make_int_tuple(index)
@@ -918,12 +1147,17 @@ def get_flat_coord(index, layout):
 
 
 @dsl_loc_tracing
-def get_1d_coord(index, layout):
-    """Map an index to a single 1-D coordinate in the layout's shape space.
+def get_1d_coord(
+    index: IntTuple,
+    layout: Layout,
+) -> IntTuple:
+    """Like ``idx2crd``, but the whole coordinate is linearized column-major into one integer in ``[0, size(layout))``.
 
     Examples:
         get_1d_coord(9, make_layout((4, 8), (1, 4)))   -> 9
         get_1d_coord(5, make_layout((4, 8), (8, 1)))   -> 20
+
+    :prefer: ``fx.Layout.get_1d_coord``; the member form of the same operation
     """
     if not _is_int_tuple_value(index):
         index = make_int_tuple(index)
@@ -932,55 +1166,116 @@ def get_1d_coord(index, layout):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("pattern")
-def coalesce(layout, pattern=None):
+def coalesce(
+    layout: LayoutT,
+    pattern: IntTuple | None = None,
+) -> LayoutT:
+    """Merge ``layout``'s modes into the fewest with the same mapping; with the profile ``pattern``, within each of its modes.
+
+    Examples:
+        coalesce(make_layout((4, 8, 2), (1, 4, 32)))                -> 64:1
+        coalesce(make_layout(((2, 2), 8), ((1, 2), 4)), (1, 1))     -> (4,8):(1,4)
+    """
     return fly.coalesce(layout, pattern=pattern)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def composition(layout, tiler):
+def composition(
+    layout: LayoutT,
+    tiler: Layout | Tile,
+) -> LayoutT:
+    """Compose ``layout`` with ``tiler``: the result maps ``c`` to ``layout(tiler(c))``; a ``Tile`` applies per mode.
+
+    Example:
+        composition(make_layout((32, 64), (64, 1)), make_layout((4, 8), (8, 1)))   -> (4,8):(512,64)
+    """
     return fly.composition(layout, tiler)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("codomain_size")
-def complement(layout, codomain_size=None):
+def complement(
+    layout: Layout,
+    codomain_size: IntTuple | None = None,
+) -> Layout:
+    """Return the layout of the offsets ``layout`` misses: ``(layout, result)`` is one-to-one and covers ``[0, codomain_size)``.
+
+    ``codomain_size`` defaults to ``cosize(layout)``.
+
+    Example:
+        complement(make_layout((4, 2), (1, 16)), 64)   -> (4,2):(4,32)
+    """
     return fly.complement(layout, codomain_size=codomain_size)
 
 
 @dsl_loc_tracing
-def right_inverse(layout):
+def right_inverse(layout: Layout) -> Layout:
+    """Return the layout ``r`` with ``layout(r(i)) == i`` for every ``i`` in ``[0, size(r))``, as large as possible.
+
+    Example:
+        right_inverse(make_layout(((4, 16), 8), ((128, 1), 16)))   -> (128,4):(4,1)
+    """
     return fly.right_inverse(layout)
 
 
 @dsl_loc_tracing
-def left_inverse(layout):
+def left_inverse(layout: Layout) -> Layout:
+    """Return the layout ``r`` with ``r(layout(i)) == i`` for every ``i`` in ``[0, size(layout))``.
+
+    Example:
+        left_inverse(make_layout((4, 8), (8, 1)))   -> (8,4):(4,1)
+    """
     return fly.left_inverse(layout)
 
 
 @dsl_loc_tracing
-def logical_divide(layout, divisor):
+def logical_divide(
+    layout: LayoutT,
+    divisor: Layout | Tile,
+) -> LayoutT:
+    """Split ``layout`` by ``divisor`` into ``(tile, rest)`` per mode: ``(M, N) / (TM, TN)`` is ``((TM, M/TM), (TN, N/TN))``.
+
+    The rest rounds up when a mode does not divide evenly. A ``Layout``
+    divisor divides the whole layout as one mode: ``32:1 / 8:1`` gives
+    ``(8, 4):(1, 8)``.
+    """
     if not isinstance(divisor, ir.Value):
         divisor = make_tile(*divisor)
     return fly.logical_divide(layout, divisor)
 
 
 @dsl_loc_tracing
-def zipped_divide(layout, divisor):
+def zipped_divide(
+    layout: LayoutT,
+    divisor: Layout | Tile,
+) -> LayoutT:
+    """Divide ``layout`` by ``divisor`` into ``((tiles), (rests))``: ``(M, N) / (TM, TN)`` is ``((TM, TN), (M/TM, N/TN))``.
+
+    Index the result with ``[None, (bm, bn)]`` to take one tile.
+    """
     if not isinstance(divisor, ir.Value):
         divisor = make_tile(*divisor)
     return fly.zipped_divide(layout, divisor)
 
 
 @dsl_loc_tracing
-def tiled_divide(layout, divisor):
+def tiled_divide(
+    layout: LayoutT,
+    divisor: Layout | Tile,
+) -> LayoutT:
+    """Divide ``layout`` by ``divisor`` into ``((tiles), rests...)``: ``(M, N) / (TM, TN)`` is ``((TM, TN), M/TM, N/TN)``."""
     if not isinstance(divisor, ir.Value):
         divisor = make_tile(*divisor)
     return fly.tiled_divide(layout, divisor)
 
 
 @dsl_loc_tracing
-def flat_divide(layout, divisor):
+def flat_divide(
+    layout: LayoutT,
+    divisor: Layout | Tile,
+) -> LayoutT:
+    """Divide ``layout`` by ``divisor`` into ``(tiles..., rests...)``: ``(M, N) / (TM, TN)`` is ``(TM, TN, M/TM, N/TN)``."""
     if not isinstance(divisor, ir.Value):
         divisor = make_tile(*divisor)
     return fly.flat_divide(layout, divisor)
@@ -988,50 +1283,105 @@ def flat_divide(layout, divisor):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def logical_product(layout, tiler):
+def logical_product(
+    layout: Layout | ComposedLayout,
+    tiler: Layout,
+) -> Layout | ComposedLayout:
+    """Repeat ``layout`` per element of ``tiler`` as ``(layout, tiler')``, the copies in offsets that ``layout`` leaves free.
+
+    ``tiler'`` is ``tiler`` composed with the complement of ``layout``.
+
+    Example:
+        logical_product(make_layout((2, 2), (1, 2)), make_layout((4, 8), (1, 4)))   -> ((2,2),(4,8)):((1,2),(4,16))
+    """
     return fly.logical_product(layout, tiler)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def zipped_product(layout, tiler):
+def zipped_product(
+    layout: Layout | ComposedLayout,
+    tiler: Layout,
+) -> Layout | ComposedLayout:
+    """Repeat ``layout`` per element of ``tiler`` as ``(layout, tiler')``; the same result as ``logical_product``."""
     return fly.zipped_product(layout, tiler)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def tiled_product(layout, tiler):
+def tiled_product(
+    layout: Layout | ComposedLayout,
+    tiler: Layout,
+) -> Layout | ComposedLayout:
+    """Repeat ``layout`` per element of ``tiler`` like ``logical_product``, as ``(layout, tiler' modes...)``."""
     return fly.tiled_product(layout, tiler)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def flat_product(layout, tiler):
+def flat_product(
+    layout: Layout | ComposedLayout,
+    tiler: Layout,
+) -> Layout | ComposedLayout:
+    """Repeat ``layout`` per element of ``tiler`` like ``logical_product``, as ``(layout modes..., tiler' modes...)``."""
     return fly.flat_product(layout, tiler)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def blocked_product(layout, tiler):
+def blocked_product(
+    layout: Layout | ComposedLayout,
+    tiler: Layout,
+) -> Layout | ComposedLayout:
+    """Repeat the block ``layout`` by ``tiler`` mode by mode: mode ``i`` becomes ``(layout_i, tiler_i)``, blocks contiguous.
+
+    Example:
+        blocked_product(make_layout((2, 2), (1, 2)), make_layout((4, 8), (1, 4)))   -> ((2,4),(2,8)):((1,4),(2,16))
+    """
     return fly.blocked_product(layout, tiler)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("tiler", permissive=True)
-def raked_product(layout, tiler):
+def raked_product(
+    layout: Layout | ComposedLayout,
+    tiler: Layout,
+) -> Layout | ComposedLayout:
+    """Interleave copies of ``layout`` by ``tiler`` mode by mode: mode ``i`` becomes ``(tiler_i, layout_i)``.
+
+    Walking a mode visits one element of every copy before the next element
+    of ``layout``.
+
+    Example:
+        raked_product(make_layout((2, 2), (1, 2)), make_layout((4, 8), (1, 4)))   -> ((4,2),(8,2)):((4,1),(16,2))
+    """
     return fly.raked_product(layout, tiler)
 
 
 @dsl_loc_tracing
-def recast_layout(layout, old_type_bits, new_type_bits):
+def recast_layout(
+    layout: Layout | ComposedLayout,
+    old_type_bits: int | type[Numeric],
+    new_type_bits: int | type[Numeric],
+) -> Layout | ComposedLayout:
+    """Re-express ``layout`` in elements of ``new_type_bits`` instead of ``old_type_bits`` over the same bytes.
+
+    A width is a bit count or a scalar type (``fx.Float16`` is 16 bits). Halving
+    the width doubles the unit-stride mode: ``recast_layout((4, 8):(1, 4), 32, 16)``
+    is ``(8, 8):(1, 8)``.
+    """
+    from .numeric import Numeric
+
     def _to_static_bits(v):
         if isinstance(v, int):
             return v
+        if isinstance(v, type) and issubclass(v, Numeric):
+            return v.width
         if isinstance(v, ir.Type):
             if hasattr(v, "width"):
                 return int(v.width)
             raise TypeError(f"recast_layout only supports int/type-with-width, got type {v}")
-        raise TypeError(f"recast_layout only supports int/Type, got {type(v)}")
+        raise TypeError(f"recast_layout takes a bit count or a scalar type, got {type(v)}")
 
     old_type_bits = _to_static_bits(old_type_bits)
     new_type_bits = _to_static_bits(new_type_bits)
@@ -1040,7 +1390,18 @@ def recast_layout(layout, old_type_bits, new_type_bits):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("trg_shape", "ord_shape")
-def tile_to_shape(block, trg_shape, ord_shape):
+def tile_to_shape(
+    block: Layout | ComposedLayout,
+    trg_shape: IntTuple,
+    ord_shape: IntTuple,
+) -> Layout | ComposedLayout:
+    """Repeat ``block`` to fill ``trg_shape``, ordering the repeats like ``make_ordered_layout(..., ord_shape)``.
+
+    Each mode becomes ``(block mode, repeats)``.
+
+    Example:
+        tile_to_shape(make_layout((2, 2), (1, 2)), (4, 8), (1, 0))   -> ((2,2),(2,4)):((1,16),(2,4))
+    """
     return fly.tile_to_shape(block, trg_shape, ord_shape)
 
 
@@ -1050,13 +1411,18 @@ def tile_to_shape(block, trg_shape, ord_shape):
 
 
 @dsl_loc_tracing
-def make_mma_atom(mma_op_type):
+def make_mma_atom(mma_op_type: ir.Type) -> MmaAtom:
+    """Create an MMA atom from the MMA op ``mma_op_type``, such as ``UniversalFMA(Float32)``."""
     mma_atom_ty = MmaAtomType.get(mma_op=mma_op_type)
     return fly.make_mma_atom(mma_atom_ty)
 
 
 @dsl_loc_tracing
-def make_copy_atom(copy_op_type, elem_type):
+def make_copy_atom(
+    copy_op_type: ir.Type,
+    elem_type: type[Numeric] | ir.Type | int,
+) -> CopyAtom:
+    """Create a copy atom from the copy op ``copy_op_type`` for ``elem_type`` elements (a DSL type, ``ir.Type`` or bit width)."""
     from .numeric import NumericMeta
 
     if isinstance(elem_type, NumericMeta):
@@ -1075,7 +1441,19 @@ def make_copy_atom(copy_op_type, elem_type):
 
 
 @dsl_loc_tracing
-def atom_set_value(atom, field, value):
+def atom_set_value(
+    atom: CopyAtom | MmaAtom | TiledCopy | TiledMma,
+    field: str,
+    value: Numeric | IntTuple,
+) -> CopyAtom | MmaAtom | TiledCopy | TiledMma:
+    """Return ``atom`` with its state field ``field`` set to ``value``; ``atom`` itself is unchanged.
+
+    The fields depend on the atom's op. ``atom.set_value(field, value)`` and
+    ``atom.set_value({field: value, ...})`` do the same.
+
+    :prefer: ``fx.CopyAtom.set_value``, ``fx.TiledCopy.set_value``, ``fx.TiledMma.set_value``;
+        the member form of the same operation
+    """
     from .typing import as_ir_value
 
     if isinstance(field, IntEnum):
@@ -1084,13 +1462,35 @@ def atom_set_value(atom, field, value):
 
 
 @dsl_loc_tracing
-def copy_atom_call(copy_atom, src, dst, *, pred=None):
+def copy_atom_call(
+    copy_atom: CopyAtom,
+    src: Tensor,
+    dst: Tensor,
+    *,
+    pred: Tensor | None = None,
+) -> fly.CopyAtomCall:
+    """Run ``copy_atom`` once, copying ``src`` to ``dst`` (one atom's values each); a ``Boolean`` tensor ``pred`` masks it.
+
+    :prefer: ``fx.copy``; ``fx.copy`` also covers a single atom call
+    """
     return fly.copy_atom_call(copy_atom, src, dst, pred=pred)
 
 
 @dsl_loc_tracing
-def mma_atom_call(mma_atom, d, a, b, c, **kwargs):
-    """Apply one MMA atom to a Tensor or list/tuple of Tensors, with optional atom state."""
+def mma_atom_call(
+    mma_atom: MmaAtom,
+    d: Tensor,
+    a: Tensor | Sequence[Tensor],
+    b: Tensor | Sequence[Tensor],
+    c: Tensor,
+    **kwargs: Numeric | IntTuple,
+) -> fly.MmaAtomCall:
+    """Run ``mma_atom`` once, ``d = a * b + c`` on one atom's fragments; keyword arguments set atom state for this call.
+
+    Apply one MMA atom to a Tensor or list/tuple of Tensors, with optional atom state.
+
+    :prefer: ``fx.gemm``; ``fx.gemm`` also covers a single atom call
+    """
     return fly.mma_atom_call(
         mma_atom if not kwargs else mma_atom.set_value(kwargs),
         d,
@@ -1101,14 +1501,32 @@ def mma_atom_call(mma_atom, d, a, b, c, **kwargs):
 
 
 @dsl_loc_tracing
-def make_tiled_copy(copy_atom, layout_thr_val, tile_mn):
+def make_tiled_copy(
+    copy_atom: CopyAtom,
+    layout_thr_val: Layout,
+    tile_mn: Tile,
+) -> TiledCopy:
+    """Tile ``copy_atom`` over threads: ``layout_thr_val`` maps (thread, value) to positions in the ``tile_mn`` tile moved.
+
+    ``make_tiled_copy_tv(atom, thr_layout, val_layout)`` builds both from a
+    thread layout and a per-thread value layout.
+    """
     if not isinstance(tile_mn, ir.Value):
         tile_mn = make_tile(*tile_mn)
     return fly.make_tiled_copy(copy_atom, layout_thr_val, tile_mn)
 
 
 @dsl_loc_tracing
-def make_tiled_mma(mma_atom, atom_layout, permutation=None):
+def make_tiled_mma(
+    mma_atom: MmaAtom,
+    atom_layout: Layout,
+    permutation: Tile | None = None,
+) -> TiledMma:
+    """Tile ``mma_atom`` over the (M, N, K) layout of atoms ``atom_layout``; ``permutation`` is an optional (M, N, K) tiler.
+
+    ``atom_layout`` gives how many atoms (each run by its own threads) cover
+    each of M, N and K, e.g. ``make_layout((2, 2, 1), (1, 2, 0))``.
+    """
     if permutation is not None and not isinstance(permutation, ir.Value):
         permutation = make_tile(*permutation)
     return fly.make_tiled_mma(mma_atom, atom_layout, permutation=permutation)
@@ -1116,57 +1534,134 @@ def make_tiled_mma(mma_atom, atom_layout, permutation=None):
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("thr_int_tuple")
-def tiled_copy_partition_src(tiled_copy, src, thr_int_tuple):
+def tiled_copy_partition_src(
+    tiled_copy: TiledCopy,
+    src: Tensor,
+    thr_int_tuple: IntTuple,
+) -> Tensor:
+    """Return the part of ``src`` that thread ``thr_int_tuple`` copies from, shaped ``(atom values, rest...)``.
+
+    ``tiled_copy.get_slice(thr).partition_S(src)`` does the same.
+
+    :prefer: ``fx.ThrCopy.partition_S``; ``tiled_copy.get_slice(thr).partition_S(src)`` is the same
+    """
     return fly.tiled_copy_partition_src(tiled_copy, src, thr_int_tuple)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("thr_int_tuple")
-def tiled_copy_partition_dst(tiled_copy, dst, thr_int_tuple):
+def tiled_copy_partition_dst(
+    tiled_copy: TiledCopy,
+    dst: Tensor,
+    thr_int_tuple: IntTuple,
+) -> Tensor:
+    """Return the part of ``dst`` that thread ``thr_int_tuple`` copies to, shaped ``(atom values, rest...)``.
+
+    ``tiled_copy.get_slice(thr).partition_D(dst)`` does the same.
+
+    :prefer: ``fx.ThrCopy.partition_D``; ``tiled_copy.get_slice(thr).partition_D(dst)`` is the same
+    """
     return fly.tiled_copy_partition_dst(tiled_copy, dst, thr_int_tuple)
 
 
 @dsl_loc_tracing
-def tiled_copy_retile(tiled_copy, t):
+def tiled_copy_retile(
+    tiled_copy: TiledCopy,
+    t: Tensor,
+) -> Tensor:
+    """Return the thread-local tensor ``t`` (e.g. an MMA fragment) viewed in ``tiled_copy``'s per-thread value layout.
+
+    The result can be a source or destination of ``copy`` with ``tiled_copy``;
+    ``tiled_copy.get_slice(thr).retile(t)`` does the same.
+
+    :prefer: ``fx.ThrCopy.retile``; the member of a thread slice does the same retile
+    """
     return fly.tiled_copy_retile(tiled_copy, t)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("coord")
-def tiled_mma_partition(operand_id, tiled_mma, t, coord):
+def tiled_mma_partition(
+    operand_id: MmaOperand,
+    tiled_mma: TiledMma,
+    t: Tensor,
+    coord: IntTuple,
+) -> Tensor:
+    """Return the part of the ``operand_id`` tile ``t`` that thread ``coord`` holds under ``tiled_mma``.
+
+    ``tiled_mma.get_slice(thr).partition_A(a)`` (and ``_B``, ``_C``) do the same.
+
+    :prefer: ``fx.ThrMma.partition_A``, ``fx.ThrMma.partition_B``, ``fx.ThrMma.partition_C``;
+        the members of ``tiled_mma.get_slice(thr)`` name the operand
+    """
     return fly.tiled_mma_partition(operand_id, tiled_mma, t, coord)
 
 
 @dsl_loc_tracing
 @coerce_int_tuple_args("shape")
-def tiled_mma_partition_shape(operand_id, tiled_mma, shape):
+def tiled_mma_partition_shape(
+    operand_id: MmaOperand,
+    tiled_mma: TiledMma,
+    shape: IntTuple,
+) -> IntTuple:
+    """Return the shape of one thread's part of an ``operand_id`` tile of ``shape`` under ``tiled_mma``."""
     return fly.tiled_mma_partition_shape(operand_id, tiled_mma, shape)
 
 
 @dsl_loc_tracing
-def mma_make_fragment(operand_id, tiled_mma, input, *, stages=None):
+def mma_make_fragment(
+    operand_id: MmaOperand,
+    tiled_mma: TiledMma,
+    input: Tensor,
+    *,
+    stages: int | None = None,
+) -> Tensor:
+    """Allocate the register fragment one thread holds of the ``operand_id`` tile ``input``; ``stages`` adds a mode of buffers.
+
+    ``tiled_mma.make_fragment_A(a)`` (and ``_B``, ``_C``) do the same.
+
+    :prefer: ``fx.TiledMma.make_fragment_A``, ``fx.TiledMma.make_fragment_B``, ``fx.TiledMma.make_fragment_C``;
+        the members name the operand instead of passing it
+    """
     return fly.mma_make_fragment(operand_id, tiled_mma, input, stages=stages)
 
 
 @dsl_loc_tracing
-def copy(copy_atom, src, dst, *, pred=None, **kwargs):
+def copy(
+    copy_atom: CopyAtom | TiledCopy,
+    src: Tensor,
+    dst: Tensor,
+    *,
+    pred: Tensor | None = None,
+    **kwargs: Numeric | IntTuple,
+) -> fly.CopyOp:
+    """Copy ``src`` to ``dst``, one ``copy_atom`` call per atom-sized slice, unrolled; keyword arguments set atom state.
+
+    ``src`` and ``dst`` are partitioned tensors of shape ``(atom values,
+    rest...)``; ``pred``, a ``Boolean`` tensor, masks each atom call. Keyword
+    arguments set atom state for this call only (``atom.set_value``).
+    """
     return fly.copy(copy_atom.set_value(kwargs) if kwargs else copy_atom, src, dst, pred=pred)
 
 
 @dsl_loc_tracing
 def gemm(
-    mma_atom,
-    d,
-    a,
-    b,
-    c,
+    mma_atom: MmaAtom | TiledMma,
+    d: Tensor,
+    a: Tensor | Sequence[Tensor],
+    b: Tensor | Sequence[Tensor],
+    c: Tensor,
     *,
-    traversal_order=None,
-    traversal_layout=None,
-    atom_callback=None,
-    **kwargs,
-):
-    """Multiply register tiles, fully unrolling their static M/N/K dimensions.
+    traversal_order: GemmTraversalOrder | None = None,
+    traversal_layout: Layout | None = None,
+    atom_callback: Callable[[MmaAtom, tuple[int, int, int]], MmaAtom] | None = None,
+    **kwargs: Numeric | IntTuple,
+) -> fly.GemmOp | None:
+    """Compute ``d = a * b + c`` on register fragments, one ``mma_atom`` call per (m, n, k) tile; keywords set atom state.
+
+    Multiply register tiles, fully unrolling their static M/N/K dimensions.
+    ``traversal_order`` (``GemmTraversalOrder``) or ``traversal_layout`` sets
+    the order of the tile calls. Keyword arguments set atom state.
 
     ``a`` and ``b`` accept a Tensor or a nonempty list/tuple of Tensors whose first value is the
     primary tensor. Auxiliary Tensors are sliced at the same tile coordinate.
@@ -1243,7 +1738,19 @@ def gemm(
 
 
 @dsl_loc_tracing
-def make_ptr(result_type, args, *, dict_attrs=None):
+def make_ptr(
+    result_type: PointerType,
+    args: list[ir.Value],
+    *,
+    dict_attrs: ir.DictAttr | None = None,
+) -> Pointer:
+    """Create a pointer of type ``result_type`` from the raw operands ``args`` that its address space takes.
+
+    Low-level: which operands an address space takes is defined by the
+    target. ``dict_attrs`` attaches extra op attributes, such as an allocation size.
+
+    :meta private:
+    """
     result = fly.make_ptr(result_type, args)
     if dict_attrs is not None:
         result.owner.attributes["dictAttrs"] = dict_attrs
@@ -1251,8 +1758,10 @@ def make_ptr(result_type, args, *, dict_attrs=None):
 
 
 @dsl_loc_tracing
-def get_dyn_shared(dtype=None):
-    """Return a pointer to the start of the kernel's dynamic shared-memory buffer.
+def get_dyn_shared(dtype: type[Numeric] | None = None) -> Pointer:
+    """Return a pointer to the start of the kernel's dynamic shared memory, to ``dtype`` elements (default bytes).
+
+    ``SharedAllocator(static=False)`` hands out offsets into this same block.
 
     Examples:
         smem_base = get_dyn_shared()
@@ -1265,8 +1774,11 @@ def get_dyn_shared(dtype=None):
 
 
 @dsl_loc_tracing
-def inttoptr(result_type, src):
-    """Interpret an integer address *src* as a pointer of *result_type*.
+def inttoptr(
+    result_type: PointerType,
+    src: Int32 | Int64,
+) -> Pointer:
+    """Interpret the integer address ``src`` as a pointer of type ``result_type``; not for the register address space.
 
     Requirement: ptr.address_space != Register
     """
@@ -1279,8 +1791,8 @@ def inttoptr(result_type, src):
 
 @dsl_loc_tracing
 @dsl_wrap_result
-def ptrtoint(ptr):
-    """Get the raw integer address underlying *ptr*.
+def ptrtoint(ptr: Pointer) -> Int32 | Int64:
+    """Return the integer address of ``ptr``, as wide as pointers of its address space; not for the register space.
 
     Requirement: ptr.address_space != Register
 
@@ -1295,11 +1807,11 @@ def ptrtoint(ptr):
 
 
 @dsl_loc_tracing
-def to_llvm_ptr(ptr):
-    """Expose a ``fly.ptr`` as an ``!llvm.ptr``.
+def to_llvm_ptr(ptr: Pointer) -> ir.Value:
+    """Return ``ptr`` as a raw ``!llvm.ptr`` value, for passing to LLVM-level ops.
 
     The active compile backend maps the pointer's semantic address space to the
-    explicit LLVM address-space number.
+    explicit LLVM address-space number. ``pointer.llvm_ptr`` does the same.
     """
     from ..compiler.backends import resolve_llvm_address_space
 
@@ -1308,12 +1820,18 @@ def to_llvm_ptr(ptr):
 
 
 @dsl_loc_tracing
-def add_offset(ptr, offset):
-    """Shift *ptr* by *offset* elements
+@coerce_int_tuple_args("ptr", permissive=True)
+def add_offset(
+    ptr: Pointer | IntTuple,
+    offset: IntTuple,
+) -> Pointer | IntTuple:
+    """Return ``ptr`` advanced by ``offset`` elements (not bytes); an ``IntTuple`` iterator is added to element-wise.
 
     Examples:
         ptr2 = add_offset(ptr, 16)            # move forward 16 elements
         ptr2 = add_offset(ptr, tile_id * BM)  # runtime offset
+
+    :prefer: Pointer arithmetic op, ptr + offset
     """
     if not _is_int_tuple_value(offset):
         offset = make_int_tuple(offset)
@@ -1321,16 +1839,25 @@ def add_offset(ptr, offset):
 
 
 @dsl_loc_tracing
-def apply_swizzle(ptr, swizzle):
+def apply_swizzle(
+    ptr: Pointer,
+    swizzle: Swizzle,
+) -> Pointer:
+    """Return ``ptr`` with ``swizzle`` in its type, so every address computed from it is swizzled."""
     return fly.apply_swizzle(ptr, swizzle)
 
 
 @dsl_loc_tracing
-def ptr_load(ptr, result_type=None):
-    """Load one value (scalar or vector) from *ptr*; dtype defaults to ptr's element type.
+def ptr_load(
+    ptr: Pointer,
+    result_type: type[Numeric] | type[Vector] | None = None,
+) -> Numeric | Vector:
+    """Load one value of ``result_type`` (a scalar or vector type; default the element type) from ``ptr``.
 
     Examples:
         v = ptr_load(ptr)
+
+    :prefer: ``fx.Pointer.load``; the member form of the same operation
     """
     from .typing import as_dsl_value
 
@@ -1341,11 +1868,18 @@ def ptr_load(ptr, result_type=None):
 
 
 @dsl_loc_tracing
-def ptr_store(value, ptr):
-    """Store *value* into *ptr*. Types must match the pointer's element type.
+def ptr_store(
+    value: Numeric | Vector,
+    ptr: Pointer,
+) -> fly.PtrStoreOp:
+    """Store ``value`` at ``ptr``; a Python number is converted to the pointer's element type first.
+
+    Types must match the pointer's element type.
 
     Examples:
         ptr_store(val, ptr)
+
+    :prefer: ``fx.Pointer.store``; the member form of the same operation
     """
     from .numeric import Numeric
 
@@ -1357,8 +1891,13 @@ def ptr_store(value, ptr):
 
 
 @dsl_loc_tracing
-def recast_iter(result_type, src):
-    """Reinterpret a pointer / iterator as another element type (like `reinterpret_cast`).
+def recast_iter(
+    result_type: type[Numeric] | PointerType,
+    src: Pointer,
+) -> Pointer:
+    """Return the pointer ``src`` reinterpreted as pointing to ``result_type`` at the same address, like ``reinterpret_cast``.
+
+    A DSL type keeps ``src``'s address space and alignment.
 
     Examples:
         smem_f32 = recast_iter(fx.Float32, get_dyn_shared())
@@ -1378,11 +1917,19 @@ def recast_iter(result_type, src):
 
 @dsl_loc_tracing
 def memref_alloca(memref_type, layout):
+    """Allocate a tensor of the register memref type ``memref_type`` with ``layout``.
+
+    :prefer: ``fx.make_rmem_tensor``; ``make_rmem_tensor`` wraps it and returns a ``Tensor``
+    """
     return fly.memref_alloca(memref_type, layout)
 
 
 @dsl_loc_tracing
-def memref_load_vec(memref):
+def memref_load_vec(memref: Tensor) -> Vector:
+    """Load all elements of the tensor ``memref`` into a ``Vector``, in the column-major order of its shape.
+
+    :prefer: ``fx.Tensor.load``; the member form of the same operation
+    """
     from .typing import Vector
 
     # A CoordTensor has no element type, so let Vector infer the dtype from the IR result type.
@@ -1391,13 +1938,27 @@ def memref_load_vec(memref):
 
 
 @dsl_loc_tracing
-def memref_store_vec(vector, memref):
+def memref_store_vec(
+    vector: Vector,
+    memref: Tensor,
+) -> fly.MemRefStoreVecOp:
+    """Store ``vector`` into all elements of the tensor ``memref``, in the column-major order of its shape.
+
+    :prefer: ``fx.Tensor.store``; the member form of the same operation
+    """
     return fly.memref_store_vec(vector, memref)
 
 
 @dsl_loc_tracing
 @dsl_wrap_result
-def memref_load(memref, indices):
+def memref_load(
+    memref: Tensor,
+    indices: IntTuple,
+) -> Numeric | IntTuple:
+    """Load the element of ``memref`` at the coordinate ``indices``; a coordinate tensor gives an ``IntTuple`` coordinate.
+
+    :prefer: ``fx.Tensor.__getitem__``; ``tensor[coord]`` is the same load
+    """
     if isinstance(indices, ir.Value):
         if not _is_int_tuple_value(indices):
             indices = make_int_tuple(indices)
@@ -1409,7 +1970,15 @@ def memref_load(memref, indices):
 
 
 @dsl_loc_tracing
-def memref_store(value, memref, indices):
+def memref_store(
+    value: Numeric,
+    memref: Tensor,
+    indices: IntTuple,
+) -> fly.MemRefStoreOp:
+    """Store ``value`` into the element of ``memref`` at the coordinate ``indices``.
+
+    :prefer: ``fx.Tensor.__setitem__``; ``tensor[coord] = value`` is the same store
+    """
     from .typing import as_ir_value
 
     value = as_ir_value(value)
@@ -1434,6 +2003,8 @@ def make_fast_divmod(divisor):
     This is the only place the magic numbers are computed: on the host in a
     ``@flyc.jit`` function, which passes the result to the kernels it launches,
     or on the GPU in a kernel. ``FastDivmodDivisor`` wraps the result.
+
+    :prefer: ``fx.FastDivmodDivisor``; ``FastDivmodDivisor(n)`` calls it and keeps the divisor
     """
     from .typing import as_ir_value
 
@@ -1442,10 +2013,15 @@ def make_fast_divmod(divisor):
 
 @dsl_loc_tracing
 @dsl_wrap_result
-def fast_divmod(dividend, divisor):
-    """The quotient and remainder of ``dividend`` by the fast-divmod ``divisor``.
+def fast_divmod(
+    dividend: Int32 | Int64,
+    divisor: FastDivmodDivisor,
+) -> tuple[Int32, Int32] | tuple[Int64, Int64]:
+    """Return ``(dividend // divisor, dividend % divisor)``, dividing by the precomputed ``FastDivmodDivisor``.
 
     ``dividend`` is as wide as the divisor and in [0, 2^(width-1)).
+    ``divmod(dividend, divisor)``, ``//`` and ``%`` on a ``FastDivmodDivisor``
+    do the same and convert a narrower dividend first.
     """
     from .typing import as_ir_value
 
@@ -1455,8 +2031,8 @@ def fast_divmod(dividend, divisor):
 
 @dsl_loc_tracing
 @dsl_wrap_result
-def fast_divmod_get_divisor(divisor):
-    """The divisor the fast-divmod ``divisor`` was made of."""
+def fast_divmod_get_divisor(divisor: FastDivmodDivisor) -> Int32 | Int64:
+    """Return the integer divisor that the ``FastDivmodDivisor`` ``divisor`` was made from, as wide as it."""
     return fly.fast_divmod_get_divisor(divisor)
 
 
@@ -1466,7 +2042,20 @@ def fast_divmod_get_divisor(divisor):
 
 
 @dsl_loc_tracing
-def printf(*args, format_str=""):
+def printf(
+    *args: str | Numeric | Vector | IntTuple | Layout | ComposedLayout | Tensor,
+    format_str: str = "",
+) -> fly.PrintOp:
+    """Print from every thread that runs it, filling each ``{}`` of the leading format string with the next of ``args``.
+
+    The format string is the first argument when it is a ``str``, else
+    ``format_str``. Python values (and type names) are written into it while
+    tracing; DSL values are printed at run time.
+
+    Example:
+        fx.printf("tid={} x={}", fx.thread_idx.x, x)
+    """
+
     def _convert_printf_value(val):
         if isinstance(val, ir.Value):
             return (False, val)
@@ -1526,14 +2115,19 @@ def printf(*args, format_str=""):
 
 @dsl_loc_tracing
 def assume(result_type, dst, src):
-    """
-    WIP, unsupported for now
+    """Work in progress; unsupported for now.
+
+    :meta private:
     """
     return fly.assume(result_type, dst, src)
 
 
 @dsl_loc_tracing
-def make_tile(*args):
+def make_tile(*args: int | Layout | None | tuple) -> Tile:
+    """Build a ``Tile``, one tiler per argument: an int ``n`` (the layout ``n:1``), a ``Layout``, ``None`` or a nested tuple.
+
+    Divides and ``make_tiled_copy`` also take the plain tuple and build the tile.
+    """
     from .typing import Layout
 
     # Dynamic leaves of the layout modes, in the order fly.make_tile takes them.
@@ -1555,3 +2149,73 @@ def make_tile(*args):
     if not dyncElems:
         return static(tile_type)
     return fly.make_tile(tile_type, dyncElems)
+
+
+# The Fly dialect's MLIR types, re-exported unchanged: the assignment gives each one an attribute docstring, which the
+# binding class cannot carry. A DSL value's type is one of these; ``fx.static(T.get(...))`` materializes a static one.
+
+#
+# Private
+#
+
+
+SwizzleType = fly.SwizzleType
+"""MLIR type of a static ``Swizzle``; ``fx.static(SwizzleType.get(mask, base, shift))`` makes the swizzle value."""
+
+CoordSwizzleType = fly.CoordSwizzleType
+"""it support static op"""
+
+PointerType = fly.PointerType
+"""MLIR type of a ``Pointer``, made by ``PointerType.get(elem_ty, address_space=None, alignment=None)`` with alignment in bytes."""
+
+#
+# Public
+#
+
+IntTupleType = fly.IntTupleType
+""":meta private:"""
+
+BasisType = fly.BasisType
+""":meta private:"""
+
+TileType = fly.TileType
+""":meta private:"""
+
+LayoutType = fly.LayoutType
+""":meta private:"""
+
+ComposedLayoutType = fly.ComposedLayoutType
+""":meta private:"""
+
+MemRefType = fly.MemRefType
+""":meta private:"""
+
+CoordTensorType = fly.CoordTensorType
+""":meta private:"""
+
+CopyAtomType = fly.CopyAtomType
+""":meta private:"""
+
+MmaAtomType = fly.MmaAtomType
+""":meta private:"""
+
+TiledCopyType = fly.TiledCopyType
+""":meta private:"""
+
+TiledMmaType = fly.TiledMmaType
+""":meta private:"""
+
+CopyOpUniversalCopyType = fly.CopyOpUniversalCopyType
+""":meta private:"""
+
+CopyOpUniversalAtomicType = fly.CopyOpUniversalAtomicType
+""":meta private:"""
+
+MmaOpUniversalFMAType = fly.MmaOpUniversalFMAType
+""":meta private:"""
+
+FastDivModType = fly.FastDivModType
+""":meta private:"""
+
+has_none = fly.has_none
+""":meta private:"""

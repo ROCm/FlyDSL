@@ -6726,6 +6726,18 @@ def test_lazy_rescale_survives_a_wide_score_range(k_scale):
     ), f"lazy rel L2 {rel(lazy):.3e} is worse than eager {rel(eager):.3e} at k_scale={k_scale}"
 
 
+def test_bf16_generic_output_is_not_biased():
+    """bf16 P is rounded to nearest, so large outputs carry no bias."""
+    if get_rocm_arch() != "gfx950":
+        pytest.skip("off gfx950 the generic kernel still truncates bf16 P")
+    torch.manual_seed(0)
+    q, k, v = (torch.randn(4, 128, 16, 128, device="cuda", dtype=torch.bfloat16) for _ in range(3))
+    out = flydsl_flash_attn_func(q, k, v, causal=True).float()
+    ref = pytorch_ref_attention(q, k, v, causal=True)
+    large = ref.abs() >= ref.abs().flatten().kthvalue(int(0.9 * ref.numel())).values
+    assert abs(((out - ref)[large] / ref[large]).mean().item()) < 5e-4
+
+
 @_requires_gfx950
 def test_fp8_lazy_rescale_keeps_the_running_max_monotonic():
     """Successive downward rebases must not multiply into an overflow.
