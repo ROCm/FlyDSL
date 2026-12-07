@@ -1,20 +1,35 @@
 {
  "schema": 1,
- "updated": "2026-12-07T03:33:52Z",
+ "updated": "2026-12-07T03:45:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47744250904,
+   "pr": 1583,
+   "commit": "8c0b136d3baba0ae4450b7e550ffbaa04670e20f",
+   "branch": "codegen-options-direct",
+   "event": "pull_request",
+   "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47744250904",
+   "created_at": "2026-12-07T03:42:43Z",
+   "updated_at": "2026-12-07T03:43:01Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 47743039213,
    "pr": 1562,
    "commit": "cc237c78580c0a5f7baa9977f42494afe885191f",
    "branch": "jli/gfx1250-strict-w4-compat",
    "event": "pull_request",
-   "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
+   "title": "[gfx1250-strict][compiler] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
    "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47743039213",
    "created_at": "2026-12-07T03:32:06Z",
-   "updated_at": "2026-12-07T03:32:20Z",
+   "updated_at": "2026-12-07T03:34:19Z",
    "actor": "jli-melchior",
    "jobs": []
   },
@@ -24,7 +39,7 @@
    "commit": "cd923c03c9fe64c16645677387f64f026c5a31ca",
    "branch": "jli/gfx1250-strict-w4-compat",
    "event": "pull_request",
-   "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
+   "title": "[gfx1250-strict][compiler] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
    "status": "completed",
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742675090",
@@ -40,11 +55,11 @@
    "branch": "codegen-options-direct",
    "event": "pull_request",
    "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742667646",
    "created_at": "2026-12-07T03:28:51Z",
-   "updated_at": "2026-12-07T03:30:27Z",
+   "updated_at": "2026-12-07T03:43:01Z",
    "actor": "jli-melchior",
    "jobs": []
   },
@@ -55,13 +70,41 @@
    "branch": "fix/flydsl-test-ci",
    "event": "pull_request",
    "title": "[CI] Wait for the Docker daemon; count a downstream test failure only if the image's own FlyDSL passes it",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837",
    "created_at": "2026-12-07T03:24:27Z",
-   "updated_at": "2026-12-07T03:25:17Z",
+   "updated_at": "2026-12-07T03:36:53Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T03:37:15Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837/job/146380179636"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T03:37:04Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837/job/146380179716"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T03:37:14Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837/job/146380179748"
+    }
+   ]
   },
   {
    "run_id": 47742083403,
@@ -1849,52 +1892,6 @@
    "updated_at": "2026-12-02T13:46:19Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 46885159826,
-   "pr": 1562,
-   "commit": "7dd0c6543a286d6b1ab37fb9e6dfdabd2d5a4c03",
-   "branch": "jli/gfx1250-strict-w4-compat",
-   "event": "pull_request",
-   "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826",
-   "created_at": "2026-12-02T12:50:27Z",
-   "updated_at": "2026-12-02T14:26:45Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T13:10:53Z",
-     "completed_at": "2026-12-02T13:19:47Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671549"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T13:18:38Z",
-     "completed_at": "2026-12-02T13:45:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671606",
-     "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T13:11:42Z",
-     "completed_at": "2026-12-02T14:26:45Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671982"
-    }
-   ]
   }
  ]
 }
