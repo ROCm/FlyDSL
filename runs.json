@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-07T09:41:07Z",
+ "updated": "2026-12-07T09:43:16Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47792429084,
+   "pr": 1589,
+   "commit": "6e0338cc039c7868edc932b5b43db7dc68eac763",
+   "branch": "pr/refactor-ktrace-dialect",
+   "event": "pull_request",
+   "title": "[Dialect][Ktrace] Rename the fly_ktrace dialect to ktrace",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792429084",
+   "created_at": "2026-12-07T09:40:50Z",
+   "updated_at": "2026-12-07T09:41:21Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 47792258668,
+   "pr": null,
+   "commit": "5752dfac316938d16cd4a07ae9e65ce15c5cd764",
+   "branch": "main",
+   "event": "push",
+   "title": "[Kernel][Bugfix] Bound the MXFP8 8-wave scale readers to whole 32-row\u2026",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792258668",
+   "created_at": "2026-12-07T09:39:52Z",
+   "updated_at": "2026-12-07T09:41:21Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47792168519,
    "pr": 1581,
@@ -40,11 +70,11 @@
    "branch": "pr/refactor-ktrace-dialect",
    "event": "pull_request",
    "title": "[Dialect][Ktrace] Rename the fly_ktrace dialect to ktrace",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47790899478",
    "created_at": "2026-12-07T09:31:52Z",
-   "updated_at": "2026-12-07T09:34:05Z",
+   "updated_at": "2026-12-07T09:41:11Z",
    "actor": "sjfeng1999",
    "jobs": []
   },
@@ -132,10 +162,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-07T09:13:54Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T09:41:25Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47785260627/job/146522382668"
     },
     {
@@ -229,11 +259,11 @@
    "branch": "main",
    "event": "push",
    "title": "[DSL] Document the flydsl.expr API with summaries and type annotation\u2026",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47778589564",
    "created_at": "2026-12-07T08:14:50Z",
-   "updated_at": "2026-12-07T09:37:24Z",
+   "updated_at": "2026-12-07T09:40:03Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -711,7 +741,7 @@
   },
   {
    "run_id": 47742675090,
-   "pr": 1562,
+   "pr": null,
    "commit": "cd923c03c9fe64c16645677387f64f026c5a31ca",
    "branch": "jli/gfx1250-strict-w4-compat",
    "event": "pull_request",
@@ -1862,36 +1892,6 @@
      "bench_skipped": "host MI350 != MI355"
     }
    ]
-  },
-  {
-   "run_id": 47191691280,
-   "pr": 1565,
-   "commit": "4121f6ce4ec7688fab27ad2e939446bf84d20749",
-   "branch": "pr/docs-expr-api-docstrings",
-   "event": "pull_request",
-   "title": "[DSL] Document the flydsl.expr API with summaries and type annotations",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47191691280",
-   "created_at": "2026-12-03T20:03:01Z",
-   "updated_at": "2026-12-07T06:54:50Z",
-   "actor": "jhinpan",
-   "jobs": []
-  },
-  {
-   "run_id": 47174264982,
-   "pr": null,
-   "commit": "a085a00598330ba8d3e9cbf9526d990e23f9fc92",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47174264982",
-   "created_at": "2026-12-03T18:28:55Z",
-   "updated_at": "2026-12-03T19:46:24Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
