@@ -147,15 +147,15 @@ def assemble(asm_path: Path, arch: str, clang: Path = None) -> bytes:
             # Default: in-process assembly — same LLVM as the compiler.
             _assemble_in_process(asm_path, obj, triple, arch)
 
-        if clang is not None and not HAS_INPROCESS_LLD:
+        if HAS_INPROCESS_LLD:
+            _link_in_process(obj, out)
+        else:
             lld = _rocm_path() / "llvm" / "bin" / "ld.lld"
             if not lld.is_file():
                 sys.exit(f"inject_asm: {lld} is missing")
             proc = subprocess.run([str(lld), "-shared", str(obj), "-o", str(out)], capture_output=True, text=True)
             if proc.returncode != 0:
                 sys.exit(f"inject_asm: linking {asm_path} failed:\n{proc.stderr.strip()}")
-        else:
-            _link_in_process(obj, out)
         return out.read_bytes()
 
 
