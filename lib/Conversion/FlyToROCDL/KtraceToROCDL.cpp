@@ -15,17 +15,17 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
-#include "flydsl/Conversion/FlyKtraceToROCDL/FlyKtraceToROCDL.h"
+#include "flydsl/Conversion/FlyToROCDL/FlyToROCDL.h"
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
-#include "flydsl/Dialect/FlyKtrace/IR/Dialect.h"
+#include "flydsl/Dialect/Ktrace/IR/Dialect.h"
 
 namespace mlir {
-#define GEN_PASS_DEF_FLYKTRACETOROCDLCONVERSIONPASS
-#include "flydsl/Conversion/FlyKtraceToROCDL/Passes.h.inc"
+#define GEN_PASS_DEF_KTRACETOROCDLCONVERSIONPASS
+#include "flydsl/Conversion/FlyToROCDL/Passes.h.inc"
 } // namespace mlir
 
 using namespace mlir;
-using namespace mlir::fly_ktrace;
+using namespace mlir::ktrace;
 
 namespace {
 
@@ -152,8 +152,7 @@ void storeToRegion(OpBuilder &b, Location loc, const KernelTraceState &st, Value
 
 FailureOr<BufferLayout> bufferLayout(Operation *root, int64_t capacitySlots, int64_t partitions) {
   if (partitions < 1 || !llvm::isPowerOf2_64(partitions))
-    return root->emitError("ktrace: fly_ktrace.partitions must be a power of two, got ")
-           << partitions;
+    return root->emitError("ktrace: ktrace.partitions must be a power of two, got ") << partitions;
   int64_t headerSlots = kCursorStrideSlots * (partitions + 1);
   int64_t waveSlots = capacitySlots + 1 - headerSlots;
   if (waveSlots < 2)
@@ -569,7 +568,7 @@ LogicalResult legalizeTokenTypes(Operation *root) {
 
   TypeConverter converter;
   converter.addConversion([](Type t) { return t; });
-  converter.addConversion([i32](fly_ktrace::TokenType) { return i32; });
+  converter.addConversion([i32](ktrace::TokenType) { return i32; });
   auto materialize = [](OpBuilder &b, Type resultType, ValueRange inputs, Location loc) -> Value {
     return UnrealizedConversionCastOp::create(b, loc, resultType, inputs).getResult(0);
   };
@@ -595,7 +594,7 @@ LogicalResult legalizeTokenTypes(Operation *root) {
       return;
     if (!cast.getOperand(0).getType().isInteger(32))
       return;
-    if (!isa<fly_ktrace::TokenType>(cast.getResult(0).getType()))
+    if (!isa<ktrace::TokenType>(cast.getResult(0).getType()))
       return;
     cast.getResult(0).replaceAllUsesWith(cast.getOperand(0));
     dead.push_back(cast);
@@ -605,8 +604,8 @@ LogicalResult legalizeTokenTypes(Operation *root) {
   return success();
 }
 
-struct FlyKtraceToROCDLConversionPass
-    : public impl::FlyKtraceToROCDLConversionPassBase<FlyKtraceToROCDLConversionPass> {
+struct KtraceToROCDLConversionPass
+    : public impl::KtraceToROCDLConversionPassBase<KtraceToROCDLConversionPass> {
   using Base::Base;
 
   void runOnOperation() override {
@@ -619,7 +618,7 @@ struct FlyKtraceToROCDLConversionPass
 
     llvm::StringMap<uint32_t> ids;
     uint32_t nextId = 1;
-    if (auto known = root->getAttrOfType<DictionaryAttr>("fly_ktrace.known_event_names")) {
+    if (auto known = root->getAttrOfType<DictionaryAttr>("ktrace.known_event_names")) {
       for (NamedAttribute kv : known) {
         auto v = dyn_cast<IntegerAttr>(kv.getValue());
         if (!v)
@@ -653,17 +652,17 @@ struct FlyKtraceToROCDLConversionPass
         return WalkResult::interrupt();
 
       int64_t capacitySlots = kDefaultCapacitySlots;
-      if (auto attr = root->getAttrOfType<IntegerAttr>("fly_ktrace.capacity_slots"))
+      if (auto attr = root->getAttrOfType<IntegerAttr>("ktrace.capacity_slots"))
         capacitySlots = attr.getInt();
       int64_t partitions = 1;
-      if (auto attr = root->getAttrOfType<IntegerAttr>("fly_ktrace.partitions"))
+      if (auto attr = root->getAttrOfType<IntegerAttr>("ktrace.partitions"))
         partitions = attr.getInt();
       FailureOr<BufferLayout> layout = bufferLayout(kernel, capacitySlots, partitions);
       if (failed(layout))
         return WalkResult::interrupt();
 
       StringRef blocksSpec;
-      if (auto attr = root->getAttrOfType<StringAttr>("fly_ktrace.blocks"))
+      if (auto attr = root->getAttrOfType<StringAttr>("ktrace.blocks"))
         blocksSpec = attr.getValue();
 
       FailureOr<KernelTraceState> st = emitPrologue(kernel, *layout, blocksSpec);
@@ -730,7 +729,7 @@ struct FlyKtraceToROCDLConversionPass
       entries.reserve(ids.size());
       for (const auto &kv : ids)
         entries.emplace_back(b.getStringAttr(kv.getKey()), b.getI32IntegerAttr(kv.getValue()));
-      root->setAttr("fly_ktrace.event_names", b.getDictionaryAttr(entries));
+      root->setAttr("ktrace.event_names", b.getDictionaryAttr(entries));
     }
   }
 };

@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 FlyDSL Project Contributors
 
-#ifndef FLYKTRACE_OPS
-#define FLYKTRACE_OPS
+#ifndef KTRACE_OPS
+#define KTRACE_OPS
 
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
-include "flydsl/Dialect/FlyKtrace/IR/Dialect.td"
-include "flydsl/Dialect/FlyKtrace/IR/TypeDefs.td"
+include "flydsl/Dialect/Ktrace/IR/Dialect.td"
+include "flydsl/Dialect/Ktrace/IR/TypeDefs.td"
 
-class FlyKtrace_Op<string mnemonic, list<Trait> traits = []>
-    : Op<FlyKtrace_Dialect, mnemonic, traits>;
+class Ktrace_Op<string mnemonic, list<Trait> traits = []>
+    : Op<Ktrace_Dialect, mnemonic, traits>;
 
-def FlyKtrace_MarkOp : FlyKtrace_Op<"mark"> {
+def Ktrace_MarkOp : Ktrace_Op<"mark"> {
   let summary = "Record one point event.";
   let description = [{
     Expands to one timestamped record per wave, in the next slot of the wave's
@@ -42,7 +42,7 @@ def FlyKtrace_MarkOp : FlyKtrace_Op<"mark"> {
   }];
 }
 
-def FlyKtrace_RangePushOp : FlyKtrace_Op<"range_push"> {
+def Ktrace_RangePushOp : Ktrace_Op<"range_push"> {
   let summary = "Open a stack range, closed by the next range_pop.";
   let description = [{
     Same record shape as `mark`, with a different kind byte. Push and pop pair
@@ -59,7 +59,7 @@ def FlyKtrace_RangePushOp : FlyKtrace_Op<"range_push"> {
   }];
 }
 
-def FlyKtrace_RangePopOp : FlyKtrace_Op<"range_pop"> {
+def Ktrace_RangePopOp : Ktrace_Op<"range_pop"> {
   let summary = "Close the innermost open range_push.";
   let description = [{
     Carries no event name: the host takes the name from the matching push, so
@@ -75,7 +75,7 @@ def FlyKtrace_RangePopOp : FlyKtrace_Op<"range_pop"> {
   }];
 }
 
-def FlyKtrace_RangeStartOp : FlyKtrace_Op<"range_start"> {
+def Ktrace_RangeStartOp : Ktrace_Op<"range_start"> {
   let summary = "Open a token range, closed by range_stop with the returned token.";
   let description = [{
     Returns the slot its own record occupies, so `range_stop` can pair on it.
@@ -95,7 +95,7 @@ def FlyKtrace_RangeStartOp : FlyKtrace_Op<"range_start"> {
   }];
 }
 
-def FlyKtrace_RangeStopOp : FlyKtrace_Op<"range_stop"> {
+def Ktrace_RangeStopOp : Ktrace_Op<"range_stop"> {
   let summary = "Close the range opened by a token.";
   let description = [{
     The token operand becomes the record's start_slot field, which is what the
@@ -119,7 +119,7 @@ def FlyKtrace_RangeStopOp : FlyKtrace_Op<"range_stop"> {
   }];
 }
 
-def FlyKtrace_InactiveTokenOp : FlyKtrace_Op<"inactive_token", [Pure]> {
+def Ktrace_InactiveTokenOp : Ktrace_Op<"inactive_token", [Pure]> {
   let summary = "A token that records nothing, for seeding a loop-carried range.";
   let description = [{
     Produces a token whose `range_stop` must not write a record, for the idiom

@@ -43,14 +43,14 @@ class RocmKtraceBackend:
         i32 = ir.IntegerType.get_signless(32)
         attrs = module.operation.attributes
         capacity_slots = self.buffer_config()
-        attrs["fly_ktrace.capacity_slots"] = ir.IntegerAttr.get(i32, capacity_slots)
-        attrs["fly_ktrace.partitions"] = ir.IntegerAttr.get(i32, _format.layout(capacity_slots).partitions)
+        attrs["ktrace.capacity_slots"] = ir.IntegerAttr.get(i32, capacity_slots)
+        attrs["ktrace.partitions"] = ir.IntegerAttr.get(i32, _format.layout(capacity_slots).partitions)
         if known_names:
-            attrs["fly_ktrace.known_event_names"] = ir.DictAttr.get(
+            attrs["ktrace.known_event_names"] = ir.DictAttr.get(
                 {name: ir.IntegerAttr.get(i32, ident) for name, ident in known_names.items()}
             )
         if blocks:
-            attrs["fly_ktrace.blocks"] = ir.StringAttr.get(blocks)
+            attrs["ktrace.blocks"] = ir.StringAttr.get(blocks)
 
     def check_outside_capture(self) -> None:
         torch = sys.modules.get("torch")

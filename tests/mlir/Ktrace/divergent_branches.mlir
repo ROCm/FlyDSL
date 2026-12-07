@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 FlyDSL Project Contributors
 
-// RUN: %fly-opt %s --convert-fly-ktrace-to-rocdl | FileCheck %s
+// RUN: %fly-opt %s --convert-ktrace-to-rocdl | FileCheck %s
 
 module attributes {gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
@@ -37,15 +37,15 @@ module attributes {gpu.container_module} {
       // CHECK: llvm.store {{.*}}, %[[COUNT]]
       // CHECK-NEXT: arith.addi %[[SECOND]], %[[SECOND]]
       %r = scf.if %cond -> (i32) {
-        fly_ktrace.mark "upper"
+        ktrace.mark "upper"
         scf.yield %a : i32
       } else {
-        fly_ktrace.mark "lower"
+        ktrace.mark "lower"
         scf.yield %b : i32
       }
       %sum = arith.addi %r, %r : i32
       %wide = arith.extui %sum : i32 to i64
-      fly_ktrace.mark "after" payload %wide : i64
+      ktrace.mark "after" payload %wide : i64
       gpu.return
     }
 
@@ -70,10 +70,10 @@ module attributes {gpu.container_module} {
       // CHECK: scf.yield %[[B]] : !fly.ptr<f32, global>
       // CHECK: fly.ptr.load(%[[SECOND]])
       %p = scf.if %cond -> (!fly.ptr<f32, global>) {
-        fly_ktrace.mark "upper"
+        ktrace.mark "upper"
         scf.yield %a : !fly.ptr<f32, global>
       } else {
-        fly_ktrace.mark "lower"
+        ktrace.mark "lower"
         scf.yield %b : !fly.ptr<f32, global>
       }
       %v = fly.ptr.load(%p) : (!fly.ptr<f32, global>) -> f32
@@ -94,9 +94,9 @@ module attributes {gpu.container_module} {
       // CHECK-NOT: scf.if
       // CHECK: gpu.return
       scf.if %cond {
-        fly_ktrace.mark "upper"
+        ktrace.mark "upper"
       }
-      fly_ktrace.mark "after"
+      ktrace.mark "after"
       gpu.return
     }
 
@@ -113,7 +113,7 @@ module attributes {gpu.container_module} {
       // CHECK-NEXT: llvm.mlir.constant(0 : i32)
       // CHECK-NEXT: llvm.call_intrinsic "llvm.amdgcn.wave.reduce.umax"(%[[SEEN]]
       scf.for %i = %c0 to %n step %c1 {
-        fly_ktrace.mark "iter"
+        ktrace.mark "iter"
       }
       gpu.return
     }

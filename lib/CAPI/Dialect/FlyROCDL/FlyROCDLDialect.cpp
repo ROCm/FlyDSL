@@ -17,9 +17,7 @@ MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(FlyROCDL, fly_rocdl, mlir::fly_rocdl::FlyR
 
 void mlirRegisterConvertROCDLMathOpsPass(void) { mlir::registerConvertROCDLMathOpsPass(); }
 void mlirRegisterFlyToROCDLConversionPass(void) { mlir::registerFlyToROCDLConversionPass(); }
-void mlirRegisterFlyKtraceToROCDLConversionPass(void) {
-  mlir::registerFlyKtraceToROCDLConversionPass();
-}
+void mlirRegisterKtraceToROCDLConversionPass(void) { mlir::registerKtraceToROCDLConversionPass(); }
 void mlirRegisterFlyEmitGPUBinaryPass(void) { mlir::registerFlyEmitGPUBinaryPass(); }
 
 bool flydsl_has_inprocess_lld(void) {
@@ -54,7 +52,7 @@ void flydsl_register_rocdl_passes(void) {
   mlirRegisterFlyToROCDLConversionPass();
   mlirRegisterFlyEmitGPUBinaryPass();
   mlir::fly_rocdl::registerFlyROCDLPasses();
-  mlirRegisterFlyKtraceToROCDLConversionPass();
+  mlirRegisterKtraceToROCDLConversionPass();
 }
 
 MlirStringRef mlirFlyROCDLGetROCMPath(void) { return wrap(mlir::ROCDL::getROCMPath()); }

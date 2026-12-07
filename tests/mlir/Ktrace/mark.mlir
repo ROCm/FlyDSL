@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 FlyDSL Project Contributors
 
-// RUN: %fly-opt %s --convert-fly-ktrace-to-rocdl | FileCheck %s
-// RUN: %fly-opt %s --convert-fly-ktrace-to-rocdl | FileCheck %s --check-prefix=COUNTS
+// RUN: %fly-opt %s --convert-ktrace-to-rocdl | FileCheck %s
+// RUN: %fly-opt %s --convert-ktrace-to-rocdl | FileCheck %s --check-prefix=COUNTS
 
 module attributes {gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
@@ -50,7 +50,7 @@ module attributes {gpu.container_module} {
       // COUNTS-NOT: scf.if
       // COUNTS-NOT: llvm.atomicrmw
       // COUNTS: gpu.return
-      fly_ktrace.mark "tick"
+      ktrace.mark "tick"
       gpu.return
     }
   }
