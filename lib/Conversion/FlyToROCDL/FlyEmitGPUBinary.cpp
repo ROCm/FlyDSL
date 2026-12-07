@@ -11,11 +11,13 @@
 
 #ifdef FLYDSL_HAS_LLD_LIBRARY
 #include "mlir/Target/LLVM/ROCDL/Utils.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/CrashRecoveryContext.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "lld/Common/Driver.h"
@@ -155,6 +157,15 @@ gpu::KernelTableAttr getKernelTable(MLIRContext *context, ArrayRef<gpu::KernelMe
   return gpu::KernelTableAttr::get(context, kernels);
 }
 
+// Properties of a linked object: the assembly text it was assembled from, and
+// the SHA-256 of the object.  A dump made by running code generation again is
+// another compile and can select other instructions than the ones in the
+// object, so the text of the compile that produced the object travels with it.
+// The digest ties the text to that object: a tool that replaces the object and
+// carries its properties over leaves a text that no longer matches.
+constexpr llvm::StringLiteral kIsaProperty = "isa";
+constexpr llvm::StringLiteral kIsaObjectDigestProperty = "isa_object_sha256";
+
 // Replace every ROCDL assembly object of `binary` with the linked fatbin.
 //
 // Called both after an in-process `gpu-module-to-binary{format=isa}` and after
@@ -194,12 +205,20 @@ LogicalResult compileAssemblyObjects(gpu::BinaryOp binary, const KernelEntries &
     if (entries != kernelEntries.end())
       kernels = getKernelTable(binary.getContext(), entries->second, *hsaco);
 
+    Builder builder(binary.getContext());
+    StringRef linked(hsaco->data(), hsaco->size());
+    NamedAttrList properties(object.getProperties());
+    properties.set(kIsaProperty, object.getObject());
+    properties.set(
+        kIsaObjectDigestProperty,
+        builder.getStringAttr(llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(linked)),
+                                          /*LowerCase=*/true)));
+
     // Tag the HSACO as `bin`, matching what upstream ROCDL serialization emits
     // for format=fatbin (it downgrades fatbin to binary).
     compiled.push_back(gpu::ObjectAttr::get(
-        object.getTarget(), gpu::CompilationTarget::Binary,
-        StringAttr::get(binary.getContext(), StringRef(hsaco->data(), hsaco->size())),
-        object.getProperties(), kernels));
+        object.getTarget(), gpu::CompilationTarget::Binary, builder.getStringAttr(linked),
+        properties.getDictionary(binary.getContext()), kernels));
     changed = true;
   }
 

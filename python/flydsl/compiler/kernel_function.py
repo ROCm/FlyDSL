@@ -3,6 +3,7 @@
 
 import inspect
 import threading
+import warnings
 import weakref
 from contextlib import contextmanager
 from functools import partial
@@ -115,6 +116,13 @@ def _attach_attrs(op, unit_attrs: Optional[List[str]], value_attrs: Optional[Dic
         for name, value in value_attrs.items():
             if value is None:
                 continue
+            if name == "passthrough":
+                # The GPU-to-ROCDL conversion drops this attribute; only the dialect-prefixed one reaches LLVM.
+                warnings.warn(
+                    "the value attribute 'passthrough' has no effect: only 'llvm.passthrough' reaches the code "
+                    "generator, the unprefixed name is dropped. fix: write the attribute as 'llvm.passthrough'",
+                    stacklevel=3,
+                )
             op.attributes[name] = convert_to_mlir_attr(value)
 
 
@@ -165,11 +173,50 @@ def _normalize_dim(dim: DimType) -> Tuple[DimValueType, DimValueType, DimValueTy
 # =============================================================================
 
 
+#: The compile-hint keys the compiler reads. A key outside it changes nothing in the build, so it is refused:
+#: a misspelt ``waves_per_eu`` would otherwise leave the kernel at the default occupancy without a word.
+#: ``ktrace`` and ``ktrace_blocks`` are set by the trace capture window, not by a kernel.
+KNOWN_COMPILE_HINTS = frozenset(
+    {
+        "waves_per_eu",
+        "llvm_options",
+        "fast_fp_math",
+        "unsafe_fp_math",
+        "fastmath",
+        "check_resource_limits",
+        "maxnreg",
+        "ktrace",
+        "ktrace_blocks",
+    }
+)
+
+
+def check_compile_hint_keys(layer) -> None:
+    """Raise ``ValueError`` for a key of ``layer`` that no part of the compiler reads."""
+    if not layer:
+        return
+    unknown = [key for key in layer if key not in KNOWN_COMPILE_HINTS]
+    if not unknown:
+        return
+    import difflib
+
+    lines = []
+    for key in unknown:
+        near = difflib.get_close_matches(str(key), sorted(KNOWN_COMPILE_HINTS), n=1) if isinstance(key, str) else []
+        lines.append(f"{key!r}" + (f" (did you mean {near[0]!r}?)" if near else ""))
+    raise ValueError(
+        f"unknown compile hint{'s' if len(unknown) > 1 else ''}: {', '.join(lines)}. "
+        f"The compiler reads {', '.join(sorted(KNOWN_COMPILE_HINTS))}; any other key changes nothing. "
+        "fix: use one of those keys, or drop the entry"
+    )
+
+
 def merge_compile_hints(*layers) -> dict:
-    """Shallow-merge hint layers; later non-None values win."""
+    """Shallow-merge hint layers; later non-None values win. A key the compiler does not read is an error."""
     merged = {}
     for layer in layers:
         if layer:
+            check_compile_hint_keys(layer)
             merged.update((key, value) for key, value in layer.items() if value is not None)
     return merged
 

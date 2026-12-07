@@ -37,6 +37,9 @@ class EnvOption(Generic[T]):
     def parse_value(self, raw: str) -> T:
         raise NotImplementedError
 
+    def invalid_text(self, value: T) -> str:
+        return f"Invalid value for environment variable {self.env_var}: {value!r}"
+
     def __get__(self, obj: Optional[object], objtype: Optional[type] = None) -> T:
         if obj is None:
             return self  # type: ignore
@@ -57,7 +60,7 @@ class EnvOption(Generic[T]):
             raise ValueError(f"Failed to parse environment variable {self.env_var}={raw!r}: {e}") from e
 
         if self.validator is not None and not self.validator(value):
-            raise ValueError(f"Invalid value for environment variable {self.env_var}: {value!r}")
+            raise ValueError(self.invalid_text(value))
 
         return value
 
@@ -127,6 +130,17 @@ class OptStr(EnvOption[str]):
 
     def parse_value(self, raw: str) -> str:
         return raw
+
+    def invalid_text(self, value: str) -> str:
+        if not self.choices:
+            return super().invalid_text(value)
+        named = [repr(choice) for choice in self.choices if choice]
+        allowed = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " or " + named[-1]
+        unset = ", or is unset" if "" in self.choices else ""
+        return (
+            f"Invalid value for environment variable {self.env_var}: {value!r}; it takes {allowed}{unset}. "
+            "fix: set one of them" + (", or unset it" if unset else "")
+        )
 
 
 E = TypeVar("E", int, str)

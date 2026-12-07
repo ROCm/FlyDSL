@@ -10,6 +10,7 @@ import pickle
 import threading
 import time
 import types
+import warnings
 from collections import namedtuple
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -142,7 +143,6 @@ def _create_mlir_context(*, load_dialects=True):
 # resolved GPUTarget*. Their current values enter the hot cache key so
 # cross-process / cross-config artifacts don't collide.
 _CACHE_INVALIDATING_ENV_VARS = (
-    "FLYDSL_COMPILE_OPT_LEVEL",
     "FLYDSL_COMPILE_BACKEND",
     "FLYDSL_COMPILE_LLVM_DIR",
     "FLYDSL_DEBUG_ENABLE_DEBUG_INFO",
@@ -177,10 +177,29 @@ _TARGET_CACHE_INVALIDATING_ENV_VARS_ENCODED = {
 }
 
 
+# Set in the environment but read by no compile step: it neither changes the code nor belongs in a cache key.
+_INERT_ENV_VAR = "FLYDSL_COMPILE_OPT_LEVEL"
+_inert_env_warned = False
+
+
+def _warn_inert_env() -> None:
+    global _inert_env_warned
+    if _inert_env_warned or _INERT_ENV_VAR not in os.environ:
+        return
+    _inert_env_warned = True
+    warnings.warn(
+        f"{_INERT_ENV_VAR} is set and has no effect: the compiler always optimizes at the same level and no "
+        "compile step reads the variable. fix: unset it; to change the generated code use compile hints "
+        "(waves_per_eu, llvm_options)",
+        stacklevel=3,
+    )
+
+
 def _cache_invalidating_env_values(target=None) -> tuple:
     # Re-read on every call: users may mutate os.environ mid-process (e.g.
-    # toggling FLYDSL_COMPILE_OPT_LEVEL between runs) and any caching here
+    # toggling FLYDSL_DEBUG_ENABLE_DEBUG_INFO between runs) and any caching here
     # would freeze the first observed values into every subsequent cache key.
+    _warn_inert_env()
     # ``target`` is a GPUTarget or an arch string. Target-specific vars are
     # appended only when that arch is the one they affect.
     arch = getattr(target, "arch", target)
@@ -394,14 +413,30 @@ def _extract_isa_text(mlir_asm: str) -> str:
     return "".join(chars)
 
 
-def _dump_isa(*, dump_dir: Path, ctx: ir.Context, asm: str, verify: bool, stage_name: str = "15_final_isa"):
+def _dump_isa(
+    *, dump_dir: Path, ctx: ir.Context, asm: str, verify: bool, stage_name: str = "15_final_isa", module: ir.Module
+):
     """Best-effort dump of final GPU ISA/assembly (.s).
 
-    Runs ``gpu-module-to-binary{format=isa}`` on a *cloned* module so the
-    main compilation is not affected.  The raw ISA text is extracted from the
-    MLIR ``assembly = "..."`` attribute and written as a clean ``.s`` file.
+    Writes the assembly text the compiled ``module`` keeps with its code
+    objects: the text they were assembled from, so the file is the code that
+    runs.
+
+    A module that keeps none (a build without in-process LLD) gets the text of
+    ``gpu-module-to-binary{format=isa}`` run on a *cloned* module instead,
+    extracted from the MLIR ``assembly = "..."`` attribute.  That is a second
+    code generation and can select other instructions than the binary holds.
     """
     try:
+        from .jit_executor import _kept_assembly, _loaded_objects
+
+        kept = list(_loaded_objects(module, _kept_assembly).values())
+        if kept and None not in kept:
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            out = dump_dir / f"{stage_name}.s"
+            out.write_text("".join(kept), encoding="utf-8")
+            return out
+
         mod = ir.Module.parse(asm, context=ctx)
         di_pass = (
             "ensure-debug-info-scope-on-llvm-func{emission-kind=LineTablesOnly}," if env.debug.enable_debug_info else ""
@@ -692,6 +727,7 @@ class MlirCompiler:
                                 asm=asm_for_isa,
                                 verify=env.debug.enable_verifier,
                                 stage_name=isa_stage,
+                                module=module,
                             )
                         if isa_out is not None:
                             print(f"[flydsl.compile] dump {isa_stage} -> {isa_out}")
@@ -1436,6 +1472,10 @@ class CompiledFunction:
     def binaries(self) -> Dict[str, bytes]:
         """GPU code objects of this specialization, keyed by ``gpu.binary`` symbol name."""
         return self._keepalive.binaries()
+
+    def assembly(self) -> Dict[str, str]:
+        """Assembly text the GPU code objects of this specialization were assembled from, keyed like :meth:`binaries`."""
+        return self._keepalive.assembly()
 
     def export_to_c(self, file_path: str, file_name: str, function_prefix: str = "") -> Dict[str, Any]:
         """Export this specialization as a standalone ``.o`` and C header.
