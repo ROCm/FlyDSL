@@ -429,10 +429,10 @@ class RocmBackend(BaseBackend):
             )
 
         waves_per_eu = compile_hints.get("waves_per_eu")
-        if waves_per_eu is None:
+        wpe_str = None if waves_per_eu is None else _normalize_waves_per_eu(waves_per_eu)
+        if wpe_str is None:
             return
 
-        wpe_str = _normalize_waves_per_eu(waves_per_eu)
         with module.context:
             from ..._mlir import ir as _ir
 
