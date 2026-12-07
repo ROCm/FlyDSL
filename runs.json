@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-07T08:26:30Z",
+ "updated": "2026-12-07T08:30:56Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,7 +14,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47779909984",
    "created_at": "2026-12-07T08:23:30Z",
-   "updated_at": "2026-12-07T08:24:04Z",
+   "updated_at": "2026-12-07T08:25:28Z",
    "actor": "jli-melchior",
    "jobs": []
   },
@@ -40,13 +40,41 @@
    "branch": "pr/refactor-remove-smem-allocator",
    "event": "pull_request",
    "title": "[DSL] Remove the legacy SmemAllocator / SmemPtr module",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47778333339",
    "created_at": "2026-12-07T08:13:07Z",
-   "updated_at": "2026-12-07T08:14:44Z",
+   "updated_at": "2026-12-07T08:25:29Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T08:26:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47778333339/job/146497072478"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-07T08:25:29Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47778333339/job/146497072500"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T08:25:54Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47778333339/job/146497072513"
+    }
+   ]
   },
   {
    "run_id": 47777349349,
@@ -156,11 +184,11 @@
    "branch": "fix/agpr-alloc-inline-asm",
    "event": "pull_request",
    "title": "[Bugfix] Keep the AGPRs of kernels whose inline asm names them at two or more waves per EU",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47773363376",
    "created_at": "2026-12-07T07:37:46Z",
-   "updated_at": "2026-12-07T07:59:11Z",
+   "updated_at": "2026-12-07T08:28:45Z",
    "actor": "josh-schell-amd",
    "jobs": [
     {
