@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-07T11:08:00Z",
+ "updated": "2026-12-07T11:10:19Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47806908182,
+   "pr": 1585,
+   "commit": "9f24b1911cdcbf45235b466b846d66760141d9d4",
+   "branch": "fix/downstream-tests",
+   "event": "pull_request",
+   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47806908182",
+   "created_at": "2026-12-07T11:07:29Z",
+   "updated_at": "2026-12-07T11:07:45Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47795783257,
    "pr": 1590,
@@ -20,9 +35,9 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-07T10:14:27Z",
+     "started_at": "2026-12-07T11:07:04Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257/job/146556935740"
     },
@@ -38,11 +53,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-07T10:42:38Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257/job/146556935765"
+     "completed_at": "2026-12-07T11:05:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257/job/146556935765",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -114,22 +132,13 @@
    "branch": "fix/downstream-tests",
    "event": "pull_request",
    "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "completed",
-   "conclusion": "success",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600",
    "created_at": "2026-12-07T09:52:09Z",
-   "updated_at": "2026-12-07T11:05:07Z",
+   "updated_at": "2026-12-07T11:07:06Z",
    "actor": "coderfeli",
    "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T10:07:09Z",
-     "completed_at": "2026-12-07T10:15:45Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146552603367"
-    },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
@@ -137,7 +146,7 @@
      "conclusion": "success",
      "started_at": "2026-12-07T10:07:32Z",
      "completed_at": "2026-12-07T10:32:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146552603403",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586675954",
      "machine": "gbt350-odcdh2-b13-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
@@ -149,7 +158,16 @@
      "conclusion": "success",
      "started_at": "2026-12-07T10:07:31Z",
      "completed_at": "2026-12-07T11:05:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146552603488"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586676033"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T10:07:09Z",
+     "completed_at": "2026-12-07T10:15:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586676337"
     }
    ]
   },
@@ -188,10 +206,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-07T10:26:15Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T11:06:39Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985322"
     }
    ]
@@ -1907,21 +1925,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47281413750/job/144877663674"
     }
    ]
-  },
-  {
-   "run_id": 47280640348,
-   "pr": null,
-   "commit": "5cba1c3a60b7552f09cdbf672ddb1547c5fa0379",
-   "branch": "main",
-   "event": "push",
-   "title": "[Doc] Say which instructions take AGPRs, and how to choose between VG\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47280640348",
-   "created_at": "2026-12-04T06:21:09Z",
-   "updated_at": "2026-12-04T06:27:12Z",
-   "actor": "sjfeng1999",
-   "jobs": []
   }
  ]
 }
