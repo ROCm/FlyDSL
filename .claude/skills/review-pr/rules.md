@@ -578,4 +578,4 @@ Report at most one or two, and only when the diff makes them concrete.
 | HK12 | `TODO`, `FIXME`, `raise NotImplementedError` or a lone `pass` in a new branch | `⚠️ HK12: [location] — incomplete implementation in a new code path` |
 | HK13 | a new public kernel or launcher | `📝 HK13: add it to docs/prebuilt_kernels_guide.md` |
 | HK14 | `sys.path.insert` / `sys.path.append` at module level | `⚠️ HK14: sys.path mutation leaks global state — use package imports` |
-| HK15 | `buffer_ops.*` or `make_ptr(` on a `+` line in kernel code outside `kernels/common/buffer_ops.py` | `📝 HK15: raw buffer_ops / manual byte offsets are legacy — prefer fx.rocdl.make_buffer_tensor with layout ops (CLAUDE.md); for make_ptr, check the retyping` |
+| HK15 | `buffer_ops.*` or `make_ptr(` on a `+` line in kernel code outside `kernels/common/buffer_ops.py` | `📝 HK15: raw buffer_ops / manual byte offsets are legacy — prefer fx.rocdl.make_buffer_tensor with layout ops (flydsl-kernel-authoring skill); for make_ptr, check the retyping` |
