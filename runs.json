@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-07T07:59:57Z",
+ "updated": "2026-12-07T08:09:19Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47777349349,
+   "pr": 1558,
+   "commit": "2b6486c7a5c30e913c79d978f86e8b54603be860",
+   "branch": "jli/amdgpu-target-tripple",
+   "event": "pull_request",
+   "title": "[Fix] Use GPU subarch in the AMDGPU target triple",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47777349349",
+   "created_at": "2026-12-07T08:06:29Z",
+   "updated_at": "2026-12-07T08:07:16Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 47776112360,
    "pr": 1585,
@@ -14,7 +29,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47776112360",
    "created_at": "2026-12-07T07:57:46Z",
-   "updated_at": "2026-12-07T07:58:14Z",
+   "updated_at": "2026-12-07T07:59:43Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -25,13 +40,41 @@
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
    "title": "[Fix] Use GPU subarch in the AMDGPU target triple",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47774706825",
    "created_at": "2026-12-07T07:47:29Z",
-   "updated_at": "2026-12-07T07:49:44Z",
+   "updated_at": "2026-12-07T08:07:04Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-07T08:05:30Z",
+     "completed_at": "2026-12-07T08:06:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47774706825/job/146487122350"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-07T08:05:43Z",
+     "completed_at": "2026-12-07T08:06:37Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47774706825/job/146487122382"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-07T08:05:19Z",
+     "completed_at": "2026-12-07T08:06:30Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47774706825/job/146487122484"
+    }
+   ]
   },
   {
    "run_id": 47773363376,
@@ -44,9 +87,28 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47773363376",
    "created_at": "2026-12-07T07:37:46Z",
-   "updated_at": "2026-12-07T07:39:32Z",
+   "updated_at": "2026-12-07T07:59:11Z",
    "actor": "josh-schell-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-07T07:59:10Z",
+     "completed_at": "2026-12-07T08:04:33Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47773363376/job/146484114687"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T07:59:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47773363376/job/146484115267"
+    }
+   ]
   },
   {
    "run_id": 47766261443,
@@ -1918,52 +1980,6 @@
      "machine": "gbt350-odcdh2-b02-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 47057760332,
-   "pr": null,
-   "commit": "a085a00598330ba8d3e9cbf9526d990e23f9fc92",
-   "branch": "main",
-   "event": "push",
-   "title": "[DSL] Lower s_buffer_load to ptr.s.buffer.load (#1556)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47057760332",
-   "created_at": "2026-12-03T07:25:08Z",
-   "updated_at": "2026-12-03T09:31:40Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T07:47:47Z",
-     "completed_at": "2026-12-03T09:20:08Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47057760332/job/144095610075"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T07:47:46Z",
-     "completed_at": "2026-12-03T09:03:31Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47057760332/job/144095610081",
-     "machine": "cv350-1e707-c03-2",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T07:52:31Z",
-     "completed_at": "2026-12-03T08:32:05Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47057760332/job/144095610171"
     }
    ]
   }
