@@ -23,9 +23,6 @@ _SPEC = importlib.util.spec_from_file_location("inject_asm", REPO_ROOT / "tools"
 inject_asm = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(inject_asm)
 
-_CLANG = inject_asm._default_clang()
-requires_clang = pytest.mark.skipif(not _CLANG.is_file(), reason=f"clang not found at {_CLANG}")
-
 
 # _DRIVER compiles these in a child process, importing them from this file: the
 # AST rewriter reads kernels back with inspect.getsource.
@@ -106,21 +103,10 @@ def test_assemble_explains_a_clang_that_predates_the_triple(tmp_path):
     asm.write_text(ISA)
     with pytest.raises(SystemExit) as failure:
         inject_asm.assemble(asm, "gfx950", clang)
-    assert "pass --clang naming that LLVM's clang" in str(failure.value)
+    assert "in-process assembler" in str(failure.value)
     assert "amdgpu9.50-amd-amdhsa" in str(failure.value)
 
 
-def test_default_clang_prefers_the_external_llvm(tmp_path, monkeypatch):
-    clang = tmp_path / "bin" / "clang"
-    clang.parent.mkdir()
-    clang.write_text("")
-    monkeypatch.setenv("FLYDSL_COMPILE_LLVM_DIR", str(tmp_path))
-    assert inject_asm._default_clang() == clang.resolve()
-    monkeypatch.setenv("FLYDSL_COMPILE_LLVM_DIR", str(tmp_path / "missing"))
-    assert inject_asm._default_clang() == inject_asm._rocm_path() / "llvm" / "bin" / "clang"
-
-
-@requires_clang
 def test_inject_patches_and_checks(tmp_path, compile_env):
     cache, asm = tmp_path / "cache", tmp_path / "edited.s"
     env = {**os.environ, "FLYDSL_RUNTIME_CACHE_DIR": str(cache)}
@@ -146,38 +132,23 @@ def test_inject_patches_and_checks(tmp_path, compile_env):
     assert asm.with_suffix(".hsaco").read_bytes() == inject_asm.assemble(asm, "gfx950")
 
 
-@requires_clang
 def test_prepare_sets_up_a_workspace(tmp_path, monkeypatch, capsys, compile_env):
     # Exported knobs must not leak into prepare's runs: with FLYDSL_DUMP_IR the
     # caching run would write no entry, and RUN_ONLY rejects the dump run outright.
     monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
     monkeypatch.setenv("FLYDSL_RUNTIME_RUN_ONLY", "1")
-    # --clang must only assemble, leaving the link to the linker the compiler uses:
-    # a clang that links by itself uses the lld beside it, which can lay out the
-    # same code differently.
-    marker, clang = tmp_path / "clang-was-called", tmp_path / "clang"
-    clang.write_text(
-        f'#!/bin/sh\ncase " $* " in *" -c "*) ;; *) echo "asked to link" >&2; exit 1;; esac\n'
-        f'touch "{marker}"\nexec "{_CLANG}" "$@"\n'
-    )
-    clang.chmod(0o755)
     ws = tmp_path / "ws"
-    # Relative on purpose: Path("./clang") prints as "clang", which subprocess would look up on PATH.
-    monkeypatch.chdir(tmp_path)
 
-    # --clang ahead of the command: the command's own flags must not be read as ours, and ours not as the command.
-    inject_asm.main(["prepare", ws, "--clang", "./clang", "--", sys.executable, "-c", _DRIVER, "single()"])
+    inject_asm.main(["prepare", ws, "--", sys.executable, "-c", _DRIVER, "single()"])
 
     original, edited = ws / "original.s", ws / "edited.s"
     assert inject_asm.kernel_names_in_isa(original.read_text()) == {"tiny_kernel_0"}
     assert edited.read_text() == original.read_text()
     assert stat.S_IMODE(original.stat().st_mode) == 0o444
-    assert json.loads((ws / "prepare.json").read_text())["clang"] == str(clang.resolve())
-    assert marker.exists()
+    assert json.loads((ws / "prepare.json").read_text())["clang"] is None
     assert "check passed" in capsys.readouterr().out
 
 
-@requires_clang
 def test_specializations_are_refused(tmp_path, compile_env):
     """Two constexpr values launch the same symbol: the dump keeps one, the cache holds both.
 

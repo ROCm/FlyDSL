@@ -10,6 +10,9 @@
 #include "mlir/CAPI/Registration.h"
 #include "mlir/CAPI/Support.h"
 #include "mlir/Target/LLVM/ROCDL/Utils.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstdio>
 
@@ -42,6 +45,62 @@ bool flydsl_link_hsaco(const char *objectPath, const char *hsacoPath, char *erro
   if (error && errorSize)
     snprintf(error, errorSize, "%s", diag->c_str());
   return false;
+}
+
+bool flydsl_assemble_gcn(const char *asmPath, const char *objectPath, const char *triple,
+                        const char *chip, char *error, size_t errorSize) {
+  mlir::ROCDL::SerializeGPUModuleBase::init();
+
+  auto asmBuf = llvm::MemoryBuffer::getFile(asmPath, /*IsText=*/true);
+  if (!asmBuf) {
+    if (error && errorSize)
+      snprintf(error, errorSize, "failed to read %s", asmPath);
+    return false;
+  }
+
+  // assembleIsa reports target-lookup failures through InFlightDiagnostic;
+  // capture them into diagMsg via a throwaway MLIRContext.
+  std::string diagMsg;
+  mlir::MLIRContext ctx;
+  ctx.getDiagEngine().registerHandler([&](mlir::Diagnostic &diag) {
+    llvm::raw_string_ostream os(diagMsg);
+    diag.print(os);
+    return mlir::success();
+  });
+  auto emitError = [&]() -> mlir::InFlightDiagnostic {
+    return mlir::emitError(mlir::UnknownLoc::get(&ctx));
+  };
+
+  mlir::FailureOr<llvm::SmallVector<char, 0>> objectCode =
+      mlir::ROCDL::assembleIsa((*asmBuf)->getBuffer(), triple, chip,
+                               /*features=*/"", emitError);
+  if (mlir::failed(objectCode)) {
+    if (error && errorSize) {
+      if (diagMsg.empty())
+        snprintf(error, errorSize, "assembly failed for %s (triple=%s chip=%s)", asmPath, triple,
+                 chip);
+      else
+        snprintf(error, errorSize, "%s", diagMsg.c_str());
+    }
+    return false;
+  }
+
+  std::error_code ec;
+  llvm::raw_fd_ostream out(objectPath, ec, llvm::sys::fs::OF_None);
+  if (ec) {
+    if (error && errorSize)
+      snprintf(error, errorSize, "failed to write %s: %s", objectPath, ec.message().c_str());
+    return false;
+  }
+  out.write(objectCode->data(), objectCode->size());
+  out.close();
+  if (out.has_error()) {
+    out.clear_error();
+    if (error && errorSize)
+      snprintf(error, errorSize, "write error on %s", objectPath);
+    return false;
+  }
+  return true;
 }
 
 void flydsl_register_rocdl_dialects(MlirDialectRegistry registry) {
