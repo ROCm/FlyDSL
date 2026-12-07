@@ -1151,9 +1151,11 @@ jobs:
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               || contains(github.event.pull_request.labels.*.name, 'downstream')) }}
     name: ${{ matrix.name }} unit tests
-    # Informational on PRs: the downstream repos are tested at main against
-    # moving images, so a failure is not necessarily this change's. The nightly
-    # fails with them, which the README's Downstream badge shows. The GPU
+    # The downstream repos are tested at main against moving images and break
+    # there on their own, so scripts/ci_downstream.sh counts a failing test only
+    # if the image's own FlyDSL passes it. Informational on PRs: such a test may
+    # already fail on main, so the failure is not necessarily this change's. The
+    # nightly fails on them, which the README's Downstream badge shows. The GPU
     # runners are scarce, so these run nightly, on manual dispatch, and on PRs
     # labelled 'downstream' only.
     continue-on-error: ${{ github.event_name != 'schedule' }}
@@ -1183,7 +1185,7 @@ jobs:
             # code with any FlyDSL.
             test: >-
               mapfile -t tests < <(find tests -name 'test*mono*.py' -not -path 'tests/plugin/*' | sort) &&
-              python3 -m pytest -v -rs --junitxml=/downstream/report.xml "${tests[@]}"
+              python3 -m pytest -v -rs "${tests[@]}"
               --deselect tests/model_ops/test_v4_mono_index_layout.py::test_real_indexer_stages_compile
               --deselect tests/test_qwen38_mono.py::test_target_program_writes_the_rope_position_cache
               --deselect tests/test_qwen38_mono.py::test_draft_program_writes_the_rope_position_cache
@@ -1199,7 +1201,7 @@ jobs:
             # contract, forward-drift hashes, checkpoint/layer detection) and its
             # own source lint: they follow the newest SGLang image, not FlyDSL.
             test: >-
-              python3 -m pytest -v -rA --junitxml=/downstream/report.xml test/unit
+              python3 -m pytest -v -rA test/unit
               --ignore=test/unit/test_contract.py
               --ignore=test/unit/test_kimi_k3_forward_drift.py
               --ignore=test/unit/test_kimi_k31_forward_drift.py
@@ -1223,9 +1225,20 @@ jobs:
           ref: main
           path: downstream
 
+      - name: Checkout FlyDSL CI scripts
+        uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
+          GIT_CONFIG_NOSYSTEM: "1"
+        with:
+          repository: ${{ env.GITHUB_REPO_NAME }}
+          ref: ${{ env.GITHUB_COMMIT_SHA }}
+          path: flydsl-ci
+          sparse-checkout: scripts
+
       # Self-hosted workspaces persist; discard wheels and reports from earlier runs.
       - name: Remove stale files
-        run: rm -rf "${GITHUB_WORKSPACE:?}/downstream-wheels" "${GITHUB_WORKSPACE:?}/downstream/report.xml"
+        run: rm -rf "${GITHUB_WORKSPACE:?}/downstream-wheels" "${GITHUB_WORKSPACE:?}"/downstream/report*.xml
 
       - name: Download FlyDSL CI wheels
         uses: actions/download-artifact@v4
@@ -1254,6 +1267,7 @@ jobs:
           IMAGE: ${{ steps.image.outputs.image }}
         run: |
           set -euo pipefail
+          bash flydsl-ci/scripts/ci_downstream.sh pull "${IMAGE}"
           docker rm -f "${CI_CONTAINER}" >/dev/null 2>&1 || true
           if [ -f /etc/podinfo/gha-render-devices ]; then
             ci_device_flags="$(</etc/podinfo/gha-render-devices)"
@@ -1261,7 +1275,7 @@ jobs:
           else
             ci_device_args=(--device /dev/dri)
           fi
-          docker run -dt --pull always --network=host --user root --device=/dev/kfd \
+          docker run -dt --network=host --user root --device=/dev/kfd \
             "${ci_device_args[@]}" \
             -v "${GITHUB_WORKSPACE}/downstream:/downstream" \
             -v "${GITHUB_WORKSPACE}/downstream-wheels:/flydsl-ci-wheels:ro" \
@@ -1276,6 +1290,7 @@ jobs:
           set -euo pipefail
           (cd downstream-wheels/pr && sha256sum -c SHA256SUMS)
           docker exec "${CI_CONTAINER}" bash -c "set -euo pipefail; ${INSTALL_CMD}"
+          bash flydsl-ci/scripts/ci_downstream.sh save
           docker exec "${CI_CONTAINER}" bash -c 'python3 -m pip install --force-reinstall --no-deps /flydsl-ci-wheels/pr/*.whl'
           docker exec "${CI_CONTAINER}" python3 -c 'import flydsl; print("flydsl", flydsl.__version__, flydsl.__file__)'
 
@@ -1283,14 +1298,14 @@ jobs:
         timeout-minutes: 40
         env:
           TEST_CMD: ${{ matrix.test }}
-        run: docker exec "${CI_CONTAINER}" bash -c "set -euo pipefail; ${TEST_CMD}"
+        run: bash flydsl-ci/scripts/ci_downstream.sh run
 
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}-unit-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: downstream/report.xml
+          path: downstream/report*.xml
           if-no-files-found: ignore
           retention-days: 14
 
@@ -1392,9 +1407,21 @@ jobs:
     env:
       CI_CONTAINER: flydsl-vllm-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Checkout FlyDSL CI scripts
+        uses: actions/checkout@v4
+        env:
+          # Keep checkout independent of runner-local git-cache rewrites.
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
+          GIT_CONFIG_NOSYSTEM: "1"
+        with:
+          repository: ${{ env.GITHUB_REPO_NAME }}
+          ref: ${{ env.GITHUB_COMMIT_SHA }}
+          path: flydsl-ci
+          sparse-checkout: scripts
+
       # Self-hosted workspaces persist; discard wheels and reports from earlier runs.
       - name: Remove stale files
-        run: rm -rf "${GITHUB_WORKSPACE:?}/downstream-wheels" "${GITHUB_WORKSPACE:?}/downstream/report.xml"
+        run: rm -rf "${GITHUB_WORKSPACE:?}/downstream-wheels" "${GITHUB_WORKSPACE:?}"/downstream/report*.xml
 
       - name: Download FlyDSL cp314 CI wheel
         uses: actions/download-artifact@v4
@@ -1411,7 +1438,7 @@ jobs:
             | grep -oE '"name": *"nightly-aiter-[0-9a-f]+-vllm-[0-9a-f]+"' | cut -d'"' -f4 | head -n1)"
           [ -n "${tag}" ] || { echo "No nightly rocm/vllm-dev image found"; exit 1; }
           image="rocm/vllm-dev:${tag}"
-          docker pull "${image}"
+          bash flydsl-ci/scripts/ci_downstream.sh pull "${image}"
           commit="$(docker inspect -f '{{ index .Config.Labels "vllm.commit" }}' "${image}")"
           [[ "${commit}" =~ ^[0-9a-f]{40}$ ]] || { echo "${image} has no vllm.commit label"; exit 1; }
           echo "image=${image}" >>"${GITHUB_OUTPUT}"
@@ -1462,36 +1489,38 @@ jobs:
           (cd downstream-wheels && sha256sum -c SHA256SUMS)
           docker exec "${CI_CONTAINER}" bash -c 'set -euo pipefail
             mkdir -p src && mv vllm src/vllm
-            uv pip install --system -c /etc/rocm-constraints.txt -r requirements/test/rocm.txt tests/vllm_test_utils
-            python3 -m pip install --force-reinstall --no-deps /flydsl-ci-wheels/*.whl'
+            uv pip install --system -c /etc/rocm-constraints.txt -r requirements/test/rocm.txt tests/vllm_test_utils'
+          bash flydsl-ci/scripts/ci_downstream.sh save
+          docker exec "${CI_CONTAINER}" bash -c 'python3 -m pip install --force-reinstall --no-deps /flydsl-ci-wheels/*.whl'
           docker exec "${CI_CONTAINER}" python3 -c 'import flydsl, vllm; print("flydsl", flydsl.__version__, flydsl.__file__); print("vllm", vllm.__version__)'
 
       - name: Run vllm unit tests
         timeout-minutes: 60
-        run: |
-          docker exec "${CI_CONTAINER}" bash -c 'set -euo pipefail
-            python3 -m pytest -v -rs --junitxml=/downstream/report.xml \
-              tests/jit_monitor/test_flydsl_contract.py \
-              tests/kernels/attention/test_kimi_mxfp4_indexer.py \
-              tests/kernels/attention/test_minimax_m3_nvfp4_index.py \
-              tests/kernels/attention/test_minimax_m3_nvfp4_sparse_decode.py \
-              tests/kernels/attention/test_rocm_aiter_flydsl_sparse_mla.py \
-              tests/kernels/moe/test_flydsl_moe.py \
-              tests/kernels/quantization/test_rocm_mxfp8_linear.py \
-              tests/kernels/test_minimax_m3_amd_ops.py \
-              tests/kernels/test_muse_spark_rocm_decode_moe.py \
-              tests/models/qwen4_exp/test_hc_ops_amd.py \
-              tests/models/test_dsv41_mono_decode.py \
-              tests/models/test_dsv4_mono_decode.py \
-              tests/models/test_muse_spark_rocm_mono.py \
-              tests/v1/attention/test_gdn_aiter_flydsl.py'
+        env:
+          TEST_CMD: >-
+            python3 -m pytest -v -rs
+            tests/jit_monitor/test_flydsl_contract.py
+            tests/kernels/attention/test_kimi_mxfp4_indexer.py
+            tests/kernels/attention/test_minimax_m3_nvfp4_index.py
+            tests/kernels/attention/test_minimax_m3_nvfp4_sparse_decode.py
+            tests/kernels/attention/test_rocm_aiter_flydsl_sparse_mla.py
+            tests/kernels/moe/test_flydsl_moe.py
+            tests/kernels/quantization/test_rocm_mxfp8_linear.py
+            tests/kernels/test_minimax_m3_amd_ops.py
+            tests/kernels/test_muse_spark_rocm_decode_moe.py
+            tests/models/qwen4_exp/test_hc_ops_amd.py
+            tests/models/test_dsv41_mono_decode.py
+            tests/models/test_dsv4_mono_decode.py
+            tests/models/test_muse_spark_rocm_mono.py
+            tests/v1/attention/test_gdn_aiter_flydsl.py
+        run: bash flydsl-ci/scripts/ci_downstream.sh run
 
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vllm-unit-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: downstream/report.xml
+          path: downstream/report*.xml
           if-no-files-found: ignore
           retention-days: 14
 
