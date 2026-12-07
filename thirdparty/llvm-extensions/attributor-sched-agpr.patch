@@ -1,0 +1,23 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp b/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
+index 6f338455ae..2c7dc1306b 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
+@@ -1327,6 +1327,18 @@ struct AAAMDGPUMinAGPRAlloc
+ 
+         return true;
+       }
++      case Intrinsic::amdgcn_sched_agpr: {
++        // sched.agpr(value, regnum, strict): a register placement hint.
++        // Count the AGPRs it names so the budget is not set to zero.
++        auto *RegNumC = dyn_cast<ConstantInt>(CB.getArgOperand(1));
++        if (!RegNumC || RegNumC->getSExtValue() < 0)
++          return true;
++        unsigned RegIdx = RegNumC->getZExtValue();
++        unsigned NumRegs =
++            divideCeil(CB.getType()->getPrimitiveSizeInBits(), 32);
++        Maximum.takeAssumedMaximum(std::min(RegIdx + NumRegs, 256u));
++        return true;
++      }
+       // Trap-like intrinsics such as llvm.trap and llvm.debugtrap do not have
+       // the nocallback attribute, so the AMDGPU attributor can conservatively
+       // drop all implicitly-known inputs and AGPR allocation information. Make
