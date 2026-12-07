@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-07T07:33:41Z",
+ "updated": "2026-12-07T07:59:57Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47776112360,
+   "pr": 1585,
+   "commit": "ce4f6a2f6e0727e5a2663326edb7fc73def5e409",
+   "branch": "fix/downstream-tests",
+   "event": "pull_request",
+   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47776112360",
+   "created_at": "2026-12-07T07:57:46Z",
+   "updated_at": "2026-12-07T07:58:14Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 47774706825,
+   "pr": 1558,
+   "commit": "24cb79333476a6d83f40fa7c6457ee0abe7f4906",
+   "branch": "jli/amdgpu-target-tripple",
+   "event": "pull_request",
+   "title": "[Fix] Use GPU subarch in the AMDGPU target triple",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47774706825",
+   "created_at": "2026-12-07T07:47:29Z",
+   "updated_at": "2026-12-07T07:49:44Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47773363376,
+   "pr": 1586,
+   "commit": "3d4faa00e9b47126f89346c3b13a603533bb881e",
+   "branch": "fix/agpr-alloc-inline-asm",
+   "event": "pull_request",
+   "title": "[Bugfix] Keep the AGPRs of kernels whose inline asm names them at two or more waves per EU",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47773363376",
+   "created_at": "2026-12-07T07:37:46Z",
+   "updated_at": "2026-12-07T07:39:32Z",
+   "actor": "josh-schell-amd",
+   "jobs": []
+  },
   {
    "run_id": 47766261443,
    "pr": 1585,
@@ -10,11 +55,11 @@
    "branch": "fix/downstream-tests",
    "event": "pull_request",
    "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47766261443",
    "created_at": "2026-12-07T06:45:10Z",
-   "updated_at": "2026-12-07T07:30:18Z",
+   "updated_at": "2026-12-07T07:58:04Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -29,10 +74,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-07T07:21:34Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T07:58:02Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47766261443/job/146457628512"
     },
     {
@@ -1921,73 +1966,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47057760332/job/144095610171"
     }
    ]
-  },
-  {
-   "run_id": 47056486650,
-   "pr": null,
-   "commit": "32e6ba2f1f8bfd49ecec6cea7dc36438c6f1cdb8",
-   "branch": "main",
-   "event": "push",
-   "title": "[Core] Add a cast leaf operation (#1539)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47056486650",
-   "created_at": "2026-12-03T07:15:42Z",
-   "updated_at": "2026-12-03T07:25:17Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47004680496,
-   "pr": 1556,
-   "commit": "4c71c307ed2b0ac5664885b06e0137361f814f85",
-   "branch": "upstream/s-buffer-load-ptr-rsrc",
-   "event": "pull_request",
-   "title": "[DSL] Lower s_buffer_load to ptr.s.buffer.load and accept raw resources",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47004680496",
-   "created_at": "2026-12-03T00:36:36Z",
-   "updated_at": "2026-12-03T01:45:14Z",
-   "actor": "LuweiZhou2025",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T01:20:29Z",
-     "completed_at": "2026-12-03T01:45:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47004680496/job/143912215609",
-     "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-03T00:48:59Z",
-     "completed_at": "2026-12-03T01:09:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47004680496/job/143912215662"
-    }
-   ]
-  },
-  {
-   "run_id": 46941304037,
-   "pr": null,
-   "commit": "84c5b75004319d4e8c6d9419f88e6b3782bdfd66",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46941304037",
-   "created_at": "2026-12-02T18:31:59Z",
-   "updated_at": "2026-12-02T19:46:15Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
