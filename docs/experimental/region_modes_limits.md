@@ -104,7 +104,7 @@ manual region); a *listing* is the text of compiled instructions; a *fragment* i
 | `--stages` must divide the MMA count | K |
 | A check region is straight-line code: no dynamic loop or branch and no nested region. A runtime loop, or a branch on a lane value, in it is a `ValueError` at trace time; `pred=` and `fx.printf` expand into branches and are a `RegionError`. Write the region in the body of the loop, or end it in front of the branch. It may sit inside an assist manual region; an auto region inside it is refused | K L |
 | A switch (`FLYDSL_REGION_MODE`, the `region_mode` hint) that makes a check region auto turns its checks off for that compile | T K L |
-| `tools/asm2kernel.py` is experimental and not maintained (listing merges, `--meta`, `lift -`, `static_lds_size`); lift a hot loop with `asm2region.py` | K L |
+| `tools/asm2kernel.py` is experimental; its `lift` part is offered as `region_tool.py lift-structured`, and the compiler regenerates the control flow and the identity of the instructions is not guaranteed. Four points stay open: listing merges, `--meta`, `lift -`, `static_lds_size`. Lift a hot loop with `lift-region` (`asm2region.py`) | K L |
 
 ## Lifting in place and none regions
 

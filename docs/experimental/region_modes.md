@@ -1206,6 +1206,26 @@ The limits of this form:
 
 ## Lifting assembly into a region
 
+### One entry: `tools/region_tool.py`
+
+`tools/region_tool.py` is one entry with a subcommand for each task of lifting and checking assembly: `python3 tools/region_tool.py <subcommand> ARGS` runs the tool of the table with ARGS, and `--help` after the subcommand shows that tool's options. The scripts stay runnable, and a script called directly behaves as before.
+
+| Subcommand | Tool | Input |
+| --- | --- | --- |
+| `lift-region` | `asm2region.py` | a listing, a code object or a hot-loop listing; writes a `compiler="check"` region |
+| `lift-kernel` | `asm2raw.py` | a code object; writes every kernel one to one as a `compiler="none"` kernel |
+| `lift-structured` | `asm2kernel.py` | a code object (or `llvm-objdump -d` text); writes a kernel of FlyDSL regions (experimental) |
+| `verify` | `asm2raw.py` | a code object; lifts it, rebuilds it and compares the rebuilt kernel with it |
+| `compare` | `region_compare.py` | a command that compiles a kernel, or two directories of kept region reports; counts instructions by class |
+| `report` | `region_report.py` | a directory of region reports or report files, and optionally a lock file |
+| `oplist` | `asm2raw.py` | an arch and an output file; writes the machine-instruction list of that arch |
+
+- When `--oplist` is absent, the entry gives `lift-structured` an op list: it has the list written into `--out` and passes it on.
+- The exit status of the entry is 0 when what was asked was done and every check asked for passed, 1 for a refusal, a failed check or a difference, and 2 for a usage error.
+- `lift-structured` is experimental: the compiler regenerates the control flow, and the identity of the instructions is not guaranteed.
+
+The command lines below keep the script names.
+
 Two tools lift assembly. `tools/asm2region.py` lifts a fragment, such as a hot loop, into a
 `compiler="check"` region of a kernel that FlyDSL compiles around it; the author binds the registers of the
 fragment to the values of the kernel. `tools/asm2raw.py` lifts every kernel of a code object one to one
