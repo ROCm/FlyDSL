@@ -30,10 +30,8 @@ MLIR_CAPI_EXPORTED bool flydsl_link_hsaco(const char *objectPath, const char *hs
 /// Assemble \p asmPath (a GCN `.s`) for \p triple and \p chip into the
 /// relocatable object \p objectPath, using LLVM's in-process MC assembler.
 /// Returns true on success; on failure writes diagnostics into \p error.
-MLIR_CAPI_EXPORTED bool flydsl_assemble_gcn(const char *asmPath,
-                                            const char *objectPath,
-                                            const char *triple,
-                                            const char *chip, char *error,
+MLIR_CAPI_EXPORTED bool flydsl_assemble_gcn(const char *asmPath, const char *objectPath,
+                                            const char *triple, const char *chip, char *error,
                                             size_t errorSize);
 
 /// Backend plugin registration: insert all ROCDL dialects into \p registry.

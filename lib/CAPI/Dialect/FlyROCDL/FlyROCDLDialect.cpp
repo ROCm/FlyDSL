@@ -48,7 +48,7 @@ bool flydsl_link_hsaco(const char *objectPath, const char *hsacoPath, char *erro
 }
 
 bool flydsl_assemble_gcn(const char *asmPath, const char *objectPath, const char *triple,
-                        const char *chip, char *error, size_t errorSize) {
+                         const char *chip, char *error, size_t errorSize) {
   mlir::ROCDL::SerializeGPUModuleBase::init();
 
   auto asmBuf = llvm::MemoryBuffer::getFile(asmPath, /*IsText=*/true);
