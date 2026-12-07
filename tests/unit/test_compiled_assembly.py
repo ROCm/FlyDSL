@@ -53,7 +53,7 @@ def _compile(monkeypatch, tmp_path, arch, *, dump=None, cache=False):
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1" if cache else "0")
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path / "dump"))
-    for name in ("FLYDSL_DUMP_IR", "FLYDSL_DEBUG_DUMP_ASM"):
+    for name in ("FLYDSL_DUMP_IR", "FLYDSL_DEBUG_DUMP_ASM", "FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
     if dump:
         monkeypatch.setenv(dump, "1")

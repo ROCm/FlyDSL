@@ -80,7 +80,7 @@ echo "========================================================================"
 
 # Architecture assignments from tests/arch_compat.py, checked before execution.
 _gpu_arch=$(python3 -c "from flydsl.runtime.device import get_rocm_arch; print(get_rocm_arch())" 2>/dev/null || echo "unknown")
-for example in "${REPO_ROOT}"/examples/*.py "${REPO_ROOT}"/examples/extension/*/*.py "${REPO_ROOT}"/examples/experimental/*.py; do
+for example in "${REPO_ROOT}"/examples/*.py "${REPO_ROOT}"/examples/extension/*/*.py "${REPO_ROOT}"/examples/experimental/*.py "${REPO_ROOT}"/examples/experimental/region_modes/*.py; do
     [ -f "${example}" ] || continue
     # Named by their path under examples/, so nested ones stay unambiguous.
     name="${example#"${REPO_ROOT}"/examples/}"

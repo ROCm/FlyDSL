@@ -149,34 +149,68 @@ def _mask_to_attr(mask):
     return _ir.Attribute.parse(f"#rocdl.sched_group_mask<{'|'.join(parts)}>")
 
 
+def _hint_emitted(hint, op) -> bool:
+    """Whether a scheduling hint is emitted here: in auto code. In manual code it is dropped or refused.
+
+    A hint asks the compiler to move instructions; manual-mode code keeps the written order. ``op`` is
+    the hint op the call stands for, under which the region report counts a dropped one.
+    """
+    from ..region import count_dropped_hint, current_mode, hints_dropped
+
+    mode = current_mode()
+    if mode == "auto":
+        return True
+    if hints_dropped():
+        count_dropped_hint(op)
+        return False
+    raise ValueError(
+        f'{hint} is a scheduling hint, and it is written in "{mode}" code (the kernel\'s region_mode, or '
+        "the enclosing fx.region), where the written instruction order is final. fix: drop the hint and write "
+        'the instructions in the order you want; for a helper shared with "auto" code, wrap its call in '
+        '"with fx.region.drop_hints_in_manual():".'
+    )
+
+
 @dsl_loc_tracing
 def sched_barrier(mask, **kw):
-    return _ods_sched_barrier(_mask_to_attr(mask), **kw)
+    mask = _mask_to_attr(mask)
+    # Mask 0 is a plain scheduling boundary; any other mask lets instruction classes cross it.
+    if mask != _mask_to_attr(0) and not _hint_emitted("fx.rocdl.sched_barrier with a mask", "sched_barrier"):
+        return None
+    return _ods_sched_barrier(mask, **kw)
 
 
 @dsl_loc_tracing
 def sched_group_barrier(mask, size, group_id, **kw):
+    if not _hint_emitted("fx.rocdl.sched_group_barrier", "sched_group_barrier"):
+        return None
     return _ods_sched_group_barrier(_mask_to_attr(mask), size, group_id, **kw)
+
+
+def _group_hint(written, mask, cnt):
+    # The refusal names the call the author wrote, not the sched_group_barrier it stands for.
+    if _hint_emitted(written, "sched_group_barrier"):
+        _ods_sched_group_barrier(_mask_to_attr(mask), cnt, 0)
 
 
 @dsl_loc_tracing
 def sched_mfma(cnt):
-    sched_group_barrier(mask_mfma, cnt, 0)
+    _group_hint("fx.rocdl.sched_mfma", mask_mfma, cnt)
 
 
 @dsl_loc_tracing
 def sched_vmem(cnt):
-    sched_group_barrier(mask_vmem_rd, cnt, 0)
+    _group_hint("fx.rocdl.sched_vmem", mask_vmem_rd, cnt)
 
 
 @dsl_loc_tracing
 def sched_dsrd(cnt):
-    sched_group_barrier(mask_dsrd, cnt, 0)
+    _group_hint("fx.rocdl.sched_dsrd", mask_dsrd, cnt)
 
 
 @dsl_loc_tracing
 def sched_dswr(cnt):
-    sched_group_barrier(mask_dswr, cnt, 0)
+    _group_hint("fx.rocdl.sched_dswr", mask_dswr, cnt)
 
 
 def _unwrap_mfma_operand(v):

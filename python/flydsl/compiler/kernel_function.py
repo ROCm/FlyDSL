@@ -180,6 +180,7 @@ KNOWN_COMPILE_HINTS = frozenset(
     {
         "waves_per_eu",
         "llvm_options",
+        "region_mode",
         "fast_fp_math",
         "unsafe_fp_math",
         "fastmath",

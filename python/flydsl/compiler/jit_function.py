@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+import copy
 import ctypes
 import hashlib
 import inspect
 import json
 import os
 import pickle
+import shutil
+import tempfile
 import threading
 import time
 import types
@@ -53,6 +56,7 @@ from .kernel_function import (
     get_gpu_module_body,
     merge_compile_hints,
 )
+from .llvm_options import current_internal_llvm_options
 from .protocol import (
     JitArgument,
     c_abi_spec,
@@ -509,11 +513,61 @@ class PipelineConfig:
     binary_fragment: Optional[str]
     llvm_opts: Optional[dict]
     external: bool
+    #: Names in ``llvm_opts`` the compile depends on: an LLVM without one fails instead of warning.
+    required_llvm_opts: tuple = ()
+    #: Kernels the code generator must write a region report for (``backend.region_kernels``) and
+    #: the LLVM option that tells it where. In no key: the module text already carries the regions.
+    region_kernels: Optional[dict] = None
+    region_report_opt: Optional[str] = None
+    #: Set by :meth:`MlirCompiler.compile`: the checked report of each of those kernels.
+    region_reports: Optional[dict] = None
+    #: ``backend.region_accesses``, and what it counted in the module behind the pass it names:
+    #: the loads and stores written per region, before a later pass merges or deletes one.
+    region_accesses: Optional[Callable] = None
+    region_written: Optional[dict] = None
+    #: ``backend.region_atom_ops``, and what it found in the traced module and behind ``_ATOMS_EXPANDED``:
+    #: one ``fx.copy`` / ``fx.gemm`` that became several atom calls.
+    region_atom_ops: Optional[Callable] = None
+    region_atoms_traced: Optional[dict] = None
+    region_atoms_expanded: Optional[dict] = None
+    #: ``backend.region_lds_loads``, and what it found behind ``convert-fly-to-rocdl``: the loads into LDS
+    #: of each kernel that the compiler waits for, and whether LLVM can tell which LDS each one writes;
+    #: ``backend.region_lds_variables`` adds the LDS variables each kernel uses behind ``_HANDED_TO_LLVM``.
+    region_lds_loads: Optional[Callable] = None
+    region_lds_variables: Optional[Callable] = None
+    region_lds_found: Optional[dict] = None
 
 
-def _pipeline_fragments_for_mode(backend, *, compile_hints: dict) -> PipelineConfig:
+def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -> PipelineConfig:
     """Return pipeline configuration including optional external split."""
     llvm_opts = compile_hints.get("llvm_options")
+    if llvm_opts:
+        backend.check_llvm_options(llvm_opts)
+    internal = current_internal_llvm_options()
+    if internal:
+        llvm_opts = {**(llvm_opts or {}), **internal}
+    required = backend.required_llvm_options(module, compile_hints=compile_hints)
+    if required:
+        # A switch the compile needs overrides the same key set by internal_llvm_options.
+        llvm_opts = {**(llvm_opts or {}), **required}
+    regions = dict(
+        region_kernels=backend.region_kernels(module, compile_hints=compile_hints) if module is not None else None,
+        region_report_opt=backend.region_report_llvm_option,
+        region_accesses=getattr(backend, "region_accesses", None),
+        region_atom_ops=getattr(backend, "region_atom_ops", None),
+        region_lds_loads=getattr(backend, "region_lds_loads", None),
+        region_lds_variables=getattr(backend, "region_lds_variables", None),
+    )
+    if regions["region_kernels"] is not None:
+        from ..expr.region import check_switch_names, region_dropped_hints
+
+        # Behind the trace: every region of every kernel of the compile is known here.
+        kernels = regions["region_kernels"].values()
+        check_switch_names(compile_hints, [entry["base"] for kernel in kernels for entry in kernel["regions"]])
+        # Not in the kernel's region table, which is part of what is compiled.
+        for symbol, kernel in regions["region_kernels"].items():
+            for entry in kernel["regions"]:
+                entry["dropped_hints"] = region_dropped_hints(symbol, entry["id"])
     if _use_external_binary_codegen():
         pre_binary_fragments, binary_fragment = backend.external_binary_pipeline_fragments(compile_hints=compile_hints)
         return PipelineConfig(
@@ -522,6 +576,8 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict) -> PipelineCon
             binary_fragment=binary_fragment,
             llvm_opts=llvm_opts,
             external=True,
+            required_llvm_opts=tuple(required),
+            **regions,
         )
 
     fragments = backend.pipeline_fragments(compile_hints=compile_hints)
@@ -531,16 +587,175 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict) -> PipelineCon
         binary_fragment=fragments[-1],
         llvm_opts=llvm_opts,
         external=False,
+        required_llvm_opts=tuple(required),
+        **regions,
     )
 
 
-def _run_pipeline(module: ir.Module, fragments: list, *, verifier: bool, print_after_all: bool) -> None:
-    """Parse and run a comma-joined pass pipeline on *module*."""
-    pipeline = f"builtin.module({','.join(fragments)})"
-    pm = PassManager.parse(pipeline)
-    pm.enable_verifier(verifier)
-    pm.enable_ir_printing(print_after_all=print_after_all)
-    _run_pass_manager(pm, module)
+def _region_infos(kernel: dict) -> dict:
+    """An entry of ``backend.region_kernels`` as ``{region id: RegionInfo}``."""
+    from .region_report import RegionInfo
+
+    return {
+        entry["id"]: RegionInfo(
+            entry["name"],
+            kernel_file=entry["file"] or None,
+            line=entry.get("line", 0),
+            mode=entry["mode"],
+            dropped_hints=entry.get("dropped_hints") or {},
+        )
+        for entry in kernel["regions"]
+    }
+
+
+def _enforce_region_reports(
+    report_dir: str,
+    kernels: dict,
+    written: Optional[dict] = None,
+    atoms: Optional[tuple] = None,
+    lds_loads: Optional[dict] = None,
+) -> dict:
+    """Read and check the region report of every kernel that must have one; raise ``RegionError``.
+
+    The report is the proof that the checked code generation path ran: a kernel
+    without one was compiled with the switch off, whatever was asked for.
+    ``written`` is what ``backend.region_accesses`` counted for each kernel,
+    ``atoms`` what ``backend.region_atom_ops`` found traced and expanded,
+    ``lds_loads`` what ``backend.region_lds_loads`` found.
+    The errors of every kernel come before the ``RegionWarning`` of any.
+    """
+    from . import region_report as rr
+
+    reports = {}
+    with rr.warnings_last():
+        for symbol, kernel in kernels.items():
+            path = Path(report_dir) / f"{symbol}.json"
+            if not path.is_file():
+                raise rr.RegionError(
+                    f"no region report for kernel {symbol}: the code generator did not run its region path for it. "
+                    "The LLVM switch for region modes was reset during the compile, or the LLVM in use lacks the "
+                    "extension. The kernel's region modes were not applied, so its binary is not used."
+                )
+            reports[symbol] = rr.enforce(
+                path,
+                _region_infos(kernel),
+                kernel_mode=kernel["mode"],
+                written=(written or {}).get(symbol),
+                atoms=_kernel_atoms(atoms, symbol),
+                lds_loads=(lds_loads or {}).get(symbol),
+                waves_asked=kernel.get("waves_per_eu"),
+            )
+    return reports
+
+
+def _kernel_atoms(atoms: Optional[tuple], symbol: str) -> Optional[tuple]:
+    """The two counts of one kernel; ``None`` when either was not taken."""
+    if not atoms or atoms[0] is None or atoms[1] is None:
+        return None
+    return atoms[0].get(symbol, []), atoms[1].get(symbol, [])
+
+
+@contextmanager
+def _checked_region_reports(config: PipelineConfig, llvm_ctx, report_dir: str):
+    """Compile under ``llvm_ctx``; then read and check the region reports written to ``report_dir``."""
+    try:
+        with llvm_ctx:
+            yield
+        config.region_reports = _enforce_region_reports(
+            report_dir,
+            config.region_kernels,
+            config.region_written,
+            (config.region_atoms_traced, config.region_atoms_expanded),
+            config.region_lds_found,
+        )
+    finally:
+        shutil.rmtree(report_dir, ignore_errors=True)
+
+
+def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> bool:
+    """A cache hit compiles nothing: check the reports stored with the artifact instead.
+
+    False means the artifact has no report for what is declared now and must be
+    rebuilt. The report is kept in the directory ``FLYDSL_REGION_REPORT`` names,
+    as on a compile. A ``RegionWarning`` is given here as on a compile too, and
+    as there behind the errors of every kernel. The hit in the memory of the
+    jitted function and the one on disk are the same here; the one in memory
+    comes here only when :func:`_region_check_key` is not that of its last
+    check that passed.
+    """
+    from . import region_report as rr
+
+    if not reports or any(symbol not in reports for symbol in kernels):
+        return False
+    named = []
+    for symbol, kernel in kernels.items():
+        infos = _region_infos(kernel)
+        report = rr.name_report(copy.deepcopy(reports[symbol]), infos)
+        rr.add_asked_waves(report, kernel.get("waves_per_eu"))
+        try:
+            rr.check_complete(report, infos, kernel["mode"])
+        except rr.RegionError:
+            return False  # before any check of any kernel: a rebuild gives the warnings, this hit none
+        named.append(report)
+    with rr.warnings_last():
+        for report in named:
+            if env.region.report:
+                rr.save_report(report, os.path.expanduser(env.region.report))
+            rr.check_atom_calls(report)
+            rr.check_lds_loads(report)
+            rr.check_waves(report)
+    # Every kernel passed: region_reports() gives what was checked.
+    for symbol, report in zip(kernels, named):
+        reports[symbol] = report
+    return True
+
+
+def _region_check_key(kernels: dict) -> tuple:
+    """What :func:`_accept_cached_region_reports` reads besides the stored reports: equal keys, the same outcome.
+
+    What the trace declared for each kernel, the directory that keeps the
+    reports, and the warning filters, which decide whether a
+    ``RegionWarning`` of the check is an error. The memory of a jitted
+    function answers a call without the check while this is the key of its
+    last check that passed.
+    """
+    declared = tuple(
+        (symbol, kernel["mode"], tuple(tuple(sorted(entry.items())) for entry in kernel["regions"]))
+        for symbol, kernel in kernels.items()
+    )
+    report = env.region.report
+    # The directory as the check resolves it: "~" and a relative path follow HOME and the working directory.
+    report = os.path.abspath(os.path.expanduser(report)) if report else ""
+    return declared, report, tuple(warnings.filters)
+
+
+#: The last MLIR pass: behind it the module is what LLVM is given.
+_HANDED_TO_LLVM = "reconcile-unrealized-casts"
+#: The pass that expands ``fly.copy`` and ``fly.gemm`` into their atom calls.
+_ATOMS_EXPANDED = "fly-layout-lowering"
+
+
+def _run_pipeline(module: ir.Module, fragments: list, *, verifier: bool, print_after_all: bool, after=None) -> None:
+    """Parse and run a comma-joined pass pipeline on *module*.
+
+    ``after`` is ``[(pass name, callback), ...]``: the pipeline is cut behind
+    the fragment that holds each pass, and its callback sees the module there.
+    """
+    pieces, start = [], 0
+    for index, frag in enumerate(fragments):
+        hooks = [callback for pass_name, callback in after or () if pass_name in frag]
+        if hooks:
+            pieces.append((fragments[start : index + 1], hooks))
+            start = index + 1
+    pieces.append((fragments[start:], []))
+    for half, hooks in pieces:
+        if half:
+            pm = PassManager.parse(f"builtin.module({','.join(half)})")
+            pm.enable_verifier(verifier)
+            pm.enable_ir_printing(print_after_all=print_after_all)
+            _run_pass_manager(pm, module)
+        for hook in hooks:
+            hook(module)
 
 
 def _run_pass_manager(pm: PassManager, module: ir.Module) -> None:
@@ -614,7 +829,7 @@ class MlirCompiler:
 
         backend.lower_compile_hints(module, compile_hints=compile_hints)
         asm = module.operation.get_asm(enable_debug_info=env.debug.enable_debug_info, assume_verified=True)
-        cfg = _pipeline_fragments_for_mode(backend, compile_hints=compile_hints)
+        cfg = _pipeline_fragments_for_mode(backend, compile_hints=compile_hints, module=module)
         if cfg.external and link_libs:
             raise RuntimeError(
                 "FLYDSL_COMPILE_LLVM_DIR external codegen does not support extern link_libs yet; "
@@ -634,7 +849,50 @@ class MlirCompiler:
 
         from .llvm_options import llvm_options as _llvm_options
 
-        _llvm_ctx = _llvm_options(llvm_opts) if llvm_opts else nullcontext()
+        required_opts = config.required_llvm_opts
+        report_dir = None
+        if config.region_kernels:
+            # The report path is per compile, so it is set here and stays out of the cache key.
+            report_dir = tempfile.mkdtemp(prefix="flydsl_region_")
+            llvm_opts = {**(llvm_opts or {}), config.region_report_opt: report_dir + os.sep}
+            required_opts = (*required_opts, config.region_report_opt)
+        _llvm_ctx = _llvm_options(llvm_opts, required_opts) if llvm_opts else nullcontext()
+        if report_dir:
+            _llvm_ctx = _checked_region_reports(config, _llvm_ctx, report_dir)
+        # The loads and stores written in each region are counted behind the conversion to ROCDL,
+        # before the passes that merge identical loads and delete unused ones.
+        counts = []
+        if config.region_kernels and config.region_accesses:
+
+            def _count(counted_module):
+                config.region_written = config.region_accesses(counted_module)
+
+            counts.append(("convert-fly-to-rocdl", _count))
+        config.region_atoms_traced = config.region_atoms_expanded = None
+        if config.region_kernels and config.region_atom_ops:
+            config.region_atoms_traced = config.region_atom_ops(module)
+
+            def _expanded(expanded_module):
+                config.region_atoms_expanded = config.region_atom_ops(expanded_module)
+
+            counts.append((_ATOMS_EXPANDED, _expanded))
+        config.region_lds_found = None
+        if config.region_kernels and config.region_lds_loads:
+
+            def _lds(rocdl_module):
+                config.region_lds_found = config.region_lds_loads(rocdl_module)
+
+            counts.append(("convert-fly-to-rocdl", _lds))
+            if config.region_lds_variables:
+
+                def _variables(handed_module):
+                    # The variables LLVM gets: one whose address is taken but not used is deleted by then.
+                    if config.region_lds_found:
+                        used = config.region_lds_variables(handed_module)
+                        for symbol, found in config.region_lds_found.items():
+                            found["lds_variables"] = used.get(symbol, 0)
+
+                counts.append((_HANDED_TO_LLVM, _variables))
 
         if env.debug.print_origin_ir:
             log().info(f"Origin IR: \n{module}")
@@ -676,6 +934,9 @@ class MlirCompiler:
                     pm = PassManager.parse(f"builtin.module({frag})")
                     pm.enable_verifier(env.debug.enable_verifier)
                     _run_pass_manager(pm, module)
+                    for pass_name, count in counts:
+                        if pass_name in frag:
+                            count(module)
 
                     stage_asm = module.operation.get_asm(enable_debug_info=True)
                     if dump_ir:
@@ -720,7 +981,11 @@ class MlirCompiler:
                         isa_stage = f"{next_stage:02d}_final_isa"
                         # The in-process LLD link above resets every LLVM cl::opt to its
                         # default, so re-apply llvm_options for this second codegen.
-                        with _llvm_options(llvm_opts) if llvm_opts else nullcontext():
+                        isa_opts = llvm_opts
+                        if report_dir:
+                            # Its region reports must not replace those of the binary.
+                            isa_opts = {**llvm_opts, config.region_report_opt: os.path.join(report_dir, "isa-dump.")}
+                        with _llvm_options(isa_opts, required_opts) if isa_opts else nullcontext():
                             isa_out = _dump_isa(
                                 dump_dir=dump_dir,
                                 ctx=module.context,
@@ -742,6 +1007,7 @@ class MlirCompiler:
                         pre_binary_fragments,
                         verifier=env.debug.enable_verifier,
                         print_after_all=env.debug.print_after_all,
+                        after=counts,
                     )
 
                     run_external_binary_codegen(
@@ -757,6 +1023,7 @@ class MlirCompiler:
                         fragments,
                         verifier=env.debug.enable_verifier,
                         print_after_all=env.debug.print_after_all,
+                        after=counts,
                     )
 
         return module
@@ -1021,6 +1288,8 @@ class JitFunction:
         self._has_self_param = False  # lazy: set in _ensure_sig
         self._backend_target = None  # refreshed for each compilation request
         self._mem_cache = {}
+        # cache_key -> _region_check_key of the last check of the artifact's region reports that passed
+        self._region_checked = {}
         self._last_compiled = None  # (cache_key, CompiledArtifact) for compile()
 
     def __get__(self, obj, objtype=None):
@@ -1260,12 +1529,28 @@ class JitFunction:
             # the callbacks so each initialization owns its loaded module.
             dumping = env.debug.dump_ir or env.debug.dump_asm
             manager = None if traced.post_load_processors or dumping else self.cache_manager
+            region_key = _region_check_key(config.region_kernels) if config.region_kernels else None
+
+            def accept_stored(artifact):
+                # Nothing is compiled on a cache hit: the region reports stored with the artifact are checked.
+                if config.region_kernels and not _accept_cached_region_reports(
+                    artifact.region_reports, config.region_kernels
+                ):
+                    return False
+                return accept_cached(artifact)
+
             compiled_func = self._mem_cache.get(cache_key)
             disk_key = None if manager is None else _disk_cache_key(cache_key)
             if compiled_func is None and manager is not None:
                 compiled_func = manager.get(disk_key)
-            if compiled_func is not None and not accept_cached(compiled_func):
-                compiled_func = None
+                if compiled_func is not None and not accept_stored(compiled_func):
+                    compiled_func = None
+            elif compiled_func is not None:
+                # The memory answers. Its region reports are checked again only when what the check reads
+                # changed since the last check of this artifact that passed; a call pays the key, not the check.
+                unchanged = self._region_checked.get(cache_key) == region_key
+                if not (accept_cached if unchanged else accept_stored)(compiled_func):
+                    compiled_func = None
 
             if compiled_func is None:
                 if env.runtime.run_only:
@@ -1279,7 +1564,7 @@ class JitFunction:
                         "Run-only traces current Python code but never lowers or generates binaries."
                     )
                 lock = (
-                    manager.compile_lock(disk_key, accept_cached=accept_cached)
+                    manager.compile_lock(disk_key, accept_cached=accept_stored)
                     if manager
                     else nullcontext((None, None))
                 )
@@ -1304,6 +1589,7 @@ class JitFunction:
                         )
                         _capture_ktrace_names(compiled_func, traced.has_ktrace_buf, compiled_module)
                         compiled_func._ktrace_traced = traced.has_ktrace_buf
+                        compiled_func.region_reports = config.region_reports
                         if writer:
                             try:
                                 writer(compiled_func)
@@ -1311,6 +1597,10 @@ class JitFunction:
                                 log().warning(f"Failed to write compile cache: {e}")
 
             self._mem_cache[cache_key] = compiled_func
+            # Here the region reports of the artifact passed their check, in this call or in the one this call
+            # found unchanged.
+            if region_key is not None:
+                self._region_checked[cache_key] = region_key
             self._last_compiled = (cache_key, compiled_func)
 
         # OUTSIDE MLIR context/locks: engine initialization and kernel launch.
@@ -1476,6 +1766,25 @@ class CompiledFunction:
     def assembly(self) -> Dict[str, str]:
         """Assembly text the GPU code objects of this specialization were assembled from, keyed like :meth:`binaries`."""
         return self._keepalive.assembly()
+
+    def region_reports(self) -> Dict[str, dict]:
+        """Region report of each kernel of this specialization that has one, keyed by kernel symbol.
+
+        A kernel has one when its mode is ``"manual"`` or it declares an
+        ``fx.region``; :mod:`flydsl.compiler.region_report` documents the
+        layout.
+        """
+        return dict(self._keepalive.region_reports or {})
+
+    def region_report_text(self, *, listing: bool = False) -> str:
+        """Each report of :meth:`region_reports` as text, a blank line between kernels.
+
+        The text of each kernel is the one ``tools/region_report.py`` prints for it, without its ``==`` line
+        that names the file the report was read from: here there is no file.
+        """
+        from . import region_report as rr
+
+        return "\n\n".join(rr.format_report(r, listing=listing) for r in self.region_reports().values())
 
     def export_to_c(self, file_path: str, file_name: str, function_prefix: str = "") -> Dict[str, Any]:
         """Export this specialization as a standalone ``.o`` and C header.

@@ -24,7 +24,7 @@ def test_unknown_key_raises_with_the_known_keys_and_a_cure():
     text = str(err.value)
     assert "'wave_per_eu'" in text
     assert "did you mean 'waves_per_eu'" in text
-    assert "llvm_options" in text and "fastmath" in text
+    assert "llvm_options" in text and "check_resource_limits" in text
     assert "fix:" in text
 
 
@@ -102,6 +102,7 @@ def test_keys_the_compiler_reads_as_literals_are_all_known():
     reads = set()
     for path in (ROOT / "python" / "flydsl").rglob("*.py"):
         reads |= _literal_reads(path.read_text(encoding="utf-8"))
+    reads.discard("*")  # the kernel-wide entry of a region-mode switch, read from a table built out of a hint
     assert reads <= set(KNOWN_COMPILE_HINTS), sorted(reads - set(KNOWN_COMPILE_HINTS))
 
 
