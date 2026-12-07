@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-07T09:54:02Z",
+ "updated": "2026-12-07T09:55:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47794684874,
+   "pr": 1558,
+   "commit": "46e422884979df2437d04046f8d014a9381029e1",
+   "branch": "jli/amdgpu-target-tripple",
+   "event": "pull_request",
+   "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agpr in the attributor",
+   "status": "pending",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794684874",
+   "created_at": "2026-12-07T09:54:13Z",
+   "updated_at": "2026-12-07T09:54:14Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47794506414,
+   "pr": 1558,
+   "commit": "fcdb75f97d1634191924dc64c2cbb43130e25706",
+   "branch": "jli/amdgpu-target-tripple",
+   "event": "pull_request",
+   "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agpr in the attributor",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794506414",
+   "created_at": "2026-12-07T09:53:09Z",
+   "updated_at": "2026-12-07T09:53:39Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47794340600,
+   "pr": 1585,
+   "commit": "9f24b1911cdcbf45235b466b846d66760141d9d4",
+   "branch": "fix/downstream-tests",
+   "event": "pull_request",
+   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600",
+   "created_at": "2026-12-07T09:52:09Z",
+   "updated_at": "2026-12-07T09:53:44Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47794203663,
    "pr": null,
@@ -14,7 +59,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663",
    "created_at": "2026-12-07T09:51:20Z",
-   "updated_at": "2026-12-07T09:51:48Z",
+   "updated_at": "2026-12-07T09:53:21Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -115,38 +160,38 @@
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
    "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agpr in the attributor",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836",
    "created_at": "2026-12-07T09:17:38Z",
-   "updated_at": "2026-12-07T09:50:54Z",
+   "updated_at": "2026-12-07T09:53:32Z",
    "actor": "jli-melchior",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-07T09:36:02Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T09:53:26Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734486"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-07T09:36:59Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T09:53:31Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734490"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-07T09:50:54Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T09:53:20Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734713"
     }
    ]
@@ -1759,95 +1804,6 @@
    "updated_at": "2026-12-04T03:10:28Z",
    "actor": "dimitri91209",
    "jobs": []
-  },
-  {
-   "run_id": 47211406156,
-   "pr": 1453,
-   "commit": "bb40116c93ec2996ebcd764b3b72bb613ca467d1",
-   "branch": "pr/mx-preshuffle-w4-v2",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Pick the MXFP4 GEMM geometry from M and pipeline its fp4 K loop",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47211406156",
-   "created_at": "2026-12-03T21:52:59Z",
-   "updated_at": "2026-12-03T21:52:59Z",
-   "actor": "Monstertail",
-   "jobs": []
-  },
-  {
-   "run_id": 47209830337,
-   "pr": 1553,
-   "commit": "f2fb4dc7c62aaaccd15945e374942d292d082344",
-   "branch": "yz/pa-decode-ragged-page1",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Add a token-granular ragged PA decode fast path",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209830337",
-   "created_at": "2026-12-03T21:44:17Z",
-   "updated_at": "2026-12-03T22:38:25Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T22:02:57Z",
-     "completed_at": "2026-12-03T22:29:17Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209830337/job/144635426023",
-     "machine": "cv350-1e707-c03-2",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T22:03:04Z",
-     "completed_at": "2026-12-03T22:38:24Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209830337/job/144635426166"
-    }
-   ]
-  },
-  {
-   "run_id": 47209818291,
-   "pr": 1549,
-   "commit": "fb64a1f844129fc3f77235a6e7a1db6763a78588",
-   "branch": "yz/preshuffle-prefill-tile-count",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Pick the gfx950 fp8 preshuffle prefill launch from the tile count",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291",
-   "created_at": "2026-12-03T21:44:13Z",
-   "updated_at": "2026-12-03T23:48:17Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T22:39:06Z",
-     "completed_at": "2026-12-03T23:48:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291/job/144638047022"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T22:30:05Z",
-     "completed_at": "2026-12-03T23:04:00Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291/job/144638047074",
-     "machine": "gbt350-odcdh1-b08-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
