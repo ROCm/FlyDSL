@@ -1,8 +1,51 @@
 {
  "schema": 1,
- "updated": "2026-12-07T09:58:02Z",
+ "updated": "2026-12-07T11:08:00Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47795783257,
+   "pr": 1590,
+   "commit": "7701d42c97d9a516b71ccef229d595187e1a4313",
+   "branch": "ci/publish-after-build",
+   "event": "pull_request",
+   "title": "[CI] Publish to PyPI once the wheels are built",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257",
+   "created_at": "2026-12-07T10:00:46Z",
+   "updated_at": "2026-12-07T10:14:27Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-07T10:14:27Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257/job/146556935740"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T10:44:50Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257/job/146556935758"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T10:42:38Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47795783257/job/146556935765"
+    }
+   ]
+  },
   {
    "run_id": 47794684874,
    "pr": 1558,
@@ -14,9 +57,40 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794684874",
    "created_at": "2026-12-07T09:54:13Z",
-   "updated_at": "2026-12-07T09:55:46Z",
+   "updated_at": "2026-12-07T10:15:53Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-07T10:15:53Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794684874/job/146557793370"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T10:53:19Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794684874/job/146557793475"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T10:32:17Z",
+     "completed_at": "2026-12-07T10:51:48Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794684874/job/146557793570",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 47794506414,
@@ -40,13 +114,44 @@
    "branch": "fix/downstream-tests",
    "event": "pull_request",
    "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600",
    "created_at": "2026-12-07T09:52:09Z",
-   "updated_at": "2026-12-07T09:53:44Z",
+   "updated_at": "2026-12-07T11:05:07Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T10:07:09Z",
+     "completed_at": "2026-12-07T10:15:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146552603367"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T10:07:32Z",
+     "completed_at": "2026-12-07T10:32:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146552603403",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T10:07:31Z",
+     "completed_at": "2026-12-07T11:05:07Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146552603488"
+    }
+   ]
   },
   {
    "run_id": 47794203663,
@@ -55,13 +160,41 @@
    "branch": "main",
    "event": "push",
    "title": "[DSL] Remove the legacy SmemAllocator / SmemPtr module (#1587)",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663",
    "created_at": "2026-12-07T09:51:20Z",
-   "updated_at": "2026-12-07T09:53:21Z",
+   "updated_at": "2026-12-07T10:09:21Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T10:09:36Z",
+     "completed_at": "2026-12-07T10:34:48Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985203"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-07T10:09:41Z",
+     "completed_at": "2026-12-07T10:11:06Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985317"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T10:26:15Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985322"
+    }
+   ]
   },
   {
    "run_id": 47792525083,
@@ -1788,21 +1921,6 @@
    "created_at": "2026-12-04T06:21:09Z",
    "updated_at": "2026-12-04T06:27:12Z",
    "actor": "sjfeng1999",
-   "jobs": []
-  },
-  {
-   "run_id": 47257170640,
-   "pr": 1375,
-   "commit": "b020fd7cf661887ef8841b73ff9d7a57e4270c87",
-   "branch": "pr1-rocdl-fp8-bf8-cvt",
-   "event": "pull_request",
-   "title": "[DSL] Add ROCDL wrappers for FP8/BF8/F16 conversion, dot, math, and DPP ops",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47257170640",
-   "created_at": "2026-12-04T03:10:28Z",
-   "updated_at": "2026-12-04T03:10:28Z",
-   "actor": "dimitri91209",
    "jobs": []
   }
  ]
