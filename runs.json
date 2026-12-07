@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-07T05:31:11Z",
+ "updated": "2026-12-07T06:14:13Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47761145739,
+   "pr": null,
+   "commit": "d66b410c4b26174c233515425873e9c4ff2318c4",
+   "branch": "main",
+   "event": "push",
+   "title": "[Bugfix] Apply LLVM library options such as disable-machine-licm agai\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739",
+   "created_at": "2026-12-07T06:05:59Z",
+   "updated_at": "2026-12-07T06:08:07Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47749378292,
    "pr": 1584,
@@ -10,29 +25,29 @@
    "branch": "fix/flydsl-test-ci",
    "event": "pull_request",
    "title": "[CI] Wait for the Docker daemon; excuse a downstream test failure only if the image's own FlyDSL fails the same way",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47749378292",
    "created_at": "2026-12-07T04:27:14Z",
-   "updated_at": "2026-12-07T04:44:38Z",
+   "updated_at": "2026-12-07T06:11:45Z",
    "actor": "coderfeli",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-07T04:44:58Z",
-     "completed_at": null,
+     "completed_at": "2026-12-07T05:55:39Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47749378292/job/146404804928"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-07T04:44:38Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T05:57:22Z",
+     "completed_at": "2026-12-07T06:11:44Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47749378292/job/146404804932"
     },
     {
@@ -56,21 +71,21 @@
    "branch": "codegen-options-direct",
    "event": "pull_request",
    "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
-   "status": "completed",
-   "conclusion": "failure",
+   "status": "queued",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999",
    "created_at": "2026-12-07T03:53:20Z",
-   "updated_at": "2026-12-07T05:17:32Z",
+   "updated_at": "2026-12-07T05:57:52Z",
    "actor": "jli-melchior",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-07T04:53:34Z",
-     "completed_at": "2026-12-07T05:05:19Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146399059139"
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-07T06:12:09Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146432418895"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
@@ -79,7 +94,7 @@
      "conclusion": "success",
      "started_at": "2026-12-07T04:29:12Z",
      "completed_at": "2026-12-07T04:55:23Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146399059164",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146432420688",
      "machine": "smci350-rck-g03-f12-31",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
@@ -91,7 +106,7 @@
      "conclusion": "success",
      "started_at": "2026-12-07T04:29:23Z",
      "completed_at": "2026-12-07T04:54:10Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146399059266"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146432422280"
     }
    ]
   },
@@ -671,7 +686,7 @@
   },
   {
    "run_id": 47533172417,
-   "pr": 1579,
+   "pr": null,
    "commit": "1f91062b724202118b6a84e6cfc14a7783619ce5",
    "branch": "zhimding/llvm_library_options_1205",
    "event": "pull_request",
@@ -1973,21 +1988,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46898440937/job/143531601696"
     }
    ]
-  },
-  {
-   "run_id": 46895834225,
-   "pr": null,
-   "commit": "499f7d3bcfa282c4177517639f1523e78d6ede40",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46895834225",
-   "created_at": "2026-12-02T13:50:31Z",
-   "updated_at": "2026-12-02T14:05:03Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
