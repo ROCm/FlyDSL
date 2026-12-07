@@ -47,8 +47,7 @@ bool isBoolOption(cl::Option *opt) { return opt->getValueExpectedFlag() != cl::V
 /// Try to set an option in a single TableGen'd Options struct.
 /// Returns 0 on success, 1 if the option is unknown to this table, 2 if the
 /// value is invalid.
-template <typename T>
-int trySetLibraryOption(const char *name, const char *value) {
+template <typename T> int trySetLibraryOption(const char *name, const char *value) {
   std::string arg = std::string("-") + name + "=" + value;
   const char *args[] = {arg.c_str()};
   opt::InputArgList list(args, args + 1);
