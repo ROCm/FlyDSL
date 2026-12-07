@@ -6,9 +6,19 @@
 import importlib.metadata as metadata
 import itertools
 import os
+import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
+
+# pytest gives every file that fails to collect this JUnit message.
+COLLECTION_FAILURE = "collection failure"
+# What two runs of one failure spell differently: object addresses, and the
+# number of pytest's temporary directory.
+VOLATILE = (
+    (re.compile(r"0x[0-9a-fA-F]{9,}"), "0x..."),
+    (re.compile(r"(/pytest-of-[^/\s]+/pytest-)\d+"), r"\1N"),
+)
 
 
 def save(stock):
@@ -40,18 +50,38 @@ def restore(stock):
 
 
 def failures(path):
-    """The failed tests of a JUnit report, as ``{test: (kind, message)}``."""
+    """The failed tests of a JUnit report, as ``{test: ((kind, message), ...)}``.
+
+    A test has one entry per phase that failed: its body and its teardown are
+    two test cases of the same name.
+    """
     try:
         cases = list(ET.parse(path).iter("testcase"))
     except (OSError, ET.ParseError):
         return {}
     found = {}
     for case in cases:
-        for kind in ("failure", "error"):
-            node = case.find(kind)
-            if node is not None:
-                found[f"{case.get('classname')}::{case.get('name')}"] = (kind, node.get("message") or "")
-    return found
+        for node in case:
+            if node.tag not in ("failure", "error"):
+                continue
+            message = node.get("message") or ""
+            if message == COLLECTION_FAILURE:
+                # The cause is the last line of the body, the exception.
+                message += ": " + ((node.text or "").strip().splitlines() or [""])[-1].strip()
+            for pattern, stable in VOLATILE:
+                message = pattern.sub(stable, message)
+            found.setdefault(f"{case.get('classname')}::{case.get('name')}", []).append((node.tag, message))
+    return {test: tuple(sorted(phases)) for test, phases in found.items()}
+
+
+def rerun_args(report):
+    """Print the pytest options that rerun the failed tests of ``report``, and nothing else."""
+    kinds = {message.startswith(COLLECTION_FAILURE) for phases in failures(report).values() for _, message in phases}
+    if kinds == {True}:
+        # No test failed, only files failed to collect: --last-failed would then run every test.
+        print("--collect-only")
+    else:
+        print("--last-failed --last-failed-no-failures none")
 
 
 def annotate(level, message):
@@ -88,8 +118,11 @@ def compare(report, stock_report):
                 print("  - with the image's FlyDSL: did not fail")
                 continue
             # Kind and message, down to the first line that differs.
-            wheel, stock = (f"{kind}: {message}".splitlines() for kind, message in (with_wheel[test], with_stock[test]))
-            for a, b in itertools.zip_longest(wheel, stock, fillvalue=""):
+            wheel, stock = (
+                "\n".join(f"{kind}: {message}" for kind, message in phases).splitlines()
+                for phases in (with_wheel[test], with_stock[test])
+            )
+            for a, b in itertools.zip_longest(wheel, stock, fillvalue="(no further failure)"):
                 if a != b:
                     print(f"  - with the CI wheel: `{a}`")
                     print(f"  - with the image's FlyDSL: `{b}`")
@@ -98,4 +131,5 @@ def compare(report, stock_report):
 
 
 if __name__ == "__main__":
-    {"save": save, "restore": restore, "compare": compare}[sys.argv[1]](*sys.argv[2:])
+    commands = {"save": save, "restore": restore, "rerun-args": rerun_args, "compare": compare}
+    commands[sys.argv[1]](*sys.argv[2:])

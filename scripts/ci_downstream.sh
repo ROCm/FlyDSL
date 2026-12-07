@@ -53,8 +53,14 @@ run)
   docker exec "${CI_CONTAINER}" python3 -m pip uninstall -y flydsl
   helper restore "${stock}"
   docker exec "${CI_CONTAINER}" rm -f "${stock_report}"
-  # Its exit status says nothing new: the two reports are compared below.
-  run_tests "--junitxml=${stock_report}" --last-failed --last-failed-no-failures none || true
+  only_failed="$(helper rerun-args "${report}")"
+  rerun=0
+  run_tests "--junitxml=${stock_report}" "${only_failed}" || rerun=$?
+  # The two reports are compared below, so its status matters only when it is
+  # not pytest's "all passed" or "tests failed": the rerun did not finish then.
+  if [ "${rerun}" -gt 1 ]; then
+    echo "::warning::The rerun with the image's own FlyDSL ended with exit status ${rerun}; a test it did not reach counts against the CI wheel."
+  fi
   helper compare "${report}" "${stock_report}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   ;;
 
