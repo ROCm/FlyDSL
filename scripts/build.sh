@@ -120,6 +120,7 @@ HIP_PLATFORM="${HIP_PLATFORM:-amd}"
 _llvm_codegen_args=()
 _mlir_parent="$(cd "${MLIR_PATH}/.." && pwd)"
 for _src_candidate in \
+    "${MLIR_PATH}/_llvm_private" \
     "${_mlir_parent}/llvm" \
     "${_mlir_parent}/../llvm"; do
   if [ -f "${_src_candidate}/lib/CodeGen/CodeGenOptions.h" ]; then
@@ -128,6 +129,7 @@ for _src_candidate in \
   fi
 done
 for _build_candidate in \
+    "${MLIR_PATH}/_llvm_private" \
     "${_mlir_parent}/build-flydsl" \
     "${_mlir_parent}"; do
   if [ -f "${_build_candidate}/lib/CodeGen/CodeGenOptions.inc" ]; then

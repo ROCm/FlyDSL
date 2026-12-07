@@ -6,7 +6,9 @@
 # pass the LLVM source and build trees explicitly:
 #   -DFLYDSL_LLVM_SRC_DIR=<llvm-project>/llvm
 #   -DFLYDSL_LLVM_BUILD_DIR=<llvm-project>/build-flydsl
-# build.sh auto-detects both from MLIR_PATH when available.
+# build.sh auto-detects both from MLIR_PATH when available.  build_llvm.sh
+# bundles copies into mlir_install/_llvm_private/ so CI cache-hit builds
+# (which only have the install prefix) also find them.
 set(FLYDSL_LLVM_SRC_DIR "" CACHE PATH "LLVM source tree (contains lib/CodeGen/CodeGenOptions.h)")
 set(FLYDSL_LLVM_BUILD_DIR "" CACHE PATH "LLVM build tree (contains lib/CodeGen/CodeGenOptions.inc)")
 
