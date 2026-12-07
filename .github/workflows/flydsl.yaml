@@ -1235,9 +1235,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${IMAGE}" ]; then
-            tag="$(curl -sfL 'https://hub.docker.com/v2/repositories/rocm/sgl-dev/tags?page_size=100&ordering=last_updated&name=-rocm10-mi35x-' \
-              | grep -oE '"name": *"v[0-9][0-9A-Za-z.]*-rocm10-mi35x-[0-9]{8}"' | cut -d'"' -f4 \
-              | sort -t- -k4 -r | head -n1)"
+            tags="$(bash flydsl-ci/scripts/ci_dockerhub_tags.sh rocm/sgl-dev -rocm10-mi35x-)"
+            tag="$(grep -E '^v[0-9][0-9A-Za-z.]*-rocm10-mi35x-[0-9]{8}$' <<<"${tags}" \
+              | sort -t- -k4 -r | head -n1 || true)"
             [ -n "${tag}" ] || { echo "No rocm10 mi35x rocm/sgl-dev image found"; exit 1; }
             IMAGE="rocm/sgl-dev:${tag}"
           fi
@@ -1416,8 +1416,8 @@ jobs:
         id: image
         run: |
           set -euo pipefail
-          tag="$(curl -sfL 'https://hub.docker.com/v2/repositories/rocm/vllm-dev/tags?page_size=100&ordering=last_updated&name=nightly-aiter-' \
-            | grep -oE '"name": *"nightly-aiter-[0-9a-f]+-vllm-[0-9a-f]+"' | cut -d'"' -f4 | head -n1)"
+          tags="$(bash flydsl-ci/scripts/ci_dockerhub_tags.sh rocm/vllm-dev nightly-aiter-)"
+          tag="$(grep -E '^nightly-aiter-[0-9a-f]+-vllm-[0-9a-f]+$' <<<"${tags}" | head -n1 || true)"
           [ -n "${tag}" ] || { echo "No nightly rocm/vllm-dev image found"; exit 1; }
           image="rocm/vllm-dev:${tag}"
           bash flydsl-ci/scripts/ci_docker_pull.sh "${image}"
