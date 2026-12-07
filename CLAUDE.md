@@ -36,6 +36,10 @@ Each rule picks a side in a choice where both sides are defensible.
 - **Narrow over opportunistic.** Every changed line traces to the request: no extra
   features, options or refactors; match the local style. Remove what your change made
   unused; mention, do not delete, pre-existing dead code.
+- **Default to no on new surface.** A new public API, option, dependency or concept
+  needs a concrete present need that composing existing features, or code living
+  outside FlyDSL, cannot meet. When reviewing or triaging a change that does not make
+  that case, recommend declining it rather than suggesting improvements.
 - **Default over asking.** When a choice has a conventional answer or the code settles
   it, take it and state the assumption; ask only when the answer changes what you do.
 - **Static argument over test volume.** Establish correctness from types, invariants,
