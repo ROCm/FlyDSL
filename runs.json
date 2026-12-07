@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-07T21:25:23Z",
+ "updated": "2026-12-07T23:00:50Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47937755346,
+   "pr": 1227,
+   "commit": "a40c5916601b5c4c0e4a9f95a98e5ba7cc02d378",
+   "branch": "perf/gfx1250-rmsnorm-vector-tail",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Tune RMSNorm for gfx1250: BF16 hardware conversion, early loads, small-N kernel choice",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346",
+   "created_at": "2026-12-07T22:47:22Z",
+   "updated_at": "2026-12-07T22:49:21Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
+  {
+   "run_id": 47937679144,
+   "pr": 1574,
+   "commit": "a5e556cc077c57fcd85229c87ff0f7e7bd2487a0",
+   "branch": "doc/range-loops-and-compile-only",
+   "event": "pull_request",
+   "title": "[Doc] Say that every range() loop is a runtime scf.for; document range_constexpr and compile_only",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144",
+   "created_at": "2026-12-07T22:46:56Z",
+   "updated_at": "2026-12-07T22:48:41Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
   {
    "run_id": 47921951059,
    "pr": 1597,
@@ -160,13 +190,44 @@
    "branch": "main",
    "event": "push",
    "title": "chore: add security scanning workflows (#1192)",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334",
    "created_at": "2026-12-07T21:19:11Z",
-   "updated_at": "2026-12-07T21:21:21Z",
+   "updated_at": "2026-12-07T22:58:37Z",
    "actor": "haribabug",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T21:36:12Z",
+     "completed_at": "2026-12-07T22:11:12Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334/job/146996617690",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T21:36:05Z",
+     "completed_at": "2026-12-07T22:58:36Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334/job/146996617873"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-07T21:45:50Z",
+     "completed_at": "2026-12-07T21:53:43Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334/job/146996617900"
+    }
+   ]
   },
   {
    "run_id": 47893476905,
@@ -1569,64 +1630,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652041068",
    "created_at": "2026-12-06T12:56:16Z",
    "updated_at": "2026-12-06T12:57:59Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47647544875,
-   "pr": null,
-   "commit": "56c603219e6d9bfdca37741da32570bab4b215fd",
-   "branch": "main",
-   "event": "push",
-   "title": "[Kernel][Bugfix] Round bf16 P to nearest on gfx950 in the generic fla\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647544875",
-   "created_at": "2026-12-06T12:08:06Z",
-   "updated_at": "2026-12-06T12:56:38Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-06T12:24:59Z",
-     "completed_at": "2026-12-06T12:50:41Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647544875/job/146080756685"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-06T12:24:51Z",
-     "completed_at": "2026-12-06T12:32:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647544875/job/146080756692"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-06T12:25:06Z",
-     "completed_at": "2026-12-06T12:26:27Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647544875/job/146080756744"
-    }
-   ]
-  },
-  {
-   "run_id": 47647354719,
-   "pr": null,
-   "commit": "9f6e34bad87cf9d56dd3576242ab50fa276b5e04",
-   "branch": "main",
-   "event": "push",
-   "title": "950/mxfp8 port from aiter (#1546)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47647354719",
-   "created_at": "2026-12-06T12:06:04Z",
-   "updated_at": "2026-12-06T12:08:08Z",
    "actor": "coderfeli",
    "jobs": []
   }
