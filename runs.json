@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-07T03:30:21Z",
+ "updated": "2026-12-07T03:33:52Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47743039213,
+   "pr": 1562,
+   "commit": "cc237c78580c0a5f7baa9977f42494afe885191f",
+   "branch": "jli/gfx1250-strict-w4-compat",
+   "event": "pull_request",
+   "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47743039213",
+   "created_at": "2026-12-07T03:32:06Z",
+   "updated_at": "2026-12-07T03:32:20Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47742675090,
+   "pr": 1562,
+   "commit": "cd923c03c9fe64c16645677387f64f026c5a31ca",
+   "branch": "jli/gfx1250-strict-w4-compat",
+   "event": "pull_request",
+   "title": "[Dialect][Bugfix] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742675090",
+   "created_at": "2026-12-07T03:28:55Z",
+   "updated_at": "2026-12-07T03:32:11Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47742667646,
+   "pr": 1583,
+   "commit": "46fb350811ca8dc95e3b69c16c4e2544015d2b60",
+   "branch": "codegen-options-direct",
+   "event": "pull_request",
+   "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742667646",
+   "created_at": "2026-12-07T03:28:51Z",
+   "updated_at": "2026-12-07T03:30:27Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 47742167837,
    "pr": 1584,
@@ -1848,143 +1893,6 @@
      "started_at": "2026-12-02T13:11:42Z",
      "completed_at": "2026-12-02T14:26:45Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/46885159826/job/143486671982"
-    }
-   ]
-  },
-  {
-   "run_id": 46860217348,
-   "pr": null,
-   "commit": "fe124d96f8330d30a0f02257aa3a55a44dfaa005",
-   "branch": "ci/downstream-vllm-unit-tests",
-   "event": "pull_request",
-   "title": "[CI] Run vLLM's FlyDSL unit tests against the CI wheel; one Downstream badge",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46860217348",
-   "created_at": "2026-12-02T10:20:51Z",
-   "updated_at": "2026-12-02T13:42:56Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T10:36:07Z",
-     "completed_at": "2026-12-02T11:47:51Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46860217348/job/143395821771"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T10:35:39Z",
-     "completed_at": "2026-12-02T10:46:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46860217348/job/143395821801"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T11:41:14Z",
-     "completed_at": "2026-12-02T12:34:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46860217348/job/143395821874",
-     "machine": "gbt350-odcdh1-b08-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 46844172031,
-   "pr": 1554,
-   "commit": "62aabfb150832ad8bca886ae1d1f649314b36e71",
-   "branch": "pr/docs-control-flow",
-   "event": "pull_request",
-   "title": "[DSL] Document control flow and fix error-prone rewriter paths",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031",
-   "created_at": "2026-12-02T08:44:54Z",
-   "updated_at": "2026-12-02T10:54:17Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T09:05:57Z",
-     "completed_at": "2026-12-02T10:52:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031/job/143343449121"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T09:31:35Z",
-     "completed_at": "2026-12-02T09:42:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031/job/143343449187"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T10:00:34Z",
-     "completed_at": "2026-12-02T10:25:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46844172031/job/143343449215",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 46839419843,
-   "pr": 1558,
-   "commit": "86565748437afcce49c228ac61d113112e0ab220",
-   "branch": "jli/amdgpu-target-tripple",
-   "event": "pull_request",
-   "title": "[Fix] Use GPU subarch in the AMDGPU target triple",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/46839419843",
-   "created_at": "2026-12-02T08:14:05Z",
-   "updated_at": "2026-12-02T09:38:04Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T08:43:43Z",
-     "completed_at": "2026-12-02T08:54:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46839419843/job/143331281251"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T08:43:49Z",
-     "completed_at": "2026-12-02T09:17:21Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46839419843/job/143331281328",
-     "machine": "smci355-ccs-aus-m12-29",
-     "host_model": "MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-02T08:45:01Z",
-     "completed_at": "2026-12-02T09:38:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/46839419843/job/143331281411"
     }
    ]
   }
