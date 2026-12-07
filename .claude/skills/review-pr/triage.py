@@ -143,7 +143,6 @@ CATEGORIES = (
     ("raw_mlir", "HK1", "raw MLIR builder in kernel code"),
     ("scf_control", "HK2", "explicit scf control flow in a kernel"),
     ("inline_asm", "HK3", "inline assembly"),
-    ("smem_legacy", "HK4", "legacy SmemAllocator / SmemPtr"),
     ("legacy_buffer", "HK15", "raw buffer_ops.* or make_ptr in kernel code"),
     ("stream", "H1 H4", "explicit stream or cross-stream launch"),
     ("skip", "T8 C5", "module-level skip or importorskip"),
@@ -290,8 +289,6 @@ def scan(diff_text: str) -> "OrderedDict[str, Category]":
                 add("assert_guard", path, lineno, s)
         if re.search(r"\binline_asm\b", text):
             add("inline_asm", path, lineno, s)
-        if re.search(r"\bSmemAllocator\b|\bSmemPtr\b", text):
-            add("smem_legacy", path, lineno, s)
         if py and re.search(r"torch\.cuda\.[Ss]tream\(|wait_stream|from_c_void_p|record_event", text):
             add("stream", path, lineno, s)
         if py and re.search(r"importorskip\(|allow_module_level|^pytestmark\b.*skipif", s):
@@ -420,8 +417,9 @@ TIER1 = (
     "lib/Conversion/FlyToROCDL/FlyToROCDL.cpp",
     "lib/Dialect/Fly/Transforms/LayoutLowering.cpp",
     "lib/Dialect/Fly/IR/FlyOps.cpp",
-    "lib/Dialect/Fly/Utils/IntTupleUtils.cpp",
-    "lib/Dialect/Fly/Utils/NormalForm.cpp",
+    "lib/Dialect/Fly/Utils/CoreBridge.cpp",
+    "lib/Core/EmitOp.cpp",
+    "lib/Core/Trait.cpp",
 )
 # Files whose defect changes WHICH artifact is served: silent by construction.
 TIER1C = (

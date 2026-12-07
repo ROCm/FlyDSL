@@ -235,9 +235,15 @@ class CompileEnvManager(EnvManager):
         env_var="COMPILE_ONLY",
         description="Only compile without execution, useful for verifying compilation without a GPU",
     )
-    arch = OptStr("", env_var="ARCH", description="Override target GPU architecture (e.g. gfx942, gfx950)")
     backend = OptStr("rocm", description="GPU compile backend id (e.g. rocm)")
     llvm_dir = OptStr("", description="External LLVM/MLIR install prefix for final code generation")
+    rocm_path = OptStr(
+        "",
+        description=(
+            "ROCm toolkit root supplying AMDGCN device bitcode (<root>/amdgcn/bitcode). "
+            "Overrides the bitcode bundled with FlyDSL and the ROCM_PATH/ROCM_ROOT/ROCM_HOME variables"
+        ),
+    )
 
 
 class DebugEnvManager(EnvManager):
@@ -245,7 +251,7 @@ class DebugEnvManager(EnvManager):
 
     env_prefix = "DEBUG"
 
-    dump_asm = OptBool(False, description="Dump ASM to file")
+    dump_asm = OptBool(False, description="Dump only the final ISA to file (FLYDSL_DUMP_IR without the IR stages)")
     dump_ir = OptBool(False, env_var="FLYDSL_DUMP_IR", description="Dump IR to file")
     dump_dir = OptStr(
         str(Path.home() / ".flydsl" / "debug"), env_var="FLYDSL_DUMP_DIR", description="Directory for dumping IR"

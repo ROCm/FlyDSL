@@ -42,10 +42,8 @@ def _noop_launch(stream: fx.Stream = fx.Stream(None)):
 
 
 def _reset_jit_caches(jit_fn):
-    jit_fn._call_state_cache.clear()
     jit_fn._mem_cache.clear()
     jit_fn._last_compiled = None
-    jit_fn.manager_key = None
     jit_fn.cache_manager = None
 
 
@@ -90,6 +88,21 @@ class TestLLVMOptionBindings:
         _fly = self._get_fly()
         with pytest.raises(RuntimeError, match="Unknown LLVM option"):
             _fly.set_llvm_option_bool("this-option-does-not-exist-xyz", True)
+
+    def test_library_option(self):
+        """disable-machine-licm is an llvm::CodeGenOptions field, not a cl::opt."""
+        _fly = self._get_fly()
+        with pytest.raises(RuntimeError, match="Unknown LLVM option"):
+            _fly.set_llvm_option_bool("disable-machine-licm", True)
+        try:
+            assert _fly.set_llvm_library_option("disable-machine-licm", "true") is True
+            assert _fly.set_llvm_library_option("this-option-does-not-exist-xyz", "true") is False
+            with pytest.raises(ValueError, match="Invalid value"):
+                _fly.set_llvm_library_option("disable-machine-licm", "maybe")
+            with pytest.raises(RuntimeError, match="is a cl::opt"):
+                _fly.set_llvm_library_option("enable-post-misched", "false")
+        finally:
+            _fly.reset_llvm_options()
 
 
 # ──────────────────────────────────────────────────────────────
@@ -137,6 +150,57 @@ class TestLLVMOptionsContextManager:
             with llvm_options({"enable-post-misched": [1, 2, 3]}):
                 pass
 
+    def test_unknown_option_warns_and_is_skipped(self):
+        from flydsl.compiler.llvm_options import llvm_options
+
+        # Options moved to TableGen (not cl::opt) must not abort compilation.
+        with pytest.warns(RuntimeWarning, match="Unknown LLVM option"):
+            with llvm_options({"this-option-does-not-exist-xyz": True, "enable-post-misched": False}):
+                pass
+        # Known options in the same dict are still applied and restored.
+        from flydsl._mlir._mlir_libs import _mlirDialectsFly
+
+        assert _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", True) is True
+
+    def test_library_option_is_applied_not_skipped(self):
+        import warnings
+
+        from flydsl.compiler.llvm_options import llvm_options
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with llvm_options({"disable-machine-licm": True, "disable-machine-sink": True}):
+                pass
+
+    def test_library_option_scope_keeps_enclosing_options(self):
+        from flydsl.compiler.llvm_options import llvm_options
+
+        _fly = TestLLVMOptionBindings._get_fly()
+        with llvm_options({"enable-post-misched": False}):
+            with llvm_options({"disable-machine-licm": True}):
+                pass
+            # Leaving the inner scope resets LLVM's options and replays the outer scope.
+            assert _fly.set_llvm_option_bool("enable-post-misched", False) is False
+        assert _fly.set_llvm_option_bool("enable-post-misched", True) is True
+
+    def test_library_option_reaches_codegen(self, capfd, monkeypatch):
+        """print-after-isel (a CodeGenOptions field) dumps MIR only inside its scope."""
+        monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+        @flyc.jit
+        def hinted(stream: fx.Stream = fx.Stream(None)):
+            _noop_kernel().launch(grid=(1, 1, 1), block=(32, 1, 1), stream=stream)
+
+        @flyc.jit
+        def plain(stream: fx.Stream = fx.Stream(None)):
+            _noop_kernel().launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+        flyc.compile[{"llvm_options": {"print-after-isel": True}}](hinted)()
+        assert "After Instruction Selection" in capfd.readouterr().err
+
+        plain()
+        assert "After Instruction Selection" not in capfd.readouterr().err
+
 
 # ──────────────────────────────────────────────────────────────
 # Tests: CompileCallable subscript
@@ -180,7 +244,7 @@ class TestCompileHintsPropagation:
     """Test that compile_hints flow through to the compilation pipeline."""
 
     def test_fp_math_reaches_pipeline(self, monkeypatch):
-        """Verify fast_fp_math/unsafe_fp_math appear in rocdl-attach-target."""
+        """Verify fast_fp_math/unsafe_fp_math reach the backend pipeline."""
         from flydsl.compiler.backends import rocm
 
         captured = {}
@@ -212,70 +276,6 @@ class TestCompileHintsPropagation:
         exe()  # should compile and run without error
 
 
-class TestCacheKeyIncludesTarget:
-    """Verify that _resolve_and_make_cache_key includes the GPU target so different
-    architectures produce different cache entries."""
-
-    def test_cache_key_contains_target(self):
-        """Cache key must carry an arch-only ('_target_', GPUTarget). The kernel
-        binary is device-independent, so the key has no device id and the same
-        artifact is shared across same-arch GPUs."""
-        from flydsl.compiler.backends import GPUTarget, get_backend
-
-        jf = _noop_launch
-        jf._ensure_sig()
-
-        sig = jf._sig
-        bound = sig.bind()
-        bound.apply_defaults()
-        key = jf._resolve_and_make_cache_key(bound.arguments)
-
-        assert isinstance(key, tuple)
-        target_entry = next((v for k, v in key if k == "_target_"), None)
-        assert isinstance(target_entry, GPUTarget)
-        assert target_entry == get_backend().target
-
-    def test_different_arch_gives_different_key(self, monkeypatch):
-        """Monkeypatch ARCH env var → different GPUTarget → different cache key.
-
-        _backend_target is resolved once in _ensure_sig(); we reset _sig to
-        force re-resolution after changing ARCH.
-        """
-        from flydsl.compiler.backends import _make_backend, get_backend
-
-        jf = _noop_launch
-        jf._ensure_sig()
-
-        sig = jf._sig
-        bound = sig.bind()
-        bound.apply_defaults()
-
-        key1 = jf._resolve_and_make_cache_key(bound.arguments)
-        saved_target = jf._backend_target
-
-        real_arch = get_backend().target.arch
-        fake_arch = "gfx950" if real_arch != "gfx950" else "gfx942"
-
-        monkeypatch.setenv("ARCH", fake_arch)
-        _make_backend.cache_clear()
-
-        try:
-            jf._sig = None
-            jf._backend_target = None
-            jf._ensure_sig()
-
-            key2 = jf._resolve_and_make_cache_key(bound.arguments)
-            assert key1 != key2
-            t1 = next(v for k, v in key1 if k == "_target_")
-            t2 = next(v for k, v in key2 if k == "_target_")
-            assert t1.arch != t2.arch
-        finally:
-            monkeypatch.delenv("ARCH", raising=False)
-            _make_backend.cache_clear()
-            jf._sig = sig
-            jf._backend_target = saved_target
-
-
 class TestCacheDisabledRegression:
     """Regression coverage for FLYDSL_RUNTIME_ENABLE_CACHE=0 launch path."""
 
@@ -289,7 +289,6 @@ class TestCacheDisabledRegression:
         torch.cuda.synchronize()
         assert _noop_launch.cache_manager is None
         assert len(_noop_launch._mem_cache) == 1
-        assert len(_noop_launch._call_state_cache) == 1
 
         artifact = next(iter(_noop_launch._mem_cache.values()))
         artifact_ref = weakref.ref(artifact)
@@ -308,7 +307,6 @@ class TestCacheDisabledRegression:
         _noop_launch(stream)
         torch.cuda.synchronize()
         assert next(iter(_noop_launch._mem_cache.values())) is kept_alive
-        assert len(_noop_launch._call_state_cache) == 1
 
     def test_cache_disabled_run_perftest_does_not_crash(self, monkeypatch):
         from tests.test_common import run_perftest
@@ -326,4 +324,3 @@ class TestCacheDisabledRegression:
         assert math.isfinite(avg_us)
         assert avg_us >= 0
         assert len(_noop_launch._mem_cache) == 1
-        assert len(_noop_launch._call_state_cache) == 1

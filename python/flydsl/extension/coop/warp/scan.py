@@ -26,6 +26,8 @@ __all__ = [
     "WarpScan",
     "warp_inclusive_scan",
     "warp_exclusive_scan",
+    "warp_inclusive_sum",
+    "warp_exclusive_sum",
     "warp_scan",
     "warp_scan_with_aggregate",
     "warp_broadcast",
@@ -351,6 +353,30 @@ def warp_exclusive_scan(
     return exclusive if valid_items is None else _select_value(lane_id() % width < valid_items, exclusive, value)
 
 
+def warp_inclusive_sum(
+    value,
+    *,
+    width: int | None = None,
+    init=None,
+    valid_items: int | Integer | None = None,
+    _dtype=None,
+):
+    """Shorthand for ``warp_inclusive_scan(value, fx.ReductionOp.ADD, ...)``."""
+    return warp_inclusive_scan(value, ReductionOp.ADD, width=width, init=init, valid_items=valid_items, _dtype=_dtype)
+
+
+def warp_exclusive_sum(
+    value,
+    *,
+    width: int | None = None,
+    init=None,
+    valid_items: int | Integer | None = None,
+    _dtype=None,
+):
+    """Shorthand for ``warp_exclusive_scan(value, fx.ReductionOp.ADD, ...)``."""
+    return warp_exclusive_scan(value, ReductionOp.ADD, width=width, init=init, valid_items=valid_items, _dtype=_dtype)
+
+
 def warp_scan(
     value,
     op,
@@ -532,8 +558,18 @@ def warp_scan_with_aggregate(
 class WarpScan(WarpPrimitive):
     """Compute logical-warp prefixes and broadcast lane values.
 
-    Specialize with ``[dtype, width=None]``. ``None`` selects the target's
-    physical warp width. Every lane in each logical warp must participate.
+    Specialize with ``WarpScan[dtype, width]``. The parameters below are compile-time
+    positional arguments to ``WarpScan[...]``, in bracket order.
+
+    Args:
+        dtype: Required complete input element type, such as a Numeric scalar, concrete
+            Vector, or Struct. Vector components and Struct fields belong to one element;
+            outer per-thread item sequences are not part of dtype.
+        width: Optional; defaults to None. A positive power-of-two Python int no larger than
+            the target physical warp width, or None to use that physical width. This is the
+            number of participating lanes in each logical warp, not the block thread count.
+
+    Every lane in each logical warp must participate.
     SharedStorage is Empty: explicit storage has a zero-byte layout.
     There is no algorithm parameter.
     The corresponding ``warp_*`` functions infer dtype and tile extent.
@@ -633,6 +669,36 @@ class WarpScan(WarpPrimitive):
         value = cls._prepare(value)
         return cls._invoke(
             warp_exclusive_scan, value, op, init=init, valid_items=valid_items, storage=storage, _dtype=cls.dtype
+        )
+
+    @classmethod
+    def inclusive_sum(
+        cls,
+        value,
+        *,
+        init=None,
+        valid_items: int | Integer | None = None,
+        storage=None,
+    ):
+        """Shorthand for ``inclusive_scan(value, fx.ReductionOp.ADD, ...)``."""
+        value = cls._prepare(value)
+        return cls._invoke(
+            warp_inclusive_sum, value, init=init, valid_items=valid_items, storage=storage, _dtype=cls.dtype
+        )
+
+    @classmethod
+    def exclusive_sum(
+        cls,
+        value,
+        *,
+        init=None,
+        valid_items: int | Integer | None = None,
+        storage=None,
+    ):
+        """Shorthand for ``exclusive_scan(value, fx.ReductionOp.ADD, ...)``."""
+        value = cls._prepare(value)
+        return cls._invoke(
+            warp_exclusive_sum, value, init=init, valid_items=valid_items, storage=storage, _dtype=cls.dtype
         )
 
     @classmethod

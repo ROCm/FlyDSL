@@ -76,36 +76,28 @@ def _read_exec_i64():
     return rocdl.ballot(T.i64, true_i1)
 
 
-def _ds_read_tr16_b64_imm(result_type, addr_i32, imm_offset=0):
-    """gfx950 ds_read_b64_tr_b16 with DUALWAVE_SWP immediate byte offset."""
+def _lds_transpose_ptr(addr_i32, imm_offset):
+    """LDS pointer: variable byte address in the VGPR, constant in the GEP."""
+    ptr = buffer_ops.create_llvm_ptr(fx.Int64(addr_i32), address_space=3)
     imm = int(imm_offset)
-    raw_type = T.vec(2, T.i32)
-    raw = llvm.inline_asm(
-        raw_type,
-        [as_mlir_value(addr_i32)],
-        f"ds_read_b64_tr_b16 $0, $1 offset:{imm}\n",
-        "=v,v,~{memory}",
-        has_side_effects=True,
-    )
-    return fx.Vector(raw).bitcast(fx.Numeric.from_ir_type(ir.VectorType(result_type).element_type)).ir_value()
+    if imm == 0:
+        return ptr
+    return buffer_ops.get_element_ptr(ptr, static_byte_offset=imm, elem_type=T.i8)
+
+
+def _ds_read_tr16_b64_imm(result_type, addr_i32, imm_offset=0):
+    """gfx950 ds_read_b64_tr_b16 with a constant byte offset.
+
+    Inline asm hides the DS opcode, so LLVM copies the dest VGPR into an AGPR
+    before ``s_waitcnt lgkmcnt`` drains the load. The ROCDL intrinsic is a real
+    LDS read and the waitcnt inserter orders the use after the data is valid.
+    """
+    return rocdl.ds_read_tr16_b64(result_type, _lds_transpose_ptr(addr_i32, imm_offset)).result
 
 
 def _ds_read_tr8_b64_imm(result_type, addr_i32, imm_offset=0):
-    """gfx950 ds_read_b64_tr_b8 (8-bit transpose) with immediate byte offset.
-
-    Returns 64 bits = 8 fp8 (the fp8 analog of ds_read_b64_tr_b16's 4 bf16),
-    used for the fp8 V transpose load.
-    """
-    imm = int(imm_offset)
-    raw_type = T.vec(2, T.i32)
-    raw = llvm.inline_asm(
-        raw_type,
-        [as_mlir_value(addr_i32)],
-        f"ds_read_b64_tr_b8 $0, $1 offset:{imm}\n",
-        "=v,v,~{memory}",
-        has_side_effects=True,
-    )
-    return fx.Vector(raw).bitcast(fx.Numeric.from_ir_type(ir.VectorType(result_type).element_type)).ir_value()
+    """gfx950 ds_read_b64_tr_b8 (fp8 V transpose). Same waitcnt contract as tr16."""
+    return rocdl.ds_read_tr8_b64(result_type, _lds_transpose_ptr(addr_i32, imm_offset)).result
 
 
 # Arithmetic and inline-asm primitives
@@ -3207,14 +3199,12 @@ class GenericSoftmaxHelper:
         ctx = self.ctx
         traits = ctx.traits
         packs = []
-        if const_expr(traits.DTYPE_STR == "bf16"):
+        # gfx950 (K16) converts to bf16 in hardware, rounding to nearest; the v4 pack truncates.
+        if const_expr(traits.DTYPE_STR == "bf16" and not traits.USE_K16):
             for pks in range_constexpr(traits.PV_K_STEPS):
                 p_base = pks * traits.MFMA_LANE_K
                 chunk = p_vals[p_base : p_base + traits.MFMA_LANE_K]
-                if const_expr(traits.USE_K16):
-                    packs.append(self.bf16_trunc_pack_v8(chunk))
-                else:
-                    packs.append(self.bf16_trunc_pack_v4(chunk))
+                packs.append(self.bf16_trunc_pack_v4(chunk))
             return packs
 
         p_f16 = []
@@ -3243,14 +3233,6 @@ class GenericSoftmaxHelper:
             self._pack_bf16_pair(f32_vals[2], f32_vals[3], c16, cmask),
         ]
         return Vec.from_elements(packed, fx.Int32).bitcast(self.ctx.elem_dtype).ir_value()
-
-    def bf16_trunc_pack_v8(self, f32_vals):
-        c16 = fx.Int32(16)
-        cmask = fx.Int32(0xFFFF0000)
-        pairs = []
-        for j in range_constexpr(4):
-            pairs.append(self._pack_bf16_pair(f32_vals[j * 2], f32_vals[j * 2 + 1], c16, cmask))
-        return Vec.from_elements(pairs, fx.Int32).bitcast(self.ctx.elem_dtype).ir_value()
 
     def gemm2_gpfetch_fused(
         self,
@@ -3690,7 +3672,10 @@ class DualwaveKernelContext:
     def init_atoms_and_lds_ptrs(self):
         self.load_atom_128 = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), fx.Int32)
         self.store_atom_128 = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), fx.Int32)
-        self.dma_atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS128b(), 128)
+        # Async DMA: the explicit vmcnt waits order it against the LDS reads. The
+        # synchronous atom lets LLVM wait for every outstanding DMA (vmcnt(0)) before
+        # each ds_read_b64_tr_b16, since it cannot tell the K/V buffers apart.
+        self.dma_atom = fx.make_copy_atom(fx.rocdl.cdna4.BufferLoadAsyncLDS128b(), 128)
         self.mma_atom = fx.make_mma_atom(fx.rocdl.MFMA(32, 32, 16, self.elem_dtype))
         self.o_store_reg_128 = fx.make_rmem_tensor(fx.make_layout(4, 1), fx.Int32)
         self.lds_ptr_ty = fx.PointerType.get(self.elem_dtype.ir_type, 2, self.traits.DMA_BYTES)

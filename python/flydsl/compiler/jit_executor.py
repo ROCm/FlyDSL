@@ -3,18 +3,21 @@
 
 import ctypes
 import importlib
+import inspect
+import os
 import pickle
 import threading
 import zlib
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from .._mlir import ir
 from .._mlir.execution_engine import ExecutionEngine
 
 _GPU_MODULE_INIT = "flydsl_gpu_module_init"
 _GPU_MODULE_LOAD_TO_DEVICE = "flydsl_gpu_module_load_to_device"
+_EMPTY = inspect.Parameter.empty
 
 
 def _qualname(fn: Callable) -> Optional[str]:
@@ -59,16 +62,20 @@ def _resolve_qualname(ref: str) -> Optional[Callable]:
         return None
 
 
-@lru_cache(maxsize=1)
-def _resolve_runtime_libs() -> List[str]:
-    from .backends import get_backend
+@lru_cache(maxsize=4)
+def _resolve_runtime_libs(backend: Optional[str] = None) -> List[str]:
+    """Runtime libraries of *backend* (default: the compile backend)."""
+    from .backends import _runtime_lib_basenames
 
-    backend = get_backend()
-    mlir_libs_dir = Path(__file__).resolve().parent.parent / "_mlir" / "_mlir_libs"
-    libs = [mlir_libs_dir / name for name in backend.jit_runtime_lib_basenames()]
+    mlir_libs_dir = Path(__file__).parent.parent / "_mlir" / "_mlir_libs"
+    libs = [mlir_libs_dir / name for name in _runtime_lib_basenames(backend)]
     for lib in libs:
         if not lib.exists():
             raise FileNotFoundError(f"Required JIT runtime library not found: {lib}\nPlease rebuild the project.")
+    if os.name == "nt":
+        from ..runtime.device_runtime.rocm import _preload_runtime_libs
+
+        _preload_runtime_libs(libs)
     return [str(p) for p in libs]
 
 
@@ -150,37 +157,78 @@ def build_abi_storage(ctypes_seq, presets=None):
     return storages, packed
 
 
-def _build_dispatch_factory(slot_specs):
-    """Generate a straight-line dispatch-closure factory for ``slot_specs``.
+def _dispatch_source(lines):
+    return "def dispatch(a):\n" + "".join(f"    {line}\n" for line in lines)
 
-    Returns ``make(packed, storages, func_exe) -> dispatch(args_tuple)``.  The
-    generated ``dispatch`` unrolls every slot -- no per-slot Python loop, branch,
-    or tuple-unpack -- with per-slot storages and fill fns bound as closure locals.
+
+def _build_dispatch_factory(slot_specs, params=()):
+    """Generate a straight-line dispatch factory for ``slot_specs``.
+
+    Returns ``factory(packed, storages, func_exe) -> dispatch(args_tuple)``. The
+    generated ``dispatch`` unrolls every slot -- no per-slot Python loop or
+    tuple-unpack. Per-slot storages and fill fns are globals of a per-dispatch
+    namespace rather than closure cells, which CPython copies into the frame on
+    every call.
+
+    ``params`` holds ``(name, default)`` for each launcher parameter in
+    ``arg_idx`` order. If a runtime parameter has a default, ``dispatch`` checks
+    the argument count once and, like a direct call, fills omitted trailing
+    parameters from their defaults; otherwise it is the plain slot sequence.
     """
-    setup, body, fills = [], [], []
-    for i, (arg_idx, _, fill) in enumerate(slot_specs):
-        if fill is None:
-            continue  # null slot (auto-stream): packed[i] stays NULL after alloc
-        fi = len(fills)
-        fills.append(fill)
-        setup.append(f"    s{i} = storages[{i}]")
-        setup.append(f"    f{i} = fills[{fi}]")
-        body.append(f"        f{i}(a[{arg_idx}], s{i})")
+    # Null slots (auto-stream) have no fill: packed[i] stays NULL after alloc.
+    filled = [(i, arg_idx, fill) for i, (arg_idx, _, fill) in enumerate(slot_specs) if fill is not None]
+    params = tuple(params)
+    has_defaults = bool(params) and any(params[arg_idx][1] is not _EMPTY for _, arg_idx, _ in filled)
+    fills = {f"f{i}": fill for i, _, fill in filled}
+    calls = [f"f{i}(a[{arg_idx}], s{i})" for i, arg_idx, _ in filled]
+    # Constexpr / type parameters own no slot: their values are baked into the artifact.
+    slotted = {arg_idx for _, arg_idx, _ in filled}
 
-    src = "def make(packed, storages, func_exe, fills):\n"
-    src += "".join(line + "\n" for line in setup)
-    src += "    def dispatch(a):\n"
-    src += "".join(line + "\n" for line in body)
-    src += "        return func_exe(packed)\n"
-    src += "    return dispatch\n"
+    if has_defaults:
+        # Extra arguments stay ignored, as on the plain path.
+        lines = [f"if len(a) > {max(slotted)}:", *(f"    {c}" for c in calls), "    return func_exe(packed)"]
+        lines.append("return short(a)")
+    else:
+        lines = [*calls, "return func_exe(packed)"]
+    code = compile(_dispatch_source(lines), "<flydsl-dispatch>", "exec")
+    short_codes = {}
 
-    ns = {}
-    exec(compile(src, "<flydsl-dispatch>", "exec"), ns)
-    make = ns["make"]
-    fills = tuple(fills)
+    def short_code(given):
+        """Dispatch code for a call passing only the first ``given`` arguments."""
+        cached = short_codes.get(given)
+        if cached is None:
+            for k, (name, default) in enumerate(params[given:], given):
+                if k in slotted and default is _EMPTY:
+                    raise TypeError(f"missing a required argument: {name!r}")
+            lines = [
+                f"f{i}(a[{arg_idx}], s{i})" if arg_idx < given else f"f{i}(d{arg_idx}, s{i})"
+                for i, arg_idx, _ in filled
+            ]
+            lines.append("return func_exe(packed)")
+            cached = short_codes[given] = compile(_dispatch_source(lines), "<flydsl-dispatch>", "exec")
+        return cached
 
     def factory(packed, storages, func_exe):
-        return make(packed, storages, func_exe, fills)
+        env = {"packed": packed, "func_exe": func_exe, **fills}
+        env.update((f"s{i}", storages[i]) for i, _, _ in filled)
+        ns = env
+        if has_defaults:
+            env.update((f"d{k}", default) for k, (_, default) in enumerate(params) if default is not _EMPTY)
+            by_given = {}
+
+            def short(a):
+                fn = by_given.get(len(a))
+                if fn is None:
+                    # A namespace per arity that does not hold ``short`` keeps the
+                    # dispatch graph acyclic, so it is freed by reference counting.
+                    ns_given = dict(env)
+                    exec(short_code(len(a)), ns_given)
+                    fn = by_given[len(a)] = ns_given.pop("dispatch")
+                return fn(a)
+
+            ns = {**env, "short": short}
+        exec(code, ns)
+        return ns.pop("dispatch")
 
     return factory
 
@@ -195,19 +243,20 @@ class CallState:
 
     __slots__ = ("_func_exe", "_spec", "_tls", "_factory", "_presets", "_predispatch")
 
-    def __init__(self, slot_specs, func_exe, presets=None, predispatch=None):
+    def __init__(self, slot_specs, func_exe, presets=None, predispatch=None, params=()):
         self._func_exe = func_exe
         self._spec = slot_specs  # list of (arg_idx, ctype, fill)
         self._presets = presets or {}
         self._tls = threading.local()
-        self._factory = _build_dispatch_factory(slot_specs)
+        # params: (name, default) per launcher parameter; lets calls omit defaulted trailing ones.
+        self._factory = _build_dispatch_factory(slot_specs, params)
         self._predispatch = predispatch
 
     def _make_dispatch(self):
         # Allocate one typed storage per slot + the packed pointer array; the null
         # auto-stream slot uses c_void_p -> NULL (its fill is None, never written).
         storages, packed = build_abi_storage([ctype for _arg_idx, ctype, _fill in self._spec], self._presets)
-        # The dispatch closure keeps packed + storages alive
+        # The dispatch namespace keeps packed + storages alive
         self._tls.packed = packed
         self._tls.storages = storages
         return self._factory(packed, storages, self._func_exe)
@@ -407,8 +456,29 @@ class CompiledArtifact:
                 print("=" * 60)
                 print(self._source_ir)
 
-    def max_blocks_per_cu(self) -> int:
+    def binaries(self) -> Dict[str, bytes]:
+        """GPU code objects of this artifact, keyed by ``gpu.binary`` symbol name.
+
+        Each value is the raw object the JIT loads for that binary, independent
+        of how its format is printed in :attr:`ir`.
+        """
         from .._mlir.dialects import gpu
+        from .jit_function import _create_mlir_context
+
+        binaries = {}
+
+        def visit(op):
+            if op.name == "gpu.binary":
+                # The JIT loads object 0 (selectObject in FlyLLVMTranslation.cpp).
+                objects = ir.ArrayAttr(op.attributes["objects"])
+                binaries[ir.StringAttr(op.attributes["sym_name"]).value] = gpu.ObjectAttr(objects[0]).object
+            return ir.WalkResult.ADVANCE
+
+        with _create_mlir_context():
+            ir.Module.parse(self._ir_text).operation.walk(visit)
+        return binaries
+
+    def max_blocks_per_cu(self) -> int:
         from .jit_function import _create_mlir_context
 
         def constant(value):
@@ -418,14 +488,10 @@ class CompiledArtifact:
                 raise ValueError("max_blocks_per_cu() needs constant block and smem sizes")
             return ir.IntegerAttr(value.owner.attributes["value"]).value
 
-        binaries, launches = {}, set()
+        launches = set()
 
         def visit(op):
-            if op.name == "gpu.binary":
-                # The JIT loads object 0 (selectObject in FlyLLVMTranslation.cpp).
-                objects = ir.ArrayAttr(op.attributes["objects"])
-                binaries[ir.StringAttr(op.attributes["sym_name"]).value] = gpu.ObjectAttr(objects[0]).object
-            elif op.name == "gpu.launch_func":
+            if op.name == "gpu.launch_func":
                 launch = op.opview
                 block = constant(launch.blockSizeX) * constant(launch.blockSizeY) * constant(launch.blockSizeZ)
                 launches.add((*ir.SymbolRefAttr(launch.kernel).value, block, constant(launch.dynamicSharedMemorySize)))
@@ -437,7 +503,7 @@ class CompiledArtifact:
             raise ValueError(f"max_blocks_per_cu() needs exactly one kernel launch, found {len(launches)}")
         module_name, kernel_name, block, smem = launches.pop()
         lib = ctypes.CDLL(_resolve_runtime_libs()[0])
-        blocks = lib.mgpuModuleOccupancyMaxActiveBlocks(binaries[module_name], kernel_name.encode(), block, smem)
+        blocks = lib.mgpuModuleOccupancyMaxActiveBlocks(self.binaries()[module_name], kernel_name.encode(), block, smem)
         if blocks <= 0:
             raise RuntimeError("max_blocks_per_cu(): HIP occupancy query failed")
         return blocks

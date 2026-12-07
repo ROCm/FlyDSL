@@ -32,7 +32,7 @@ if _PYFLYDSL_SRC not in sys.path:
     sys.path.insert(0, _PYFLYDSL_SRC)
 
 from flydsl.runtime.device import get_rocm_arch  # noqa: E402
-from kernels.gemm.mxfp4_preshuffle import launch_gemm  # noqa: E402
+from kernels.gemm.mxfp4_preshuffle import launch_gemm, launch_gemm_fused, prefetch_depth  # noqa: E402
 from kernels.gemm.preshuffle_gemm import compile_preshuffle_gemm  # noqa: E402
 from tests.kernels.utils import gemm_common_utils  # noqa: E402
 from tests.test_common import run_perftest, verify_output  # noqa: E402
@@ -44,6 +44,11 @@ logging.basicConfig(level=logging.INFO)
 def _ptr(t):
     """Raw data_ptr as an fx.Pointer kernel arg for the batched launch_gemm."""
     return flyc.from_c_void_p(fx.Uint8, t.contiguous().data_ptr())
+
+
+# launch_gemm's batch, a_row_stride, a_batch_stride, sca_row_stride, sca_batch_stride,
+# c_row_stride, c_batch_stride for one contiguous (unbatched) GEMM.
+_UNBATCHED = (1, -1, -1, -1, -1, -1, -1)
 
 
 def _mxfp4_launcher(
@@ -59,12 +64,21 @@ def _mxfp4_launcher(
     xcd_swizzle=0,
     k_batch=1,
     blockscale="none",
+    a_scale_layout="mfma_tile",
+    b_scale_layout="mfma_tile",
+    prefetch=1,
+    single_row=False,
+    b_nt=False,
+    b_scale_32x32=False,
 ):
     """Adapt the batched launch_gemm to the (c, a, b, sa, sb, bias, M, N, stream) call shape
-    the tests use. launch_gemm is a thin @flyc.jit that caches per Constexpr config."""
+    the tests use. This closure fixes every Constexpr, so it reuses one compiled handle:
+    a direct @flyc.jit call would retrace launch_gemm on every launch."""
+    compiled = None
 
     def _launch(c, a, b, sa, sb, bias, M, N_, stream):
-        launch_gemm(
+        nonlocal compiled
+        args = (
             _ptr(c),
             _ptr(a),
             _ptr(b),
@@ -81,18 +95,22 @@ def _mxfp4_launcher(
             a_dtype,
             out_dtype,
             b_dtype,
-            1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
-            -1,
+            *_UNBATCHED,
             int(waves_per_eu or 0),
             xcd_swizzle,
             k_batch,
             blockscale,
+            a_scale_layout,
+            b_scale_layout,
+            prefetch,
+            single_row,
+            b_nt,
+            b_scale_32x32,
         )
+        if compiled is None:
+            compiled = flyc.compile(launch_gemm, *args)  # Compiles and launches once.
+        else:
+            compiled(*args)
 
     return _launch
 
@@ -715,8 +733,14 @@ def test_mfma_a8w8_preshuffle(
     bench_iters: int = 0,
     bench_warmup: int = 0,
     waves_per_eu: int = 0,
+    a_scale_layout: str = "mfma_tile",
+    b_scale_layout: str = "mfma_tile",
+    prefetch: int = 1,
+    b_nt: bool = False,
 ):
-    """A8W8: MXFP8 (E4M3) A × MXFP8 (E4M3) B preshuffle GEMM — gfx950 only."""
+    """A8W8: MXFP8 (E4M3) A × MXFP8 (E4M3) B preshuffle GEMM — gfx950 only.
+
+    A "row" scale layout passes that operand's unshuffled [rows, K // 32] e8m0 scale."""
     if get_rocm_arch() != "gfx950":
         pytest.skip(f"FP8 MX GEMM requires gfx950, got {get_rocm_arch()}")
 
@@ -727,7 +751,20 @@ def test_mfma_a8w8_preshuffle(
     _wpe = int(waves_per_eu) if waves_per_eu else 0
     _wpe = None if _wpe <= 0 else _wpe
     launch_fn = _mxfp4_launcher(
-        N, K, tile_m, tile_n, tile_k, out_dtype, "fp8", _wpe, b_dtype="fp8", xcd_swizzle=xcd_swizzle
+        N,
+        K,
+        tile_m,
+        tile_n,
+        tile_k,
+        out_dtype,
+        "fp8",
+        _wpe,
+        b_dtype="fp8",
+        xcd_swizzle=xcd_swizzle,
+        a_scale_layout=a_scale_layout,
+        b_scale_layout=b_scale_layout,
+        prefetch=prefetch,
+        b_nt=b_nt,
     )
     print(f"✓ Compiled (waves_per_eu={_wpe})")
 
@@ -745,12 +782,18 @@ def test_mfma_a8w8_preshuffle(
     # A: MXFP8 E4M3, 1 byte/code, row-major (not preshuffled). B: MXFP8, preshuffled 16x16.
     a_q, scale_a_orig = gemm_common_utils.per_1x32_f8_quant(a_fp32_padded)
     a_codes = a_q[:M]
-    scale_a = gemm_common_utils.shuffle_scale_w4(scale_a_orig, 1, False)
+    if a_scale_layout == "row":
+        scale_a = scale_a_orig[:M].contiguous()
+    else:
+        scale_a = gemm_common_utils.shuffle_scale_w4(scale_a_orig, 1, False)
 
     w_q, scale_b_orig = gemm_common_utils.per_1x32_f8_quant(b_fp32_padded)
     w_q = w_q[:N]
     b_shuffled = gemm_common_utils.shuffle_weight_w4(w_q, 16, False, False)
-    scale_b_shuffled = gemm_common_utils.shuffle_scale_w4(scale_b_orig, 1, False)
+    if b_scale_layout == "row":
+        scale_b_shuffled = scale_b_orig[:N].contiguous()
+    else:
+        scale_b_shuffled = gemm_common_utils.shuffle_scale_w4(scale_b_orig, 1, False)
 
     # Reference: dequant(A) @ dequant(B).T in fp32 (torch decodes fp8 natively).
     a_deq = a_codes.float() * gemm_common_utils.e8m0_to_f32(scale_a_orig[:M].repeat_interleave(32, dim=1))
@@ -800,6 +843,149 @@ def test_mfma_a8w8_preshuffle(
         tflops = (2 * M * N * K) / (us / 1e6) / 1e12
         tbps = bytes_moved / 1e12 / (us / 1e6)
         print(f"[flyc] A8W8 Throughput: {us:.1f} us, {tflops:.2f} TFLOPS, BW: {tbps:.3f} TB/s")
+
+
+_ROW = dict(a_scale_layout="row", b_scale_layout="row")
+# Non-default a8w8 paths, one row per path: (M, N, K, tile_m, tile_n, tile_k, launch kwargs).
+_A8W8_VARIANTS = [
+    # Row-major [rows, K // 32] scales staged through LDS.
+    ("row", (32, 1024, 2048, 32, 128, 256), _ROW),
+    ("row-raggedM-tk128", (100, 1024, 2048, 64, 128, 128), _ROW),  # 128-K tiles share a scale word
+    ("rowA-k5tiles", (256, 2048, 1280, 64, 256, 256), dict(a_scale_layout="row")),  # not a multiple of the chunk
+    ("rowB-tk128", (100, 1024, 2048, 64, 128, 128), dict(b_scale_layout="row")),
+    ("row-tm16-m1", (1, 1024, 2048, 16, 64, 256), _ROW),  # a 16-row tile (M <= 16), one accumulator
+    ("rowA-tm16-m9", (9, 1024, 2048, 16, 128, 256), dict(a_scale_layout="row")),
+    ("row-tk512", (64, 1024, 4096, 64, 128, 512), _ROW),  # two scale words per row pair
+    # 48-row tiles and 48 columns a wave: the last scale pair holds one 16-row (16-col) chunk.
+    ("row-tm48-tn192", (100, 1152, 2048, 48, 192, 256), _ROW),
+    # Prefetch pipeline: B and the row scales loaded prefetch - 1 K tiles ahead.
+    ("pf2", (32, 1024, 2048, 32, 128, 256), dict(_ROW, prefetch=2)),
+    ("pf3-raggedM", (100, 1024, 2048, 64, 128, 128), dict(_ROW, prefetch=3)),
+    ("pf3-k5tiles", (256, 2048, 1280, 64, 128, 256), dict(_ROW, prefetch=3)),  # steady loop, remainder, peel
+    ("pf4-k2tiles", (64, 512, 512, 32, 64, 256), dict(_ROW, prefetch=4)),  # fewer K tiles than the depth
+    ("pf3-tk512", (32, 1024, 4096, 32, 64, 512), dict(_ROW, prefetch=3)),
+    # b_nt: a single M tile streams B non-temporal.
+    ("pf2-bnt", (32, 1024, 2048, 32, 128, 256), dict(_ROW, prefetch=2, b_nt=True)),
+    ("pf3-bnt-tm16", (16, 1024, 2048, 16, 64, 256), dict(_ROW, prefetch=3, b_nt=True)),
+    # The depth prefetch_depth picks (per tile height, capped by vmcnt and LDS) builds and runs.
+    ("pfauto-tm32", (32, 7168, 2048, 32, 128, 256), dict(_ROW, prefetch=prefetch_depth(32, 128, 256, 7168, 2048))),
+    ("pfauto-tm64", (128, 5120, 5120, 64, 256, 256), dict(_ROW, prefetch=prefetch_depth(64, 256, 256, 5120, 5120))),
+    ("pfauto-tm192", (192, 2048, 4096, 192, 128, 128), dict(_ROW, prefetch=prefetch_depth(192, 128, 128, 2048, 4096))),
+]
+
+
+@pytest.mark.parametrize("shape,kwargs", [pytest.param(sh, kw, id=name) for name, sh, kw in _A8W8_VARIANTS])
+@pytest.mark.l2_device
+@pytest.mark.rocm_lower
+def test_mfma_a8w8_preshuffle_variants(shape, kwargs):
+    """A8W8 non-default launch paths (bf16 out, no XCD swizzle)."""
+    test_mfma_a8w8_preshuffle("bf16", *shape, 0, **kwargs)
+
+
+def _a8w8_row_operands(M, N, K, b_rows=1):
+    """fp8 A, preshuffled fp8 B and row-layout e8m0 scales, plus the fp32 reference.
+    ``b_rows`` N-rows share a B scale row: 1 for a 1x32 w_scale, 32 for a 32x32 one."""
+    device = torch.device("cuda")
+    torch.manual_seed(0)
+    a_q, sa, a_deq = gemm_common_utils.per_block_f8_quant_dequant(torch.randn(M, K, device=device), 1, 32)
+    w_q, sb, b_deq = gemm_common_utils.per_block_f8_quant_dequant(torch.randn(N, K, device=device), b_rows, 32)
+    b = gemm_common_utils.shuffle_weight_w4(w_q, 16, False, False)
+    return a_q, b, sa, sb, torch.mm(a_deq, b_deq.T)
+
+
+def _a8w8_blockscale_operands(M, N, K):
+    """fp8 A (1x128 scales, per-block jitter), preshuffled fp8 B (128x128 scales) in the
+    shuffled blockscale scale order, plus the fp32 reference."""
+    device = torch.device("cuda")
+    torch.manual_seed(0)
+    a_q, scale_a, a_deq = gemm_common_utils.per_block_f8_quant_dequant(torch.randn(M, K, device=device), 1, 128)
+    b_q, scale_b, b_deq = gemm_common_utils.per_block_f8_quant_dequant(torch.randn(N, K, device=device), 128, 128)
+    c_ref = torch.mm(a_deq, b_deq.T)
+    b = gemm_common_utils.shuffle_weight_w4(b_q, 16, False, False)
+    sa = gemm_common_utils.shuffle_scale_blockscale_a(scale_a, K)
+    sb = gemm_common_utils.shuffle_scale_blockscale_b(scale_b, N, K)
+    return a_q, b, sa.view(torch.uint8), sb.view(torch.uint8), c_ref
+
+
+# launch_gemm_fused paths: (M, N, K, tile_m, tile_n, tile_k, k_batch, launch kwargs).
+_A8W8_FUSED_VARIANTS = [
+    ("sk4", (32, 1024, 4096, 32, 128, 256, 4), {}),
+    ("sk2-raggedM", (100, 512, 2048, 64, 64, 128, 2), {}),  # the last tile reduces fewer rows
+    ("sk8-pf3", (64, 2048, 8192, 32, 128, 256, 8), dict(prefetch=3)),
+    ("sk2-10tiles", (32, 640, 2048, 32, 64, 256, 2), {}),
+    # l2_reduce: a tile's splits 8 pids apart on one XCD.
+    ("sk8-pf3-l2", (64, 2048, 8192, 32, 128, 256, 8), dict(prefetch=3, l2_reduce=True)),
+    ("sk2-10tiles-l2", (32, 640, 2048, 32, 64, 256, 2), dict(l2_reduce=True)),  # a partial last group of 8
+    # 32x32 B (one scale row per 32 N-rows) through the same panels.
+    ("sk2-raggedM-b32", (100, 512, 2048, 64, 64, 128, 2), dict(b_scale_32x32=True)),
+    ("sk8-pf3-nt-b32", (29, 2048, 8192, 32, 128, 256, 8), dict(prefetch=3, b_nt=True, b_scale_32x32=True)),
+    # 16-row bf16 blockscale tile: bf16 partials; single_row stores only row 0 and wave 0 reduces.
+    ("bs-tm16-m1-sk4-single", (1, 1024, 4096, 16, 128, 256, 4), dict(blockscale="ab", single_row=True)),
+    ("bs-tm16-m7-sk2", (7, 1024, 4096, 16, 64, 256, 2), dict(blockscale="ab")),  # every wave reduces
+]
+
+
+@pytest.mark.parametrize("shape,kwargs", [pytest.param(sh, kw, id=name) for name, sh, kw in _A8W8_FUSED_VARIANTS])
+@pytest.mark.l2_device
+@pytest.mark.rocm_lower
+def test_mfma_a8w8_preshuffle_fused_split_k(shape, kwargs):
+    """fused_split_k: the last block of each output tile reduces the fp32 partials in-kernel."""
+    if get_rocm_arch() != "gfx950":
+        pytest.skip(f"FP8 MX GEMM requires gfx950, got {get_rocm_arch()}")
+    M, N, K, tile_m, tile_n, tile_k, k_batch = shape
+    blockscale = kwargs.get("blockscale", "none")
+    if blockscale == "none":
+        a, b, sa, sb, c_ref = _a8w8_row_operands(M, N, K, b_rows=32 if kwargs.get("b_scale_32x32") else 1)
+        scale_layout, ws_dtype = "row", torch.float32
+    else:
+        a, b, sa, sb, c_ref = _a8w8_blockscale_operands(M, N, K)
+        scale_layout, ws_dtype = "mfma_tile", torch.bfloat16
+    ws = torch.empty((k_batch, M, N), dtype=ws_dtype, device="cuda")
+    out = torch.zeros((M, N), dtype=torch.bfloat16, device="cuda")
+    n_tiles = -(-M // tile_m) * (N // tile_n)
+    sem = torch.zeros(n_tiles, dtype=torch.int32, device="cuda")
+    args = (
+        _ptr(ws),
+        _ptr(a.view(torch.uint8)),
+        _ptr(b.view(torch.uint8)),
+        _ptr(sa),
+        _ptr(sb),
+        _ptr(out),
+        _ptr(sem),
+        M,
+        N,
+        torch.cuda.current_stream(),
+        N,
+        K,
+        tile_m,
+        tile_n,
+        tile_k,
+        "fp8",
+        "bf16",
+        "fp8",
+        *_UNBATCHED,
+        0,
+        0,
+        k_batch,
+        blockscale,
+        scale_layout,
+        scale_layout,
+        kwargs.get("prefetch", 1),
+        kwargs.get("l2_reduce", False),
+        kwargs.get("single_row", False),
+        kwargs.get("b_nt", False),
+        kwargs.get("b_scale_32x32", False),
+    )
+    exe = flyc.compile(launch_gemm_fused, *args)  # compiles and launches once
+    torch.cuda.synchronize()
+    assert verify_output(out.float(), c_ref, rtol=0.1, atol=0.1)
+    assert not sem.any(), "the reducing block must re-zero its tile counter"
+    # A second launch runs on the counters the first one left.
+    out.zero_()
+    exe(*args)
+    torch.cuda.synchronize()
+    assert verify_output(out.float(), c_ref, rtol=0.1, atol=0.1)
+    assert not sem.any()
 
 
 if __name__ == "__main__":
@@ -1162,72 +1348,109 @@ def test_preshuffle_preload_validation(bad):
 SCALE_BLOCK_128 = 128
 
 
-def _blk_jitter(shape, device):
-    """Random power-of-2 magnitude per scale block, so block E8M0 scales actually differ."""
-    return torch.exp2(torch.randint(-2, 3, shape, device=device, dtype=torch.float32))
+# Coarse E8M0 scale paths: (M, N, K, tile_m, tile_n, tile_k), A block, B block, scale layout, launch kwargs.
+# "mfma_tile" takes the coarse scales in the kernel's compact blockscale order (1x32 ones
+# shuffle_scale_w4'd); "row" takes them as the quantizer emits them (a 1x128 A column-major).
+_A8W8_COARSE_CASES = [
+    ("ab", (64, 8192, 8192, 64, 128, 128), "1x128", "128x128", "mfma_tile", {}),
+    ("a", (64, 8192, 8192, 64, 128, 128), "1x128", "1x32", "mfma_tile", {}),
+    ("b", (64, 8192, 8192, 64, 128, 128), "1x32", "128x128", "mfma_tile", {}),
+    ("ab-tm16", (13, 1024, 2048, 16, 128, 256), "1x128", "128x128", "mfma_tile", {}),  # M <= 16
+    ("ab-tm16-m1-single", (1, 1024, 2048, 16, 64, 256), "1x128", "128x128", "mfma_tile", dict(single_row=True)),
+    ("row-a", (100, 1024, 2048, 64, 256, 256), "1x128", "1x32", "row", {}),
+    ("row-b32", (32, 512, 2048, 32, 128, 128), "1x32", "32x32", "row", {}),
+    ("row-b128", (100, 1024, 2048, 64, 256, 256), "1x32", "128x128", "row", {}),
+    ("row-ab-tm16-tk512", (9, 1024, 4096, 16, 128, 512), "1x128", "128x128", "row", {}),
+    # The 32x32 B rides the 1x32 panels, so the prefetch pipeline takes it too.
+    ("row-b32-pf3", (100, 1024, 2048, 64, 256, 256), "1x32", "32x32", "row", dict(prefetch=3)),
+    ("row-b32-tm16-tk512-pf3", (9, 1024, 4096, 16, 128, 512), "1x32", "32x32", "row", dict(prefetch=3)),
+    ("row-b32-tm48-tn192-pf3", (100, 1152, 2048, 48, 192, 256), "1x32", "32x32", "row", dict(prefetch=3)),
+]
 
 
 @pytest.mark.parametrize("out_dtype", ["bf16"])
-@pytest.mark.parametrize("M, N, K, tile_m, tile_n, tile_k", [(64, 8192, 8192, 64, 128, 128)])
+@pytest.mark.parametrize(
+    "shape,a_block,b_block,scale_layout,kwargs",
+    [pytest.param(sh, ab, bb, lay, kw, id=name) for name, sh, ab, bb, lay, kw in _A8W8_COARSE_CASES],
+)
 @pytest.mark.l2_device
 @pytest.mark.rocm_lower
 def test_mfma_a8w8_preshuffle_blockscale(
     out_dtype,
-    M,
-    N,
-    K,
-    tile_m,
-    tile_n,
-    tile_k,
+    shape,
+    a_block,
+    b_block,
+    scale_layout,
+    kwargs,
     *,
     bench_iters: int = 0,
     bench_warmup: int = 0,
     waves_per_eu: int = 0,
 ):
-    """A8W8 blockscale GEMM driven from randn fp32 operands (test_mfma_a8_flyc_preshuffle
-    init style). Only the quant grid differs from the MX path: one E8M0 scale per 1x128 of
-    A and per 128x128 of B, instead of per 1x32 of each."""
+    """A8W8 with coarse E8M0 scales driven from randn fp32 operands: A per 1x128 and/or B per
+    128x128 (blockscale "a" / "b" / "ab") or 32x32, the other operand per 1x32."""
     if get_rocm_arch() != "gfx950":
         pytest.skip(f"FP8 MX GEMM requires gfx950, got {get_rocm_arch()}")
+    M, N, K, tile_m, tile_n, tile_k = shape
     # blockscale is a8w8-only and needs N%128==0 (aiter host enforces the same).
     assert N % SCALE_BLOCK_128 == 0 and K % SCALE_BLOCK_128 == 0
+    blockscale = {(True, True): "ab", (True, False): "a", (False, True): "b", (False, False): "none"}[
+        (a_block == "1x128", b_block == "128x128")
+    ]
 
     print("=" * 80)
-    print(f"MFMA A8W8 blockscale GEMM Test (Tile: {tile_m}x{tile_n}x{tile_k})")
+    print(f"MFMA A8W8 {a_block} A / {b_block} B {scale_layout} scale GEMM Test (Tile: {tile_m}x{tile_n}x{tile_k})")
     print("=" * 80)
 
     _wpe = int(waves_per_eu) if waves_per_eu else 0
     _wpe = None if _wpe <= 0 else _wpe
-    launch_fn = _mxfp4_launcher(N, K, tile_m, tile_n, tile_k, out_dtype, "fp8", _wpe, b_dtype="fp8", blockscale="ab")
+    launch_fn = _mxfp4_launcher(
+        N,
+        K,
+        tile_m,
+        tile_n,
+        tile_k,
+        out_dtype,
+        "fp8",
+        _wpe,
+        b_dtype="fp8",
+        blockscale=blockscale,
+        a_scale_layout=scale_layout,
+        b_scale_layout=scale_layout,
+        b_scale_32x32=b_block == "32x32",
+        **kwargs,
+    )
     print(f"✓ Compiled (waves_per_eu={_wpe})")
 
     device = torch.device("cuda")
     torch.manual_seed(0)
-    scale_k = K // SCALE_BLOCK_128
-    a_fp32 = torch.randn(M, K, device=device, dtype=torch.float32)
-    b_fp32 = torch.randn(N, K, device=device, dtype=torch.float32)
-    # Per-block magnitude jitter. Plain randn makes every block max nearly identical, so all
-    # blocks quantize to the same E8M0 and a mis-indexed scale reads a value that happens to
-    # be right. Real tensors vary per block - that is why blockscale quant exists.
-    a_fp32 = (a_fp32.view(M, scale_k, SCALE_BLOCK_128) * _blk_jitter((M, scale_k, 1), device)).view(M, K)
-    b_fp32 = (
-        b_fp32.view(N // SCALE_BLOCK_128, SCALE_BLOCK_128, scale_k, SCALE_BLOCK_128)
-        * _blk_jitter((N // SCALE_BLOCK_128, 1, scale_k, 1), device)
-    ).view(N, K)
 
-    a_q, scale_a = gemm_common_utils.per_block_f8_quant(a_fp32, 1, SCALE_BLOCK_128)
-    b_q, scale_b = gemm_common_utils.per_block_f8_quant(b_fp32, SCALE_BLOCK_128, SCALE_BLOCK_128)
+    def _quant(x, block):
+        # Per-block magnitude jitter: plain randn makes every block max nearly identical,
+        # so a mis-indexed scale would read a value that happens to be right. A
+        # shuffle_scale_w4'd 1x32 scale needs rows padded to 32.
+        bm, bk = {"1x32": (1, 32), "1x128": (1, 128), "32x32": (32, 32), "128x128": (128, 128)}[block]
+        pad = 32 if (scale_layout, block) == ("mfma_tile", "1x32") else None
+        return gemm_common_utils.per_block_f8_quant_dequant(x, bm, bk, pad_rows=pad)
 
-    # Reference: dequant each operand at its own block granularity, then plain fp32 mm.
-    a_deq = a_q.float().view(M, scale_k, SCALE_BLOCK_128) * gemm_common_utils.e8m0_to_f32(scale_a).unsqueeze(-1)
-    b_sc_rows = gemm_common_utils.e8m0_to_f32(scale_b).repeat_interleave(SCALE_BLOCK_128, dim=0)
-    b_deq = b_q.float().view(N, scale_k, SCALE_BLOCK_128) * b_sc_rows.unsqueeze(-1)
-    c_ref = torch.mm(a_deq.view(M, K), b_deq.view(N, K).T)
+    a_q, sa, a_deq = _quant(torch.randn(M, K, device=device), a_block)
+    b_q, sb, b_deq = _quant(torch.randn(N, K, device=device), b_block)
+    c_ref = torch.mm(a_deq, b_deq.T)
 
-    # gfx950 packing: B preshuffled 16x16, scales into the kernel's compact blockscale order.
+    # gfx950 packing: B preshuffled 16x16.
     b_shuffled = gemm_common_utils.shuffle_weight_w4(b_q, 16, False, False)
-    scale_a_shuffled = gemm_common_utils.shuffle_scale_blockscale_a(scale_a, K)
-    scale_b_shuffled = gemm_common_utils.shuffle_scale_blockscale_b(scale_b, N, K)
+    if scale_layout == "row":
+        scale_a_shuffled = sa.T.contiguous() if a_block == "1x128" else sa  # 1x128: column-major [K // 128, M]
+        scale_b_shuffled = sb
+    else:
+        if a_block == "1x128":
+            scale_a_shuffled = gemm_common_utils.shuffle_scale_blockscale_a(sa, K)
+        else:
+            scale_a_shuffled = gemm_common_utils.shuffle_scale_w4(sa, 1, False)
+        if b_block == "128x128":
+            scale_b_shuffled = gemm_common_utils.shuffle_scale_blockscale_b(sb, N, K)
+        else:
+            scale_b_shuffled = gemm_common_utils.shuffle_scale_w4(sb, 1, False)
 
     torch_out_dtype = torch.bfloat16 if out_dtype == "bf16" else torch.float16
     c_out = torch.zeros((M, N), dtype=torch_out_dtype, device=device)
@@ -1260,9 +1483,9 @@ def test_mfma_a8w8_preshuffle_blockscale(
 
     assert verify_output(c_out.to(torch.float32), c_ref, rtol=0.1, atol=0.1)
 
-    # A and B: 1 byte/code; scales: M + N//128 rows of K//128 bytes.
+    # A and B: 1 byte/code; scales as passed.
     if us is not None:
-        bytes_moved = M * K + N * K + M * N * 2 + (M + N // SCALE_BLOCK_128) * scale_k
+        bytes_moved = M * K + N * K + M * N * 2 + scale_a_shuffled.numel() + scale_b_shuffled.numel()
         tflops = (2 * M * N * K) / (us / 1e6) / 1e12
         tbps = bytes_moved / 1e12 / (us / 1e6)
         print(f"[flyc] A8W8 blockscale Throughput: {us:.1f} us, {tflops:.2f} TFLOPS, BW: {tbps:.3f} TB/s")

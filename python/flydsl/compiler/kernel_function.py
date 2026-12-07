@@ -3,6 +3,7 @@
 
 import inspect
 import threading
+import weakref
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -122,12 +123,22 @@ def _attach_attrs(op, unit_attrs: Optional[List[str]], value_attrs: Optional[Dic
 # =============================================================================
 
 
+# Keyed by id, since code objects from different files can compare equal; an entry is dropped when its code is freed.
+_DEF_LINES: Dict[int, int] = {}
+
+
 def func_def_location(func: Callable, context=None) -> ir.Location:
     """File location of *func*'s ``def`` line (the kernel/jit definition)."""
-    try:
-        line = inspect.getsourcelines(func)[1]
-    except (OSError, TypeError):
-        line = 0
+    # getsourcelines tokenizes the whole function, and every call traces: look each code object up once.
+    code = inspect.unwrap(func).__code__
+    line = _DEF_LINES.get(id(code))
+    if line is None:
+        try:
+            line = inspect.getsourcelines(func)[1]
+        except (OSError, TypeError):
+            line = 0
+        _DEF_LINES[id(code)] = line
+        weakref.finalize(code, _DEF_LINES.pop, id(code), None)
     return file_location(inspect.getfile(func), line, 0, context)
 
 
@@ -466,25 +477,6 @@ class KernelFunction:
 
     def __init__(self, func: Callable, name: Optional[str] = None, known_block_size=None):
         install_excepthook()
-        # ASTRewriter.transform mutates `func.__code__` in place.  To preserve
-        # the *pre-rewrite* code object (whose co_names / co_freevars still
-        # reference helper callables that the rewriter inlines into IR ops),
-        # build a shallow function wrapper around the original __code__ here,
-        # BEFORE the transform runs.  The JIT-cache dependency collector
-        # uses this to detect changes to closure-captured helpers.
-        import types as _types
-
-        _orig_code = func.__code__
-        self._original_func = _types.FunctionType(
-            _orig_code,
-            func.__globals__,
-            name=func.__name__,
-            argdefs=func.__defaults__,
-            closure=func.__closure__,
-        )
-        self._original_func.__kwdefaults__ = func.__kwdefaults__
-        self._original_func.__qualname__ = func.__qualname__
-        self._original_func.__module__ = func.__module__
         self._func = ASTRewriter.transform(func)
         self._name = name
         self._known_block_size = _validate_known_block_size(known_block_size)

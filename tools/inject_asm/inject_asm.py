@@ -27,12 +27,12 @@ the last one compiled and their cache entries cannot be told apart; patching the
 wrong one would leave the run executing the compiler's code with nothing to show
 for it.
 
-The ``.s`` is assembled with the ROCm clang unless ``--clang`` names another,
-and linked with the ROCm ``ld.lld`` as the compiler does.  FlyDSL itself
-assembles with the LLVM it was built with, which is usually newer.  On gfx942
-and gfx950 the ROCm clang still reproduces the compiler's code object byte for
-byte, and ``prepare`` checks that; a dump for gfx11 or later uses directives it
-cannot read, so pass the clang of the LLVM FlyDSL was built with.
+By default both assembly and linking happen in process, using the same LLVM the
+compiler was built with, so there is no external tool dependency and the new
+``amdgpuX.YY`` triple is always understood.  ``--clang`` overrides the assembler
+to an external clang (the linker still uses in-process LLD when available); a
+clang older than that LLVM will reject the triple.  ``prepare`` checks that
+``original.s`` reassembles to the compiler's code object byte for byte.
 """
 
 import argparse
@@ -66,6 +66,9 @@ def launched_kernels(ir_text: str) -> set:
     return set(_LAUNCH_RE.findall(ir_text))
 
 
+CLANG_HELP = "override the in-process assembler with an external clang"
+
+
 def _rocm_path() -> Path:
     """The toolkit gpu-module-to-binary links with (``ROCDL::getROCMPath``)."""
     for var in ("ROCM_PATH", "ROCM_ROOT", "ROCM_HOME"):
@@ -74,41 +77,85 @@ def _rocm_path() -> Path:
     return Path("/opt/rocm")
 
 
-def _toolchain(clang: Path = None) -> tuple:
-    """The clang that assembles and the toolkit ``ld.lld`` that links; exits if either is missing."""
-    rocm = _rocm_path()
-    # Resolved: Path("./clang") prints as "clang", which subprocess would look up on PATH.
-    clang = clang.expanduser().resolve() if clang else rocm / "llvm" / "bin" / "clang"
-    lld = rocm / "llvm" / "bin" / "ld.lld"
-    for tool in (clang, lld):
-        if not tool.is_file():
-            sys.exit(f"inject_asm: {tool} is missing")
-    return clang, lld
+def _capi_lib():
+    """Cached ctypes handle to the FlyPythonCAPI library."""
+    from flydsl.compiler.backends.rocm import load_capi_library
+
+    return load_capi_library()
+
+
+def _assemble_in_process(asm_path: Path, obj: Path, triple: str, chip: str) -> None:
+    """Assemble ``asm_path`` with the in-process LLVM MC assembler."""
+    import ctypes
+
+    lib = _capi_lib()
+    lib.flydsl_assemble_gcn.restype = ctypes.c_bool
+    lib.flydsl_assemble_gcn.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    error = ctypes.create_string_buffer(4096)
+    if not lib.flydsl_assemble_gcn(
+        os.fsencode(asm_path), os.fsencode(obj), triple.encode(), chip.encode(), error, len(error)
+    ):
+        sys.exit(f"inject_asm: assembling {asm_path} failed:\n{error.value.decode(errors='replace').strip()}")
+
+
+def _link_in_process(obj: Path, out: Path) -> None:
+    """Link ``obj`` with the in-process LLD ``fly-emit-gpu-binary`` uses."""
+    import ctypes
+
+    lib = _capi_lib()
+    lib.flydsl_link_hsaco.restype = ctypes.c_bool
+    lib.flydsl_link_hsaco.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+    error = ctypes.create_string_buffer(4096)
+    if not lib.flydsl_link_hsaco(os.fsencode(obj), os.fsencode(out), error, len(error)):
+        sys.exit(f"inject_asm: linking {obj} failed:\n{error.value.decode(errors='replace').strip()}")
 
 
 def assemble(asm_path: Path, arch: str, clang: Path = None) -> bytes:
     """Assemble a GCN ``.s`` into a linked HSA code object the way the compiler does.
 
-    gpu-module-to-binary assembles in process and links with ``ld.lld -shared``
-    from the ROCm toolkit.  Here ``clang`` (the ROCm one by default) only
-    assembles and that same ``ld.lld`` links: a clang that links by itself uses
-    the lld beside it, which can lay the object out differently even when the code
-    is identical.  The triple spells the ``unknown`` environment so it matches the
-    ``.amdgcn_target`` MLIR writes into the dump; a ``.s`` dumped for another arch
-    fails that same check instead of being mis-assembled.
+    By default both assembly and linking happen in process, using the same LLVM
+    the compiler was built with.  ``--clang`` overrides the assembler to an
+    external clang (the linker still uses the in-process LLD when available).
     """
-    clang, lld = _toolchain(clang)
+    from flydsl.compiler.backends.rocm import HAS_INPROCESS_LLD, amdgpu_triple
+
+    triple = f"{amdgpu_triple(arch)}-unknown"
     with tempfile.TemporaryDirectory() as tmp:
         obj, out = Path(tmp) / "patched.o", Path(tmp) / "patched.hsaco"
-        asm_only = [clang, "-x", "assembler", "-target", "amdgcn-amd-amdhsa-unknown", f"-mcpu={arch}", "-c"]
-        steps = [
-            ("assembling", [*asm_only, "-o", obj, asm_path]),
-            ("linking", [lld, "-shared", obj, "-o", out]),
-        ]
-        for what, cmd in steps:
-            proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+
+        if clang is not None:
+            # Explicit --clang: shell out to the external assembler.
+            asm_only = [clang, "-x", "assembler", "-target", triple, f"-mcpu={arch}", "-c"]
+            proc = subprocess.run([str(c) for c in [*asm_only, "-o", obj, asm_path]], capture_output=True, text=True)
             if proc.returncode != 0:
-                sys.exit(f"inject_asm: {what} {asm_path} failed:\n{proc.stderr.strip()}")
+                hint = ""
+                if "unknown target triple" in proc.stderr:
+                    hint = (
+                        f"\ninject_asm: {clang} predates the LLVM FlyDSL was built with and does not know "
+                        f"{amdgpu_triple(arch)}; pass --clang naming that LLVM's clang, or omit --clang "
+                        f"to use the in-process assembler"
+                    )
+                sys.exit(f"inject_asm: assembling {asm_path} failed:\n{proc.stderr.strip()}{hint}")
+        else:
+            # Default: in-process assembly — same LLVM as the compiler.
+            _assemble_in_process(asm_path, obj, triple, arch)
+
+        if HAS_INPROCESS_LLD:
+            _link_in_process(obj, out)
+        else:
+            lld = _rocm_path() / "llvm" / "bin" / "ld.lld"
+            if not lld.is_file():
+                sys.exit(f"inject_asm: {lld} is missing")
+            proc = subprocess.run([str(lld), "-shared", str(obj), "-o", str(out)], capture_output=True, text=True)
+            if proc.returncode != 0:
+                sys.exit(f"inject_asm: linking {asm_path} failed:\n{proc.stderr.strip()}")
         return out.read_bytes()
 
 
@@ -246,10 +293,12 @@ def prepare(ws: Path, cmd: list, clang: Path = None) -> None:
     if ws.exists() and any(ws.iterdir()):
         sys.exit(f"inject_asm: {ws} is not empty; prepare needs a fresh workspace")
     _refuse_default_cache(ws / "cache")
-    # Before the command runs twice, which can take a while, rather than at the check after it.
-    resolved_clang, _ = _toolchain(clang)
+    if clang is not None:
+        clang = clang.expanduser().resolve()
+        if not clang.is_file():
+            sys.exit(f"inject_asm: {clang} is missing")
     ws.mkdir(parents=True, exist_ok=True)
-    config = {"cmd": cmd, "cwd": os.getcwd(), "clang": str(resolved_clang) if clang else None}
+    config = {"cmd": cmd, "cwd": os.getcwd(), "clang": str(clang) if clang else None}
 
     # FLYDSL_DUMP_IR turns the cache off, so the dump and the entry come from two
     # runs.  Running the identical command keeps them the same compilations.
@@ -286,11 +335,7 @@ def prepare(ws: Path, cmd: list, clang: Path = None) -> None:
     try:
         same = inject(cache, original, clang, check=True)
     except SystemExit as failure:
-        sys.exit(
-            f"{failure.code}\ninject_asm: prepare again in an empty workspace; if the clang cannot read this dump "
-            f"(one for gfx11 or later, with the ROCm clang), pass --clang naming the clang of the LLVM FlyDSL was "
-            f"built with."
-        )
+        sys.exit(f"{failure.code}\ninject_asm: prepare again in an empty workspace.")
     if same:
         print("[inject_asm] check passed: original.s reassembles to the compiler's code object byte for byte")
     else:
@@ -334,7 +379,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("prepare", help="dump and cache a test command into a fresh workspace")
     p.add_argument("workspace", type=Path)
-    p.add_argument("--clang", type=Path, help="clang to assemble with (default: the ROCm clang)")
+    p.add_argument("--clang", type=Path, help=CLANG_HELP)
 
     r = sub.add_parser("run", help="inject the workspace's edited.s and rerun its command under RUN_ONLY")
     r.add_argument("workspace", type=Path)
@@ -344,7 +389,7 @@ def main(argv=None) -> int:
     i.add_argument("cache_dir", type=Path, help="scratch JIT cache root (FLYDSL_RUNTIME_CACHE_DIR)")
     i.add_argument("asm", type=Path, help="hand-edited .s, as dumped by FLYDSL_DUMP_IR")
     i.add_argument("--save-hsaco", action="store_true", help="also write the code object next to the .s")
-    i.add_argument("--clang", type=Path, help="clang to assemble with (default: the ROCm clang)")
+    i.add_argument("--clang", type=Path, help=CLANG_HELP)
     i.add_argument(
         "--check",
         action="store_true",

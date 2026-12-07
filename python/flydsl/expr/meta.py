@@ -3,8 +3,10 @@
 
 import contextlib
 import inspect
+import itertools
 import os
 import threading
+import types
 from functools import lru_cache, wraps
 from typing import TYPE_CHECKING, overload
 
@@ -30,6 +32,9 @@ __all__ = [
 # and skipped when locating the user's source position.
 _FLYDSL_PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Python 3.10 has no column positions.
+_HAS_CO_POSITIONS = hasattr(types.CodeType, "co_positions")
+
 
 @lru_cache(maxsize=1024)
 def _is_framework_file(filename: str) -> bool:
@@ -54,6 +59,48 @@ def _stack():
     return s
 
 
+def _source_path_and_positions(code) -> tuple:
+    """Absolute source path and co_positions() of *code*. Positions are None unless a frame with a func is open."""
+    cache = getattr(_tls, "source_position_cache", None)
+
+    # Keyed by id, since code objects from different files can compare equal.
+    entry = cache.get(id(code)) if cache is not None else None
+    if entry is not None:
+        return entry[1], entry[2]
+
+    file = inspect.getsourcefile(code) or inspect.getfile(code)
+    source_path = os.path.abspath(file)
+    if cache is None:
+        return source_path, None
+
+    positions = tuple(code.co_positions()) if _HAS_CO_POSITIONS else ()
+    # code is part of cache value to keep it alive
+    cache[id(code)] = (code, source_path, positions)
+    return source_path, positions
+
+
+def _frame_position(frame) -> tuple:
+    """Source path, line and column of *frame*'s current instruction, as inspect.getframeinfo reports them."""
+    code = frame.f_code
+    path, positions = _source_path_and_positions(code)
+
+    line = None
+    col = None
+    # co_positions() has one (line, end_line, col, end_col) entry per 2-byte code unit; Python 3.10 has none.
+    if _HAS_CO_POSITIONS and frame.f_lasti >= 0:
+        index = frame.f_lasti // 2
+        if positions is None:
+            line, _, col, _ = next(itertools.islice(code.co_positions(), index, None))
+        else:
+            line, _, col, _ = positions[index]
+
+    return (
+        path,
+        frame.f_lineno if line is None else line,
+        0 if col is None else col,
+    )
+
+
 @contextlib.contextmanager
 def tracing_context(func=None, **options):
     """Push a tracing frame for the duration of the ``with`` block.
@@ -65,6 +112,14 @@ def tracing_context(func=None, **options):
     -- an explicit ``None`` shadows an enclosing setting.
     """
     stack = _stack()
+    # Only the outermost trace owns the cache; a fastmath scope can span traces and would pin their code objects.
+    owns_cache = func is not None and getattr(_tls, "source_position_cache", None) is None
+    if owns_cache:
+        _tls.source_position_cache = {}
+        # Read once per trace: capture_user_location runs for every op. A change to the env
+        # var therefore takes effect from the next trace, not part way through this one.
+        _tls.max_loc_depth = env.debug.max_loc_depth
+        _tls.frame_location_cache = {}
     boundary = getattr(func, "__code__", None)
     if boundary is None and stack:
         boundary = stack[-1][0]
@@ -75,6 +130,10 @@ def tracing_context(func=None, **options):
         stack = _stack()
         if stack:
             stack.pop()
+        if owns_cache:
+            _tls.source_position_cache = None
+            _tls.max_loc_depth = None
+            _tls.frame_location_cache = None
 
 
 def tracing_option(key, default=None):
@@ -85,6 +144,17 @@ def tracing_option(key, default=None):
             if key in options:
                 return options[key]
     return default
+
+
+# Runtime helpers that evaluate rewriter-made thunks (lambdas standing in for operands of a user expression).
+# Keyed by id so the per-frame check is an identity test; the value keeps the code alive.
+_THUNK_RUNNERS = {}
+
+
+def thunk_runner(fn):
+    """Mark *fn* as calling operand thunks, so their frames are not reported as extra call sites."""
+    _THUNK_RUNNERS[id(fn.__code__)] = fn.__code__
+    return fn
 
 
 def file_location(filename: str, line: int, col: int = 0, context=None) -> ir.Location:
@@ -103,11 +173,16 @@ def capture_user_location() -> ir.Location:
     """
     stack = getattr(_tls, "stack", None)
     boundary = stack[-1][0] if stack else None
-    max_depth = env.debug.max_loc_depth
+    max_depth = getattr(_tls, "max_loc_depth", None)
+    if max_depth is None:
+        max_depth = env.debug.max_loc_depth
     ctx = ir.Context.current
+    frame_locs = getattr(_tls, "frame_location_cache", None)
     locs = []
     boundary_loc = None
     dropped = 0
+    # Innermost operand thunk seen: its position stands in for the frame that created it.
+    thunk = None
 
     frame = inspect.currentframe().f_back
     try:
@@ -115,15 +190,27 @@ def capture_user_location() -> ir.Location:
             code = frame.f_code
             is_boundary = boundary is not None and code is boundary
             if not _is_framework_file(code.co_filename):
+                caller = frame.f_back
+                if caller is not None and id(caller.f_code) in _THUNK_RUNNERS:
+                    if thunk is None:
+                        thunk = frame
+                    frame = caller
+                    continue
+                pos_frame = frame if thunk is None else thunk
+                thunk = None
                 keep = len(locs) < max_depth
                 if keep or is_boundary:
-                    info = inspect.getframeinfo(frame, context=0)
-                    # ``Traceback.positions`` only exists on Python 3.11+; fall
-                    # back to ``f_lineno`` / col 0 on 3.8-3.10.
-                    pos = getattr(info, "positions", None)
-                    line = pos.lineno if pos is not None and pos.lineno is not None else frame.f_lineno
-                    col = pos.col_offset if pos is not None and pos.col_offset is not None else 0
-                    floc = file_location(info.filename, line, col, context=ctx)
+                    # Ops share call sites, so reuse each frame's location within a trace.
+                    key = (id(pos_frame.f_code), pos_frame.f_lasti)
+                    entry = frame_locs.get(key) if frame_locs is not None else None
+                    if entry is None:
+                        path, line, col = _frame_position(pos_frame)
+                        floc = ir.Location.file(path, line, col, context=ctx)
+                        if frame_locs is not None:
+                            # code is part of the value to keep it alive
+                            frame_locs[key] = (pos_frame.f_code, floc)
+                    else:
+                        floc = entry[1]
                     if keep:
                         locs.append(floc)
                     else:
@@ -135,7 +222,7 @@ def capture_user_location() -> ir.Location:
                 break
             frame = frame.f_back
     finally:
-        del frame
+        del frame, thunk
 
     # The kernel boundary frame is always kept as the outermost call-site
     if boundary_loc is not None:

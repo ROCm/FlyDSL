@@ -31,6 +31,15 @@ suite duplicates work (and can accidentally consume every GPU on a multi-GPU
 host). CI can still opt into the full suite, including `large_shape` tests, with
 `RUN_TESTS_FULL=1`; the exclusions apply in both modes.
 
+The test script reports the 20 slowest tests to help track runtime regressions.
+
+The `Fly DSL test` workflow runs correctness and benchmarks in separate jobs
+after the shared wheel build. The `test` job runs pytest, examples and MLIR
+FileCheck. The `benchmark` job runs the current benchmark and comparisons
+against the exact PR base (or the previous commit on main pushes) and the latest
+PyPI tag. Both jobs cover the same single-GPU runners and can run in parallel
+when runner capacity is available; benchmarks do not wait for correctness.
+
 ### Rollout status
 
 First-pass annotations now cover `tests/unit` and `tests/kernels` for clearly classified files (L0/L1a/L1b/L2).
@@ -40,7 +49,7 @@ Current high-traffic mapping:
 - `tests/kernels/*.py`: `l2_device` + `rocm_lower`
 - `tests/unit/*`: mixed by file (`l0_backend_agnostic`, `l1a_compile_no_target_dialect`, `l1b_target_dialect + rocm_lower`, `l2_device + rocm_lower`)
 - `tests/mlir/Conversion/*.mlir`: treated as L1b + ROCm-lowering coverage (selected by FileCheck runner, not pytest markers)
-- `tests/mlir/LayoutAlgebra/*.mlir`: treated as L1a compile-tier coverage where applicable (FileCheck, not pytest markers)
+- `tests/mlir/Dialect/Fly/*.mlir`: treated as L1a compile-tier coverage where applicable (FileCheck, not pytest markers)
 
 ## Environment variables (source of truth: `env.py`)
 
@@ -49,7 +58,6 @@ Use the same names as [`python/flydsl/utils/env.py`](../python/flydsl/utils/env.
 | Purpose | Variable |
 |---------|----------|
 | Compile backend id | `FLYDSL_COMPILE_BACKEND` (default `rocm`) |
-| Override GPU arch for compile | `ARCH` |
 | Compile without execution | `COMPILE_ONLY` |
 | JIT cache directory | `FLYDSL_RUNTIME_CACHE_DIR` |
 | Enable/disable JIT disk cache | `FLYDSL_RUNTIME_ENABLE_CACHE` (`0` / `false` to disable; in-memory cache remains active) |
@@ -57,12 +65,12 @@ Use the same names as [`python/flydsl/utils/env.py`](../python/flydsl/utils/env.
 | Autotune result cache directory | `FLYDSL_AUTOTUNE_CACHE_DIR` |
 | IR dump | `FLYDSL_DUMP_IR`, `FLYDSL_DUMP_DIR` |
 | Device runtime kind | `FLYDSL_RUNTIME_KIND` |
-| ROCm arch hints (detection helpers) | `FLYDSL_GPU_ARCH`, `HSA_OVERRIDE_GFX_VERSION` |
+| Override GPU arch (compile target and arch checks) | `FLYDSL_GPU_ARCH`, `HSA_OVERRIDE_GFX_VERSION` |
 
 Session-level pytest options are supported in `tests/conftest.py`:
 
 - `--flydsl-compile-backend` -> sets `FLYDSL_COMPILE_BACKEND`
-- `--flydsl-compile-arch` -> sets `ARCH`
+- `--flydsl-compile-arch` -> sets `FLYDSL_GPU_ARCH`
 
 When these options are unset, default environment behavior remains unchanged.
 
@@ -91,7 +99,7 @@ python3 -m pytest tests/kernels/ tests/language/ tests/unit/ tests/system/ tests
 # python3 -m pytest tests/ -m "l2_device" -v
 ```
 
-The JIT disk cache auto-invalidates when kernel source or closure values change. Only disable it when modifying C++ passes or non-closure helper functions:
+The JIT disk cache is keyed by the traced MLIR and the toolchain fingerprint, so Python edits and rebuilt C++ passes invalidate it. Disable it when debugging a suspected stale artifact:
 
 ```bash
 export FLYDSL_RUNTIME_ENABLE_CACHE=0  # or: rm -rf ~/.flydsl/cache
@@ -103,6 +111,10 @@ axis value is covered without compiling its full Cartesian product. Set
 also when the shared default-device fixture covers both CPU and CUDA defaults.
 This switch is independent of `RUN_TESTS_FULL`, which continues to control
 `large_shape`.
+See [coop test coverage](extension/coop/README.md) for the matrix selection,
+cross-target compilation and stress-input policies.
+The PyPI release workflow runs the full coop matrix in separate GPU jobs and
+requires it to pass before publishing.
 
 ## MLIR FileCheck tests
 

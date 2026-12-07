@@ -13,7 +13,8 @@ allowed-tools: Read Write Bash Grep Glob Agent
 
 This skill gives a human reviewer hints. Its judgement is stochastic and never blocks a merge,
 and it never posts to GitHub: the output is a card in `$WORK/card.md`, and publishing it is a
-human decision.
+human decision. The `review-pr` workflow posts a card only after a maintainer adds the `ai-review`
+label to the PR.
 
 **What makes FlyDSL different from a kernel library.** It is a compiler *and* a kernel
 collection, so a defect can live at four depths: the Python DSL front end, the JIT cache, the
@@ -121,7 +122,7 @@ line, a tier other than the table's, and a reason under 30 characters.
 
 | Tier | Files | Failure mode |
 |---|---|---|
-| **1** | `python/flydsl/compiler/jit_function.py`, `kernel_function.py`, `ast_rewriter.py`, `backends/rocm.py`; `python/flydsl/expr/__init__.py`, `typing.py`, `numeric.py`, `primitive.py`; `lib/Conversion/FlyToROCDL/FlyToROCDL.cpp`, `lib/Dialect/Fly/Transforms/LayoutLowering.cpp`, `lib/Dialect/Fly/IR/FlyOps.cpp`, `lib/Dialect/Fly/Utils/IntTupleUtils.cpp`, `lib/Dialect/Fly/Utils/NormalForm.cpp` | every kernel: wrong codegen or mass compile failure |
+| **1** | `python/flydsl/compiler/jit_function.py`, `kernel_function.py`, `ast_rewriter.py`, `backends/rocm.py`; `python/flydsl/expr/__init__.py`, `typing.py`, `numeric.py`, `primitive.py`; `lib/Conversion/FlyToROCDL/FlyToROCDL.cpp`, `lib/Dialect/Fly/Transforms/LayoutLowering.cpp`, `lib/Dialect/Fly/IR/FlyOps.cpp`, `lib/Dialect/Fly/Utils/CoreBridge.cpp`, `lib/Core/EmitOp.cpp`, `lib/Core/Trait.cpp` | every kernel: wrong codegen or mass compile failure |
 | **1c** | `python/flydsl/compiler/jit_argument.py`, `protocol.py`, `_aot.py`; `python/flydsl/autotune.py` | a stale or missed artifact — silent by construction |
 | **2** | `python/flydsl/runtime/device.py`, `python/flydsl/expr/rocdl/`, `lib/Dialect/FlyROCDL/`, `tests/arch_compat.py`, and any `kernels/` module seven or more files import | one architecture family, or every kernel sharing the helper |
 | **3** | everything else: one kernel or one op | that kernel |
@@ -343,6 +344,12 @@ then the gates. With `FLYDSL_REVIEW_SANDBOX_IMAGE` set, both agents run in a Doc
 mounts the checkout read-only and `$WORK` read-write and holds no GitHub credentials, so a review of
 untrusted PR text cannot write to GitHub or read the host's tokens. The card, the gate report and
 `usage.txt` (each agent's wall time and token use) are left in `$WORK`; nothing is posted.
+
+`.github/workflows/review-pr.yml` runs this on the self-hosted `flydsl-review` runner when a PR
+gets the `ai-review` label. Its review job alone uses the `flydsl-review` environment, which holds
+the API key and serves `main` only. `gateway.sh start` hands the key to a gateway container and
+puts the sandbox on a network whose only reachable peer is that gateway, so the agents never see
+the key and reach neither the host nor the internet. A separate job posts the card.
 
 ---
 

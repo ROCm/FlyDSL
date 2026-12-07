@@ -19,11 +19,18 @@ from ..meta import dsl_loc_tracing
 from . import cdna3 as cdna3
 from . import cdna4 as cdna4
 from . import cdna5 as cdna5
+from . import experimental as experimental
 from . import rdna3 as rdna3
 from . import rdna4 as rdna4
 from .enum import SyncScope as SyncScope
 from .universal import *
 from .utils import require_lds_dma_support
+
+# These ODS builders come from a not-yet-upstreamed LLVM patch. The DSL wrappers
+# live in .experimental; do not leave the raw callables on this module.
+for _unaccepted_sched in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr"):
+    globals().pop(_unaccepted_sched, None)
+del _unaccepted_sched
 
 __all__ = [
     # Targets
@@ -32,6 +39,8 @@ __all__ = [
     # "cdna5", unstable for now
     "rdna3",
     "rdna4",
+    # Unstable: path contains an ``experimental`` segment.
+    "experimental",
     # Enums
     "SyncScope",
     # Re-exported from .universal
@@ -130,14 +139,14 @@ def _mask_to_attr(mask):
     if isinstance(mask, _ir.Attribute):
         return mask
     if isinstance(mask, str):
-        return _ir.Attribute.parse(f"#rocdl<sched_group_mask {mask}>")
+        return _ir.Attribute.parse(f"#rocdl.sched_group_mask<{mask}>")
     val = int(mask)
     if val == 0:
-        return _ir.Attribute.parse("#rocdl<sched_group_mask none>")
+        return _ir.Attribute.parse("#rocdl.sched_group_mask<none>")
     parts = [kw for bit, kw in _SCHED_MASK_INT_TO_KW.items() if bit and val & bit]
     if not parts:
-        return _ir.Attribute.parse("#rocdl<sched_group_mask none>")
-    return _ir.Attribute.parse(f"#rocdl<sched_group_mask {'|'.join(parts)}>")
+        return _ir.Attribute.parse("#rocdl.sched_group_mask<none>")
+    return _ir.Attribute.parse(f"#rocdl.sched_group_mask<{'|'.join(parts)}>")
 
 
 @dsl_loc_tracing
@@ -200,7 +209,7 @@ def _blgp_attr(val):
     if isinstance(val, _ir.Attribute):
         return val
     kw = _BLGP_INT_TO_KW.get(int(val), "none")
-    return _ir.Attribute.parse(f"#rocdl<mfma_perm_b {kw}>")
+    return _ir.Attribute.parse(f"#rocdl.mfma_perm_b<{kw}>")
 
 
 def _split_mfma_operands(operands):
@@ -362,7 +371,7 @@ def _wmma_attr(val, mapping, attr_name):
     kw = mapping.get(int(val))
     if kw is None:
         return val
-    return _ir.Attribute.parse(f"#rocdl<{attr_name} {kw}>")
+    return _ir.Attribute.parse(f"#rocdl.{attr_name}<{kw}>")
 
 
 def _wmma_fmt(val):
@@ -579,7 +588,7 @@ def cluster_load_async_to_lds(global_ptr, lds_ptr, size_bytes, offset=0, cpol=0,
 
 @dsl_loc_tracing
 def disable_xdl_arb_stall():
-    """Disable WMMA multicycle arbitration stall by setting SCHED_MODE bit 4."""
+    """Disable the WMMA multicycle arbitration stall (SCHED_MODE bit 2, CDNA5 ISA 5.7.2.1)."""
     from ..._mlir.dialects import llvm as _llvm
     from .. import arith as _arith
     from ..typing import T

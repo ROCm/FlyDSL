@@ -494,7 +494,6 @@ def test_mxfp8_callback_kernel_compiles(monkeypatch, default_device, preshuffled
     import flydsl.compiler as flyc
     from kernels.gemm.mxfp8_gemm_8wave import compile_mxfp8_gemm_8w
 
-    monkeypatch.setenv("ARCH", "gfx950")
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
     monkeypatch.setenv("COMPILE_ONLY", "1")
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
@@ -505,5 +504,5 @@ def test_mxfp8_callback_kernel_compiles(monkeypatch, default_device, preshuffled
         c = torch.empty(256 * 256, dtype=torch.bfloat16, device="cpu")
         sa = torch.empty(256 * 8, dtype=torch.uint8, device="cpu")
         sb = torch.empty_like(sa, device="cpu")
-        flyc.compile(launch, a, b, c, sa, sb, 256, 256, fx.Stream(None))
+        flyc.compile(launch, a, b, c, sa, sb, 256, 256, 256, fx.Stream(None))
         assert launch._last_compiled is not None

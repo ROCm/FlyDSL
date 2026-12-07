@@ -3,16 +3,15 @@
 
 from __future__ import annotations
 
-import dis
 import hashlib
-import inspect
 from dataclasses import FrozenInstanceError, dataclass
 from enum import Enum
 from itertools import chain
-from types import CodeType, FunctionType
+from types import FunctionType
 from typing import Any, List
 
 from .._mlir import ir
+from ..compiler.protocol import Storable as Storable
 from ..compiler.protocol import (
     c_abi_spec,
     cache_signature,
@@ -38,6 +37,7 @@ __all__ = [
     "Align",
     "Storage",
     "Arena",
+    "Storable",
     "is_composite_type",
     "is_struct_type",
     "is_specializable_struct_type",
@@ -49,11 +49,19 @@ class CompositeKind(Enum):
     Sum = 1
 
 
-def is_composite_type(obj: Any) -> bool:
+def is_composite_type(obj) -> bool:
+    """Whether ``obj`` is a struct or union type, i.e. a class made by ``fx.struct`` or ``fx.union``.
+
+    :meta private:
+    """
     return isinstance(obj, type) and hasattr(obj, "__dsl_composite_kind__")
 
 
-def is_struct_type(obj: Any) -> bool:
+def is_struct_type(obj) -> bool:
+    """Whether ``obj`` is a struct type, i.e. a class made by ``fx.struct`` (not ``fx.union``).
+
+    :meta private:
+    """
     return is_composite_type(obj) and obj.__dsl_composite_kind__ == CompositeKind.Product
 
 
@@ -63,11 +71,11 @@ class FieldDef:
     type_spec: Any
 
 
-def _is_constexpr_type(type_spec: Any) -> bool:
+def _is_constexpr_type(type_spec):
     return isinstance(type_spec, type) and issubclass(type_spec, Constexpr)
 
 
-def _type_name(dtype: Any) -> str:
+def _type_name(dtype):
     return getattr(dtype, "__name__", repr(dtype))
 
 
@@ -99,16 +107,8 @@ def _field_type_signature(dtype):
     return (dtype.__module__, dtype.__qualname__)
 
 
-def _has_member_behavior(dtype):
-    if not isinstance(dtype, type):
-        return False
-    if is_composite_type(dtype):
-        return dtype.__dsl_member_behavior__
-    return any(_has_member_behavior(getattr(dtype, name, None)) for name in ("dtype", "_target_type"))
-
-
-def _make_cache_signature(definition, fields, has_members):
-    """Capture a concrete schema's definition once; instances add field metadata."""
+def _make_cache_signature(definition, fields):
+    """Schema signature for the type; an instance adds its exact type and runtime fields."""
     field_keys = tuple((name, _field_type_signature(dtype)) for name, dtype in fields)
     signature = ("composite", hashlib.sha256(repr((definition, field_keys)).encode()).hexdigest())
     runtime_fields = tuple(name for name, dtype in fields if not _is_constexpr_type(dtype))
@@ -116,52 +116,23 @@ def _make_cache_signature(definition, fields, has_members):
     def __cache_signature__(self=None):
         if self is None:
             return signature
-        parts = [type(self), signature] if has_members else [type(self)]
-        for name in runtime_fields:
-            parts.append((name, cache_signature(getattr(self, name))))
-        return tuple(parts)
+        return (type(self), *((name, cache_signature(getattr(self, name))) for name in runtime_fields))
 
     return __cache_signature__
 
 
-def _member_dependencies(function):
-    """Snapshot directly named Structs, preserving each name's type binding."""
-    refs = {
-        ("closure", name): cell.cell_contents
-        for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ())
-    }
-    pending = [function.__code__]
-    while pending:
-        code = pending.pop()
-        for instruction in dis.get_instructions(code):
-            if instruction.opname == "LOAD_GLOBAL":
-                refs[("global", instruction.argval)] = function.__globals__.get(instruction.argval)
-        pending.extend(constant for constant in code.co_consts if isinstance(constant, CodeType))
-    return tuple(
-        (scope, name, value.__cache_signature__())
-        for (scope, name), value in sorted(refs.items())
-        if is_composite_type(value)
-    )
-
-
 def _normalize_members(klass):
-    """Install native descriptors and snapshot source/type dependencies once.
-
-    Definitions and external constants should be immutable by contract. Only directly
-    referenced Struct types are tracked; other globals/closures are ignored.
-    """
-    members, sources = {}, []
+    """Collect the class body's methods and properties to install natively."""
+    members = {}
     for name, member in vars(klass).items():
         function = member.fget if isinstance(member, property) else getattr(member, "__func__", member)
-        original = getattr(function, "_original_func", function)
-        if not isinstance(original, FunctionType):
-            continue
-        sources.append((name, type(member).__name__, inspect.getsource(original), _member_dependencies(original)))
-        members[name] = member
+        # @flyc.jit / @flyc.kernel members wrap the function they rewrote in place.
+        function = getattr(function, "func", None) or getattr(function, "_func", None) or function
+        if isinstance(function, FunctionType):
+            members[name] = member
     if "__eq__" in members and vars(klass).get("__hash__") is None:
         members["__hash__"] = None
-    digest = hashlib.sha256(repr(sources).encode()).hexdigest() if sources else None
-    return members, digest
+    return members
 
 
 def _validate_field_name(name: str, context: str):
@@ -230,7 +201,7 @@ def _storage_layout(schema: type) -> tuple[int, int, dict[str, int]]:
         return result
 
 
-def _coerce_value_type(schema: type, field: FieldDef, value: Any) -> Any:
+def _coerce_value_type(schema, field, value):
     type_spec = field.type_spec
     coerce_fn = getattr(type_spec, "__coerce__", None)
     if coerce_fn is not None:
@@ -260,7 +231,7 @@ def _resolve_field(schema: type, key: int | str) -> FieldDef:
         raise KeyError(f"Field '{key}' not found in type {_display_name(schema)}. Available fields: {available}.")
 
 
-def _type_cache_key(type_spec: Any):
+def _type_cache_key(type_spec):
     if is_composite_type(type_spec):
         return ("composite", type_spec.__dsl_type_identity__)
     sig = getattr(type_spec, "__cache_signature__", None)
@@ -345,13 +316,11 @@ def _specialize_type(base_cls: type, fields: tuple[FieldDef, ...], values: dict[
         if isinstance(eff_type, type) and issubclass(eff_type, Constexpr) and eff_type.is_specialized:
             suffix_parts.append(f"{name}={eff_type.value!r}")
     suffix = f"[{', '.join(suffix_parts)}]" if suffix_parts else ""
-    has_members = base_cls.__dsl_member_behavior__ or any(_has_member_behavior(dtype) for _, dtype in effective)
     namespace: dict[str, Any] = {
         "__dsl_effective_field_defs__": tuple(effective),
         "__dsl_base_type__": base_cls,
         "__dsl_display_name__": _display_name(base_cls) + suffix,
-        "__dsl_member_behavior__": has_members,
-        "__cache_signature__": _make_cache_signature(base_cls.__cache_signature__(), effective, has_members),
+        "__cache_signature__": _make_cache_signature(base_cls.__cache_signature__(), effective),
     }
     specialized = type(base_cls.__name__ + suffix, (base_cls,), namespace)
     _specialization_cache[cache_key] = specialized
@@ -366,7 +335,7 @@ def _effective_field_defs(schema: type) -> tuple[tuple[str, Any], ...]:
     return tuple(getattr(base_cls, "__annotations__", {}).items())
 
 
-def _runtime_fields(obj: Any) -> list[tuple[str, Any]]:
+def _runtime_fields(obj):
     """``(name, value)`` of a struct instance's non-constexpr fields, in C ABI packing order."""
     return [
         (name, getattr(obj, name))
@@ -375,20 +344,20 @@ def _runtime_fields(obj: Any) -> list[tuple[str, Any]]:
     ]
 
 
-def _carrier_for_field(eff_type: Any, value: Any) -> Any:
+def _carrier_for_field(eff_type, value):
     if isinstance(eff_type, type) and issubclass(eff_type, Constexpr):
         return eff_type
     return value
 
 
-def _construct_field_from_ir(type_spec: Any, values, exemplar=None):
+def _construct_field_from_ir(type_spec, values, exemplar=None):
     ctor = getattr(type_spec, "__construct_from_ir_values__", None)
     if ctor is None:
         raise TypeError(f"struct field type {_type_name(type_spec)} does not implement __construct_from_ir_values__")
     return ctor(values, exemplar) if exemplar is not None else ctor(values)
 
 
-def _ir_value_count_from_type(type_spec: Any) -> int:
+def _ir_value_count_from_type(type_spec):
     if getattr(type_spec, "__dsl_align_wrapper__", False):
         return _ir_value_count_from_type(type_spec.dtype)
     if is_struct_type(type_spec):
@@ -436,8 +405,8 @@ def _inline_display_name(display: str, params, fields: tuple[FieldDef, ...]) -> 
     return f"{display}[{body}]"
 
 
-def is_specializable_struct_type(tp: Any) -> bool:
-    """True if *tp* is a struct type carrying a (possibly nested) Constexpr field."""
+def is_specializable_struct_type(tp) -> bool:
+    """Whether ``tp`` is a struct type with a ``Constexpr`` field at any depth, so its values specialize the type."""
     if getattr(tp, "__dsl_align_wrapper__", False):
         return is_specializable_struct_type(tp.dtype)
     if not is_struct_type(tp):
@@ -458,7 +427,6 @@ def _make_composite_class(
     policy: CompositeKind,
     display_name: str,
     members=None,
-    member_digest=None,
     qualname=None,
     doc=None,
 ):
@@ -467,7 +435,6 @@ def _make_composite_class(
     if conflicts:
         raise ValueError(f"{name}: members conflict with fields: {sorted(conflicts)}")
     identity = _make_type_identity(policy, fields)
-    has_members = bool(members) or any(_has_member_behavior(field.type_spec) for field in fields)
 
     def __init__(self, *args, **kwargs):
         if policy == CompositeKind.Sum:
@@ -617,7 +584,6 @@ def _make_composite_class(
         "__dsl_composite_kind__": policy,
         "__dsl_field_defs__": fields,
         "__dsl_type_identity__": identity,
-        "__dsl_member_behavior__": has_members,
         "__dsl_display_name__": display_name,
         "__init__": __init__,
         "__setattr__": __setattr__,
@@ -628,9 +594,7 @@ def _make_composite_class(
         "__extract_to_ir_values__": __extract_to_ir_values__,
         "__construct_from_ir_values__": __construct_from_ir_values__,
         "__cache_signature__": _make_cache_signature(
-            (module, qualname, policy.name, member_digest),
-            tuple((field.name, field.type_spec) for field in fields),
-            has_members,
+            (module, qualname, policy.name), tuple((field.name, field.type_spec) for field in fields)
         ),
         "__get_ir_types__": __get_ir_types__,
         "__c_abi_spec__": __c_abi_spec__,
@@ -659,7 +623,7 @@ class CompositeMeta(type):
 
         def wrap(wrapped):
             fields = _normalize_decorator_fields(wrapped)
-            members, member_digest = _normalize_members(wrapped)
+            members = _normalize_members(wrapped)
             return _make_composite_class(
                 name=wrapped.__name__,
                 module=wrapped.__module__,
@@ -667,7 +631,6 @@ class CompositeMeta(type):
                 policy=policy,
                 display_name=wrapped.__name__,
                 members=members,
-                member_digest=member_digest,
                 qualname=wrapped.__qualname__,
                 doc=wrapped.__doc__,
             )
@@ -691,10 +654,27 @@ class CompositeMeta(type):
         return cls._display.lower()
 
 
-class struct(metaclass=CompositeMeta, policy=CompositeKind.Product, display="Struct"): ...
+class struct(metaclass=CompositeMeta, policy=CompositeKind.Product, display="Struct"):
+    """Class decorator making the annotated fields a frozen value type with C layout; ``struct['a': T, ...]``
+    declares inline.
+
+    ``@fx.struct class Pair: a: fx.Int32; b: fx.Float32`` declares the fields in order. ``Pair(1, 2.0)`` or
+    ``Pair(a=1, b=2.0)`` takes one value per field (a scalar field also accepts a Python number); fields are read as
+    attributes and ``pair.replace(a=3)`` returns a modified copy. Methods and properties of the class body are kept.
+    A ``fx.Constexpr[T]`` field holds a Python value that specializes the type. ``struct[T0, T1]`` names the fields
+    ``_0``, ``_1``. A struct of ``Storable`` fields is ``Storable``, each field aligned and the size rounded up to
+    the largest alignment; it can be passed to ``@flyc.jit`` and ``@flyc.kernel`` functions when its fields can.
+    Keyword options given to the decorator are ignored.
+    """
 
 
-class union(metaclass=CompositeMeta, policy=CompositeKind.Sum, display="Union"): ...
+class union(metaclass=CompositeMeta, policy=CompositeKind.Sum, display="Union"):
+    """Class decorator overlaying all annotated fields at byte offset 0; it has no value and is reached through
+    ``Storage``. ``union['a': T, ...]`` is the inline form.
+
+    The size is the largest field size rounded up to the largest alignment. Allocate it and reach one field at a
+    time: ``storage.fp32.peek()``.
+    """
 
 
 Struct = struct
@@ -702,7 +682,7 @@ Union = union
 
 
 class Empty:
-    """Zero-size value with alignment 1 and no runtime IR values.
+    """A storable type of size 0 and alignment 1 with no run-time values; allocating it takes no memory.
 
     Use ``Empty`` for storage that requires no memory. Allocating it returns a
     pointer-free ``Storage[Empty]``; ``peek()`` returns ``Empty()`` and
@@ -761,8 +741,13 @@ class Empty:
 
 
 class Align:
+    """``Align[T, n]``: the storable type ``T`` aligned to ``n`` bytes (a power of two, at least ``T``'s); same size.
+
+    As a struct field it holds a ``T`` value; only the field's offset changes.
+    """
+
     __dsl_align_wrapper__: bool = False
-    dtype: Any = None
+    dtype = None
     align: int | None = None
 
     def __class_getitem__(cls, params):
@@ -847,7 +832,11 @@ class Align:
 
 
 class Storage:
-    """Typed memory view: ``Storage[T]`` wraps an ``i8`` pointer for Storable ``T``.
+    """``Storage[T]``: the address of a storable ``T``; ``peek()`` loads it, ``poke(v)`` stores, ``.f`` addresses
+    field ``f``.
+
+    ``Storage[T](ptr)`` views the memory at the pointer ``ptr`` as a ``T``; allocators return these views. A union
+    field is at offset 0.
 
     - ``._ptr`` — underlying i8* pointer
     - ``._target_type`` — the Storable type `T`
@@ -869,11 +858,41 @@ class Storage:
         class _StorageImpl(Storage):
             _target_type = target_type
 
-            def __init__(self, ptr, prebuilt=None):
+            # The bytes are reached through exactly one of:
+            # - ``ptr``: a base pointer; composite fields live at their byte offsets from it.
+            # - ``prebuilt``: field name -> Storage, for a struct whose fields are separate
+            #   allocations without a common base (static SharedAllocator).
+            # Neither is set for storage without bytes (Empty, constexpr-only structs).
+            def __init__(self, ptr: Pointer | None, prebuilt: dict[str, Storage] | None = None) -> None:
+                """Create the view of the ``T`` at ``ptr``; ``prebuilt`` instead maps struct fields to own views."""
+                if ptr is not None and prebuilt:
+                    raise ValueError(f"Storage[{target_name}] takes a base pointer or prebuilt fields, not both")
                 object.__setattr__(self, "_ptr", ptr)
                 object.__setattr__(self, "_prebuilt", prebuilt or {})
 
+            def __extract_to_ir_values__(self):
+                ptr = object.__getattribute__(self, "_ptr")
+                if ptr is not None:
+                    return extract_to_ir_values(ptr)
+                return extract_to_ir_values(object.__getattribute__(self, "_prebuilt"))
+
+            @classmethod
+            def __construct_from_ir_values__(cls, values, exemplar=None):
+                # The type alone does not tell a base pointer from prebuilt fields (static
+                # and dynamic placement share Storage[T]), so without an exemplar assume a
+                # base pointer. Control flow and struct fields always pass the exemplar.
+                if exemplar is None:
+                    if len(values) != 1:
+                        raise ValueError(f"Storage[{target_name}] expected 1 ir.Value, got {len(values)}")
+                    return cls(Pointer.__construct_from_ir_values__(values))
+                ptr = object.__getattribute__(exemplar, "_ptr")
+                if ptr is not None:
+                    return cls(construct_from_ir_values(type(ptr), ptr, values))
+                prebuilt = object.__getattribute__(exemplar, "_prebuilt")
+                return cls(None, prebuilt=construct_from_ir_values(dict, prebuilt, values))
+
             def peek(self):
+                """Load the ``T`` stored here and return it as a value; a union has no value and raises."""
                 dsl_type = type(self)._target_type
                 if dsl_type is Empty:
                     return Empty()
@@ -895,7 +914,8 @@ class Storage:
                     )
                 return peek_from_ptr(dsl_type, ptr)
 
-            def poke(self, value):
+            def poke(self, value) -> None:
+                """Store ``value`` as the ``T`` at this address; a scalar ``T`` converts it first."""
                 dsl_type = type(self)._target_type
                 if dsl_type is Empty:
                     return poke_into_ptr(Empty, None, value)
@@ -956,25 +976,32 @@ class Storage:
 
 
 class Arena:
-    """Bump-pointer allocator over a single base pointer (address-space agnostic).
+    """Bump allocator: each ``allocate`` takes the next aligned bytes after the previous ones, offset from ``base_ptr``.
 
     The default ``allocate(T)`` path bumps one contiguous region per call and
-    returns ``Storage[T]`` wrapping ``add_offset(base_ptr, off)``.
+    returns ``Storage[T]`` wrapping ``add_offset(base_ptr, off)``. A subclass
+    provides ``base_ptr``, the start of the memory (any address space).
     Arena does not opt into any backend-specific symbol-splitting mechanism.
     """
 
     DEFAULT_BASE_ALIGNMENT = 16
+    """The default ``base_alignment`` in bytes, the alignment of byte-count allocations that pass no ``alignment``."""
 
-    def __init__(self, base_alignment: int = DEFAULT_BASE_ALIGNMENT):
+    def __init__(self, base_alignment: int = DEFAULT_BASE_ALIGNMENT) -> None:
+        """Create an empty arena; ``base_alignment`` aligns byte-count allocations that pass no ``alignment``."""
         self._offset = 0
         self._base_alignment = base_alignment
 
     @property
-    def base_ptr(self):
+    def base_ptr(self) -> Pointer:
+        """The pointer that allocations are offsets from; a subclass provides it (``Arena`` itself raises)."""
         raise NotImplementedError
 
     @property
     def allocated_bytes(self) -> int:
+        """Bytes reserved so far, padding included; with ``SharedAllocator(static=False)``, the launch's dynamic shared
+        memory size.
+        """
         return self._offset
 
     def _bump(self, nbytes: int, align: int) -> int:
@@ -985,11 +1012,17 @@ class Arena:
         return offset
 
     @dsl_loc_tracing
-    def allocate(self, storable_or_int, alignment=None):
-        """Allocate a Storable type or raw bytes, returning ``Storage[T]``.
+    def allocate(
+        self,
+        storable_or_int: type[Storable] | int,
+        alignment: int | None = None,
+    ) -> Storage:
+        """Reserve the next bytes for a storable type, or a number of bytes, and return a ``Storage`` view of them.
 
-        - ``allocate(StorableType)`` — allocate by storable layout, return ``Storage[StorableType]``
-        - ``allocate(N: int)`` — allocate N raw bytes, return ``Storage[Array[UInt8, N]]``
+        - ``allocate(StorableType)`` — allocate by storable layout, return ``Storage[StorableType]``; ``alignment``
+          raises the type's own alignment
+        - ``allocate(N: int)`` — allocate N raw bytes, return ``Storage[Array[Uint8, N]]``; ``alignment``
+          replaces ``base_alignment``
         """
         if isinstance(storable_or_int, int):
             from .numeric import Uint8

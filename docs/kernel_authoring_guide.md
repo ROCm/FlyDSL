@@ -19,7 +19,7 @@ This guide covers writing GPU kernels with FlyDSL: the `@flyc.jit` and `@flyc.ke
 | **Constants** | `fx.Int32` / `fx.Int64` / `fx.Float32` | Create typed DSL constants (`fx.Int64` for index/offset values; `fx.Index` is deprecated) |
 | **Range loop** | `range_constexpr(n)` | Compile-time unrolled loop |
 | **Buffer load** | `buffer_ops.buffer_load(rsrc, off)` | AMD buffer load intrinsic |
-| **Scalar buffer load** | `fx.rocdl.s_buffer_load(rsrc, off, count=1)` | Wave-uniform AMD buffer load; `off` is in i32 elements and the result is `fx.Int32` (or a four-word `fx.Vector` with `count=4`) |
+| **Scalar buffer load** | `fx.rocdl.s_buffer_load(rsrc, off, count=1)` | Wave-uniform AMD buffer load from a buffer-descriptor pointer; `off` is in i32 elements and the result is `fx.Int32` (or an `fx.Vector` of `count` = 2, 4, 8 or 16 words). Lowers to `llvm.amdgcn.ptr.s.buffer.load`, so it does not wait on in-flight LDS DMA |
 
 ---
 
@@ -79,7 +79,7 @@ vec_add(A, B, C, 1024)
    - `.launch()` emits the specialized `gpu.func` and `gpu.launch_func`
    - `MlirCompiler.compile()` runs the full pass pipeline
    - `CompiledArtifact` stores the compiled module and lazily owns the resulting ExecutionEngine
-4. Subsequent calls with the same type signature use the cached binary
+4. Subsequent calls trace again and reuse the cached binary when the generated MLIR and compilation configuration match
 
 ---
 
@@ -154,7 +154,7 @@ class MyCustomAdaptor:
     def __get_ir_types__(self):
         return [...]  # MLIR types for this argument
 
-    def __cache_signature__(self):
+    def __cache_signature__(self):  # optional; only cache_signature() reads it
         return (...)  # every property that can change generated code
 
     def __c_abi_spec__(self):
@@ -427,33 +427,37 @@ When a callback is present, the callback receives the original atom with its run
 tuple of integer tile indices `(m, n, k)`, and returns the atom for that tile. Rank-2 operands use
 `k=0`; rank-1 calls use `(0, 0, 0)`.
 
-**TDM async copy atom** — the **base pointer comes from the `copy_atom_call` global
-operand** (its pointer); the per-dim extent (HW out-of-bounds handling), per-dim
-stride, `imm_offset` (K-loop tile bump), and MCAST `workgroup_mask` are runtime
-**atom state**. The global operand's address space also picks load vs store. Build
-it with `rocdl.make_tdm_atom`:
+**TDM tiled copy atom (preferred)** — build the atom over the **whole** global
+tensor with `rocdl.cdna5.make_tiled_tdm_atom`; it returns the atom plus a
+coordinate tensor. `fx.zipped_divide` picks this block's tile and
+`rocdl.cdna5.tdm_partition` cuts the LDS tile and the coordinate tile into one
+warp's share. Padding is row slack in the LDS box layout, out-of-bounds comes from
+the tensor's own extent plus `boundary_check`, and the K-loop advances by indexing
+the coordinate rest with an **i32 tile number**:
 
 ```python
-# make_tdm_atom(tensor, tensor_extents, strides=None, *, num_warps,
-#               pad_interval=0, pad_amount=0, cache_modifier=0,
-#               atomic_barrier=False, early_timeout=False)
-lds = fx.SharedAllocator().allocate(fx.Array[fx.Float16, M * N]).peek()
-lds2d = fx.make_view(lds.ptr, fx.make_layout((M, N), (N, 1)))       # note: lds.ptr
-g2d = fx.make_view(fx.get_iter(A), fx.make_layout((M, N), (N, 1)))  # raw VA, not make_buffer_tensor
-
-atom = rocdl.make_tdm_atom(g2d, [M, N], num_warps=4)  # rank = len(extents), 1–5D
-fx.copy_atom_call(atom, g2d, lds2d)                   # Global → LDS (base from g2d)
-rocdl.tdm_ops.tensor_wait(0)                          # await the async DMA (s_wait_tensorcnt)
-
-# K-loop: bump one scalar (imm_offset, carry-safe i64) instead of re-deriving base:
-fx.copy(atom, g2d, lds2d, imm_offset=k_tile * k_stride_bytes)
+lds  = fx.SharedAllocator().allocate(fx.Array[fx.Float16, TM * TK]).peek()
+box  = fx.make_layout((TM, TK), (TK, 1))          # row slack here IS the padding
+smem = fx.make_view(lds.ptr, fx.make_layout(((TM, TK), 1), ((TK, 1), TM * TK)))
+gA   = fx.make_view(fx.get_iter(A), fx.make_layout((M, K), (K, 1)))  # FULL tensor
+atom, coord = rocdl.cdna5.make_tiled_tdm_atom(rocdl.TensorLoad(), gA, box, (TM, TK))
+blk  = fx.zipped_divide(coord, (TM, TK))[None, (fx.block_idx.x, None)]
+tAs, tAg = rocdl.cdna5.tdm_partition(atom, 0, fx.make_layout(1, 1), smem, blk)
+fx.copy(atom, tAg[None, kt], tAs[None, 0])        # kt: i32 tile index, NOT a byte offset
+rocdl.s_wait_tensorcnt(0)
 ```
 
-`rocdl.TDM(rank, num_warps, ...)` (in `rocdl.cdna5`) builds the atom *type* alone
-when you want to set the descriptor state manually. Pass `tensor_extents` smaller
-than the tile for ragged edges (HW OOB clamp) and `strides=` for a dynamic/true
-global stride that differs from the packed tile stride. Unlike the CDNA buffer copy,
-TDM needs a **raw VA** — do not wrap the global tensor in `make_buffer_tensor`.
+For a store pass `rocdl.TensorStore()`, flip the `fx.copy` operands, and keep the
+LDS box packed — a store cannot de-pad LDS.
+
+**Older TDM atom** — `rocdl.make_tdm_atom` still exists and still lowers, but it
+is not what new code should reach for. It takes the extents, strides and padding
+as explicit arguments and bumps the K loop with a byte `imm_offset`; the tiled
+atom reads all of that off the tensors. The in-tree gfx1250 kernels are on the
+tiled atom, and the only copies left on the old one are those it cannot express:
+a non-contiguous innermost dim, and gather/scatter
+(`make_tensor_gather_descriptor` / `tensor_load_gather`). See
+``docs/api/dsl.rst`` for its signature if you have to read one of those.
 
 ### 4.4 GPU operations (`fx.gpu`)
 
@@ -489,6 +493,15 @@ def my_kernel(data: fx.Tensor, N: fx.Constexpr[int]):
         ...
 ```
 
+`fx.range` is the runtime loop with keyword-only directives:
+
+```python
+for i in fx.range(runtime_value, unroll=4):  # LLVM unrolls by 4
+    ...
+for k in fx.range(N, unroll_full=True):  # LLVM unrolls completely
+    ...
+```
+
 ### 5.2 `const_expr()`
 
 Mark a value as compile-time constant:
@@ -500,6 +513,40 @@ from flydsl.expr import const_expr
 def my_kernel(data: fx.Tensor, N: fx.Constexpr[int]):
     tile_size = const_expr(N // 4)
     for i in range_constexpr(tile_size):
+        ...
+```
+
+### 5.3 `if` and `return`
+
+The `ASTRewriter` also rewrites `if` statements. What a branch becomes depends on
+the value of the condition at trace time:
+
+- A Python value, for example a `Constexpr` argument or `const_expr(...)`: only
+  the branch its truth value picks is traced, as in plain Python.
+- A dynamic value, such as a comparison of `fx.Int32` values: both branches are
+  traced into one `scf.if`.
+
+A `return` inside a branch behaves as in Python when the condition is a Python
+value. When the condition is dynamic, a `return` that tracing reaches raises
+`NotImplementedError`, because an `scf.if` region cannot return from the
+enclosing function. The same holds for a `return` inside the body of a
+`for ... in range(...)` loop, which always becomes an `scf.for`, and of a
+dynamic `while` loop; a `range(..., init=...)` loop cannot contain a `return`
+either. Assign the value instead and return it after the branch or loop, and
+write an early exit as a branch around the code that follows:
+
+```python
+def clamp(x, limit):  # a helper inside a @flyc.kernel / @flyc.jit body
+    out = x
+    if x > limit:  # dynamic condition: traced into one scf.if
+        out = limit
+    return out
+
+
+@flyc.kernel
+def scale(data: fx.Tensor, n: fx.Int32):
+    tid = fx.thread_idx.x
+    if tid < n:  # not `if tid >= n: return`
         ...
 ```
 
@@ -603,34 +650,112 @@ gpu.barrier()
 
 ### 9.1 Automatic caching
 
-JIT-compiled functions are cached automatically:
+Every ordinary `@flyc.jit` call and every new `flyc.compile(...)` request traces
+the current Python launcher and its kernels before checking compiled artifacts.
+An unchanged trace reuses the artifact and skips lowering and code generation.
+Tracing still executes Python code, so its side effects and cost occur on cache
+hits too.
 
-- **In-memory cache** — keyed by argument type signature
-- **Disk cache** — stored in `~/.flydsl/cache/` (configurable via `FLYDSL_RUNTIME_CACHE_DIR`)
-- **Cache key** includes: source code hash, dependency sources, closure values, FlyDSL version, LLVM version
+The artifact key is a SHA-256 over the complete prepared MLIR module, target and
+backend fingerprint, pass pipeline, LLVM options and codegen environment
+variables. The module includes host launches, all GPU kernels, constants and
+attributes. Normal builds omit source locations; debug builds include them. Disk
+entries additionally hash the compiler toolchain files, which cannot change
+inside a running process. Python argument values never select an artifact on
+their own; each traced call rebuilds its argument adapter.
 
-### 9.2 Cache invalidation
+The disk store holds one `<key>.pkl` per artifact in `~/.flydsl/cache/<function name>/`,
+or under `$FLYDSL_RUNTIME_CACHE_DIR`. `FLYDSL_RUNTIME_ENABLE_CACHE=0` disables disk
+caching; in-memory artifact reuse remains active and still requires a fresh trace.
 
-The cache is invalidated when:
+### 9.2 Changes to Python code and compile-time state
 
-- Source code of the function or its dependencies changes
-- Argument types change (different tensor shapes/dtypes)
-- `Constexpr` values change
-- FlyDSL or LLVM version changes
+A helper rebind, changed global or closure value, mutable captured object, or
+different `self` instance is observed by the next ordinary JIT/compile request.
+If it changes the generated MLIR, the request selects a new artifact. This also
+works for helpers in other directories and calls inside nested Python functions;
+there is no Python dependency-source walker. Changes that produce identical
+MLIR and configuration can reuse the same artifact.
 
-### 9.3 Disk cache invalidation
+Tracing executes the currently loaded Python objects. Editing a file requires
+reloading/redefining its functions or starting a new process. A helper's own
+memoization can still return an old value. Restart after rebuilding FlyDSL or
+replacing compiler libraries: compiler-file fingerprints are cached within a
+process and loaded native code is not hot-reloaded.
 
-The JIT disk cache auto-invalidates when kernel source code or closure values change. Set `FLYDSL_RUNTIME_ENABLE_CACHE=0` only when modifying C++ passes or non-closure helper functions:
+The toolchain fingerprint of disk entries hashes FlyDSL's Python sources at run
+time and takes the native libraries' SHA-256 from `_mlir/_mlir_libs/_native_digest.py`,
+which every build regenerates after the libraries (wheels ship it as built). If
+that file is missing or lists other files, the libraries are hashed at run time
+with a warning. Change libraries only by rebuilding: a library replaced by hand
+under its old name keeps the old digest.
 
-```bash
-FLYDSL_RUNTIME_ENABLE_CACHE=0 python my_script.py  # or: rm -rf ~/.flydsl/cache
+Artifacts using external libraries or Python post-load initializers are reused
+only in-process and never written to disk. Post-load callbacks are absent from
+MLIR, so the in-process key also includes their ordered identities. Python bound
+methods use the receiver and function identities. Different callbacks get separate
+loaded modules; the same callbacks reuse a module and run only once per module.
+Provide a new callback object when its initialization configuration changes:
+mutating the same callback's captured state does not reinitialize a cached module.
+Rebuilding a linked library in place requires a new process.
+Ktrace buffer configuration enters the key. Event IDs are assigned at compilation
+from this process's name table and stay out of the key; a cached artifact whose
+IDs conflict with a live binary is rebuilt.
+
+### 9.3 Fixed compiled callables
+
+For repeated launches without frontend tracing, keep the `CompiledFunction`
+returned by `flyc.compile(...)`:
+
+```python
+compiled = flyc.compile(launch, *specialization_args)
+compiled(*runtime_args)
 ```
 
-### 9.4 Compile-only mode
+The returned callable retains the selected specialization. Its calls do not
+retrace or detect changes to Python helpers/captures; request a new callable with
+`flyc.compile(...)` when those changes should take effect. Arguments must remain
+compatible with that specialization. With live device arguments, the initial
+`flyc.compile(...)` request also launches once; compile placeholders defer launch.
 
-```bash
-COMPILE_ONLY=1 python my_script.py
+FlyDSL does not record Python dependencies or add specialization guards as part
+of artifact caching.
+
+Anything that launches the same specialization repeatedly — benchmark loops,
+per-step runtime wrappers, graph-capture setup — must hold a `CompiledFunction`
+instead of calling the `@flyc.jit` function, or it pays a full trace per launch
+and benchmarks measure tracing. `_run_compiled` in `kernels/common/tensor_shim.py`
+keeps one handle per launcher object, which is valid when the launcher's factory fixes
+every compile-time input. `@autotune` times a `@jit` function through one handle
+per config; a plain callable it wraps must dispatch through handles itself.
+
+When one launcher serves arguments that specialize differently (dtype, rank,
+static layout), key the handles with `cache_signature` of each argument's
+registered `JitArgument` adapter:
+
+```python
+from flydsl.compiler import JitArgumentRegistry
+from flydsl.compiler.protocol import cache_signature
+
+handles = {}
+
+def signature(value):
+    adapter, _ = JitArgumentRegistry.get(type(value))
+    return cache_signature(adapter(value) if adapter else value)
+
+def run(tile, *runtime_args):
+    key = (tile, *map(signature, runtime_args))
+    compiled = handles.get(key)
+    if compiled is None:
+        handles[key] = flyc.compile(launch, tile, *runtime_args)  # Compiles and launches once.
+    else:
+        compiled(tile, *runtime_args)
 ```
+
+A hit costs the signatures plus the handle call, tens of microseconds. `Constexpr`
+values have no runtime slot, so put them into the key yourself, as `tile` above.
+Changes to captured Python state are not detected; start a new cache when they
+should take effect.
 
 ---
 
@@ -641,6 +766,9 @@ COMPILE_ONLY=1 python my_script.py
 ```bash
 FLYDSL_DUMP_IR=1 FLYDSL_DUMP_DIR=./my_dumps python my_script.py
 ```
+
+Dumping bypasses the disk store, so each process dumps its first compilation of
+every artifact; later requests in the process reuse the in-memory artifact.
 
 ### 10.2 Printing IR
 

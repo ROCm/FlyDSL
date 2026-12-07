@@ -1,14 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+"""The fast-math context and ``ArithValue``, the operator-overloading MLIR value class that ``Vector`` extends."""
+
+from __future__ import annotations
+
 import builtins
 import contextlib
 from functools import partialmethod
+from typing import TYPE_CHECKING
 
 from ..._mlir import ir
 from ..._mlir.dialects import arith, math
 from ..._mlir.extras import types as T
 from ..meta import dsl_loc_tracing, tracing_context, tracing_option
+
+if TYPE_CHECKING:
+    from ..._mlir.dialects.arith import FastMathFlags
 
 # --------------------------------------------------------------------------- #
 # Ambient fastmath context (a ``tracing_context`` option)
@@ -44,8 +52,13 @@ def resolve_fastmath(explicit):
 
 
 @contextlib.contextmanager
-def fastmath(flags):
-    """Apply *flags* to floating-point ops built inside the ``with`` block."""
+def fastmath(flags: str | FastMathFlags | None):
+    """Apply ``flags`` to the float ops traced inside ``with fastmath(flags):``, except ops given their own; ``None`` clears.
+
+    ``flags`` is one flag name or ``FastMathFlags`` value (``"fast"``, ``FastMathFlags.nnan | FastMathFlags.ninf``),
+    a comma-separated string, or an iterable of them. An op's own ``fastmath=`` argument wins over the block.
+    Blocks nest; an inner ``fastmath(None)`` turns the flags off. ``cmpf`` does not read the block.
+    """
     with tracing_context(fastmath=_normalize_fastmath(flags)):
         yield
 
@@ -203,6 +216,33 @@ def _coerce_other(self, other):
     return other
 
 
+def _integer_constant_or_splat(value):
+    """Return the integer in a scalar constant or a splat vector constant, else None.
+
+    Non-splat vectors, float constants, run-time values and integers wider than 64 bits all return None.
+    """
+    owner = value.owner
+    if getattr(owner, "name", None) == "vector.broadcast":
+        owner = owner.operands[0].owner  # A scalar broadcast to a vector.
+    if getattr(owner, "name", None) != "arith.constant":  # Block arguments have no name.
+        return None
+    attr = owner.attributes["value"]
+    if isinstance(attr, ir.DenseIntElementsAttr) and attr.is_splat:
+        attr = attr.get_splat_value()  # Every lane holds this value.
+    if not isinstance(attr, ir.IntegerAttr):
+        return None
+    # NOTE: For signless types wider than 64 bits, the MLIR Python bindings return the unsigned bit pattern from
+    # IntegerAttr.value (e.g. -4 : i128 reads back as 2**128 - 4), unlike narrower types, which read back signed.
+    # A negative divisor could then look like a power of two, so skip these until the bindings are fixed.
+    if isinstance(attr.type, ir.IntegerType) and attr.type.width > 64:
+        return None
+    return attr.value
+
+
+def _is_power_of_two_above_one(n):
+    return n is not None and n > 1 and n & (n - 1) == 0
+
+
 _ARITH_OPS = {
     "add": (arith.addf, arith.addi),
     "sub": (arith.subf, arith.subi),
@@ -243,6 +283,15 @@ def _binary_op(self, other, op):
         if isinstance(et, ir.IndexType):
             return arith.divui(self, other)
         if self.signed is not False:
+            divisor = _integer_constant_or_splat(other)  # Trying to cast `other` to an integer constant.
+            # If other is a power of two > 1, use a shift instead of a division.
+            # Operands of different types still reach floordivsi, which rejects them.
+            if other.type == self.type and _is_power_of_two_above_one(divisor):
+                # For signed x, an arithmetic right shift is floor(x / 2**k), which is
+                # what `//` means (it rounds toward -inf, as `shrsi` does).
+                # divisor is 2**k, so bit_length() is k + 1 and subtracting 1 gives k.
+                shift_amount = divisor.bit_length() - 1
+                return arith.shrsi(self, arith_const(shift_amount, self.type))
             return arith.floordivsi(self, other)
         return arith.divui(self, other)
 
@@ -395,6 +444,8 @@ def _select_raw_operand(value, other):
 @ir.register_value_caster(ir.Float6E2M3FNType.static_typeid)
 @ir.register_value_caster(ir.Float6E3M2FNType.static_typeid)
 @ir.register_value_caster(ir.Float8E4M3FNType.static_typeid)
+@ir.register_value_caster(ir.Float8E4M3FNUZType.static_typeid)
+@ir.register_value_caster(ir.Float8E5M2FNUZType.static_typeid)
 @ir.register_value_caster(ir.Float8E4M3B11FNUZType.static_typeid)
 @ir.register_value_caster(ir.Float8E5M2Type.static_typeid)
 @ir.register_value_caster(ir.Float8E4M3Type.static_typeid)
@@ -416,6 +467,9 @@ class ArithValue(ir.Value):
         self.signed = signed and elem_ty.width > 1
 
     def with_signedness(self, signed):
+        # Every binary op re-tags both operands; most already carry the requested signedness.
+        if signed is self.signed:
+            return self
         return type(self)(self, signed)
 
     __neg__ = _neg_op
@@ -498,6 +552,13 @@ class ArithValue(ir.Value):
     @dsl_loc_tracing
     def shrui(self, amount):
         """Unsigned right shift (zero-fills high bits)."""
+        if isinstance(amount, int):
+            from ..typing import Vector
+
+            if isinstance(self, Vector):
+                amount = Vector.filled(self.shape, amount, self.dtype)
+            else:
+                amount = constant(amount, type=self.type)
         return arith.ShRUIOp(self, _to_raw(amount)).result
 
     @dsl_loc_tracing
@@ -615,7 +676,13 @@ def index(value):
 
 @dsl_loc_tracing
 def constant_vector(element_value, vector_type):
-    """Create a splat constant vector."""
+    """Create a splat constant vector.
+
+    .. deprecated::
+        Use ``fx.full``; see ``docs/api_stability.md`` section 3.
+
+    :prefer: ``fx.full``; deprecated; ``fx.full`` builds the same vector
+    """
     elem_ty = element_type(vector_type)
     if is_float_type(elem_ty):
         attr = ir.FloatAttr.get(elem_ty, float(element_value))
@@ -627,7 +694,14 @@ def constant_vector(element_value, vector_type):
 
 @dsl_loc_tracing
 def index_cast(target_type, value):
-    """Cast between index and integer types."""
+    """Cast between index and integer types.
+
+    .. deprecated::
+        Construct the target type instead, e.g. ``fx.Index(x)`` or ``fx.Int32(x)``; see
+        ``docs/api_stability.md`` section 3.
+
+    :prefer: ``fx.Index``; deprecated; ``Index(x)`` converts to an index
+    """
     v = _to_raw(value)
     if v.type == target_type:
         return v
@@ -636,7 +710,15 @@ def index_cast(target_type, value):
 
 @dsl_loc_tracing
 def select(condition, true_value, false_value):
-    """Select between two values based on a boolean condition."""
+    """Return ``true_value`` where ``condition`` holds, else ``false_value``, as a raw ``ir.Value`` (``Vector`` for vectors).
+
+    The two values must have the same type; a Python number takes the type of the other value, so at most one of
+    them can be a number. Prefer the member form ``condition.select(true_value, false_value)``, which returns DSL
+    values.
+
+    :prefer: ``fx.Numeric.select``, ``fx.Vector.select``;
+        the member form returns DSL values, this one a raw ``ir.Value``
+    """
     true_value = _select_raw_operand(true_value, false_value)
     false_value = _select_raw_operand(false_value, true_value)
     return arith.SelectOp(_to_raw(condition), true_value, false_value).result
