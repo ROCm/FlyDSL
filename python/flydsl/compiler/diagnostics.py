@@ -170,7 +170,8 @@ def dsl_ir_diagnostics(ctx):
     """Collect MLIR error diagnostics emitted during a ``with`` block.
 
     Yields a list of :class:`DiagRecord`.
-    Only ``ERROR`` severity messages are captured.
+    Only ``ERROR`` severity messages are captured, including those of a ``PassManager.run`` in the
+    block, which would otherwise keep them for the ``MLIRError`` it raises only on failure.
     """
     records: list = []
 
@@ -181,9 +182,12 @@ def dsl_ir_diagnostics(ctx):
         return False
 
     handler = ctx.attach_diagnostic_handler(_handler)
+    emit_error_diagnostics = ctx.emit_error_diagnostics
+    ctx.emit_error_diagnostics = True
     try:
         yield records
     finally:
+        ctx.emit_error_diagnostics = emit_error_diagnostics
         if handler.attached:
             handler.detach()
 
