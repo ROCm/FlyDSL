@@ -30,7 +30,7 @@
       },
       {
         "file": "attributor-sched-agpr.patch",
-        "description": "Teach AAAMDGPUMinAGPRAlloc to count sched.agpr intrinsics so the AMDGPU attributor does not set amdgpu-agpr-alloc=0 on kernels with AGPR placements. Without this, a kernel at two or more waves per EU that places values in AGPRs via sched.agpr gets zero AGPRs and LLVM prints 'no registers from class available to allocate'. Requires the sched.agpr intrinsic from schedule-bank-and-gpr.patch.",
+        "description": "Teach AAAMDGPUMinAGPRAlloc to count sched.agpr intrinsics so the AMDGPU attributor does not set amdgpu-agpr-alloc=0 on kernels with AGPR placements. A placement at an explicit register needs everything up to its end; regnum -1 (no register named) needs the width of its value, summed over all such placements; a soft pin still keeps its value in the AGPR file, so it counts too. Without this, a kernel at two or more waves per EU that places values in AGPRs via sched.agpr gets zero AGPRs and LLVM prints 'no registers from class available to allocate' (issue #1569). Requires the sched.agpr intrinsic from schedule-bank-and-gpr.patch. Carries an opt FileCheck test.",
         "upstream_status": "not yet submitted; depends on schedule-bank-and-gpr.patch"
       },
       {

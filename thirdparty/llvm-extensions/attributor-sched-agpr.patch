@@ -1,23 +1,106 @@
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp b/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
-index 6f338455ae..2c7dc1306b 100644
+index 6f338455aecc..6f630884107a 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
-@@ -1327,6 +1327,18 @@ struct AAAMDGPUMinAGPRAlloc
+@@ -1295,6 +1295,7 @@ struct AAAMDGPUMinAGPRAlloc
+ 
+   ChangeStatus updateImpl(Attributor &A) override {
+     DecIntegerState<> Maximum;
++    unsigned UnplacedAGPRs = 0;
+ 
+     // Check for cases which require allocation of AGPRs. The only cases where
+     // AGPRs are required are if there are direct references to AGPRs, so inline
+@@ -1327,6 +1328,21 @@ struct AAAMDGPUMinAGPRAlloc
  
          return true;
        }
 +      case Intrinsic::amdgcn_sched_agpr: {
-+        // sched.agpr(value, regnum, strict): a register placement hint.
-+        // Count the AGPRs it names so the budget is not set to zero.
-+        auto *RegNumC = dyn_cast<ConstantInt>(CB.getArgOperand(1));
-+        if (!RegNumC || RegNumC->getSExtValue() < 0)
-+          return true;
-+        unsigned RegIdx = RegNumC->getZExtValue();
++        // sched.agpr(value, regnum, strict) keeps the value in the AGPR file,
++        // strict or not. With regnum -1 it names no register, so count its
++        // width and sum those below: each such value may sit in registers of
++        // its own.
 +        unsigned NumRegs =
 +            divideCeil(CB.getType()->getPrimitiveSizeInBits(), 32);
-+        Maximum.takeAssumedMaximum(std::min(RegIdx + NumRegs, 256u));
++        int64_t RegNum = cast<ConstantInt>(CB.getArgOperand(1))->getSExtValue();
++        if (RegNum < 0)
++          UnplacedAGPRs += NumRegs;
++        else
++          Maximum.takeAssumedMaximum(
++              std::min<uint64_t>(RegNum + NumRegs, 256));
 +        return true;
 +      }
        // Trap-like intrinsics such as llvm.trap and llvm.debugtrap do not have
        // the nocallback attribute, so the AMDGPU attributor can conservatively
        // drop all implicitly-known inputs and AGPR allocation information. Make
+@@ -1374,6 +1390,7 @@ struct AAAMDGPUMinAGPRAlloc
+                                            UsedAssumedInformation))
+       return indicatePessimisticFixpoint();
+ 
++    Maximum.takeAssumedMaximum(std::min(UnplacedAGPRs, 256u));
+     return clampStateAndIndicateChange(getState(), Maximum);
+   }
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-attributor-sched-agpr.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-attributor-sched-agpr.ll
+new file mode 100644
+index 000000000000..4ada67cf3fd7
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-attributor-sched-agpr.ll
+@@ -0,0 +1,58 @@
++; RUN: opt -S -mtriple=amdgpu9.50-amd-amdhsa -passes=amdgpu-attributor %s | FileCheck %s
++
++; sched.agpr keeps its value in the AGPR file, so the attributor must not
++; infer amdgpu-agpr-alloc=0 for a function that uses it.
++
++declare <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float>, i32 immarg, i32 immarg)
++declare <2 x float> @llvm.amdgcn.sched.agpr.v2f32(<2 x float>, i32 immarg, i32 immarg)
++
++; CHECK-LABEL: define amdgpu_kernel void @no_pin(
++; CHECK-SAME: ) #[[NONE:[0-9]+]]
++define amdgpu_kernel void @no_pin(ptr addrspace(1) %p, <4 x float> %v) {
++  store <4 x float> %v, ptr addrspace(1) %p
++  ret void
++}
++
++; An explicit register needs everything up to its end: a[8:11] -> 12.
++; CHECK-LABEL: define amdgpu_kernel void @explicit_regnum(
++; CHECK-SAME: ) #[[EXPLICIT:[0-9]+]]
++define amdgpu_kernel void @explicit_regnum(ptr addrspace(1) %p, <4 x float> %v) {
++  %r = call <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float> %v, i32 8, i32 1)
++  store <4 x float> %r, ptr addrspace(1) %p
++  ret void
++}
++
++; regnum -1 names no register: count the width of the value.
++; CHECK-LABEL: define amdgpu_kernel void @any_register(
++; CHECK-SAME: ) #[[ANY:[0-9]+]]
++define amdgpu_kernel void @any_register(ptr addrspace(1) %p, <4 x float> %v) {
++  %r = call <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float> %v, i32 -1, i32 1)
++  store <4 x float> %r, ptr addrspace(1) %p
++  ret void
++}
++
++; Every regnum -1 value may need registers of its own: 2 x 4 -> 8.
++; CHECK-LABEL: define amdgpu_kernel void @any_register_twice(
++; CHECK-SAME: ) #[[TWICE:[0-9]+]]
++define amdgpu_kernel void @any_register_twice(ptr addrspace(1) %p, <4 x float> %v, <4 x float> %w) {
++  %r = call <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float> %v, i32 -1, i32 1)
++  %s = call <4 x float> @llvm.amdgcn.sched.agpr.v4f32(<4 x float> %w, i32 -1, i32 1)
++  %t = fadd <4 x float> %r, %s
++  store <4 x float> %t, ptr addrspace(1) %p
++  ret void
++}
++
++; A soft pin still constrains the value to the AGPR file: 2 registers.
++; CHECK-LABEL: define amdgpu_kernel void @soft_pin(
++; CHECK-SAME: ) #[[SOFT:[0-9]+]]
++define amdgpu_kernel void @soft_pin(ptr addrspace(1) %p, <2 x float> %v) {
++  %r = call <2 x float> @llvm.amdgcn.sched.agpr.v2f32(<2 x float> %v, i32 -1, i32 0)
++  store <2 x float> %r, ptr addrspace(1) %p
++  ret void
++}
++
++; CHECK-DAG: attributes #[[NONE]] = {{{.*}}"amdgpu-agpr-alloc"="0"
++; CHECK-DAG: attributes #[[EXPLICIT]] = {{{.*}}"amdgpu-agpr-alloc"="12"
++; CHECK-DAG: attributes #[[ANY]] = {{{.*}}"amdgpu-agpr-alloc"="4"
++; CHECK-DAG: attributes #[[TWICE]] = {{{.*}}"amdgpu-agpr-alloc"="8"
++; CHECK-DAG: attributes #[[SOFT]] = {{{.*}}"amdgpu-agpr-alloc"="2"
