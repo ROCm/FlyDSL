@@ -9,7 +9,9 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
+from flydsl._mlir.dialects import llvm
 from flydsl.compiler.backends.rocm import RocmBackend, _normalize_waves_per_eu
+from flydsl.expr.typing import T
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
@@ -62,25 +64,29 @@ def test_rocm_lower_wpe_preserves_source_default_and_overrides_kernel_entries():
             "gfx942",
             0,
             {"wpe2": True, "wpe_range": True, "wpe1": False, "unset": False, "explicit": False}
-            | {"block512": True, "fwg512": True, "block256_wpe1": False},
+            | {"block512": True, "fwg512": True, "block256_wpe1": False}
+            | {"asm_vgpr": True, "asm_agpr": False, "asm_agpr_phys": False},
         ),
         (
             "gfx950",
             0,
             {"wpe2": True, "wpe_range": True, "wpe1": False, "unset": False, "explicit": False}
-            | {"block512": True, "fwg512": True, "block256_wpe1": False},
+            | {"block512": True, "fwg512": True, "block256_wpe1": False}
+            | {"asm_vgpr": True, "asm_agpr": False, "asm_agpr_phys": False},
         ),
         (
             "gfx950",
             2,
             {"wpe2": True, "wpe_range": True, "wpe1": True, "unset": True, "explicit": False}
-            | {"block512": True, "fwg512": True, "block256_wpe1": True},
+            | {"block512": True, "fwg512": True, "block256_wpe1": True}
+            | {"asm_vgpr": True, "asm_agpr": False, "asm_agpr_phys": False},
         ),
         (
             "gfx1250",
             2,
             {"wpe2": False, "wpe_range": False, "wpe1": False, "unset": False, "explicit": False}
-            | {"block512": False, "fwg512": False, "block256_wpe1": False},
+            | {"block512": False, "fwg512": False, "block256_wpe1": False}
+            | {"asm_vgpr": False, "asm_agpr": False, "asm_agpr_phys": False},
         ),
     ],
 )
@@ -102,6 +108,18 @@ def test_rocm_lower_disables_agprs_at_two_or_more_waves_per_eu(arch, hint, expec
           rocdl.waves_per_eu = 2 : i32,
           llvm.passthrough = [["amdgpu-agpr-alloc", "64"]]
         } { gpu.return }
+        gpu.func @asm_vgpr() kernel attributes {known_block_size = array<i32: 512, 1, 1>} {
+          %0 = llvm.inline_asm has_side_effects "v_mov_b32 $0, 0", "=v" : () -> f32
+          gpu.return
+        }
+        gpu.func @asm_agpr() kernel attributes {known_block_size = array<i32: 512, 1, 1>} {
+          %0 = llvm.inline_asm has_side_effects "v_accvgpr_write_b32 $0, 0", "=a" : () -> f32
+          gpu.return
+        }
+        gpu.func @asm_agpr_phys() kernel attributes {known_block_size = array<i32: 512, 1, 1>} {
+          llvm.inline_asm has_side_effects "v_accvgpr_write_b32 a0, 0", "~{a0}" : () -> ()
+          gpu.return
+        }
         gpu.func @helper() attributes {rocdl.waves_per_eu = 2 : i32} { gpu.return }
       }
     }"""
@@ -119,6 +137,29 @@ def test_rocm_lower_disables_agprs_at_two_or_more_waves_per_eu(arch, hint, expec
         assert ('["amdgpu-agpr-alloc", "0"]' in funcs[name]) == added, name
     assert '["amdgpu-agpr-alloc", "64"]' in funcs["explicit"]
     assert "amdgpu-agpr-alloc" not in funcs["helper"]
+
+
+@pytest.mark.parametrize("threads", [256, 512])
+def test_inline_asm_agpr_output_compiles(monkeypatch, tmp_path, threads):
+    """An inline-asm AGPR output at 512 threads: with ``amdgpu-agpr-alloc=0`` LLVM
+    cannot allocate it and the compile aborts."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
+    monkeypatch.setenv("FLYDSL_DEBUG_DUMP_ASM", "1")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+    @flyc.kernel
+    def agpr_asm(dst: fx.Pointer):
+        a = llvm.inline_asm(T.f32, [], "v_accvgpr_write_b32 $0, 0", "=a", has_side_effects=True)
+        (dst + fx.thread_idx.x).store(fx.Float32(a))
+
+    @flyc.jit
+    def launch(dst: fx.Pointer):
+        agpr_asm(dst).launch(grid=(1, 1, 1), block=(threads, 1, 1))
+
+    flyc.compile(launch, flyc.from_c_void_p(fx.Float32, 0), compile_only=True)
+    (path,) = tmp_path.rglob("*_final_isa.s")
+    assert "v_accvgpr_write_b32 a" in path.read_text()
 
 
 @pytest.mark.parametrize(

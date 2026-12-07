@@ -407,7 +407,8 @@ class RocmBackend(BaseBackend):
         without it LLVM reserves half of the vector registers for AGPRs, which
         halves the VGPRs available at that occupancy and spills. The minimum is
         the explicit ``rocdl.waves_per_eu`` or the one a workgroup of more than
-        256 threads forces, whichever is larger.
+        256 threads forces, whichever is larger. A kernel whose inline asm
+        constrains an operand to AGPRs keeps LLVM's own AGPR allocation.
         """
         if compile_hints.get("maxnreg") is not None:
             raise ValueError(
@@ -432,7 +433,11 @@ class RocmBackend(BaseBackend):
             for func_op in _iter_gpu_kernel_funcs(module):
                 if wpe_str is not None:
                     func_op.attributes["rocdl.waves_per_eu"] = _ir.StringAttr.get(wpe_str)
-                if unified_agprs and max(_min_waves_per_eu(func_op), _workgroup_min_waves_per_eu(func_op)) >= 2:
+                if (
+                    unified_agprs
+                    and max(_min_waves_per_eu(func_op), _workgroup_min_waves_per_eu(func_op)) >= 2
+                    and not _inline_asm_names_agprs(func_op)
+                ):
                     _add_passthrough_default(func_op, "amdgpu-agpr-alloc", "0")
 
     def gpu_module_targets(self, *, compile_hints: dict, link_libs: Sequence[str] = ()) -> List[str]:
@@ -575,6 +580,23 @@ def _workgroup_min_waves_per_eu(func_op) -> int:
     else:
         return 0
     return -(-max_threads // (64 * 4))
+
+
+def _inline_asm_names_agprs(func_op) -> bool:
+    """Whether an ``llvm.inline_asm`` of the kernel constrains an operand to AGPRs (``a``, ``=a``, ``{a0}``)."""
+    from ..._mlir import ir
+
+    found = False
+
+    def visit(op):
+        nonlocal found
+        if op.name == "llvm.inline_asm":
+            constraints = ir.StringAttr(op.attributes["constraints"]).value.split(",")
+            found = any(c.lstrip("=&*~").startswith(("a", "{a")) for c in constraints)
+        return ir.WalkResult.INTERRUPT if found else ir.WalkResult.ADVANCE
+
+    func_op.operation.walk(visit)
+    return found
 
 
 def _add_passthrough_default(func_op, key: str, value: str) -> None:
