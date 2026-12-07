@@ -29,6 +29,11 @@
         "upstream_status": "not yet submitted; adapted from jli/schedule-bank-gpr-llvm-head (LLVM 1df311a6)"
       },
       {
+        "file": "attributor-sched-agpr.patch",
+        "description": "Teach AAAMDGPUMinAGPRAlloc to count sched.agpr intrinsics so the AMDGPU attributor does not set amdgpu-agpr-alloc=0 on kernels with AGPR placements. A placement at an explicit register needs everything up to its end; regnum -1 (no register named) needs the width of its value, summed over all such placements; a soft pin still keeps its value in the AGPR file, so it counts too. Without this, a kernel at two or more waves per EU that places values in AGPRs via sched.agpr gets zero AGPRs and LLVM prints 'no registers from class available to allocate' (issue #1569). Requires the sched.agpr intrinsic from schedule-bank-and-gpr.patch. Carries an opt FileCheck test.",
+        "upstream_status": "not yet submitted; depends on schedule-bank-and-gpr.patch"
+      },
+      {
         "file": "xnack-xcnt-replay-codegen.patch",
         "description": "Finish the gfx1250 xnack=any codegen override on pin e2ce52c885: enable XNACK on/off modes on the gfx12.5 ISA, and emit xcnt waits plus REPLAY_MODE only when XNACK is on. isXNACKEnabled() already follows TargetID in this pin, so that part is dropped. Adapted from jli/xnack-perf (LLVM 1df311a6).",
         "upstream_status": "not yet submitted; adapted from jli/xnack-perf (LLVM 1df311a6)"
