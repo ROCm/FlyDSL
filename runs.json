@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-07T09:45:50Z",
+ "updated": "2026-12-07T09:54:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47794203663,
+   "pr": null,
+   "commit": "d5d2962d3d378abf09c5d8554c3a3ffd3a594aa3",
+   "branch": "main",
+   "event": "push",
+   "title": "[DSL] Remove the legacy SmemAllocator / SmemPtr module (#1587)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663",
+   "created_at": "2026-12-07T09:51:20Z",
+   "updated_at": "2026-12-07T09:51:48Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 47792525083,
    "pr": 1585,
@@ -40,11 +55,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Kernel][Bugfix] Bound the MXFP8 8-wave scale readers to whole 32-row\u2026",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792258668",
    "created_at": "2026-12-07T09:39:52Z",
-   "updated_at": "2026-12-07T09:41:45Z",
+   "updated_at": "2026-12-07T09:51:39Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -100,11 +115,11 @@
    "branch": "jli/amdgpu-target-tripple",
    "event": "pull_request",
    "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agpr in the attributor",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836",
    "created_at": "2026-12-07T09:17:38Z",
-   "updated_at": "2026-12-07T09:35:38Z",
+   "updated_at": "2026-12-07T09:50:54Z",
    "actor": "jli-melchior",
    "jobs": [
     {
@@ -128,9 +143,9 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-07T09:35:38Z",
+     "started_at": "2026-12-07T09:50:54Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734713"
     }
@@ -1829,43 +1844,6 @@
      "completed_at": "2026-12-03T23:04:00Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209818291/job/144638047074",
      "machine": "gbt350-odcdh1-b08-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 47209811683,
-   "pr": 1542,
-   "commit": "a1a8817394f451eb78633d4395a6d4571252259b",
-   "branch": "a16w16-gfx950-narrow-m-decode",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Add a narrow-M decode path to the gfx950 A16W16 GEMM",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209811683",
-   "created_at": "2026-12-03T21:44:11Z",
-   "updated_at": "2026-12-03T23:33:19Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T22:24:12Z",
-     "completed_at": "2026-12-03T22:56:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209811683/job/144639136672"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-03T22:34:25Z",
-     "completed_at": "2026-12-03T22:59:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47209811683/job/144639136777",
-     "machine": "cv350-1e707-c03-2",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
