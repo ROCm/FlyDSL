@@ -29,8 +29,16 @@ permissions:
   actions: read
   pull-requests: read
 
+# A label that gates no job (see check-signal) starts a run that skips every
+# job. It gets a group of its own, so that it does not cancel the run in
+# progress for the same commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}-${{
+        github.event_name == 'schedule' && 'nightly'
+        || (github.event.action == 'labeled' && github.event.label.name != 'multi-gpu'
+            && github.event.label.name != 'downstream') && 'label'
+        || 'ci' }}
   cancel-in-progress: true
 
 env:
