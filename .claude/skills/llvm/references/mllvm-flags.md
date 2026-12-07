@@ -19,22 +19,32 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/llvm_knob_check.py <flag>...
 launch_fn.compile_hints["llvm_options"] = {"enable-post-misched": False}
 ```
 
-Names go in **without** leading dashes. Two different mechanisms apply them,
-selected by `FLYDSL_COMPILE_LLVM_DIR`:
+Names go in **without** leading dashes. Three mechanisms apply them, tried in
+order:
 
-| Mode | Mechanism |
-|---|---|
-| embedded (default) | in-process `cl::opt` mutation via `addOccurrence()` |
-| external (`FLYDSL_COMPILE_LLVM_DIR` set) | the same in-process pass, **then** `--name=value` argv on a subprocess `mlir-opt` |
+| Tier | Mechanism | Example flags |
+|---|---|---|
+| 1 — `cl::opt` | in-process `addOccurrence()` | `enable-post-misched`, `amdgpu-sched-strategy` |
+| 2 — TableGen'd option structs | `CodeGenOptions::Global` / `ScalarOptions::Global` via generated `OptTable` + `apply()` | `disable-machine-sink`, `disable-machine-licm`, `disable-machine-cse`, `print-after-isel`, `lsr-drop-solution` |
+| 3 — external argv | `--name=value` on a subprocess `mlir-opt` (only when `FLYDSL_COMPILE_LLVM_DIR` is set) | same as above |
+
+The context manager tries tier 1 first. If the option is unknown to `cl::opt`,
+it falls back to tier 2 (the TableGen'd structs). An option unknown to both
+tiers emits a `RuntimeWarning` and is skipped. Tier 2 was added because LLVM 24
+moved ~900 options out of `cl::opt` into these structs; the five listed above are
+the ones FlyDSL actually uses.
+
+Tier 2 save/restore works by snapshotting the entire struct (trivially copyable),
+not by replaying `ResetAllOptionOccurrences`, so nested scopes are safe.
 
 ⚠ **External mode does not bypass the in-process check.** `jit_function.py`
 enters `_llvm_options(llvm_opts)` before launching the external tool in *both*
 modes, so an option the embedded registry rejects fails before the subprocess
 ever starts. There is no "skip validation" path.
 
-⚠ **Value type selects the setter**: `bool` → bool, `int` → int, `str` → str.
-A `cl::boolOrDefault` option (like `lsr-drop-solution`) accepts only 0/1 — passing
-`4` is invalid in either mode.
+⚠ **Value type selects the setter**: `bool` → bool, `int` → int, `str` → str
+for tier-1 `cl::opt` options. Tier-2 options accept a string value
+(`"true"`/`"false"` for bools) and perform their own validation via `apply()`.
 
 ⚠ **Embedded mode mutates global process state.** The context manager restores
 prior values in a `finally`, but a concurrent compile on another thread sees the
@@ -77,8 +87,8 @@ names). Still present; prefer the modern selector.
 | `-amdgpu-max-memory-clause=<N>` | 15 | Pre-RA clause length — holds registers live. ⚠ Not the same as `-amdgpu-hard-clause-length-limit` (the gfx10+ `s_clause` encoding limit). |
 | `-amdgpu-spill-vgpr-to-agpr` | true | AGPR-bearing targets only; spill into idle AGPRs instead of scratch. |
 | `-amdgpu-mfma-padding-ratio=<pct>` | 0 | Pads inter-MFMA latency with `s_nop`s — a probe for MFMA-latency-bound kernels. |
-| `-lsr-drop-solution` | — | ⚠ `cl::boolOrDefault`: **0/1 only**. |
-| `-disable-machine-sink` | false | Used by the gfx950 dualwave FMHA kernels. |
+| `-lsr-drop-solution` | — | ⚠ Now a **ScalarOptions** struct member (not `cl::opt`). Accepts `true`/`false`. |
+| `-disable-machine-sink` | false | Now a **CodeGenOptions** struct member (not `cl::opt`). Used by the gfx950 dualwave FMHA kernels. |
 
 ## Bisect instruments
 

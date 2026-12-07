@@ -117,9 +117,20 @@ ls $FLYDSL_DUMP_DIR/*/            # expect ~18 files, 00_origin.mlir .. 17_final
 |---|---|---|
 | `compile_hints` → attribute path | `rocdl.waves_per_eu` → `"amdgpu-waves-per-eu"` | **live** |
 | `compile_hints` → `opts=` CLI path | `gpu-module-to-binary{opts="..."}` | ⚠ **DEAD on AMD** |
-| `llvm_options` | LLVM `cl::opt` set in-process (or argv in external mode) | **live** |
+| `llvm_options` | LLVM `cl::opt` or `CodeGenOptions`/`ScalarOptions` struct (or argv in external mode) | **live** |
 | `kernel_attrs` / `value_attrs` | any MLIR attr on `gpu.func`, incl. raw `passthrough` | **live** |
 | ROCDL intrinsics | `llvm.amdgcn.sched.*`, `s_setprio`, `s_waitcnt` | **live** |
+
+⚠ **`llvm_options` is two-tier since LLVM 24.** The context manager tries `cl::opt`
+first; if the option is unknown there, it falls back to the TableGen'd option
+structs (`CodeGenOptions::Global`, `ScalarOptions::Global`) via their generated
+`OptTable`. Options that moved from `cl::opt` to these structs between the LLVM
+0.5.3 and 0.5.5 pins include: `disable-machine-sink`, `disable-machine-licm`,
+`disable-machine-cse`, `print-after-isel` (all CodeGenOptions) and
+`lsr-drop-solution` (ScalarOptions). The fallback is transparent — no user code
+change is needed — but `llvm_knob_check.py` currently only checks `cl::opt`, so
+it will report these as "not found" even though they work. Save/restore uses a
+struct snapshot, not `ResetAllOptionOccurrences`, so nested scopes are safe.
 
 ⚠ **The `opts=` lane is discarded on AMD.** `TargetOptions::tokenizeCmdOptions()`
 is called only by the XeVM and NVVM targets; ROCDL never calls it, and
@@ -142,7 +153,7 @@ the `rocdl.waves_per_eu` MLIR attribute. `maxnreg` had no such second path — s
 | `fast_fp_math` | `fast` flag of the `gpu.module`'s `#rocdl.target` **+** ambient tracing fastmath | truthiness | `fadd fast float` in IR |
 | `unsafe_fp_math` | `unsafe_math` flag of the `#rocdl.target` only | truthiness | ⚠ target flag only — **no** op flags |
 | `fastmath` | explicit fastmath flags on traced ops | normalised | `fadd fast float` in IR |
-| `llvm_options` | arbitrary LLVM `cl::opt`s | type dispatch | ISA diff |
+| `llvm_options` | LLVM `cl::opt`s and TableGen'd option structs (`CodeGenOptions`, `ScalarOptions`) | type dispatch + OptTable | ISA diff |
 
 ⚠ **The dict is un-whitelisted.** There is no key whitelist and no unknown-key
 error. A typo is ignored by every consumer **but still rides the JIT cache key**,
