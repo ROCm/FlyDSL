@@ -1177,38 +1177,20 @@ jobs:
               SETUPTOOLS_SCM_PRETEND_VERSION_FOR_ATOM=0.0.0+flydsl.ci python3 -m pip install --no-deps -e . &&
               python3 -m pip install pytest msgpack quart requests einops
             # tests/plugin/ is excluded as in ATOM's own unit runner: its tests
-            # install sys.modules stubs that leak into native tests.
-            # Deselected: test_real_indexer_stages_compile reads the removed
-            # JitFunction._original_func until ROCm/ATOM#3982 merges; the Qwen
-            # rope-position-cache tests parse the pre-#1431 MFMA attribute syntax
-            # until ROCm/ATOM#4103 merges; the others fail against ATOM main's own
-            # code with any FlyDSL.
+            # install sys.modules stubs that leak into native tests. No test is
+            # deselected: one that ATOM main fails on its own fails the same way
+            # with the image's FlyDSL, and scripts/ci_downstream.sh does not count it.
             test: >-
               mapfile -t tests < <(find tests -name 'test*mono*.py' -not -path 'tests/plugin/*' | sort) &&
               python3 -m pytest -v -rs "${tests[@]}"
-              --deselect tests/model_ops/test_v4_mono_index_layout.py::test_real_indexer_stages_compile
-              --deselect tests/test_qwen38_mono.py::test_target_program_writes_the_rope_position_cache
-              --deselect tests/test_qwen38_mono.py::test_draft_program_writes_the_rope_position_cache
-              --deselect tests/model_ops/test_v41_mono_index_layout.py::test_mono_key_reader_matches_natural_bytes_and_graph
-              --deselect tests/test_deepseek_v41_mono_hi_package.py::test_a_flydsl_change_keeps_flydsls_locations_and_warns_once
-              --deselect tests/models/test_kimi_k3_mono_mla_k2.py::test_a_full_attention_layer_runs_its_attention_then_k2
           - name: sgl-amd-mono
             repository: sgl-project/sgl-amd-mono
             # Empty: the newest rocm10 mi35x rocm/sgl-dev image, as sgl-amd-mono's own PR test uses.
             image: ''
             install: python3 -m pip install --no-deps -e . && python3 -m pip install pytest
-            # Skip the tests that check sgl-amd-mono against SGLang itself (its
-            # contract, forward-drift hashes, checkpoint/layer detection) and its
-            # own source lint: they follow the newest SGLang image, not FlyDSL.
-            test: >-
-              python3 -m pytest -v -rA test/unit
-              --ignore=test/unit/test_contract.py
-              --ignore=test/unit/test_kimi_k3_forward_drift.py
-              --ignore=test/unit/test_kimi_k31_forward_drift.py
-              --ignore=test/unit/test_source_digest.py
-              -k 'not test_glm52s_quark_mxfp4_checkpoint_is_served
-              and not test_mxfp4_experts_are_read_only_in_aiters_a4w4_layout
-              and not test_each_setting_the_launches_cannot_serve_keeps_the_draft_standard'
+            # All of test/unit, the tests that follow the newest SGLang image
+            # included: what they fail on their own is not counted either.
+            test: python3 -m pytest -v -rA test/unit
       fail-fast: false
     # The pooled 8-GPU MI350/MI355 label, as aiter uses for its 8-GPU jobs; the
     # single-GPU MI35x pool is the bottleneck for test and benchmark.
