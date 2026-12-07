@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""LLVM-dialect API — thin DSL wrappers over the MLIR ``llvm`` dialect."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from .._mlir import ir
 from .._mlir.dialects import llvm as _llvm
@@ -9,6 +11,9 @@ from .enum import AtomicOrdering, SyncScope
 from .meta import dsl_loc_tracing
 from .numeric import BFloat16, Float16, Float32, Float64, Int32, Int64, Integer, Uint32, Uint64, as_numeric
 from .typing import Numeric, Pointer, Vector, as_dsl_value, as_ir_value
+
+if TYPE_CHECKING:
+    from .numeric import Boolean, NumericT
 
 __all__ = [
     "atomic_add",
@@ -154,7 +159,7 @@ def generic_load(
     nontemporal: bool = False,
     volatile: bool = False,
 ) -> Numeric | Vector:
-    """Load a scalar or vector through a pointer.
+    """Load one ``dtype`` value (default: the element type of ``ptr``) from ``ptr``, or a vector of ``count`` of them.
 
     Args:
         ptr: Generic-, global-, or shared-address-space ``fx.Pointer`` to load
@@ -242,19 +247,21 @@ def generic_load(
 @dsl_loc_tracing
 def generic_store(
     ptr: Pointer,
-    value,
+    value: Numeric | Vector,
     *,
     memory_order: AtomicOrdering = AtomicOrdering.NotAtomic,
     syncscope: SyncScope | str | None = None,
     nontemporal: bool = False,
     volatile: bool = False,
 ) -> None:
-    """Store a scalar or vector through a pointer.
+    """Store the scalar or vector ``value`` at ``ptr`` in its own type; it is not converted to the element type.
 
     Args:
         ptr: Generic-, global-, or shared-address-space ``fx.Pointer`` to store
             through. Its alignment is attached to the generated LLVM store.
-        value: scalar or vector value to store.
+        value: scalar or vector value to store. Its type sets the width of the
+            store, whatever the pointer's element type; a Python number is
+            stored as ``Int32`` / ``Float32``.
         memory_order: Atomic ordering for the store. Defaults to
             ``fx.AtomicOrdering.NotAtomic``.
         syncscope: Optional LLVM or target-specific synchronization scope.
@@ -296,12 +303,12 @@ def generic_store(
 @dsl_loc_tracing
 def atomic_add(
     ptr: Pointer,
-    value,
+    value: Numeric | Vector,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically add ``value`` and return the previous value.
+) -> Numeric | Vector:
+    """Atomically add ``value`` to ``*ptr`` and return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -326,12 +333,12 @@ def atomic_add(
 @dsl_loc_tracing
 def atomic_sub(
     ptr: Pointer,
-    value,
+    value: Numeric | Vector,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically subtract ``value`` and return the previous value.
+) -> Numeric | Vector:
+    """Atomically subtract ``value`` from ``*ptr`` and return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -354,12 +361,12 @@ def atomic_sub(
 @dsl_loc_tracing
 def atomic_min(
     ptr: Pointer,
-    value,
+    value: Numeric | Vector,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically take the minimum and return the previous value.
+) -> Numeric | Vector:
+    """Atomically set ``*ptr`` to the minimum of it and ``value`` (signed, unsigned or float by type); return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -382,12 +389,12 @@ def atomic_min(
 @dsl_loc_tracing
 def atomic_max(
     ptr: Pointer,
-    value,
+    value: Numeric | Vector,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically take the maximum and return the previous value.
+) -> Numeric | Vector:
+    """Atomically set ``*ptr`` to the maximum of it and ``value`` (signed, unsigned or float by type); return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -410,12 +417,12 @@ def atomic_max(
 @dsl_loc_tracing
 def atomic_and(
     ptr: Pointer,
-    value,
+    value: NumericT,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically apply bitwise AND and return the previous value.
+) -> NumericT:
+    """Atomically AND the integer ``value`` into ``*ptr`` and return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -438,12 +445,12 @@ def atomic_and(
 @dsl_loc_tracing
 def atomic_or(
     ptr: Pointer,
-    value,
+    value: NumericT,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically apply bitwise OR and return the previous value.
+) -> NumericT:
+    """Atomically OR the integer ``value`` into ``*ptr`` and return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -466,12 +473,12 @@ def atomic_or(
 @dsl_loc_tracing
 def atomic_xor(
     ptr: Pointer,
-    value,
+    value: NumericT,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically apply bitwise XOR and return the previous value.
+) -> NumericT:
+    """Atomically XOR the integer ``value`` into ``*ptr`` and return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -494,12 +501,12 @@ def atomic_xor(
 @dsl_loc_tracing
 def atomic_xchg(
     ptr: Pointer,
-    value,
+    value: NumericT,
     *,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically replace the pointed-to value and return the previous value.
+) -> NumericT:
+    """Atomically store ``value`` at ``ptr`` and return the old value.
 
     Args:
         ptr: Destination ``fly.ptr`` or MLIR ``!llvm.ptr``.
@@ -574,13 +581,15 @@ def _emit_float_minmax(minimum, ptr, value, is_positive, syncscope, ordering):
 @dsl_loc_tracing
 def atomic_fmax(
     ptr: Pointer,
-    value,
+    value: NumericT,
     *,
     is_positive: bool | None = None,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically take the float maximum through the integer atomics.
+) -> NumericT:
+    """Atomically set float ``*ptr`` to the maximum of it and ``value`` via integer atomics on its bits; return the old value.
+
+    ``atomic_max`` on a float instead emits LLVM's float ``atomicrmw fmax``.
 
     NaN is ordered by its bit pattern rather than ignored, so this is not a
     drop-in replacement for IEEE-754 ``maxNum`` when NaN can reach the operands.
@@ -616,13 +625,15 @@ def atomic_fmax(
 @dsl_loc_tracing
 def atomic_fmin(
     ptr: Pointer,
-    value,
+    value: NumericT,
     *,
     is_positive: bool | None = None,
     syncscope: SyncScope | str | None = None,
     ordering: AtomicOrdering = AtomicOrdering.Monotonic,
-):
-    """Atomically take the float minimum through the integer atomics.
+) -> NumericT:
+    """Atomically set float ``*ptr`` to the minimum of it and ``value`` via integer atomics on its bits; return the old value.
+
+    ``atomic_min`` on a float instead emits LLVM's float ``atomicrmw fmin``.
 
     This is the minimum counterpart of :func:`atomic_fmax` and has the same
     architecture and NaN trade-offs.
@@ -658,15 +669,15 @@ def atomic_fmin(
 @dsl_loc_tracing
 def atomic_cas(
     ptr: Pointer,
-    cmp,
-    val,
+    cmp: NumericT,
+    val: NumericT,
     *,
     syncscope: SyncScope | str | None = None,
     success_ordering: AtomicOrdering = AtomicOrdering.Monotonic,
     failure_ordering: AtomicOrdering = AtomicOrdering.Monotonic,
     weak: bool = False,
-):
-    """Atomically compare and exchange, returning ``(old_value, success)``.
+) -> tuple[NumericT, Boolean]:
+    """Atomically store the integer ``val`` at ``ptr`` if it holds ``cmp``; return ``(old value, whether it was stored)``.
 
     LLVM only compare-exchanges integers and pointers, so a floating-point
     ``cmp`` / ``val`` is rejected; bitcast it to an integer first.
@@ -728,13 +739,13 @@ def atomic_cas(
 @dsl_loc_tracing
 def memory_fence(
     *,
-    syncscope=None,
-    ordering=AtomicOrdering.SeqCst,
-):
-    """Emit an LLVM memory fence for ``syncscope`` and ``ordering``.
+    syncscope: SyncScope | str | None = None,
+    ordering: AtomicOrdering = AtomicOrdering.SeqCst,
+) -> None:
+    """Emit a memory fence ordering the calling thread's accesses around it by ``ordering``, for threads in ``syncscope``.
 
     A fence orders other accesses rather than carrying a value of its own, so
-    ``ordering`` must be ``Acquire`` or stronger.
+    ``ordering`` must be ``Acquire``, ``Release``, ``AcqRel`` or ``SeqCst``.
 
     Args:
         syncscope: LLVM scope or target-specific synchronization scope. ``None``

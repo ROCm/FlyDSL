@@ -1,9 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+"""DSL scalar types: integers, floats, ``Boolean`` and ``Index``, each a compile-time number or a run-time value.
+
+Arithmetic between compile-time scalars folds while tracing. Mixed operands are converted to a common type first (see
+the arithmetic types page of the language documentation).
+
+A parameter annotated with a DSL type also takes the Python values covariant to it, so signatures name only the DSL
+type: ``bool <: Boolean``, ``int <: Integer`` types, ``float <: Float`` types, and all three ``<: Numeric`` (``bool <:
+int <: float``, as in Python).
+"""
+
+from __future__ import annotations
+
 import ctypes
 import operator
-from typing import Type
+from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
 
@@ -23,9 +35,16 @@ from .utils.arith import (
     is_float_type,
 )
 
+if TYPE_CHECKING:
+    from typing import Self
+
+    from .._mlir.dialects.arith import RoundingMode
+    from .typing import Vector
+
 __all__ = [
     "NumericMeta",
     "Numeric",
+    "NumericT",
     "as_numeric",
     "Integer",
     "Float",
@@ -57,6 +76,9 @@ __all__ = [
     "Float4E2M1FN",
     "Index",
 ]
+
+NumericT = TypeVar("NumericT", bound="Numeric")
+"""A DSL scalar type kept from argument to result; ``(value: NumericT) -> NumericT`` returns the type it was given."""
 
 
 def _wrap_int(value, ty):
@@ -232,6 +254,8 @@ _IR2DSL_BY_NAME = None
 
 
 class NumericMeta(type):
+    """:meta private:"""
+
     width: int
     log_width: int
     _ir_type = None
@@ -332,25 +356,33 @@ class NumericMeta(type):
         return f"{cls.__name__}"
 
     @property
-    def numpy_dtype(cls):
+    def numpy_dtype(cls) -> type | None:
+        """The NumPy scalar type of this type (``np.int32`` for ``Int32``), or ``None`` if NumPy has none.
+
+        :meta private:
+        """
         return cls._np_dtype
 
     @property
-    def ir_type(cls):
+    def ir_type(cls) -> ir.Type | None:
+        """The MLIR type of the scalar type, signless for integers (``i32`` for both ``Int32`` and ``Uint32``)."""
         if cls._ir_type is not None:
             return cls._ir_type()
         return None
 
     @property
     def is_integer(cls) -> bool:
+        """Whether this is an integer type; ``Boolean`` and ``Index`` count as integers."""
         return cls.signed is not None
 
     @property
     def is_float(cls) -> bool:
+        """Whether this is a floating-point type."""
         return cls.signed is None and cls._ir_type is not None
 
     @property
-    def zero(cls):
+    def zero(cls) -> int | float:
+        """The zero of the type as a Python number, ``0`` for an integer type and ``0.0`` for a float type."""
         if cls._zero is not None:
             return cls._zero
         elif cls.is_integer:
@@ -362,7 +394,20 @@ class NumericMeta(type):
 
 
 class Numeric(metaclass=NumericMeta):
+    """Base class of the DSL scalar types; a value is a compile-time Python number or a run-time value.
+
+    Sub-byte types (``Boolean``, ``Int4``, ``Float6E2M3FN``, ``Float6E3M2FN``, ``Float4E2M1FN``) are not ``Storable``.
+    """
+
+    width: int
+    """Bit width of the type, such as 32 for ``Int32``, 16 for ``BFloat16``, 1 for ``Boolean``."""
+    log_width: int
+    """``ceil(log2(width))``, e.g. 5 for ``Int32``."""
+    signed: bool | None
+    """``True`` for signed integers and ``Boolean``, ``False`` for unsigned ones and ``Index``, ``None`` for floats."""
+
     def __init__(self, value):
+        """:meta private:"""
         self.value = value
 
     def __str__(self) -> str:
@@ -374,12 +419,20 @@ class Numeric(metaclass=NumericMeta):
     def __hash__(self):
         return hash(type(self)) ^ hash(self.value)
 
-    def is_static(self):
-        """Whether this holds a compile-time value rather than a run-time ``ir.Value``."""
+    def is_static(self) -> bool:
+        """Whether this holds a compile-time value rather than a run-time one."""
         return not isinstance(self.value, ir.Value)
 
-    def select(self, true_value, false_value):
-        """Ternary select driven by this condition."""
+    def select(
+        self,
+        true_value: Numeric | Vector,
+        false_value: Numeric | Vector,
+    ) -> Numeric | Vector:
+        """Return ``true_value`` where this value is nonzero, else ``false_value``, converting scalars to their
+        common type.
+
+        With a static condition and scalar values the choice is made at trace time and no operation is emitted.
+        """
         from .typing import as_dsl_value
 
         cond = self if isinstance(self, Boolean) else self.__dsl_bool__()
@@ -406,10 +459,23 @@ class Numeric(metaclass=NumericMeta):
             raise TypeError(f"expects {cls.__name__}, got {type(value).__name__}")
 
     @property
-    def dtype(self) -> Type["Numeric"]:
+    def dtype(self) -> type[Numeric]:
+        """The scalar type of this value, ``type(self)``."""
         return type(self)
 
-    def to(self, dtype, *, rounding_mode=None):
+    def to(
+        self,
+        dtype: type[NumericT],
+        *,
+        rounding_mode: RoundingMode | None = None,
+    ) -> NumericT:
+        """Convert to the scalar type ``dtype`` by value, like a C cast; ``rounding_mode`` rounds a run-time float
+        narrowing.
+
+        Integer conversions wrap to the target width; float-to-integer conversions truncate toward zero.
+        ``rounding_mode`` is accepted only between float types and only for a run-time value; it is ignored when the
+        target is wider. ``dtype`` may also be ``int``, ``float``, ``bool`` (the Python value of a static scalar).
+        """
         if dtype is type(self):
             return self
 
@@ -451,6 +517,7 @@ class Numeric(metaclass=NumericMeta):
             raise ValueError(f"unable to convert {type(self)} to {dtype}")
 
     def ir_value(self) -> ir.Value:
+        """Return the value as an ``ir.Value``, emitting a constant for a compile-time value."""
         return self.to(ir.Value)
 
     def __get_ir_types__(self):
@@ -515,6 +582,7 @@ class Numeric(metaclass=NumericMeta):
 
     @staticmethod
     def from_python_value(value):
+        """:prefer: ``fx.as_numeric``; the same conversion; ``as_numeric`` also passes DSL values through"""
         if isinstance(value, Numeric):
             return value
         elif isinstance(value, ArithValue):
@@ -528,7 +596,14 @@ class Numeric(metaclass=NumericMeta):
         raise ValueError(f"cannot convert {value} ({type(value)}) to Numeric")
 
     @staticmethod
-    def from_ir_type(ir_type):
+    def from_ir_type(ir_type: ir.Type) -> type[Numeric]:
+        """Return the scalar type of the MLIR type ``ir_type``: ``i32`` and ``si32`` give ``Int32``, ``ui32`` gives
+        ``Uint32``.
+
+        Raises ``ValueError`` for a type with no scalar counterpart, such as a vector type.
+
+        :meta private:
+        """
         # Types belong to a context and every trace has its own, so build the table once keyed by type text.
         global _IR2DSL_BY_NAME
         if isinstance(ir_type, ir.IndexType):
@@ -635,27 +710,39 @@ class Numeric(metaclass=NumericMeta):
 
     # ── Proxy methods: delegate ArithValue-specific ops via ir_value() ──
     def maximumf(self, other):
-        """Float maximum — delegates to ArithValue.maximumf."""
+        """
+        :prefer: ``fx.max``; ``fx.max`` also promotes types and accepts Python numbers
+        """
         return type(self)(self.ir_value().maximumf(_to_raw(other)))
 
     def minimumf(self, other):
-        """Float minimum — delegates to ArithValue.minimumf."""
+        """
+        :prefer: ``fx.min``; ``fx.min`` also promotes types and accepts Python numbers
+        """
         return type(self)(self.ir_value().minimumf(_to_raw(other)))
 
     def exp2(self, *, fastmath=None):
-        """Base-2 exponential — delegates to ArithValue.exp2."""
+        """
+        :prefer: ``fx.exp2``; the same operation; the free function also takes vectors
+        """
         return type(self)(self.ir_value().exp2(fastmath=fastmath))
 
     def shuffle_xor(self, offset, width):
-        """GPU warp shuffle XOR — delegates to ArithValue.shuffle_xor."""
+        """
+        :prefer: ``fx.gpu.shuffle``; the same operation as the free function
+        """
         return type(self)(self.ir_value().shuffle_xor(offset, width))
 
-    def shrui(self, amount):
-        """Unsigned right shift — delegates to ArithValue.shrui."""
+    def shrui(self, amount: Integer) -> Self:
+        """
+        :prefer: ``fx.Integer.__rshift__``; ``>>`` zero-fills unsigned and sign-fills signed types
+        """
         return type(self)(self.ir_value().shrui(amount))
 
     def addf(self, other, *, fastmath=None):
-        """Float add with fastmath — delegates to ArithValue.addf."""
+        """
+        :prefer: ``fx.Numeric.__add__``, ``fx.fastmath``; ``+`` takes the flags of the enclosing ``fastmath(...)``
+        """
         return type(self)(self.ir_value().addf(_to_raw(other), fastmath=fastmath))
 
     def __lt__(self, other):
@@ -671,22 +758,30 @@ class Numeric(metaclass=NumericMeta):
         return _make_binop(operator.ge)(self, other)
 
     @dsl_loc_tracing
-    def bitcast(self, dtype):
-        """Reinterpret this value's bits as *dtype* (a same-width Numeric type)."""
+    def bitcast(self, dtype: type[NumericT]) -> NumericT:
+        """Reinterpret this value's bits as ``dtype``, a scalar type of the same width, giving a run-time value."""
         if not (isinstance(dtype, type) and issubclass(dtype, Numeric)):
             raise TypeError(f"dtype must be a Numeric subclass, but got {dtype!r}")
         res = arith.bitcast(dtype.ir_type, self.ir_value())
         return dtype(res)
 
 
-def as_numeric(obj):
+def as_numeric(obj: Numeric) -> Numeric:
+    """Return ``obj`` as a scalar: ``int`` gives ``Int32`` if it fits, else ``Int64``; ``float`` ``Float32``; ``bool``
+    ``Boolean``.
+
+    A DSL scalar is returned unchanged; Python values give static scalars.
+    """
     if isinstance(obj, Numeric):
         return obj
     return Numeric.from_python_value(obj)
 
 
 class Integer(Numeric, metaclass=NumericMeta, width=32, signed=True, ir_type=T.i32):
-    def __init__(self, x):
+    """Base class of the integer scalar types, which add bitwise and shift operators."""
+
+    def __init__(self, x: Numeric) -> None:
+        """Create from ``x`` (Python number or DSL scalar) like a C cast."""
         ty = type(self)
 
         if isinstance(x, (bool, int, float)):
@@ -775,7 +870,14 @@ class Integer(Numeric, metaclass=NumericMeta, width=32, signed=True, ir_type=T.i
 
 
 class Float(Numeric, metaclass=NumericMeta, width=32, ir_type=T.f32):
-    def __init__(self, x):
+    """Base class of the floating-point scalar types."""
+
+    def __init__(self, x: Numeric) -> None:
+        """Create from ``x`` (Python number or DSL scalar), converting by value.
+
+        A static value keeps the Python ``float`` unrounded until it is emitted as a constant. A run-time integer is
+        converted by its signedness.
+        """
         ty = type(self)
 
         if isinstance(x, (bool, int, float)):
@@ -800,7 +902,10 @@ class Float(Numeric, metaclass=NumericMeta, width=32, ir_type=T.f32):
 
 
 class Boolean(Integer, metaclass=NumericMeta, width=1, signed=True, ir_type=T.bool):
-    def __init__(self, a):
+    """The 1-bit truth type that comparisons return; a static value is ``0`` or ``1``."""
+
+    def __init__(self, a: Numeric) -> None:
+        """Create a truth value that is true when ``a`` (Python value or DSL scalar) is nonzero."""
         value = None
         if isinstance(a, (bool, int, float)):
             value = bool(a)
@@ -821,47 +926,60 @@ class Boolean(Integer, metaclass=NumericMeta, width=1, signed=True, ir_type=T.bo
 
 
 class Int4(Integer, metaclass=NumericMeta, width=4, signed=True, ir_type=lambda: T.IntegerType.get_signless(4)):
-    pass
+    """A signed 4-bit integer.
+
+    Neither ``Storable`` nor a host launch argument.
+    """
 
 
 class Int8(Integer, metaclass=NumericMeta, width=8, signed=True, ir_type=T.i8):
-    pass
+    """A signed 8-bit integer."""
 
 
 class Int16(Integer, metaclass=NumericMeta, width=16, signed=True, ir_type=T.i16):
-    pass
+    """A signed 16-bit integer."""
 
 
 class Int32(Integer, metaclass=NumericMeta, width=32, signed=True, ir_type=T.i32):
-    pass
+    """A signed 32-bit integer."""
 
 
 class Int64(Integer, metaclass=NumericMeta, width=64, signed=True, ir_type=T.i64):
-    pass
+    """A signed 64-bit integer."""
 
 
 class Int128(Integer, metaclass=NumericMeta, width=128, signed=True, ir_type=lambda: T.i(128)):
+    """A signed 128-bit integer.
+
+    Not a host launch argument.
+    """
+
     def __get_c_pointers__(self):
         raise TypeError("Int128 is not a JitArgument for now. ctypes has no support for 128b integers.")
 
 
 class Uint8(Integer, metaclass=NumericMeta, width=8, signed=False, ir_type=T.i8):
-    pass
+    """An unsigned 8-bit integer."""
 
 
 class Uint16(Integer, metaclass=NumericMeta, width=16, signed=False, ir_type=T.i16):
-    pass
+    """An unsigned 16-bit integer."""
 
 
 class Uint32(Integer, metaclass=NumericMeta, width=32, signed=False, ir_type=T.i32):
-    pass
+    """An unsigned 32-bit integer."""
 
 
 class Uint64(Integer, metaclass=NumericMeta, width=64, signed=False, ir_type=T.i64):
-    pass
+    """An unsigned 64-bit integer."""
 
 
 class Uint128(Integer, metaclass=NumericMeta, width=128, signed=False, ir_type=lambda: T.i(128)):
+    """An unsigned 128-bit integer.
+
+    Not a host launch argument.
+    """
+
     def __get_c_pointers__(self):
         raise TypeError("Uint128 is not a JitArgument for now. ctypes has no support for 128b integers.")
 
@@ -901,38 +1019,50 @@ class Float64(Float, metaclass=NumericMeta, width=64, ir_type=T.f64):
         return [(ctypes.c_double, fill)]
 
 
-class Float8E5M2(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E5M2): ...
+class Float8E5M2(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E5M2):
+    """An 8-bit float with 5 exponent and 2 mantissa bits, infinities and NaN; finite range ±57344."""
 
 
-class Float8E4M3FN(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E4M3FN): ...
+class Float8E4M3FN(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E4M3FN):
+    """An 8-bit float with 4 exponent and 3 mantissa bits, NaN, no infinities; finite range ±448."""
 
 
 class Float8E4M3FNUZ(
     Float, metaclass=NumericMeta, width=8, ir_type=lambda: ir.Float8E4M3FNUZType.get()
-): ...  # not in upstream MLIR extras T
+):  # not in upstream MLIR extras T
+    """An 8-bit float with 4 exponent and 3 mantissa bits, NaN, no infinities or negative zero; finite range ±240."""
 
 
 class Float8E5M2FNUZ(
     Float, metaclass=NumericMeta, width=8, ir_type=lambda: ir.Float8E5M2FNUZType.get()
-): ...  # not in upstream MLIR extras T
+):  # not in upstream MLIR extras T
+    """An 8-bit float with 5 exponent and 2 mantissa bits, NaN, no infinities or negative zero; finite range ±57344."""
 
 
-class Float8E4M3B11FNUZ(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E4M3B11FNUZ): ...
+class Float8E4M3B11FNUZ(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E4M3B11FNUZ):
+    """An 8-bit float with 4 exponent (bias 11) and 3 mantissa bits, NaN, no infinities or negative zero; finite
+    range ±30.
+    """
 
 
-class Float8E4M3(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E4M3): ...
+class Float8E4M3(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E4M3):
+    """An 8-bit float with 4 exponent and 3 mantissa bits, infinities and NaN; finite range ±240."""
 
 
-class Float6E2M3FN(Float, metaclass=NumericMeta, width=6, ir_type=T.f6E2M3FN): ...
+class Float6E2M3FN(Float, metaclass=NumericMeta, width=6, ir_type=T.f6E2M3FN):
+    """A 6-bit float with 2 exponent and 3 mantissa bits, no infinities or NaN; finite range ±7.5."""
 
 
-class Float6E3M2FN(Float, metaclass=NumericMeta, width=6, ir_type=T.f6E3M2FN): ...
+class Float6E3M2FN(Float, metaclass=NumericMeta, width=6, ir_type=T.f6E3M2FN):
+    """A 6-bit float with 3 exponent and 2 mantissa bits, no infinities or NaN; finite range ±28."""
 
 
-class Float8E8M0FNU(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E8M0FNU): ...
+class Float8E8M0FNU(Float, metaclass=NumericMeta, width=8, ir_type=T.f8E8M0FNU):
+    """An 8-bit unsigned power-of-two scale ``2**(e - 127)`` with no zero or infinities; all ones is NaN."""
 
 
-class Float4E2M1FN(Float, metaclass=NumericMeta, width=4, ir_type=T.f4E2M1FN): ...
+class Float4E2M1FN(Float, metaclass=NumericMeta, width=4, ir_type=T.f4E2M1FN):
+    """A 4-bit float with 2 exponent bits and 1 mantissa bit, no infinities or NaN; finite range ±6."""
 
 
 # Float type rank for promotion (must be after class definitions)
@@ -954,14 +1084,18 @@ def _widen_float(float_type, min_width):
 
 
 class Index(Integer, metaclass=NumericMeta, width=64, signed=False, ir_type=lambda: ir.IndexType.get()):
-    """DSL Numeric for MLIR index type. Replaces arith.index(N).
+    """An integer of the MLIR ``index`` type.
 
     Usage:
         fx.Index(64)       # compile-time constant → arith.index(64)
-        fx.Index(i32_val)  # cast i32/i64 ir.Value or Numeric to index
+        fx.Index(i32_val)  # cast a DSL integer to index
     """
 
-    def __init__(self, x):
+    def __init__(self, x: Integer) -> None:
+        """Create the index from a Python ``int`` (static), or cast a DSL integer (run-time).
+
+        A static DSL integer is cast too, so ``Index(Int32(5))`` is a run-time value.
+        """
         from .utils.arith import index_cast
 
         # Unwrap DSL Numeric to ir.Value first

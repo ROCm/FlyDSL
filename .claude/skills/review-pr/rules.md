@@ -567,7 +567,6 @@ Report at most one or two, and only when the diff makes them concrete.
 | HK1 | `ir.IntegerType`, `ArithValue`, `_to_raw` or raw `arith.`/`vector.`/`scf.`/`memref.`/`llvm.` builders on a `+` line in kernel code | `📝 HK1: use the fx.* surface (fx.Int32/fx.Int64, fx.copy, fx.gemm) rather than raw dialects` |
 | HK2 | `scf.IfOp` / `_if_then` in a kernel | `📝 HK2: use native Python if/for inside @flyc.jit; a device helper with control flow needs its own @flyc.jit` |
 | HK3 | `inline_asm` on a `+` line | `⚠️ HK3: prefer the s_waitcnt / sched_barrier wrappers; has_side_effects=True can create a data hazard (#1073)` |
-| HK4 | `SmemAllocator` / `SmemPtr` in new code | `📝 HK4: SmemAllocator is legacy — use SharedAllocator` |
 | HK5 | a new helper that copies an existing one | `📝 HK5: shared helpers belong in kernels/common/; reuse the existing one (#795)` |
 | HK6 | a tuned config table added inside a kernel file | `📝 HK6: tuning configs belong behind a dispatcher, not in the kernel file (#780)` |
 | HK7 | a direct `flyc.compile` in a launch path | `📝 HK7: route through _run_compiled so the CompiledFunction is cached (#776)` |

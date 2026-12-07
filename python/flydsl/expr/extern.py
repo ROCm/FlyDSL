@@ -111,7 +111,7 @@ class ExternFunction:
             )
 
     @dsl_loc_tracing
-    def __call__(self, *args: Any) -> Any:
+    def __call__(self, *args):
         from ..compiler.kernel_function import CompilationContext
 
         ctx = CompilationContext.get_current()

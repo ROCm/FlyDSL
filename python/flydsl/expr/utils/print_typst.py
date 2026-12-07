@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+from __future__ import annotations
+
 import os
 import sys
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from ..typing import ComposedLayout, Layout, MmaAtom, TiledCopy, TiledMma
 
 # ---------------------------------------------------------------------------
 # Color palettes (mirrors CuTe TikzColor_*)
@@ -431,12 +436,14 @@ def _typst_copy(
 
 
 def print_typst(
-    arg,
+    arg: Layout | ComposedLayout | MmaAtom | TiledMma | TiledCopy,
     *,
-    color: Callable | None = None,
+    color: Callable[..., str] | None = None,
     file: str | None = None,
 ) -> None:
-    """Print a layout visualization as Typst markup.
+    """Draw a static layout, MMA atom, ``TiledMma`` or ``TiledCopy`` as Typst markup on stdout, or append it to ``file``.
+
+    It runs in Python at trace time; a layout must be static and of rank <= 2.
 
     Dispatches based on the type of *arg*:
 
