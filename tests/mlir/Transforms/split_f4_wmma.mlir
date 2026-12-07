@@ -15,7 +15,6 @@
 // CHECK-DAG: %[[A1:.*]] = llvm.shufflevector %[[A]], %[[A]] [8, 9, 10, 11, 12, 13, 14, 15] : vector<16xi32>
 // CHECK-DAG: %[[C1:.*]] = llvm.shufflevector %[[C]], %[[C]] [8, 9, 10, 11, 12, 13, 14, 15] : vector<16xf32>
 // CHECK: %[[D1:.*]] = rocdl.wmma.scale.f32.16x16x128.f8f6f4 %[[A1]], %[[B]], %[[C1]], %[[SA]], %[[SB]], fmtA = fp4_e2m1, fmtB = fp4_e2m1, modC = none, scaleAType = row1, fmtScaleA = e8, scaleBType = row1, fmtScaleB = e8 : (vector<8xi32>, vector<8xi32>, vector<8xf32>, i32, i32) -> vector<8xf32>
-// CHECK-NOT: reuse
 // CHECK: %[[D:.*]] = llvm.shufflevector %[[D0]], %[[D1]] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : vector<8xf32>
 // CHECK: llvm.return %[[D]]
 // CHECK-NOT: 32x16x128
@@ -27,8 +26,7 @@
 gpu.module @strict [#rocdl.target<chip = "gfx1250-strict">] {
   llvm.func @scale(%a: vector<16xi32>, %b: vector<8xi32>, %c: vector<16xf32>, %sa: i32, %sb: i32) -> vector<16xf32> {
     %d = rocdl.wmma.scale.f32.32x16x128.f4 %a, %b, %c, %sa, %sb,
-      modC = none, scaleAType = row0, fmtScaleA = e8, scaleBType = row1, fmtScaleB = e8
-      {reuseA = true, reuseB = true} :
+      modC = none, scaleAType = row0, fmtScaleA = e8, scaleBType = row1, fmtScaleB = e8 :
       (vector<16xi32>, vector<8xi32>, vector<16xf32>, i32, i32) -> vector<16xf32>
     llvm.return %d : vector<16xf32>
   }
