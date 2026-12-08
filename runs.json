@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-08T04:51:52Z",
+ "updated": "2026-12-08T05:47:04Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,9 +14,40 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47987906225",
    "created_at": "2026-12-08T04:36:50Z",
-   "updated_at": "2026-12-08T04:39:02Z",
+   "updated_at": "2026-12-08T05:13:43Z",
    "actor": "Phil-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T04:52:11Z",
+     "completed_at": "2026-12-08T05:18:22Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47987906225/job/147218964961",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-08T04:52:19Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47987906225/job/147218965013"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T05:08:05Z",
+     "completed_at": "2026-12-08T05:21:42Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47987906225/job/147218965049"
+    }
+   ]
   },
   {
    "run_id": 47980189222,
@@ -25,20 +56,20 @@
    "branch": "jli/exact-schedule",
    "event": "pull_request",
    "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47980189222",
    "created_at": "2026-12-08T03:36:51Z",
-   "updated_at": "2026-12-08T04:40:53Z",
+   "updated_at": "2026-12-08T05:44:56Z",
    "actor": "jli-melchior",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-08T04:40:53Z",
-     "completed_at": null,
+     "completed_at": "2026-12-08T05:13:19Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47980189222/job/147200973553"
     },
     {
