@@ -1,11 +1,26 @@
 {
  "schema": 1,
- "updated": "2026-12-08T03:19:47Z",
+ "updated": "2026-12-08T03:26:42Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
-   "run_id": 47977399797,
+   "run_id": 47978632873,
    "pr": 1598,
+   "commit": "82eead0ad67f9fc29cbb2578a5076574c70a3295",
+   "branch": "jli/exact-schedule",
+   "event": "pull_request",
+   "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47978632873",
+   "created_at": "2026-12-08T03:25:05Z",
+   "updated_at": "2026-12-08T03:25:14Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47977399797,
+   "pr": null,
    "commit": "6aec664fadd5063bf65c1f23a86fa83b04edd947",
    "branch": "jli/exact-schedule",
    "event": "pull_request",
@@ -1558,52 +1573,6 @@
    "updated_at": "2026-12-07T03:43:01Z",
    "actor": "jli-melchior",
    "jobs": []
-  },
-  {
-   "run_id": 47742167837,
-   "pr": null,
-   "commit": "4290682a0bf23af3f529230d71f0be488d191622",
-   "branch": "fix/flydsl-test-ci",
-   "event": "pull_request",
-   "title": "[CI] Wait for the Docker daemon; excuse a downstream test failure only if the image's own FlyDSL fails the same way",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837",
-   "created_at": "2026-12-07T03:24:27Z",
-   "updated_at": "2026-12-07T04:27:32Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T03:37:15Z",
-     "completed_at": "2026-12-07T04:27:32Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837/job/146380179636"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T03:37:04Z",
-     "completed_at": "2026-12-07T03:51:09Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837/job/146380179716"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T03:37:14Z",
-     "completed_at": "2026-12-07T04:03:59Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742167837/job/146380179748",
-     "machine": "smci350-rck-g03-f12-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
