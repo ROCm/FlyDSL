@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-08T09:25:59Z",
+ "updated": "2026-12-08T11:50:51Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,9 +14,31 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797",
    "created_at": "2026-12-08T09:03:48Z",
-   "updated_at": "2026-12-08T09:08:53Z",
+   "updated_at": "2026-12-08T10:01:13Z",
    "actor": "menglcai-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T10:01:13Z",
+     "completed_at": "2026-12-08T10:38:30Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797/job/147352755135"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T09:31:05Z",
+     "completed_at": "2026-12-08T09:55:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797/job/147352755169",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 48025417639,
@@ -25,38 +47,38 @@
    "branch": "main",
    "event": "push",
    "title": "[Bugfix][gfx1250] Reject FP8 and A8W4 GEMM tiles that issue no WMMA (\u2026",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639",
    "created_at": "2026-12-08T09:03:00Z",
-   "updated_at": "2026-12-08T09:23:15Z",
+   "updated_at": "2026-12-08T11:48:57Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-08T09:23:15Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-08T09:44:14Z",
+     "completed_at": "2026-12-08T10:07:41Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639/job/147348405143"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "failure",
      "started_at": "2026-12-08T09:23:40Z",
-     "completed_at": null,
+     "completed_at": "2026-12-08T09:27:33Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639/job/147348405293"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-08T09:23:53Z",
-     "completed_at": null,
+     "completed_at": "2026-12-08T10:00:10Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639/job/147348405335"
     }
    ]
