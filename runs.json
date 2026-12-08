@@ -1,8 +1,66 @@
 {
  "schema": 1,
- "updated": "2026-12-08T09:01:25Z",
+ "updated": "2026-12-08T09:25:59Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48025551797,
+   "pr": 1601,
+   "commit": "e74037eb5d9e64dc9081dc5e0d8a3df73714dda3",
+   "branch": "rdna4-gemm-swizzle",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Fix the RDNA4 GEMM swizzle for a partial last M group",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797",
+   "created_at": "2026-12-08T09:03:48Z",
+   "updated_at": "2026-12-08T09:08:53Z",
+   "actor": "menglcai-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 48025417639,
+   "pr": null,
+   "commit": "d6a00a959b5c77fec9c4a04fd4de989ea3b04779",
+   "branch": "main",
+   "event": "push",
+   "title": "[Bugfix][gfx1250] Reject FP8 and A8W4 GEMM tiles that issue no WMMA (\u2026",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639",
+   "created_at": "2026-12-08T09:03:00Z",
+   "updated_at": "2026-12-08T09:23:15Z",
+   "actor": "jhinpan",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-08T09:23:15Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639/job/147348405143"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-08T09:23:40Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639/job/147348405293"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-08T09:23:53Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025417639/job/147348405335"
+    }
+   ]
+  },
   {
    "run_id": 48007056908,
    "pr": 1264,
@@ -1570,67 +1628,6 @@
      "started_at": "2026-12-07T06:58:44Z",
      "completed_at": "2026-12-07T07:05:10Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47766261443/job/146457628526"
-    }
-   ]
-  },
-  {
-   "run_id": 47766239420,
-   "pr": 1585,
-   "commit": "22ca3f374855faf92c445400f5d73ddeeb865f8a",
-   "branch": "fix/downstream-tests",
-   "event": "pull_request",
-   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47766239420",
-   "created_at": "2026-12-07T06:45:01Z",
-   "updated_at": "2026-12-07T06:45:12Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47761145739,
-   "pr": null,
-   "commit": "d66b410c4b26174c233515425873e9c4ff2318c4",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Apply LLVM library options such as disable-machine-licm agai\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739",
-   "created_at": "2026-12-07T06:05:59Z",
-   "updated_at": "2026-12-07T07:30:35Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T06:22:40Z",
-     "completed_at": "2026-12-07T06:46:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739/job/146442217660",
-     "machine": "gbt350-odcdh1-b10-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T06:23:02Z",
-     "completed_at": "2026-12-07T07:30:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739/job/146442217710"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T06:23:48Z",
-     "completed_at": "2026-12-07T06:33:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47761145739/job/146442217725"
     }
    ]
   }
