@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-08T11:50:51Z",
+ "updated": "2026-12-08T11:52:53Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "rdna4-gemm-swizzle",
    "event": "pull_request",
    "title": "[Kernel][Bugfix] Fix the RDNA4 GEMM swizzle for a partial last M group",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797",
    "created_at": "2026-12-08T09:03:48Z",
-   "updated_at": "2026-12-08T10:01:13Z",
+   "updated_at": "2026-12-08T11:51:19Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
