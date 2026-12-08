@@ -48,9 +48,8 @@ import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.expr import rocdl
 from flydsl.expr.rocdl.experimental.exact_schedule import (
-    exact_schedule,
-    FLUSH_ALL,
     FLUSH_DEFAULT,
+    exact_schedule,
 )
 
 TM, TN = 128, 64
