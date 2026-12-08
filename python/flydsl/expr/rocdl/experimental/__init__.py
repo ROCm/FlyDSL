@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Register-placement hints that are not in upstream LLVM.
+"""Experimental APIs that depend on non-upstream LLVM patches.
 
-``rocdl.sched.bank`` / ``rocdl.sched.vgpr`` / ``rocdl.sched.sgpr`` /
-``rocdl.sched.agpr`` come from the local ``schedule-bank-and-gpr`` patch.
-Any path under this module is unstable (``docs/api_stability.md`` §2).
+- ``sched_bank`` / ``sched_vgpr`` / ``sched_sgpr`` / ``sched_agpr``:
+  register-placement hints from the local ``schedule-bank-and-gpr`` patch.
+- ``.exact_schedule``: region-level instruction scheduling control from
+  the local ``exact-schedule`` patch (gfx1250).
+
+Any path under this package is unstable (``docs/api_stability.md`` §2).
 """
 
-from ..meta import dsl_loc_tracing
+from ...meta import dsl_loc_tracing
 
 __all__ = [
     "sched_bank",
@@ -19,7 +22,7 @@ __all__ = [
 
 
 def _ods(name):
-    from ..._mlir.dialects import rocdl as _rocdl
+    from ...._mlir.dialects import rocdl as _rocdl
 
     op = getattr(_rocdl, name, None)
     if op is None:
@@ -35,8 +38,8 @@ def _check_regnum(regnum):
 
 def _to_ir(v):
     """Coerce DSL Numeric to ir.Value if needed."""
-    from ..._mlir import ir as _ir
-    from .. import arith as _arith_ext
+    from ...._mlir import ir as _ir
+    from ... import arith as _arith_ext
 
     if isinstance(v, int):
         return _arith_ext.unwrap(_arith_ext.constant(v, type=_ir.IntegerType.get_signless(32)))

@@ -29,7 +29,7 @@ via :func:`set_bank` (the mode is 0 at entry) and hazard padding
 
 from __future__ import annotations
 
-from ..extern import ffi
+from ...extern import ffi
 
 __all__ = [
     "exact_schedule",
@@ -112,7 +112,7 @@ class exact_schedule:
             return False
         _end()
         if self.exit_tag is not None:
-            from ..._mlir.dialects import llvm as _llvm
+            from ...._mlir.dialects import llvm as _llvm
 
             _llvm.inline_asm(None, [], f"; {self.exit_tag}", "", has_side_effects=True)
         return False

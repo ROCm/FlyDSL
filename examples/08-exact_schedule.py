@@ -15,17 +15,16 @@ the **TDM** (Tensor Data Mover) for global-to-LDS loads.  The steady-
 state K loop is wrapped in an ``exact_schedule`` region so that every
 wait, barrier and nop is placed by the author::
 
+    from flydsl.expr.rocdl.experimental.exact_schedule import exact_schedule
+
     with exact_schedule(flush=FLUSH_DEFAULT):
         while more:
-            # -- issue TDM load for next tile --
-            fx.copy(tdm_load_atom, next_tile_g, next_tile_s)
-            # -- author-managed waits --
-            rocdl.s_wait_dscnt(0)         # wait for LDS reads
-            rocdl.s_nop(0)                # hazard padding
-            # -- consume current tile --
-            fx.copy(copy_atom, cur_tile_s, cur_tile_g)
-            rocdl.s_wait_tensorcnt(0)     # wait for TDM of next tile
+            rocdl.s_wait_tensorcnt(0)     # wait for TDM load
             fx.barrier()                  # sync warps
+            fx.copy(tdm_store_atom, ...)  # consume tile
+            rocdl.s_wait_tensorcnt(0)     # wait for TDM store
+            fx.barrier()
+            fx.copy(tdm_load_atom, ...)   # prefetch next tile
 
 Key APIs:
 
@@ -48,7 +47,7 @@ import torch
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.expr import rocdl
-from flydsl.expr.rocdl.exact_schedule import (
+from flydsl.expr.rocdl.experimental.exact_schedule import (
     exact_schedule,
     FLUSH_ALL,
     FLUSH_DEFAULT,
