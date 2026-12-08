@@ -6,7 +6,6 @@
 Compile-only (host buffers stand for the arguments), so no device is needed.
 """
 
-import hashlib
 import warnings
 from pathlib import Path
 
@@ -45,7 +44,7 @@ def arch(request, monkeypatch, tmp_path):
 def _compile(arch, where, unroll=-1, full=False, trip=None):
     """Compile a kernel with one loop over ``trip`` (``None``: a runtime count) placed by ``where``.
 
-    Returns ``(sha1 of the code object, the RegionWarning texts with their lines)``.
+    Returns ``(code object bytes, the RegionWarning texts with their lines)``.
     """
     _name, monkeypatch, tmp_path, counter = arch
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / f"cache{next(counter)}"))
@@ -84,7 +83,7 @@ def _compile(arch, where, unroll=-1, full=False, trip=None):
             compiled = flyc.compile(launch, ptr, ptr, 8, compile_only=True)
     (binary,) = compiled.binaries().values()
     found = [(str(w.message), Path(w.filename).name, w.lineno) for w in seen if issubclass(w.category, RegionWarning)]
-    return hashlib.sha1(binary).hexdigest(), found
+    return binary, found
 
 
 def _loop_lines():
@@ -114,7 +113,7 @@ def test_unroll_full_in_manual_code_warns(arch, where):
 
 @pytest.mark.parametrize("where", ["outside", "auto", "body"])
 def test_no_warning_outside_manual_code(arch, where):
-    _sha, seen = _compile(arch, where, unroll=4)
+    _binary, seen = _compile(arch, where, unroll=4)
     assert seen == []
 
 
