@@ -14,15 +14,15 @@ index 7659de75c4c1..59973672ca76 100644
    /// right after selection.
    virtual void PostprocessISelDAG() {}
 diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
-index 5c2c2c01f8aa..4c41c9c17d8c 100644
+index 5c2c2c01f8aa..dcb2f0600af5 100644
 --- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
 +++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
 @@ -379,6 +379,35 @@ def int_amdgcn_sched_barrier : ClangBuiltin<"__builtin_amdgcn_sched_barrier">,
    Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrConvergent,
                                  IntrWillReturn, IntrNoCallback, IntrNoFree]>;
  
-+// Exact region markers. Everything executed between llvm.amdgcn.exact.region.begin
-+// and llvm.amdgcn.exact.region.end (which may span several blocks, e.g. a whole
++// Exact region markers. Everything executed between llvm.amdgcn.exact.schedule.begin
++// and llvm.amdgcn.exact.schedule.end (which may span several blocks, e.g. a whole
 +// loop with its back-edge; place begin in the preheader and end in every exit
 +// block) is emitted as written: the backend inserts no waits, hazard nops,
 +// s_delay_alu, s_clause or s_set_vgpr_msb inside, does not fuse (VOPD) or
@@ -34,10 +34,10 @@ index 5c2c2c01f8aa..4c41c9c17d8c 100644
 +//   0: conservative - before the region wait for every outstanding counter and
 +//      resolve hazards against code before the region.
 +//   1: trust the author - insert nothing at the region entry.
-+def int_amdgcn_exact_region_begin :
++def int_amdgcn_exact_schedule_begin :
 +  Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects,
 +                                IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
-+def int_amdgcn_exact_region_end :
++def int_amdgcn_exact_schedule_end :
 +  Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn,
 +                     IntrNoCallback, IntrNoFree]>;
 +
@@ -334,28 +334,28 @@ index 20a2bee4bd0f..3cd8c9f04ce5 100644
  
    auto MBPI = &getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI();
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPU.h b/llvm/lib/Target/AMDGPU/AMDGPU.h
-index 3c1ef6f9de2f..20e5d0c6341b 100644
+index 3c1ef6f9de2f..01a987f19681 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPU.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPU.h
 @@ -225,6 +225,11 @@ extern char &AMDGPUPrepareAGPRAllocLegacyID;
  void initializeAMDGPUSchedBankPass(PassRegistry &);
  extern char &AMDGPUSchedBankID;
  
-+void initializeAMDGPUExactRegionPreparePass(PassRegistry &);
-+extern char &AMDGPUExactRegionPrepareID;
-+void initializeAMDGPUExactRegionCheckPass(PassRegistry &);
-+extern char &AMDGPUExactRegionCheckID;
++void initializeAMDGPUExactSchedulePreparePass(PassRegistry &);
++extern char &AMDGPUExactSchedulePrepareID;
++void initializeAMDGPUExactScheduleCheckPass(PassRegistry &);
++extern char &AMDGPUExactScheduleCheckID;
 +
  void initializeAMDGPUReserveWWMRegsLegacyPass(PassRegistry &);
  extern char &AMDGPUReserveWWMRegsLegacyID;
  
-diff --git a/llvm/lib/Target/AMDGPU/AMDGPUExactRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUExactRegion.cpp
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUExactSchedule.cpp b/llvm/lib/Target/AMDGPU/AMDGPUExactSchedule.cpp
 new file mode 100644
-index 000000000000..e798c7adcc87
+index 000000000000..c40160a2c85f
 --- /dev/null
-+++ b/llvm/lib/Target/AMDGPU/AMDGPUExactRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUExactSchedule.cpp
 @@ -0,0 +1,441 @@
-+//===- AMDGPUExactRegion.cpp - Exact region membership --------------------===//
++//===- AMDGPUExactSchedule.cpp - Exact region membership --------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 +// See https://llvm.org/LICENSE.txt for license information.
@@ -363,7 +363,7 @@ index 000000000000..e798c7adcc87
 +//
 +//===----------------------------------------------------------------------===//
 +
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
 +#include "AMDGPU.h"
 +#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
 +#include "llvm/ADT/PostOrderIterator.h"
@@ -381,33 +381,33 @@ index 000000000000..e798c7adcc87
 +
 +using namespace llvm;
 +
-+static cl::opt<int> ExactRegionFlush(
-+    "amdgpu-exact-region-flush", cl::Hidden, cl::init(-1),
++static cl::opt<int> ExactScheduleFlush(
++    "amdgpu-exact-schedule-flush", cl::Hidden, cl::init(-1),
 +    cl::desc("Counters to wait for before every exact region (bit per "
 +             "counter: 0 load, 1 ds, 2 exp, 3 store, 4 sample, 5 bvh, 6 km, "
 +             "7 x, 8 async, 9 tensor); -1 uses each marker's flags"));
 +
-+static cl::opt<bool> ExactRegionNoEntryHazardsOpt(
-+    "amdgpu-exact-region-no-entry-hazards", cl::Hidden, cl::init(false),
++static cl::opt<bool> ExactScheduleNoEntryHazardsOpt(
++    "amdgpu-exact-schedule-no-entry-hazards", cl::Hidden, cl::init(false),
 +    cl::desc("Do not resolve hazards against code before exact regions"));
 +
-+bool AMDGPU::isExactRegionBegin(const MachineInstr &MI) {
-+  return MI.getOpcode() == AMDGPU::EXACT_REGION_BEGIN;
++bool AMDGPU::isExactScheduleBegin(const MachineInstr &MI) {
++  return MI.getOpcode() == AMDGPU::EXACT_SCHEDULE_BEGIN;
 +}
 +
-+bool AMDGPU::isExactRegionEnd(const MachineInstr &MI) {
-+  return MI.getOpcode() == AMDGPU::EXACT_REGION_END;
++bool AMDGPU::isExactScheduleEnd(const MachineInstr &MI) {
++  return MI.getOpcode() == AMDGPU::EXACT_SCHEDULE_END;
 +}
 +
 +unsigned AMDGPU::exactRegionFlushMask(const MachineInstr &Begin) {
-+  if (ExactRegionFlush >= 0)
-+    return ExactRegionFlush & ExactRegionFlushAll;
-+  return Begin.getOperand(0).getImm() & ExactRegionFlushAll;
++  if (ExactScheduleFlush >= 0)
++    return ExactScheduleFlush & ExactScheduleFlushAll;
++  return Begin.getOperand(0).getImm() & ExactScheduleFlushAll;
 +}
 +
 +bool AMDGPU::exactRegionResolvesEntryHazards(const MachineInstr &Begin) {
-+  return !ExactRegionNoEntryHazardsOpt &&
-+         !(Begin.getOperand(0).getImm() & ExactRegionNoEntryHazards);
++  return !ExactScheduleNoEntryHazardsOpt &&
++         !(Begin.getOperand(0).getImm() & ExactScheduleNoEntryHazards);
 +}
 +
 +namespace {
@@ -423,7 +423,7 @@ index 000000000000..e798c7adcc87
 +}
 +} // namespace
 +
-+void AMDGPU::ExactRegionInfo::compute(const MachineFunction &MF,
++void AMDGPU::ExactScheduleInfo::compute(const MachineFunction &MF,
 +                                      bool Diagnose) {
 +  HasMarkers = false;
 +  EntryExit.clear();
@@ -433,7 +433,7 @@ index 000000000000..e798c7adcc87
 +
 +  for (const MachineBasicBlock &MBB : MF)
 +    for (const MachineInstr &MI : MBB.instrs())
-+      if (isExactRegionMarker(MI)) {
++      if (isExactScheduleMarker(MI)) {
 +        HasMarkers = true;
 +        MarkerBlocks.insert(&MBB);
 +        break;
@@ -458,9 +458,9 @@ index 000000000000..e798c7adcc87
 +    if (S == RState::Conflict)
 +      S = RState::Out;
 +    for (const MachineInstr &MI : MBB.instrs()) {
-+      if (isExactRegionBegin(MI))
++      if (isExactScheduleBegin(MI))
 +        S = RState::In;
-+      else if (isExactRegionEnd(MI))
++      else if (isExactScheduleEnd(MI))
 +        S = RState::Out;
 +    }
 +    return S;
@@ -490,15 +490,15 @@ index 000000000000..e798c7adcc87
 +    bool EntryIn = InRegion;
 +    bool Touch = InRegion || MarkerBlocks.contains(&MBB);
 +    for (const MachineInstr &MI : MBB.instrs()) {
-+      if (isExactRegionBegin(MI)) {
++      if (isExactScheduleBegin(MI)) {
 +        if (InRegion)
-+          Error(&MI, MBB, "nested exact.region.begin");
++          Error(&MI, MBB, "nested exact.schedule.begin");
 +        InRegion = true;
 +        continue;
 +      }
-+      if (isExactRegionEnd(MI)) {
++      if (isExactScheduleEnd(MI)) {
 +        if (!InRegion)
-+          Error(&MI, MBB, "exact.region.end outside a region");
++          Error(&MI, MBB, "exact.schedule.end outside a region");
 +        InRegion = false;
 +        continue;
 +      }
@@ -511,20 +511,20 @@ index 000000000000..e798c7adcc87
 +  }
 +}
 +
-+bool AMDGPU::ExactRegionInfo::isInRegionAtEntry(
++bool AMDGPU::ExactScheduleInfo::isInRegionAtEntry(
 +    const MachineBasicBlock &MBB) const {
 +  auto It = EntryExit.find(&MBB);
 +  return It != EntryExit.end() && It->second.first;
 +}
 +
-+bool AMDGPU::ExactRegionInfo::isInRegionAtExit(
++bool AMDGPU::ExactScheduleInfo::isInRegionAtExit(
 +    const MachineBasicBlock &MBB) const {
 +  auto It = EntryExit.find(&MBB);
 +  return It != EntryExit.end() && It->second.second;
 +}
 +
-+bool AMDGPU::ExactRegionInfo::isInRegion(const MachineInstr &MI) const {
-+  if (!HasMarkers || isExactRegionMarker(MI))
++bool AMDGPU::ExactScheduleInfo::isInRegion(const MachineInstr &MI) const {
++  if (!HasMarkers || isExactScheduleMarker(MI))
 +    return false;
 +  const MachineBasicBlock &MBB = *MI.getParent();
 +  if (MarkerBlocks.contains(&MBB)) {
@@ -532,9 +532,9 @@ index 000000000000..e798c7adcc87
 +              B = MBB.instr_begin();
 +         It != B;) {
 +      --It;
-+      if (isExactRegionBegin(*It))
++      if (isExactScheduleBegin(*It))
 +        return true;
-+      if (isExactRegionEnd(*It))
++      if (isExactScheduleEnd(*It))
 +        return false;
 +    }
 +  }
@@ -546,21 +546,21 @@ index 000000000000..e798c7adcc87
 +  return II && II->getIntrinsicID() == ID;
 +}
 +
-+bool AMDGPU::hasExactRegions(const Function &F) {
++bool AMDGPU::hasExactSchedules(const Function &F) {
 +  for (const BasicBlock &BB : F)
 +    for (const Instruction &I : BB)
-+      if (isIRMarker(I, Intrinsic::amdgcn_exact_region_begin))
++      if (isIRMarker(I, Intrinsic::amdgcn_exact_schedule_begin))
 +        return true;
 +  return false;
 +}
 +
-+bool AMDGPU::collectExactRegionBlocks(
++bool AMDGPU::collectExactScheduleBlocks(
 +    const Function &F, SmallPtrSetImpl<const BasicBlock *> &Blocks) {
 +  SmallPtrSet<const BasicBlock *, 8> Markers;
 +  for (const BasicBlock &BB : F)
 +    for (const Instruction &I : BB)
-+      if (isIRMarker(I, Intrinsic::amdgcn_exact_region_begin) ||
-+          isIRMarker(I, Intrinsic::amdgcn_exact_region_end))
++      if (isIRMarker(I, Intrinsic::amdgcn_exact_schedule_begin) ||
++          isIRMarker(I, Intrinsic::amdgcn_exact_schedule_end))
 +        Markers.insert(&BB);
 +  if (Markers.empty())
 +    return false;
@@ -578,9 +578,9 @@ index 000000000000..e798c7adcc87
 +        S = RState::Out;
 +      if (Markers.contains(BB))
 +        for (const Instruction &I : *BB) {
-+          if (isIRMarker(I, Intrinsic::amdgcn_exact_region_begin))
++          if (isIRMarker(I, Intrinsic::amdgcn_exact_schedule_begin))
 +            S = RState::In;
-+          else if (isIRMarker(I, Intrinsic::amdgcn_exact_region_end))
++          else if (isIRMarker(I, Intrinsic::amdgcn_exact_schedule_end))
 +            S = RState::Out;
 +        }
 +      if (Out.lookup(BB) != S) {
@@ -601,8 +601,8 @@ index 000000000000..e798c7adcc87
 +//===----------------------------------------------------------------------===//
 +
 +enum class RegionDiagKind { None, Warning, Error };
-+static cl::opt<RegionDiagKind> ExactRegionDiag(
-+    "amdgpu-exact-region-diag", cl::Hidden,
++static cl::opt<RegionDiagKind> ExactScheduleDiag(
++    "amdgpu-exact-schedule-diag", cl::Hidden,
 +    cl::desc("Diagnose copies, spills, reloads and rematerialized "
 +             "instructions the register allocator put inside exact regions"),
 +    cl::init(RegionDiagKind::Error),
@@ -617,11 +617,11 @@ index 000000000000..e798c7adcc87
 +///    into the successors is block-exit glue made by the compiler (PHI copies,
 +///    constants for the loop's PHIs). Move it in front of the marker so it is
 +///    ordinary code, not part of the region.
-+///  - Record the region's instructions for AMDGPUExactRegionCheck.
-+class AMDGPUExactRegionPrepare : public MachineFunctionPass {
++///  - Record the region's instructions for AMDGPUExactScheduleCheck.
++class AMDGPUExactSchedulePrepare : public MachineFunctionPass {
 +public:
 +  static char ID;
-+  AMDGPUExactRegionPrepare() : MachineFunctionPass(ID) {}
++  AMDGPUExactSchedulePrepare() : MachineFunctionPass(ID) {}
 +  StringRef getPassName() const override {
 +    return "AMDGPU exact region prepare";
 +  }
@@ -636,10 +636,10 @@ index 000000000000..e798c7adcc87
 +/// entry edge in front of the begin marker, then report anything else the
 +/// allocator put inside a region (copies, spills, reloads, rematerialized
 +/// defs).
-+class AMDGPUExactRegionCheck : public MachineFunctionPass {
++class AMDGPUExactScheduleCheck : public MachineFunctionPass {
 +public:
 +  static char ID;
-+  AMDGPUExactRegionCheck() : MachineFunctionPass(ID) {}
++  AMDGPUExactScheduleCheck() : MachineFunctionPass(ID) {}
 +  StringRef getPassName() const override { return "AMDGPU exact region check"; }
 +  void getAnalysisUsage(AnalysisUsage &AU) const override {
 +    AU.setPreservesCFG();
@@ -650,10 +650,10 @@ index 000000000000..e798c7adcc87
 +
 +} // namespace
 +
-+bool AMDGPUExactRegionPrepare::runOnMachineFunction(MachineFunction &MF) {
++bool AMDGPUExactSchedulePrepare::runOnMachineFunction(MachineFunction &MF) {
 +  SIMachineFunctionInfo *MFI = MF.getInfo<SIMachineFunctionInfo>();
-+  MFI->ExactRegionPreRAInstrs.reset();
-+  AMDGPU::ExactRegionInfo Regions(MF);
++  MFI->ExactSchedulePreRAInstrs.reset();
++  AMDGPU::ExactScheduleInfo Regions(MF);
 +  if (Regions.empty())
 +    return false;
 +
@@ -664,9 +664,9 @@ index 000000000000..e798c7adcc87
 +    // Find the last marker; it must be a begin (the region continues).
 +    MachineInstr *Begin = nullptr;
 +    for (MachineInstr &MI : MBB.instrs())
-+      if (AMDGPU::isExactRegionMarker(MI))
++      if (AMDGPU::isExactScheduleMarker(MI))
 +        Begin = &MI;
-+    if (!Begin || !AMDGPU::isExactRegionBegin(*Begin))
++    if (!Begin || !AMDGPU::isExactScheduleBegin(*Begin))
 +      continue;
 +    MachineBasicBlock::iterator Term = MBB.getFirstTerminator();
 +    for (MachineBasicBlock::iterator I = std::next(Begin->getIterator());
@@ -679,26 +679,26 @@ index 000000000000..e798c7adcc87
 +  }
 +
 +  auto Set = std::make_shared<DenseSet<const MachineInstr *>>();
-+  AMDGPU::ExactRegionInfo After(MF);
++  AMDGPU::ExactScheduleInfo After(MF);
 +  for (const MachineBasicBlock &MBB : MF)
 +    for (const MachineInstr &MI : MBB.instrs())
 +      if (After.contains(MI))
 +        Set->insert(&MI);
-+  MFI->ExactRegionPreRAInstrs = std::move(Set);
-+  MFI->invalidateExactRegions();
++  MFI->ExactSchedulePreRAInstrs = std::move(Set);
++  MFI->invalidateExactSchedules();
 +  return Changed;
 +}
 +
-+bool AMDGPUExactRegionCheck::runOnMachineFunction(MachineFunction &MF) {
++bool AMDGPUExactScheduleCheck::runOnMachineFunction(MachineFunction &MF) {
 +  SIMachineFunctionInfo *MFI = MF.getInfo<SIMachineFunctionInfo>();
-+  MFI->invalidateExactRegions();
-+  auto Recorded = std::move(MFI->ExactRegionPreRAInstrs);
++  MFI->invalidateExactSchedules();
++  auto Recorded = std::move(MFI->ExactSchedulePreRAInstrs);
 +  if (!Recorded)
 +    return false;
 +  // Live-range split copies the allocator put on a region's entry or exit edge
 +  // belong outside: between a begin marker and the end of its block (and at
 +  // the top of a sole successor block) they move in front of the marker, like
-+  // the PHI glue AMDGPUExactRegionPrepare moves before RA; in front of an end
++  // the PHI glue AMDGPUExactSchedulePrepare moves before RA; in front of an end
 +  // marker (and in a pure-copy sole predecessor block) they move after it.
 +  bool Changed = false;
 +  auto IsSplitCopy = [&](const MachineInstr &MI) {
@@ -720,14 +720,14 @@ index 000000000000..e798c7adcc87
 +  for (MachineBasicBlock &MBB : MF) {
 +    for (MachineInstr &M : make_early_inc_range(MBB)) {
 +      MachineBasicBlock::iterator MIt(M);
-+      if (AMDGPU::isExactRegionBegin(M)) {
++      if (AMDGPU::isExactScheduleBegin(M)) {
 +        MoveCopies(std::next(MIt), MBB.getFirstTerminator(), MBB, MIt);
 +        if (MBB.getFirstTerminator() == std::next(MIt) &&
 +            MBB.succ_size() == 1 && (*MBB.succ_begin())->pred_size() == 1) {
 +          MachineBasicBlock &S = **MBB.succ_begin();
 +          MoveCopies(S.begin(), S.getFirstTerminator(), MBB, MIt);
 +        }
-+      } else if (AMDGPU::isExactRegionEnd(M)) {
++      } else if (AMDGPU::isExactScheduleEnd(M)) {
 +        MachineBasicBlock::iterator After = std::next(MIt);
 +        // Copies in front of the marker, then a pure-copy sole predecessor.
 +        if (std::all_of(MBB.begin(), MIt,
@@ -749,9 +749,9 @@ index 000000000000..e798c7adcc87
 +      }
 +    }
 +  }
-+  if (ExactRegionDiag == RegionDiagKind::None)
++  if (ExactScheduleDiag == RegionDiagKind::None)
 +    return Changed;
-+  AMDGPU::ExactRegionInfo Regions(MF);
++  AMDGPU::ExactScheduleInfo Regions(MF);
 +  const SIInstrInfo *TII = MF.getSubtarget<GCNSubtarget>().getInstrInfo();
 +  const Function &F = MF.getFunction();
 +  for (const MachineBasicBlock &MBB : MF)
@@ -782,27 +782,27 @@ index 000000000000..e798c7adcc87
 +      F.getContext().diagnose(DiagnosticInfoUnsupported(
 +          F, Twine("exact region: ") + What + " inside the region: " + OS.str(),
 +          MI.getDebugLoc(),
-+          ExactRegionDiag == RegionDiagKind::Error ? DS_Error : DS_Warning));
++          ExactScheduleDiag == RegionDiagKind::Error ? DS_Error : DS_Warning));
 +    }
 +  return Changed;
 +}
 +
-+char AMDGPUExactRegionPrepare::ID = 0;
-+char &llvm::AMDGPUExactRegionPrepareID = AMDGPUExactRegionPrepare::ID;
-+INITIALIZE_PASS(AMDGPUExactRegionPrepare, "amdgpu-exact-region-prepare",
++char AMDGPUExactSchedulePrepare::ID = 0;
++char &llvm::AMDGPUExactSchedulePrepareID = AMDGPUExactSchedulePrepare::ID;
++INITIALIZE_PASS(AMDGPUExactSchedulePrepare, "amdgpu-exact-schedule-prepare",
 +                "AMDGPU exact region prepare", false, false)
 +
-+char AMDGPUExactRegionCheck::ID = 0;
-+char &llvm::AMDGPUExactRegionCheckID = AMDGPUExactRegionCheck::ID;
-+INITIALIZE_PASS(AMDGPUExactRegionCheck, "amdgpu-exact-region-check",
++char AMDGPUExactScheduleCheck::ID = 0;
++char &llvm::AMDGPUExactScheduleCheckID = AMDGPUExactScheduleCheck::ID;
++INITIALIZE_PASS(AMDGPUExactScheduleCheck, "amdgpu-exact-schedule-check",
 +                "AMDGPU exact region check", false, false)
-diff --git a/llvm/lib/Target/AMDGPU/AMDGPUExactRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUExactRegion.h
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUExactSchedule.h b/llvm/lib/Target/AMDGPU/AMDGPUExactSchedule.h
 new file mode 100644
-index 000000000000..d88c9ea03106
+index 000000000000..0269faee5100
 --- /dev/null
-+++ b/llvm/lib/Target/AMDGPU/AMDGPUExactRegion.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUExactSchedule.h
 @@ -0,0 +1,121 @@
-+//===- AMDGPUExactRegion.h - Exact region membership ------------*- C++ -*-===//
++//===- AMDGPUExactSchedule.h - Exact region membership ------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 +// See https://llvm.org/LICENSE.txt for license information.
@@ -811,8 +811,8 @@ index 000000000000..d88c9ea03106
 +//===----------------------------------------------------------------------===//
 +//
 +/// \file
-+/// An exact region is the code executed between llvm.amdgcn.exact.region.begin
-+/// and llvm.amdgcn.exact.region.end (EXACT_REGION_BEGIN / EXACT_REGION_END after
++/// An exact region is the code executed between llvm.amdgcn.exact.schedule.begin
++/// and llvm.amdgcn.exact.schedule.end (EXACT_SCHEDULE_BEGIN / EXACT_SCHEDULE_END after
 +/// selection). It may span several blocks, e.g. a loop with its back-edge:
 +/// begin goes in the preheader, end in every exit block. Membership is a
 +/// forward dataflow over the CFG: the function entry is outside, begin enters,
@@ -842,13 +842,13 @@ index 000000000000..d88c9ea03106
 +
 +namespace AMDGPU {
 +
-+bool isExactRegionBegin(const MachineInstr &MI);
-+bool isExactRegionEnd(const MachineInstr &MI);
-+inline bool isExactRegionMarker(const MachineInstr &MI) {
-+  return isExactRegionBegin(MI) || isExactRegionEnd(MI);
++bool isExactScheduleBegin(const MachineInstr &MI);
++bool isExactScheduleEnd(const MachineInstr &MI);
++inline bool isExactScheduleMarker(const MachineInstr &MI) {
++  return isExactScheduleBegin(MI) || isExactScheduleEnd(MI);
 +}
 +
-+/// Flags of llvm.amdgcn.exact.region.begin.
++/// Flags of llvm.amdgcn.exact.schedule.begin.
 +///  bits [9:0]: counters to flush (wait to 0) before the region, one bit per
 +///    AMDGPU::InstCounterType: 0 loadcnt/vmcnt, 1 dscnt, 2 expcnt,
 +///    3 storecnt/vscnt, 4 samplecnt, 5 bvhcnt, 6 kmcnt, 7 xcnt, 8 asynccnt,
@@ -857,15 +857,15 @@ index 000000000000..d88c9ea03106
 +///  bit 16: do not resolve hazards against code before the region (no
 +///    s_wait_alu / nop padding before begin).
 +enum : unsigned {
-+  ExactRegionFlushAll = 0x3ff,
++  ExactScheduleFlushAll = 0x3ff,
 +  /// Everything except dscnt and tensorcnt: a software-pipelined main loop
 +  /// usually consumes LDS fills and TDM loads issued by its prologue.
-+  ExactRegionFlushDefault = ExactRegionFlushAll & ~((1u << 1) | (1u << 9)),
-+  ExactRegionNoEntryHazards = 1u << 16,
++  ExactScheduleFlushDefault = ExactScheduleFlushAll & ~((1u << 1) | (1u << 9)),
++  ExactScheduleNoEntryHazards = 1u << 16,
 +};
 +
 +/// Counters (bit per AMDGPU::InstCounterType) to flush before \p Begin; the
-+/// marker's flags unless -amdgpu-exact-region-flush=<mask> overrides them.
++/// marker's flags unless -amdgpu-exact-schedule-flush=<mask> overrides them.
 +unsigned exactRegionFlushMask(const MachineInstr &Begin);
 +
 +/// \returns true if hazards between code before \p Begin and the first
@@ -873,11 +873,11 @@ index 000000000000..d88c9ea03106
 +bool exactRegionResolvesEntryHazards(const MachineInstr &Begin);
 +
 +/// Region membership of a machine function, computed from the markers.
-+class ExactRegionInfo {
++class ExactScheduleInfo {
 +public:
-+  ExactRegionInfo() = default;
++  ExactScheduleInfo() = default;
 +  /// If \p Diagnose, report malformed regions as errors.
-+  explicit ExactRegionInfo(const MachineFunction &MF, bool Diagnose = false) {
++  explicit ExactScheduleInfo(const MachineFunction &MF, bool Diagnose = false) {
 +    compute(MF, Diagnose);
 +  }
 +
@@ -913,25 +913,25 @@ index 000000000000..d88c9ea03106
 +
 +/// IR level: collect the blocks of \p F that hold a region marker or start
 +/// inside a region. \returns false if \p F has no markers.
-+bool collectExactRegionBlocks(const Function &F,
++bool collectExactScheduleBlocks(const Function &F,
 +                              SmallPtrSetImpl<const BasicBlock *> &Blocks);
 +
-+/// \returns true if \p F calls llvm.amdgcn.exact.region.begin.
-+bool hasExactRegions(const Function &F);
++/// \returns true if \p F calls llvm.amdgcn.exact.schedule.begin.
++bool hasExactSchedules(const Function &F);
 +
 +} // namespace AMDGPU
 +} // namespace llvm
 +
 +#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTREGION_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
-index 40d893b681e4..bd8fab5e7602 100644
+index 40d893b681e4..74b381fec1a0 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
 @@ -13,6 +13,7 @@
  
  #include "AMDGPUISelDAGToDAG.h"
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "AMDGPUInstrInfo.h"
  #include "AMDGPUSubtarget.h"
  #include "MCTargetDesc/R600MCTargetDesc.h"
@@ -952,13 +952,13 @@ index 40d893b681e4..bd8fab5e7602 100644
 +// register pins rely on), whatever -pre-RA-sched says.
 +ScheduleDAGSDNodes *AMDGPUDAGToDAGISel::createRequiredScheduler() {
 +  const Function &F = MF->getFunction();
-+  if (ExactRegionFn != &F) {
-+    ExactRegionFn = &F;
-+    ExactRegionBlocks.clear();
-+    AMDGPU::collectExactRegionBlocks(F, ExactRegionBlocks);
++  if (ExactScheduleFn != &F) {
++    ExactScheduleFn = &F;
++    ExactScheduleBlocks.clear();
++    AMDGPU::collectExactScheduleBlocks(F, ExactScheduleBlocks);
 +  }
 +  const BasicBlock *BB = FuncInfo->MBB->getBasicBlock();
-+  if (BB && ExactRegionBlocks.contains(BB))
++  if (BB && ExactScheduleBlocks.contains(BB))
 +    return createSourceListDAGScheduler(this, OptLevel);
 +  return nullptr;
 +}
@@ -968,7 +968,7 @@ index 40d893b681e4..bd8fab5e7602 100644
    const BasicBlock *BB = FuncInfo->MBB->getBasicBlock();
    const Instruction *Term = BB->getTerminator();
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h
-index 51d7fda018e4..812d4f3bdf6f 100644
+index 51d7fda018e4..78810999f8fc 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h
 @@ -69,6 +69,14 @@ public:
@@ -978,23 +978,23 @@ index 51d7fda018e4..812d4f3bdf6f 100644
 +  ScheduleDAGSDNodes *createRequiredScheduler() override;
 +
 +private:
-+  // Blocks of ExactRegionFn that are in or touch an exact region.
-+  const Function *ExactRegionFn = nullptr;
-+  SmallPtrSet<const BasicBlock *, 8> ExactRegionBlocks;
++  // Blocks of ExactScheduleFn that are in or touch an exact region.
++  const Function *ExactScheduleFn = nullptr;
++  SmallPtrSet<const BasicBlock *, 8> ExactScheduleBlocks;
 +
 +public:
    void Select(SDNode *N) override;
    void PostprocessISelDAG() override;
  
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp b/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp
-index f0962a663989..88702a6bf80e 100644
+index f0962a663989..d7e5675d0189 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp
 @@ -12,6 +12,7 @@
  //===----------------------------------------------------------------------===//
  
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "SIInstrInfo.h"
  #include "SIMachineFunctionInfo.h"
@@ -1002,7 +1002,7 @@ index f0962a663989..88702a6bf80e 100644
      return (Imm & 0x780) ? nullptr : DelayAlu;
    }
  
-+  AMDGPU::ExactRegionInfo Regions;
++  AMDGPU::ExactScheduleInfo Regions;
 +
    bool runOnMachineBasicBlock(MachineBasicBlock &MBB, bool Emit) {
      DelayState State;
@@ -1013,7 +1013,7 @@ index f0962a663989..88702a6bf80e 100644
      for (auto &MI : MBB.instrs()) {
 +      // No s_delay_alu inside an exact region, and none combined across its
 +      // boundary.
-+      if (AMDGPU::isExactRegionMarker(MI))
++      if (AMDGPU::isExactScheduleMarker(MI))
 +        LastDelayAlu = nullptr;
        if (MI.isBundle() || MI.isMetaInstruction())
          continue;
@@ -1036,7 +1036,7 @@ index f0962a663989..88702a6bf80e 100644
      // Calculate the delay state for each basic block, iterating until we reach
      // a fixed point.
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPULowerVGPREncoding.cpp b/llvm/lib/Target/AMDGPU/AMDGPULowerVGPREncoding.cpp
-index 75c3dd3b1de0..7aa0e3c05f4b 100644
+index 75c3dd3b1de0..04b29cd5d8e2 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPULowerVGPREncoding.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPULowerVGPREncoding.cpp
 @@ -37,16 +37,32 @@
@@ -1059,7 +1059,7 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
  
  #include "AMDGPULowerVGPREncoding.h"
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "SIDefines.h"
  #include "SIInstrInfo.h"
@@ -1078,8 +1078,8 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
  
 +// Bring-up aid: keep the exact order of a region but let this pass own the
 +// VGPR MSB mode inside it (it inserts the S_SET_VGPR_MSB the operands need).
-+static cl::opt<bool> ExactRegionAutoMSB(
-+    "amdgpu-exact-region-auto-msb", cl::Hidden, cl::init(false),
++static cl::opt<bool> ExactScheduleAutoMSB(
++    "amdgpu-exact-schedule-auto-msb", cl::Hidden, cl::init(false),
 +    cl::desc("Insert s_set_vgpr_msb inside exact regions instead of "
 +             "requiring the author's"));
 +
@@ -1095,7 +1095,7 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
 +  /// author leaves at each end marker is recorded in ExitModes (Mode, or -1
 +  /// if unknown).
 +  bool runUserMode(MachineFunction &MF,
-+                   const AMDGPU::ExactRegionInfo *Regions = nullptr);
++                   const AMDGPU::ExactScheduleInfo *Regions = nullptr);
 +  DenseMap<const MachineInstr *, int> ExitModes;
 +
  private:
@@ -1163,7 +1163,7 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
 +}
 +
 +bool AMDGPULowerVGPREncoding::runUserMode(
-+    MachineFunction &MF, const AMDGPU::ExactRegionInfo *Regions) {
++    MachineFunction &MF, const AMDGPU::ExactScheduleInfo *Regions) {
 +  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
 +  TII = ST.getInstrInfo();
 +  TRI = ST.getRegisterInfo();
@@ -1181,9 +1181,9 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
 +        S.meet(Out.lookup(P));
 +      In[B] = S;
 +      for (const MachineInstr &MI : B->instrs()) {
-+        if (Regions && AMDGPU::isExactRegionBegin(MI))
++        if (Regions && AMDGPU::isExactScheduleBegin(MI))
 +          S = UserMSBState::known(0);
-+        else if (Regions && AMDGPU::isExactRegionEnd(MI))
++        else if (Regions && AMDGPU::isExactScheduleEnd(MI))
 +          S = UserMSBState();
 +        else
 +          applyUserMSBSwitch(MI, ST, S);
@@ -1214,11 +1214,11 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
 +      S = UserMSBState::known(0);
 +    for (MachineInstr &MI : B.instrs()) {
 +      if (Regions) {
-+        if (AMDGPU::isExactRegionBegin(MI)) {
++        if (AMDGPU::isExactScheduleBegin(MI)) {
 +          S = UserMSBState::known(0);
 +          continue;
 +        }
-+        if (AMDGPU::isExactRegionEnd(MI)) {
++        if (AMDGPU::isExactScheduleEnd(MI)) {
 +          ExitModes[&MI] = S.Kind == UserMSBState::Known ? (int)S.Mode : -1;
 +          S = UserMSBState();
 +          continue;
@@ -1309,7 +1309,7 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
 +  // Exact regions: the mode is 0 at every begin marker (set here, before the
 +  // marker), the author owns it inside (checked like the user-owned mode), and
 +  // after an end marker this pass continues from the mode the author left.
-+  AMDGPU::ExactRegionInfo Regions(MF);
++  AMDGPU::ExactScheduleInfo Regions(MF);
 +  ExitModes.clear();
 +  // An S_SET_VGPR_MSB before this pass came from the author
 +  // (llvm.amdgcn.s.set.vgpr.msb); outside a region the mode is this pass's.
@@ -1322,7 +1322,7 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
 +            "llvm.amdgcn.s.set.vgpr.msb outside an exact region (the VGPR MSB "
 +            "mode is managed by the compiler there)",
 +            MI.getDebugLoc()));
-+  const bool AuthorMSB = !Regions.empty() && !ExactRegionAutoMSB;
++  const bool AuthorMSB = !Regions.empty() && !ExactScheduleAutoMSB;
 +  if (AuthorMSB) {
 +    Changed |= runUserMode(MF, &Regions);
 +    TII = ST.getInstrInfo();
@@ -1348,14 +1348,14 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
  
      for (auto &MI : llvm::make_early_inc_range(MBB.instrs())) {
 -      if (MI.isMetaInstruction())
-+      if (AMDGPU::isExactRegionBegin(MI)) {
++      if (AMDGPU::isExactScheduleBegin(MI)) {
 +        resetMode(MI.getIterator());
 +        MostRecentModeSet = nullptr;
 +        ClauseRemaining = 0;
 +        InRegion = AuthorMSB;
 +        continue;
 +      }
-+      if (AMDGPU::isExactRegionEnd(MI)) {
++      if (AMDGPU::isExactScheduleEnd(MI)) {
 +        if (!AuthorMSB)
 +          continue;
 +        InRegion = false;
@@ -1396,21 +1396,21 @@ index 75c3dd3b1de0..7aa0e3c05f4b 100644
      LLVM_DEBUG(dbgs() << "  end of BB, resetting mode\n");
      resetMode(MBB.instr_end());
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
-index 1758db77d8a6..077b75d6c9c7 100644
+index 1758db77d8a6..a476b7c65f7a 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
 @@ -388,6 +388,19 @@ void AMDGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
        return;
      }
  
-+    if (MI->getOpcode() == AMDGPU::EXACT_REGION_BEGIN) {
++    if (MI->getOpcode() == AMDGPU::EXACT_SCHEDULE_BEGIN) {
 +      if (isVerbose())
 +        OutStreamer->emitRawComment(" exact region begin (flags " +
 +                                    Twine(MI->getOperand(0).getImm()) + ")");
 +      return;
 +    }
 +
-+    if (MI->getOpcode() == AMDGPU::EXACT_REGION_END) {
++    if (MI->getOpcode() == AMDGPU::EXACT_SCHEDULE_END) {
 +      if (isVerbose())
 +        OutStreamer->emitRawComment(" exact region end");
 +      return;
@@ -1420,14 +1420,14 @@ index 1758db77d8a6..077b75d6c9c7 100644
        if (isVerbose()) {
          std::string HexString;
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp b/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp
-index a8c7d41c7b4b..667d22957012 100644
+index a8c7d41c7b4b..f55a976ea094 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp
 @@ -40,6 +40,7 @@
  #include "GCNSubtarget.h"
  #include "SIInstrInfo.h"
  #include "SIRegisterInfo.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "llvm/ADT/BitVector.h"
  #include "llvm/ADT/DenseMap.h"
  #include "llvm/ADT/DenseSet.h"
@@ -1443,7 +1443,7 @@ index a8c7d41c7b4b..667d22957012 100644
 +/// is materialized there.
 +static bool materializeConstantsAtPins(MachineFunction &MF,
 +                                       const SIInstrInfo &TII,
-+                                       const AMDGPU::ExactRegionInfo &Regions) {
++                                       const AMDGPU::ExactScheduleInfo &Regions) {
 +  if (Regions.empty())
 +    return false;
 +  MachineRegisterInfo &MRI = MF.getRegInfo();
@@ -1486,7 +1486,7 @@ index a8c7d41c7b4b..667d22957012 100644
    MachineRegisterInfo &MRI = MF.getRegInfo();
    const SIInstrInfo *TII = ST.getInstrInfo();
 -  bool Changed = false;
-+  const AMDGPU::ExactRegionInfo Regions(MF);
++  const AMDGPU::ExactScheduleInfo Regions(MF);
 +  bool Changed = materializeConstantsAtPins(MF, *TII, Regions);
  
    assignAnyAGPRIndices(MF, *TII, *ST.getRegisterInfo());
@@ -1548,14 +1548,14 @@ index a8c7d41c7b4b..667d22957012 100644
          Changed = true;
          continue;
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
-index 439c844a218e..5aaa8ccd9ea0 100644
+index 439c844a218e..892e8853d703 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 @@ -23,6 +23,7 @@
  #include "AMDGPUCoExecSchedStrategy.h"
  #include "AMDGPUCtorDtorLowering.h"
  #include "AMDGPUExportClustering.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "AMDGPUExportKernelRuntimeHandles.h"
  #include "AMDGPUHazardLatency.h"
  #include "AMDGPUIGroupLP.h"
@@ -1571,8 +1571,8 @@ index 439c844a218e..5aaa8ccd9ea0 100644
    initializeAMDGPUDAGToDAGISelLegacyPass(*PR);
    initializeAMDGPUPrepareAGPRAllocLegacyPass(*PR);
    initializeAMDGPUSchedBankPass(*PR);
-+  initializeAMDGPUExactRegionPreparePass(*PR);
-+  initializeAMDGPUExactRegionCheckPass(*PR);
++  initializeAMDGPUExactSchedulePreparePass(*PR);
++  initializeAMDGPUExactScheduleCheckPass(*PR);
    initializeGCNDPPCombineLegacyPass(*PR);
    initializeSILowerI1CopiesLegacyPass(*PR);
    initializeAMDGPUGlobalISelDivergenceLoweringLegacyPass(*PR);
@@ -1581,15 +1581,15 @@ index 439c844a218e..5aaa8ccd9ea0 100644
  }
  
 +namespace {
-+/// The IR pipeline counterpart of AMDGPUExactRegionKeepLayout: a function with
++/// The IR pipeline counterpart of AMDGPUExactScheduleKeepLayout: a function with
 +/// exact regions gets "keep-code-layout" before the optimization pipeline, so
 +/// LICM/LSR do not hoist code out of a region loop.
-+struct AMDGPUExactRegionKeepLayoutPass
-+    : RequiredPassInfoMixin<AMDGPUExactRegionKeepLayoutPass> {
++struct AMDGPUExactScheduleKeepLayoutPass
++    : RequiredPassInfoMixin<AMDGPUExactScheduleKeepLayoutPass> {
 +  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
 +    for (Function &F : M)
 +      if (!F.isDeclaration() && !keepsCodeLayout(F) &&
-+          AMDGPU::hasExactRegions(F))
++          AMDGPU::hasExactSchedules(F))
 +        F.addFnAttr(KeepCodeLayoutAttr);
 +    return PreservedAnalyses::all();
 +  }
@@ -1606,7 +1606,7 @@ index 439c844a218e..5aaa8ccd9ea0 100644
 +  PB.registerPipelineStartEPCallback(
 +      [this](ModulePassManager &PM, OptimizationLevel) {
 +        if (getTargetTriple().isAMDGCN())
-+          PM.addPass(AMDGPUExactRegionKeepLayoutPass());
++          PM.addPass(AMDGPUExactScheduleKeepLayoutPass());
 +      });
 +
    PB.registerScalarOptimizerLateEPCallback(
@@ -1616,7 +1616,7 @@ index 439c844a218e..5aaa8ccd9ea0 100644
  
  ScheduleDAGInstrs *
  GCNTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
-+  C->MF->getInfo<SIMachineFunctionInfo>()->invalidateExactRegions();
++  C->MF->getInfo<SIMachineFunctionInfo>()->invalidateExactSchedules();
    const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
    if (ST.enableSIScheduler())
      return createSIMachineScheduler(C);
@@ -1624,7 +1624,7 @@ index 439c844a218e..5aaa8ccd9ea0 100644
  
  ScheduleDAGInstrs *
  GCNTargetMachine::createPostMachineScheduler(MachineSchedContext *C) const {
-+  C->MF->getInfo<SIMachineFunctionInfo>()->invalidateExactRegions();
++  C->MF->getInfo<SIMachineFunctionInfo>()->invalidateExactSchedules();
    if (useNoopPostScheduler(C->MF->getFunction()))
      return createGCNNoopPostMachineScheduler(C);
  
@@ -1636,13 +1636,13 @@ index 439c844a218e..5aaa8ccd9ea0 100644
 +/// Exact regions imply the generic "keep-code-layout" attribute, so the IR and
 +/// machine passes that restructure the CFG, reorder blocks or move code between
 +/// blocks leave the function as written.
-+class AMDGPUExactRegionKeepLayout : public ModulePass {
++class AMDGPUExactScheduleKeepLayout : public ModulePass {
 +public:
 +  static char ID;
-+  AMDGPUExactRegionKeepLayout() : ModulePass(ID) {}
++  AMDGPUExactScheduleKeepLayout() : ModulePass(ID) {}
 +
 +  StringRef getPassName() const override {
-+    return "AMDGPU exact-region keep code layout";
++    return "AMDGPU exact-schedule keep code layout";
 +  }
 +
 +  void getAnalysisUsage(AnalysisUsage &AU) const override {
@@ -1653,7 +1653,7 @@ index 439c844a218e..5aaa8ccd9ea0 100644
 +    bool Changed = false;
 +    for (Function &F : M) {
 +      if (F.isDeclaration() ||
-+          !AMDGPU::hasExactRegions(F) ||
++          !AMDGPU::hasExactSchedules(F) ||
 +          keepsCodeLayout(F))
 +        continue;
 +      F.addFnAttr(KeepCodeLayoutAttr);
@@ -1664,13 +1664,13 @@ index 439c844a218e..5aaa8ccd9ea0 100644
 +};
 +} // end anonymous namespace
 +
-+char AMDGPUExactRegionKeepLayout::ID = 0;
++char AMDGPUExactScheduleKeepLayout::ID = 0;
 +
  void AMDGPUPassConfig::addIRPasses() {
    const AMDGPUTargetMachine &TM = getAMDGPUTargetMachine();
  
 +  if (TM.getTargetTriple().isAMDGCN())
-+    addPass(new AMDGPUExactRegionKeepLayout());
++    addPass(new AMDGPUExactScheduleKeepLayout());
 +
    if (RemoveIncompatibleFunctions && TM.getTargetTriple().isAMDGCN())
      addPass(createAMDGPURemoveIncompatibleFunctionsPass(&TM));
@@ -1679,7 +1679,7 @@ index 439c844a218e..5aaa8ccd9ea0 100644
    if (TM->getOptLevel() > CodeGenOptLevel::Less)
      insertPass(EndOfPreRA, &SIFormMemoryClausesID);
  
-+  insertPass(EndOfPreRA, &AMDGPUExactRegionPrepareID);
++  insertPass(EndOfPreRA, &AMDGPUExactSchedulePrepareID);
 +
    TargetPassConfig::addOptimizedRegAlloc();
  }
@@ -1688,19 +1688,19 @@ index 439c844a218e..5aaa8ccd9ea0 100644
  }
  
  void GCNPassConfig::addPostRegAlloc() {
-+  addPass(&AMDGPUExactRegionCheckID);
++  addPass(&AMDGPUExactScheduleCheckID);
    addPass(&SIFixVGPRCopiesID);
    if (getOptLevel() > CodeGenOptLevel::None)
      addPass(&SIOptimizeExecMaskingLegacyID);
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUWaitSGPRHazards.cpp b/llvm/lib/Target/AMDGPU/AMDGPUWaitSGPRHazards.cpp
-index d4bdaa245ff1..a084b880b768 100644
+index d4bdaa245ff1..f05a47e540de 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUWaitSGPRHazards.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUWaitSGPRHazards.cpp
 @@ -13,6 +13,7 @@
  
  #include "AMDGPUWaitSGPRHazards.h"
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "SIInstrInfo.h"
  #include "llvm/ADT/SmallBitVector.h"
@@ -1709,7 +1709,7 @@ index d4bdaa245ff1..a084b880b768 100644
  
    DenseMap<const MachineBasicBlock *, BlockHazardState> BlockState;
 +  /// Exact regions: track through them, emit nothing inside.
-+  AMDGPU::ExactRegionInfo Regions;
++  AMDGPU::ExactScheduleInfo Regions;
  
    static constexpr unsigned WAVE32_NOPS = 4;
    static constexpr unsigned WAVE64_NOPS = 8;
@@ -1763,26 +1763,26 @@ index d4bdaa245ff1..a084b880b768 100644
  
      // VALU mask write hazards have already been handled, but this pass
 diff --git a/llvm/lib/Target/AMDGPU/CMakeLists.txt b/llvm/lib/Target/AMDGPU/CMakeLists.txt
-index 5d2931f561d3..8ce4e8e22413 100644
+index 5d2931f561d3..db9826c51054 100644
 --- a/llvm/lib/Target/AMDGPU/CMakeLists.txt
 +++ b/llvm/lib/Target/AMDGPU/CMakeLists.txt
 @@ -54,6 +54,7 @@ add_llvm_target(AMDGPUCodeGen
    AMDGPUCodeGenPrepare.cpp
    AMDGPUCombinerHelper.cpp
    AMDGPUCtorDtorLowering.cpp
-+  AMDGPUExactRegion.cpp
++  AMDGPUExactSchedule.cpp
    AMDGPUExportClustering.cpp
    AMDGPUExportKernelRuntimeHandles.cpp
    AMDGPUFrameLowering.cpp
 diff --git a/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp b/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
-index 0179a6422e98..e1129f222b7d 100644
+index 0179a6422e98..37a5116c47ec 100644
 --- a/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
 +++ b/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
 @@ -25,6 +25,7 @@
  //===----------------------------------------------------------------------===//
  
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "GCNVOPDUtils.h"
  #include "SIInstrInfo.h"
@@ -1790,7 +1790,7 @@ index 0179a6422e98..e1129f222b7d 100644
  
      const SIInstrInfo *SII = ST->getInstrInfo();
      bool Changed = false;
-+    AMDGPU::ExactRegionInfo Regions(MF);
++    AMDGPU::ExactScheduleInfo Regions(MF);
  
      for (MachineBasicBlock &MBB : MF) {
        SmallVector<VOPDCandidate, 8> Candidates;
@@ -1805,7 +1805,7 @@ index 0179a6422e98..e1129f222b7d 100644
          if (std::optional<VOPDMatchInfo> Match =
                  tryMatchVOPDPair(*SII, *FirstMI, *SecondMI))
 diff --git a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
-index a8d4bd37eaa0..fd5ddd18b10b 100644
+index a8d4bd37eaa0..1af37b5eda4e 100644
 --- a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
 +++ b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
 @@ -67,6 +67,12 @@ static cl::opt<bool> EnableWMMAVnopHoisting(
@@ -1814,8 +1814,8 @@ index a8d4bd37eaa0..fd5ddd18b10b 100644
  
 +// Bring-up aid: resolve hazards inside exact regions as in ordinary code (the
 +// register allocator, not the author, chose the registers that collide).
-+static cl::opt<bool> ExactRegionAutoHazards(
-+    "amdgpu-exact-region-auto-hazards", cl::init(false), cl::Hidden,
++static cl::opt<bool> ExactScheduleAutoHazards(
++    "amdgpu-exact-schedule-auto-hazards", cl::init(false), cl::Hidden,
 +    cl::desc("Insert hazard nops inside exact regions"));
 +
  //===----------------------------------------------------------------------===//
@@ -1826,8 +1826,8 @@ index a8d4bd37eaa0..fd5ddd18b10b 100644
    MaxLookAhead = MF.getRegInfo().isPhysRegUsed(AMDGPU::AGPR0) ? 19 : 5;
    RunLdsBranchVmemWARHazardFixup = shouldRunLdsBranchVmemWARHazardFixup(MF, ST);
 +  if (Mode == OperatingMode::HazardRecognizerMode) {
-+    Regions = std::make_unique<AMDGPU::ExactRegionInfo>(MF);
-+    if (Regions->empty() || ExactRegionAutoHazards)
++    Regions = std::make_unique<AMDGPU::ExactScheduleInfo>(MF);
++    if (Regions->empty() || ExactScheduleAutoHazards)
 +      Regions.reset();
 +  }
    LLVM_DEBUG({
@@ -1908,7 +1908,7 @@ index a8d4bd37eaa0..fd5ddd18b10b 100644
 +  if (Regions) {
 +    if (Regions->contains(*MI))
 +      return 0;
-+    if (AMDGPU::isExactRegionBegin(*MI))
++    if (AMDGPU::isExactScheduleBegin(*MI))
 +      return exactRegionEntryNoops(MI);
 +  }
    CurrCycleInstr = MI;
@@ -1926,14 +1926,14 @@ index a8d4bd37eaa0..fd5ddd18b10b 100644
      return;
    }
 diff --git a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.h b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.h
-index c1d465a5c559..a4ee04e24906 100644
+index c1d465a5c559..fd44e9916315 100644
 --- a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.h
 +++ b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.h
 @@ -14,6 +14,7 @@
  #define LLVM_LIB_TARGET_AMDGPUHAZARDRECOGNIZERS_H
  
  #include "AMDGPUCoExecInfo.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "llvm/ADT/BitVector.h"
  #include "llvm/ADT/STLExtras.h"
  #include "llvm/CodeGen/MachineLoopInfo.h"
@@ -1944,14 +1944,14 @@ index c1d465a5c559..a4ee04e24906 100644
 +  /// Exact regions (hazard recognizer mode only): nothing is inserted or
 +  /// fixed inside; at a begin marker hazards against earlier code are
 +  /// resolved before the marker.
-+  std::unique_ptr<AMDGPU::ExactRegionInfo> Regions;
++  std::unique_ptr<AMDGPU::ExactScheduleInfo> Regions;
 +  unsigned exactRegionEntryNoops(MachineInstr *Begin);
 +
    bool RunLdsBranchVmemWARHazardFixup;
  
    //===--------------------------------------------------------------------===//
 diff --git a/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp b/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
-index 4e48f72b4bbf..af824aef7c87 100644
+index 4e48f72b4bbf..0d7d13a20a02 100644
 --- a/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
 +++ b/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
 @@ -1483,6 +1483,11 @@ bool PreRARematStage::initGCNSchedStage() {
@@ -1960,7 +1960,7 @@ index 4e48f72b4bbf..af824aef7c87 100644
  
 +  // Rematerialization moves defs between blocks and regions; an exact region
 +  // must contain exactly what the author wrote.
-+  if (!MF.getInfo<SIMachineFunctionInfo>()->getExactRegions(MF).empty())
++  if (!MF.getInfo<SIMachineFunctionInfo>()->getExactSchedules(MF).empty())
 +    return false;
 +
  #ifndef NDEBUG
@@ -1984,14 +1984,14 @@ index 7be36bf8f917..f12c4fd39540 100644
        RC = &AMDGPU::SGPR_32RegClass;
      } else if (Kind == 'a') {
 diff --git a/llvm/lib/Target/AMDGPU/SIInsertHardClauses.cpp b/llvm/lib/Target/AMDGPU/SIInsertHardClauses.cpp
-index 7c33ed771a53..2450360ac66a 100644
+index 7c33ed771a53..bcdaec31c70c 100644
 --- a/llvm/lib/Target/AMDGPU/SIInsertHardClauses.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInsertHardClauses.cpp
 @@ -32,6 +32,7 @@
  //===----------------------------------------------------------------------===//
  
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "llvm/ADT/SmallVector.h"
  #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -1999,7 +1999,7 @@ index 7c33ed771a53..2450360ac66a 100644
        return false;
  
      const SIInstrInfo *SII = ST->getInstrInfo();
-+    AMDGPU::ExactRegionInfo Regions(MF);
++    AMDGPU::ExactScheduleInfo Regions(MF);
  
      bool Changed = false;
      for (auto &MBB : MF) {
@@ -2007,21 +2007,21 @@ index 7c33ed771a53..2450360ac66a 100644
            // are already covered by an S_CLAUSE can create nested clauses.
            ExistingClauseRemaining = (MI.getOperand(0).getImm() & 63) + 1;
            Type = HARDCLAUSE_ILLEGAL;
-+        } else if (AMDGPU::isExactRegionMarker(MI) || Regions.contains(MI)) {
++        } else if (AMDGPU::isExactScheduleMarker(MI) || Regions.contains(MI)) {
 +          // No clause inside an exact region or across its boundary.
 +          Type = HARDCLAUSE_ILLEGAL;
          } else {
            Type = getHardClauseType(MI);
          }
 diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
-index 1226ea0ac5d6..18fadba072ea 100644
+index 1226ea0ac5d6..9db42ce1767d 100644
 --- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
 @@ -24,6 +24,7 @@
  //===----------------------------------------------------------------------===//
  
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "AMDGPUHWEvents.h"
  #include "AMDGPUWaitcntUtils.h"
  #include "GCNSubtarget.h"
@@ -2029,14 +2029,14 @@ index 1226ea0ac5d6..18fadba072ea 100644
                      MachineBasicBlock *Block) const;
    bool insertForcedWaitAfter(MachineInstr &Inst, MachineBasicBlock &Block,
                               WaitcntBrackets &ScoreBrackets);
-+  /// Exact regions of the function (see AMDGPUExactRegion.h).
-+  AMDGPU::ExactRegionInfo Regions;
++  /// Exact regions of the function (see AMDGPUExactSchedule.h).
++  AMDGPU::ExactScheduleInfo Regions;
 +  /// The waits to insert before the region opened by \p Begin.
-+  AMDGPU::Waitcnt getExactRegionEntryWait(const MachineInstr &Begin,
++  AMDGPU::Waitcnt getExactScheduleEntryWait(const MachineInstr &Begin,
 +                                          WaitcntBrackets &ScoreBrackets) const;
 +  /// Account for \p Inst inside an exact region: leave it alone (except to
 +  /// give a soft wait its hard opcode) but keep the brackets up to date.
-+  bool trackExactRegionInst(MachineInstr &Inst,
++  bool trackExactScheduleInst(MachineInstr &Inst,
 +                            WaitcntBrackets &ScoreBrackets);
 +
    bool insertWaitcntInBlock(MachineFunction &MF, MachineBasicBlock &Block,
@@ -2047,7 +2047,7 @@ index 1226ea0ac5d6..18fadba072ea 100644
  
  // Generate s_waitcnt instructions where needed.
 +AMDGPU::Waitcnt
-+SIInsertWaitcnts::getExactRegionEntryWait(const MachineInstr &Begin,
++SIInsertWaitcnts::getExactScheduleEntryWait(const MachineInstr &Begin,
 +                                          WaitcntBrackets &ScoreBrackets) const {
 +  AMDGPU::Waitcnt Wait;
 +  unsigned Mask = AMDGPU::exactRegionFlushMask(Begin);
@@ -2070,7 +2070,7 @@ index 1226ea0ac5d6..18fadba072ea 100644
 +  return Wait;
 +}
 +
-+bool SIInsertWaitcnts::trackExactRegionInst(MachineInstr &Inst,
++bool SIInsertWaitcnts::trackExactScheduleInst(MachineInstr &Inst,
 +                                            WaitcntBrackets &ScoreBrackets) {
 +  bool Modified = false;
 +  if (isNonWaitcntMetaInst(Inst))
@@ -2130,24 +2130,24 @@ index 1226ea0ac5d6..18fadba072ea 100644
                                           E = Block.instr_end();
         Iter != E; ++Iter) {
      MachineInstr &Inst = *Iter;
-+    if (AMDGPU::isExactRegionBegin(Inst)) {
++    if (AMDGPU::isExactScheduleBegin(Inst)) {
 +      // Entry policy: wait (outside the region) for the counters the marker
 +      // asks to flush; the others are inherited by the author's waits.
 +      if (!InRegion)
-+        Modified |= generateWaitcnt(getExactRegionEntryWait(Inst, ScoreBrackets),
++        Modified |= generateWaitcnt(getExactScheduleEntryWait(Inst, ScoreBrackets),
 +                                    Iter, Block, ScoreBrackets,
 +                                    OldWaitcntInstr);
 +      OldWaitcntInstr = nullptr;
 +      InRegion = true;
 +      continue;
 +    }
-+    if (AMDGPU::isExactRegionEnd(Inst)) {
++    if (AMDGPU::isExactScheduleEnd(Inst)) {
 +      OldWaitcntInstr = nullptr;
 +      InRegion = false;
 +      continue;
 +    }
 +    if (InRegion) {
-+      Modified |= trackExactRegionInst(Inst, ScoreBrackets);
++      Modified |= trackExactScheduleInst(Inst, ScoreBrackets);
 +      continue;
 +    }
      if (isNonWaitcntMetaInst(Inst))
@@ -2183,7 +2183,7 @@ index 1226ea0ac5d6..18fadba072ea 100644
        Modified |= insertWaitcntInBlock(MF, *MBB, *Brackets);
        BI.Dirty = false;
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
-index 0a30ac3965fe..988d5e89324b 100644
+index 0a30ac3965fe..1ae8493a4eeb 100644
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 @@ -64,6 +64,18 @@ static cl::opt<unsigned>
@@ -2232,7 +2232,7 @@ index 0a30ac3965fe..988d5e89324b 100644
 +      StrictPinDiagKind Kind =
 +          !StrictPinDiag.getNumOccurrences() &&
 +                  PinMF.getInfo<SIMachineFunctionInfo>()
-+                      ->getExactRegions(PinMF)
++                      ->getExactSchedules(PinMF)
 +                      .isInRegion(MI)
 +              ? StrictPinDiagKind::Error
 +              : StrictPinDiag.getValue();
@@ -2258,10 +2258,10 @@ index 0a30ac3965fe..988d5e89324b 100644
  
 +  // Nothing moves across an exact region marker, and nothing inside a region
 +  // moves at all: every instruction there is its own boundary.
-+  if (AMDGPU::isExactRegionMarker(MI))
++  if (AMDGPU::isExactScheduleMarker(MI))
 +    return true;
-+  const AMDGPU::ExactRegionInfo &Regions =
-+      MF.getInfo<SIMachineFunctionInfo>()->getExactRegions(MF);
++  const AMDGPU::ExactScheduleInfo &Regions =
++      MF.getInfo<SIMachineFunctionInfo>()->getExactSchedules(MF);
 +  if (!Regions.empty() && Regions.isInRegion(MI))
 +    return true;
 +
@@ -2269,7 +2269,7 @@ index 0a30ac3965fe..988d5e89324b 100644
    // when they operate on VGPRs. Treating EXEC modifications as scheduling
    // boundaries prevents incorrect movements of such instructions.
 diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
-index 517fc653d59c..02ed782d83ca 100644
+index 517fc653d59c..19816126b1ad 100644
 --- a/llvm/lib/Target/AMDGPU/SIInstructions.td
 +++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
 @@ -619,6 +619,51 @@ def SCHED_BARRIER : SPseudoInstSI<(outs), (ins i32imm:$mask),
@@ -2292,11 +2292,11 @@ index 517fc653d59c..02ed782d83ca 100644
 +  let Size = 4;
 +}
 +
-+// Exact region markers (see int_amdgcn_exact_region_begin). They emit nothing,
++// Exact region markers (see int_amdgcn_exact_schedule_begin). They emit nothing,
 +// are scheduling boundaries, and are what the late passes look for to find
 +// the instructions they must leave alone.
-+def EXACT_REGION_BEGIN : SPseudoInstSI<(outs), (ins i32imm:$flags),
-+  [(int_amdgcn_exact_region_begin (i32 timm:$flags))]> {
++def EXACT_SCHEDULE_BEGIN : SPseudoInstSI<(outs), (ins i32imm:$flags),
++  [(int_amdgcn_exact_schedule_begin (i32 timm:$flags))]> {
 +  let SchedRW = [];
 +  let hasNoSchedulingInfo = 1;
 +  let hasSideEffects = 1;
@@ -2308,8 +2308,8 @@ index 517fc653d59c..02ed782d83ca 100644
 +  let isMeta = 1;
 +}
 +
-+def EXACT_REGION_END : SPseudoInstSI<(outs), (ins),
-+  [(int_amdgcn_exact_region_end)]> {
++def EXACT_SCHEDULE_END : SPseudoInstSI<(outs), (ins),
++  [(int_amdgcn_exact_schedule_end)]> {
 +  let SchedRW = [];
 +  let hasNoSchedulingInfo = 1;
 +  let hasSideEffects = 1;
@@ -2325,14 +2325,14 @@ index 517fc653d59c..02ed782d83ca 100644
    (outs),
    (ins i32imm:$mask, i32imm:$size, i32imm:$syncid),
 diff --git a/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp b/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp
-index 466402cd73f0..16c60e1fab94 100644
+index 466402cd73f0..c1c7575e2523 100644
 --- a/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp
 +++ b/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp
 @@ -59,6 +59,7 @@
  
  #include "SILoadStoreOptimizer.h"
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "SIDefines.h"
  #include "llvm/Analysis/AliasAnalysis.h"
@@ -2341,7 +2341,7 @@ index 466402cd73f0..16c60e1fab94 100644
    SmallPtrSet<MachineInstr *, 4> AnchorList;
    MemInfoMap Visited;
 +  // No merging (or offset promotion) in blocks touching an exact region.
-+  AMDGPU::ExactRegionInfo Regions(*this->MF);
++  AMDGPU::ExactScheduleInfo Regions(*this->MF);
  
    for (MachineBasicBlock &MBB : MF) {
 +    if (Regions.touches(MBB))
@@ -2350,7 +2350,7 @@ index 466402cd73f0..16c60e1fab94 100644
      for (MachineBasicBlock::iterator I = MBB.begin(), E = MBB.end(); I != E;
           I = SectionEnd) {
 diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
-index 1cef1223c246..1ea654798e52 100644
+index 1cef1223c246..043fe3edb2b8 100644
 --- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
 @@ -191,7 +191,9 @@ MachineFunctionInfo *SIMachineFunctionInfo::clone(
@@ -2359,20 +2359,20 @@ index 1cef1223c246..1ea654798e52 100644
      const {
 -  return DestMF.cloneInfo<SIMachineFunctionInfo>(*this);
 +  auto *New = DestMF.cloneInfo<SIMachineFunctionInfo>(*this);
-+  New->invalidateExactRegions();
++  New->invalidateExactSchedules();
 +  return New;
  }
  
  void SIMachineFunctionInfo::limitOccupancy(const MachineFunction &MF) {
 diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
-index 359fc36dbcc7..2c55976cd178 100644
+index 359fc36dbcc7..6f1095f77684 100644
 --- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
 +++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
 @@ -14,6 +14,7 @@
  #define LLVM_LIB_TARGET_AMDGPU_SIMACHINEFUNCTIONINFO_H
  
  #include "AMDGPUArgumentUsageInfo.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "AMDGPUMachineFunctionInfo.h"
  #include "AMDGPUTargetMachine.h"
  #include "GCNSubtarget.h"
@@ -2384,21 +2384,21 @@ index 359fc36dbcc7..2c55976cd178 100644
 +  // on first use; dropped whenever a scheduler is created for the function.
 +  // Shared so that the defaulted copy constructor keeps working (a copy for a
 +  // cloned function must not use it; clone() resets it).
-+  mutable std::shared_ptr<AMDGPU::ExactRegionInfo> ExactRegions;
++  mutable std::shared_ptr<AMDGPU::ExactScheduleInfo> ExactSchedules;
 +
 +public:
-+  const AMDGPU::ExactRegionInfo &
-+  getExactRegions(const MachineFunction &MF) const {
-+    if (!ExactRegions)
-+      ExactRegions = std::make_shared<AMDGPU::ExactRegionInfo>(MF);
-+    return *ExactRegions;
++  const AMDGPU::ExactScheduleInfo &
++  getExactSchedules(const MachineFunction &MF) const {
++    if (!ExactSchedules)
++      ExactSchedules = std::make_shared<AMDGPU::ExactScheduleInfo>(MF);
++    return *ExactSchedules;
 +  }
-+  void invalidateExactRegions() const { ExactRegions.reset(); }
++  void invalidateExactSchedules() const { ExactSchedules.reset(); }
 +
 +  /// The instructions inside exact regions just before register allocation;
 +  /// anything found there after allocation that is not in this set (a copy,
 +  /// spill, reload or rematerialized def) was put there by the compiler.
-+  std::shared_ptr<DenseSet<const MachineInstr *>> ExactRegionPreRAInstrs;
++  std::shared_ptr<DenseSet<const MachineInstr *>> ExactSchedulePreRAInstrs;
 +
  public:
    SIMachineFunctionInfo(const SIMachineFunctionInfo &MFI) = default;
@@ -2446,14 +2446,14 @@ index c7012628b2e9..5570894547b5 100644
  
    auto *LIS = &getAnalysis<LiveIntervalsWrapperPass>().getLIS();
 diff --git a/llvm/lib/Target/AMDGPU/SIPreEmitPeephole.cpp b/llvm/lib/Target/AMDGPU/SIPreEmitPeephole.cpp
-index 89461de967b8..092c671a3cbc 100644
+index 89461de967b8..31f5c42786e2 100644
 --- a/llvm/lib/Target/AMDGPU/SIPreEmitPeephole.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIPreEmitPeephole.cpp
 @@ -19,6 +19,7 @@
  //===----------------------------------------------------------------------===//
  
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "llvm/ADT/Statistic.h"
  #include "llvm/CodeGen/MachineDominators.h"
@@ -2462,7 +2462,7 @@ index 89461de967b8..092c671a3cbc 100644
  
    MF.RenumberBlocks();
 +  // Blocks touching an exact region are left as written.
-+  AMDGPU::ExactRegionInfo Regions(MF);
++  AMDGPU::ExactScheduleInfo Regions(MF);
  
    for (MachineBasicBlock &MBB : MF) {
 +    if (Regions.touches(MBB))
@@ -2480,14 +2480,14 @@ index 89461de967b8..092c671a3cbc 100644
      // compiler to co-issue unpacked instructions with MFMA
      auto SchedModel = TII->getSchedModel();
 diff --git a/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp b/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp
-index 8cd10f156802..77ea3ff8892a 100644
+index 8cd10f156802..7eab4b5cf951 100644
 --- a/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp
 @@ -12,6 +12,7 @@
  //===----------------------------------------------------------------------===//
  
  #include "SIRegisterInfo.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "AMDGPU.h"
  #include "AMDGPURegisterBankInfo.h"
  #include "GCNSubtarget.h"
@@ -2502,20 +2502,20 @@ index 8cd10f156802..77ea3ff8892a 100644
 +  if (StackPtrReg && MFI->isBottomOfStack() &&
 +      !MF.getFrameInfo().hasCalls() && !MF.getFrameInfo().hasTailCall() &&
 +      !MF.getFrameInfo().hasVarSizedObjects() &&
-+      AMDGPU::hasExactRegions(MF.getFunction()))
++      AMDGPU::hasExactSchedules(MF.getFunction()))
 +    StackPtrReg = MCRegister();
    if (StackPtrReg) {
      reserveRegisterTuples(Reserved, StackPtrReg);
      assert(!isSubRegister(ScratchRSrcReg, StackPtrReg));
 diff --git a/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp b/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
-index 1483fd43ad8b..aa4386e1ee0f 100644
+index 1483fd43ad8b..3a377f3aa6b9 100644
 --- a/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
 @@ -10,6 +10,7 @@
  
  #include "SIShrinkInstructions.h"
  #include "AMDGPU.h"
-+#include "AMDGPUExactRegion.h"
++#include "AMDGPUExactSchedule.h"
  #include "GCNSubtarget.h"
  #include "Utils/AMDGPUBaseInfo.h"
  #include "llvm/ADT/Statistic.h"
@@ -2532,7 +2532,7 @@ index 1483fd43ad8b..aa4386e1ee0f 100644
    unsigned VCCReg = ST->isWave32() ? AMDGPU::VCC_LO : AMDGPU::VCC;
    bool Changed = false;
 +  // Instructions inside exact regions keep the encoding the author chose.
-+  AMDGPU::ExactRegionInfo Regions(MF);
++  AMDGPU::ExactScheduleInfo Regions(MF);
  
    for (MachineBasicBlock &MBB : MF) {
      MachineBasicBlock::iterator I, Next;
@@ -2753,19 +2753,19 @@ index b8aba8513036..c624a8131692 100644
    auto &LI = AM.getResult<LoopAnalysis>(F);
    auto &DT = AM.getResult<DominatorTreeAnalysis>(F);
  
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-diag.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-diag.ll
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-diag.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-diag.ll
 new file mode 100644
-index 000000000000..1f34a2fe6a41
+index 000000000000..ecdd36908637
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-diag.ll
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-diag.ll
 @@ -0,0 +1,70 @@
 +; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -o /dev/null < %s 2>&1 | FileCheck %s
-+; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-region-diag=warning -o /dev/null < %s 2>&1 | FileCheck -check-prefix=WARN %s
++; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-schedule-diag=warning -o /dev/null < %s 2>&1 | FileCheck -check-prefix=WARN %s
 +
 +; Diagnostics of exact regions:
 +;  - copies, spills and reloads the register allocator puts inside a region
 +;    (here: two loop-carried values that swap each iteration) are errors
-+;    (-amdgpu-exact-region-diag=error|warning|none);
++;    (-amdgpu-exact-schedule-diag=error|warning|none);
 +;  - a region must be entered only through begin: a begin inside the loop
 +;    makes the header reachable from inside and outside the region;
 +;  - strict register pins inside a region are hard (error).
@@ -2781,7 +2781,7 @@ index 000000000000..1f34a2fe6a41
 +entry:
 +  %tid = call i32 @llvm.amdgcn.workitem.id.x()
 +  %t2 = mul i32 %tid, 7
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +loop:
 +  %i = phi i32 [ 0, %entry ], [ %i.n, %loop ]
@@ -2791,7 +2791,7 @@ index 000000000000..1f34a2fe6a41
 +  %cc = icmp slt i32 %i.n, %n
 +  br i1 %cc, label %loop, label %exit
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  %s = sub i32 %a, %b
 +  store i32 %s, ptr addrspace(1) %out
 +  ret void
@@ -2802,12 +2802,12 @@ index 000000000000..1f34a2fe6a41
 +  br label %loop
 +loop:
 +  %i = phi i32 [ 0, %entry ], [ %i.n, %loop ]
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  %i.n = add i32 %i, 1
 +  %cc = icmp slt i32 %i.n, %n
 +  br i1 %cc, label %loop, label %exit
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  store i32 %i.n, ptr addrspace(1) %out
 +  ret void
 +}
@@ -2815,28 +2815,28 @@ index 000000000000..1f34a2fe6a41
 +define amdgpu_kernel void @pin_conflict() {
 +entry:
 +  %t = call i32 @llvm.amdgcn.workitem.id.x()
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  %a = mul i32 %t, 3
 +  %b = mul i32 %t, 5
 +  %pa = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %a, i32 10, i32 1)
 +  %pb = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %b, i32 10, i32 1)
 +  call void asm sideeffect "; use $0 $1", "v,v"(i32 %pa, i32 %pb)
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  ret void
 +}
 +
 +declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
 +declare i32 @llvm.amdgcn.workitem.id.x()
-+declare void @llvm.amdgcn.exact.region.begin(i32 immarg)
-+declare void @llvm.amdgcn.exact.region.end()
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-hazard.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-hazard.ll
++declare void @llvm.amdgcn.exact.schedule.begin(i32 immarg)
++declare void @llvm.amdgcn.exact.schedule.end()
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-hazard.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-hazard.ll
 new file mode 100644
-index 000000000000..265e0e6de5c6
+index 000000000000..3441cafd492f
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-hazard.ll
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-hazard.ll
 @@ -0,0 +1,62 @@
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 < %s | FileCheck %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-region-no-entry-hazards < %s | FileCheck -check-prefix=TRUST %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-schedule-no-entry-hazards < %s | FileCheck -check-prefix=TRUST %s
 +
 +; Hazards inside an exact region are the author's: the WMMA -> VALU hazard in
 +; the loop gets no v_nop. Hazards that straddle the boundary are resolved
@@ -2875,7 +2875,7 @@ index 000000000000..265e0e6de5c6
 +define amdgpu_kernel void @haz(ptr addrspace(1) %out, <16 x bfloat> %A, <16 x bfloat> %B, i32 %n) {
 +entry:
 +  %c0 = call <8 x float> @llvm.amdgcn.wmma.f32.16x16x32.bf16.v8f32.v16bf16(<16 x bfloat> %A, <16 x bfloat> %B, i16 0, <8 x float> zeroinitializer, i1 false, i1 false)
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +loop:
 +  %i = phi i32 [ 0, %entry ], [ %i.n, %loop ]
@@ -2888,20 +2888,20 @@ index 000000000000..265e0e6de5c6
 +  %cc = icmp slt i32 %i.n, %n
 +  br i1 %cc, label %loop, label %exit
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  %f = extractelement <8 x float> %acc2, i32 0
 +  %f2 = fmul float %f, 3.0
 +  store float %f2, ptr addrspace(1) %out
 +  ret void
 +}
 +declare <8 x float> @llvm.amdgcn.wmma.f32.16x16x32.bf16.v8f32.v16bf16(<16 x bfloat>, <16 x bfloat>, i16, <8 x float>, i1, i1)
-+declare void @llvm.amdgcn.exact.region.begin(i32 immarg)
-+declare void @llvm.amdgcn.exact.region.end()
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-msb-err.mir b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-msb-err.mir
++declare void @llvm.amdgcn.exact.schedule.begin(i32 immarg)
++declare void @llvm.amdgcn.exact.schedule.end()
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-msb-err.mir b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-msb-err.mir
 new file mode 100644
-index 000000000000..2fe679bfaaec
+index 000000000000..6f8a4be94555
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-msb-err.mir
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-msb-err.mir
 @@ -0,0 +1,37 @@
 +# RUN: not llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=amdgpu-lower-vgpr-encoding -verify-machineinstrs -o /dev/null %s 2>&1 | FileCheck %s
 +
@@ -2916,9 +2916,9 @@ index 000000000000..2fe679bfaaec
 +tracksRegLiveness: false
 +body: |
 +  bb.0:
-+    EXACT_REGION_BEGIN 509
++    EXACT_SCHEDULE_BEGIN 509
 +    $vgpr300 = V_MOV_B32_e32 $vgpr1, implicit $exec
-+    EXACT_REGION_END
++    EXACT_SCHEDULE_END
 +    S_ENDPGM 0
 +...
 +---
@@ -2926,7 +2926,7 @@ index 000000000000..2fe679bfaaec
 +tracksRegLiveness: false
 +body: |
 +  bb.0:
-+    EXACT_REGION_BEGIN 509
++    EXACT_SCHEDULE_BEGIN 509
 +    S_BRANCH %bb.1
 +
 +  bb.1:
@@ -2937,20 +2937,20 @@ index 000000000000..2fe679bfaaec
 +    S_BRANCH %bb.2
 +
 +  bb.2:
-+    EXACT_REGION_END
++    EXACT_SCHEDULE_END
 +    S_ENDPGM 0
 +...
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-msb.mir b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-msb.mir
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-msb.mir b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-msb.mir
 new file mode 100644
-index 000000000000..17c926db4624
+index 000000000000..b08e4a836fbf
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-msb.mir
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-msb.mir
 @@ -0,0 +1,77 @@
 +# RUN: llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=amdgpu-lower-vgpr-encoding -verify-machineinstrs -o - %s | FileCheck %s
 +
 +# VGPR MSB mode around exact regions: the pass makes the mode 0 before the begin
 +# marker, inserts nothing inside (the author's switches are tracked and
-+# checked, see amdgpu-exact-region-msb-err.mir), and after the end marker
++# checked, see amdgpu-exact-schedule-msb-err.mir), and after the end marker
 +# continues from the mode the author left.
 +
 +# CHECK-LABEL: name: region_msb
@@ -2958,7 +2958,7 @@ index 000000000000..17c926db4624
 +# CHECK:         S_SET_VGPR_MSB 64
 +# CHECK-NEXT:    $vgpr300 = V_MOV_B32_e32 $vgpr1
 +# CHECK-NEXT:    S_SET_VGPR_MSB 16384
-+# CHECK-NEXT:    EXACT_REGION_BEGIN 509
++# CHECK-NEXT:    EXACT_SCHEDULE_BEGIN 509
 +# CHECK-NEXT:    S_BRANCH %bb.1
 +# CHECK:       bb.1:
 +# CHECK-NOT:     S_SET_VGPR_MSB
@@ -2969,7 +2969,7 @@ index 000000000000..17c926db4624
 +# CHECK-NEXT:    S_CBRANCH_SCC1 %bb.1
 +# CHECK-NEXT:    S_BRANCH %bb.2
 +# CHECK:       bb.2:
-+# CHECK-NEXT:    EXACT_REGION_END
++# CHECK-NEXT:    EXACT_SCHEDULE_END
 +# CHECK-NEXT:    S_SET_VGPR_MSB 64
 +# CHECK-NEXT:    $vgpr400 = V_MOV_B32_e32 $vgpr1
 +
@@ -2977,9 +2977,9 @@ index 000000000000..17c926db4624
 +# CHECK-LABEL: name: region_msb_exit_nonzero
 +# CHECK:       bb.0:
 +# CHECK-NOT:     S_SET_VGPR_MSB
-+# CHECK:         EXACT_REGION_BEGIN 509
++# CHECK:         EXACT_SCHEDULE_BEGIN 509
 +# CHECK:       bb.2:
-+# CHECK-NEXT:    EXACT_REGION_END
++# CHECK-NEXT:    EXACT_SCHEDULE_END
 +# CHECK-NEXT:    S_SET_VGPR_MSB 16384
 +# CHECK-NEXT:    $vgpr5 = V_MOV_B32_e32 $vgpr1
 +
@@ -2989,7 +2989,7 @@ index 000000000000..17c926db4624
 +body: |
 +  bb.0:
 +    $vgpr300 = V_MOV_B32_e32 $vgpr1, implicit $exec
-+    EXACT_REGION_BEGIN 509
++    EXACT_SCHEDULE_BEGIN 509
 +    S_BRANCH %bb.1
 +
 +  bb.1:
@@ -3001,7 +3001,7 @@ index 000000000000..17c926db4624
 +    S_BRANCH %bb.2
 +
 +  bb.2:
-+    EXACT_REGION_END
++    EXACT_SCHEDULE_END
 +    $vgpr400 = V_MOV_B32_e32 $vgpr1, implicit $exec
 +    S_ENDPGM 0
 +...
@@ -3010,7 +3010,7 @@ index 000000000000..17c926db4624
 +tracksRegLiveness: false
 +body: |
 +  bb.0:
-+    EXACT_REGION_BEGIN 509
++    EXACT_SCHEDULE_BEGIN 509
 +    S_BRANCH %bb.1
 +
 +  bb.1:
@@ -3019,18 +3019,18 @@ index 000000000000..17c926db4624
 +    S_BRANCH %bb.2
 +
 +  bb.2:
-+    EXACT_REGION_END
++    EXACT_SCHEDULE_END
 +    $vgpr5 = V_MOV_B32_e32 $vgpr1, implicit $exec
 +    S_ENDPGM 0
 +...
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-pins.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-pins.ll
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-pins.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-pins.ll
 new file mode 100644
-index 000000000000..b780cadb7e49
+index 000000000000..e6ecdb5a6bd4
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-pins.ll
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-pins.ll
 @@ -0,0 +1,73 @@
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 < %s 2>&1 | FileCheck %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-region-shrink-addk < %s 2>&1 | FileCheck -check-prefix=ADDK %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-schedule-shrink-addk < %s 2>&1 | FileCheck -check-prefix=ADDK %s
 +
 +; Register pins in a function with an exact region (Step 7c of the
 +; flydsl-same-as-asm work: the PyGcn main loop in an otherwise normal kernel).
@@ -3042,7 +3042,7 @@ index 000000000000..b780cadb7e49
 +;    copy's.
 +; 2. The SP (s32) is not reserved in a call-free kernel with exact regions, so
 +;    a descriptor can be pinned to s[28:35].
-+; 3. -amdgpu-exact-region-shrink-addk: s_add_co_i32 sX, sX, imm16 inside the
++; 3. -amdgpu-exact-schedule-shrink-addk: s_add_co_i32 sX, sX, imm16 inside the
 +;    region becomes s_addk_co_i32 (the encoding hand-written loops use).
 +
 +; CHECK-NOT:   strict register pin not honoured
@@ -3067,7 +3067,7 @@ index 000000000000..b780cadb7e49
 +  %p0 = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %a, i32 214, i32 1)
 +  %p1 = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %p0, i32 448, i32 1)
 +  %dp = call <8 x i32> @llvm.amdgcn.sched.sgpr.v8i32(<8 x i32> %d, i32 28, i32 1)
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +
 +loop:
@@ -3089,7 +3089,7 @@ index 000000000000..b780cadb7e49
 +  br i1 %c, label %loop, label %exit
 +
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  store i32 %acc.next, ptr addrspace(1) %out
 +  ret void
 +}
@@ -3098,15 +3098,15 @@ index 000000000000..b780cadb7e49
 +declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32 immarg, i32 immarg)
 +declare <8 x i32> @llvm.amdgcn.sched.sgpr.v8i32(<8 x i32>, i32 immarg, i32 immarg)
 +declare void @llvm.amdgcn.s.wait.dscnt(i16 immarg)
-+declare void @llvm.amdgcn.exact.region.begin(i32 immarg)
-+declare void @llvm.amdgcn.exact.region.end()
++declare void @llvm.amdgcn.exact.schedule.begin(i32 immarg)
++declare void @llvm.amdgcn.exact.schedule.end()
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="128,128" "amdgpu-waves-per-eu"="1,1" }
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-set-vgpr-msb-err.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-set-vgpr-msb-err.ll
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-set-vgpr-msb-err.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-set-vgpr-msb-err.ll
 new file mode 100644
 index 000000000000..2419679febd5
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-set-vgpr-msb-err.ll
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-set-vgpr-msb-err.ll
 @@ -0,0 +1,10 @@
 +; RUN: not llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -filetype=null < %s 2>&1 | FileCheck %s
 +
@@ -3118,11 +3118,11 @@ index 000000000000..2419679febd5
 +}
 +
 +declare void @llvm.amdgcn.s.set.vgpr.msb(i32 immarg)
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-set-vgpr-msb.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-set-vgpr-msb.ll
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-set-vgpr-msb.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-set-vgpr-msb.ll
 new file mode 100644
-index 000000000000..86156879fc7e
+index 000000000000..06f92b90e289
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region-set-vgpr-msb.ll
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule-set-vgpr-msb.ll
 @@ -0,0 +1,33 @@
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 < %s | FileCheck %s
 +
@@ -3142,32 +3142,32 @@ index 000000000000..86156879fc7e
 +; CHECK-NEXT:  ; exact region end
 +define amdgpu_kernel void @msb_in_region() #0 {
 +entry:
-+  call void @llvm.amdgcn.exact.region.begin(i32 1023)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 1023)
 +  call void @llvm.amdgcn.s.set.vgpr.msb(i32 85)
 +  call void asm sideeffect "v_mov_b32 v0, v1", ""()
 +  call void @llvm.amdgcn.s.set.vgpr.msb(i32 21760)
 +  call void @llvm.amdgcn.s.set.vgpr.msb(i32 49163)
 +  call void @llvm.amdgcn.s.set.vgpr.msb(i32 49152)
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  ret void
 +}
 +
-+declare void @llvm.amdgcn.exact.region.begin(i32 immarg)
-+declare void @llvm.amdgcn.exact.region.end()
++declare void @llvm.amdgcn.exact.schedule.begin(i32 immarg)
++declare void @llvm.amdgcn.exact.schedule.end()
 +declare void @llvm.amdgcn.s.set.vgpr.msb(i32 immarg)
 +
 +attributes #0 = { "amdgpu-waves-per-eu"="1,1" }
-diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region.ll
+diff --git a/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule.ll b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule.ll
 new file mode 100644
-index 000000000000..1f7c6d7e43f8
+index 000000000000..97faec12cea4
 --- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-region.ll
++++ b/llvm/test/CodeGen/AMDGPU/amdgpu-exact-schedule.ll
 @@ -0,0 +1,201 @@
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 < %s | FileCheck %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-region-flush=1023 < %s | FileCheck -check-prefix=FLUSHALL %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-region-flush=0 -amdgpu-exact-region-no-entry-hazards < %s | FileCheck -check-prefix=TRUST %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-schedule-flush=1023 < %s | FileCheck -check-prefix=FLUSHALL %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-exact-schedule-flush=0 -amdgpu-exact-schedule-no-entry-hazards < %s | FileCheck -check-prefix=TRUST %s
 +
-+; llvm.amdgcn.exact.region.begin/end around a loop (begin in the preheader, end
++; llvm.amdgcn.exact.schedule.begin/end around a loop (begin in the preheader, end
 +; in the exit block). Inside the region the backend inserts no waits,
 +; s_delay_alu, s_clause, hazard padding or VOPD, and keeps the IR order. The
 +; marker's flags (509 = 0x1fd: flush everything except dscnt and tensorcnt)
@@ -3221,7 +3221,7 @@ index 000000000000..1f7c6d7e43f8
 +entry:
 +  %g = load <8 x float>, ptr addrspace(1) %in
 +  %a0 = load <16 x bfloat>, ptr addrspace(3) %lds
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +
 +loop:
@@ -3239,7 +3239,7 @@ index 000000000000..1f7c6d7e43f8
 +  br i1 %c, label %loop, label %exit
 +
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  %r2 = call <8 x float> @llvm.amdgcn.wmma.f32.16x16x32.bf16.v8f32.v16bf16(<16 x bfloat> %a.n, <16 x bfloat> %a.n, i16 0, <8 x float> %r, i1 false, i1 false)
 +  store <8 x float> %r2, ptr addrspace(1) %out
 +  ret void
@@ -3267,7 +3267,7 @@ index 000000000000..1f7c6d7e43f8
 +define amdgpu_kernel void @tdm_inherit(<4 x i32> inreg %d0, <8 x i32> inreg %d1, i32 %n) {
 +entry:
 +  call void @llvm.amdgcn.tensor.load.to.lds(<4 x i32> %d0, <8 x i32> %d1, <4 x i32> zeroinitializer, <4 x i32> zeroinitializer, <8 x i32> zeroinitializer, i32 0)
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +loop:
 +  %i = phi i32 [ 0, %entry ], [ %i.n, %loop ]
@@ -3277,7 +3277,7 @@ index 000000000000..1f7c6d7e43f8
 +  %c = icmp slt i32 %i.n, %n
 +  br i1 %c, label %loop, label %exit
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  ret void
 +}
 +
@@ -3307,7 +3307,7 @@ index 000000000000..1f7c6d7e43f8
 +entry:
 +  %tid = call i32 @llvm.amdgcn.workitem.id.x()
 +  %f = uitofp i32 %tid to float
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +loop:
 +  %i = phi i32 [ 0, %entry ], [ %i.n, %loop ]
@@ -3323,7 +3323,7 @@ index 000000000000..1f7c6d7e43f8
 +  %cc = icmp slt i32 %i.n, %n
 +  br i1 %cc, label %loop, label %exit
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  %x4 = fmul float %x3, %a
 +  %y4 = fadd float %y3, %b
 +  %s = fadd float %x4, %y4
@@ -3358,8 +3358,8 @@ index 000000000000..1f7c6d7e43f8
 +}
 +
 +declare i32 @llvm.amdgcn.workitem.id.x()
-+declare void @llvm.amdgcn.exact.region.begin(i32 immarg)
-+declare void @llvm.amdgcn.exact.region.end()
++declare void @llvm.amdgcn.exact.schedule.begin(i32 immarg)
++declare void @llvm.amdgcn.exact.schedule.end()
 +declare void @llvm.amdgcn.s.wait.dscnt(i16)
 +declare void @llvm.amdgcn.s.wait.tensorcnt(i16)
 +declare void @llvm.amdgcn.tensor.load.to.lds(<4 x i32>, <8 x i32>, <4 x i32>, <4 x i32>, <8 x i32>, i32)
@@ -3532,14 +3532,14 @@ index 000000000000..0df642ca0487
 +attributes #0 = { "amdgpu-flat-work-group-size"="128,128" "amdgpu-waves-per-eu"="1,1" }
 +attributes #1 = { "amdgpu-flat-work-group-size"="32,32" }
 diff --git a/llvm/test/CodeGen/AMDGPU/llc-pipeline.ll b/llvm/test/CodeGen/AMDGPU/llc-pipeline.ll
-index a97c1955c94f..672e34ec259f 100644
+index a97c1955c94f..4d7ef3fbe2f2 100644
 --- a/llvm/test/CodeGen/AMDGPU/llc-pipeline.ll
 +++ b/llvm/test/CodeGen/AMDGPU/llc-pipeline.ll
 @@ -17,6 +17,7 @@
  ; GCN-O0-NEXT:    Pre-ISel Intrinsic Lowering
  ; GCN-O0-NEXT:    FunctionPass Manager
  ; GCN-O0-NEXT:      Expand IR instructions
-+; GCN-O0-NEXT:    AMDGPU exact-region keep code layout
++; GCN-O0-NEXT:    AMDGPU exact-schedule keep code layout
  ; GCN-O0-NEXT:    AMDGPU Remove Incompatible Functions
  ; GCN-O0-NEXT:    AMDGPU Printf lowering
  ; GCN-O0-NEXT:    Lower ctors and dtors for AMDGPU
@@ -3555,7 +3555,7 @@ index a97c1955c94f..672e34ec259f 100644
  ; GCN-O1-NEXT:    Pre-ISel Intrinsic Lowering
  ; GCN-O1-NEXT:    FunctionPass Manager
  ; GCN-O1-NEXT:      Expand IR instructions
-+; GCN-O1-NEXT:    AMDGPU exact-region keep code layout
++; GCN-O1-NEXT:    AMDGPU exact-schedule keep code layout
  ; GCN-O1-NEXT:    AMDGPU Remove Incompatible Functions
  ; GCN-O1-NEXT:    AMDGPU Printf lowering
  ; GCN-O1-NEXT:    Lower ctors and dtors for AMDGPU
@@ -3579,7 +3579,7 @@ index a97c1955c94f..672e34ec259f 100644
  ; GCN-O1-OPTS-NEXT:    Pre-ISel Intrinsic Lowering
  ; GCN-O1-OPTS-NEXT:    FunctionPass Manager
  ; GCN-O1-OPTS-NEXT:      Expand IR instructions
-+; GCN-O1-OPTS-NEXT:    AMDGPU exact-region keep code layout
++; GCN-O1-OPTS-NEXT:    AMDGPU exact-schedule keep code layout
  ; GCN-O1-OPTS-NEXT:    AMDGPU Remove Incompatible Functions
  ; GCN-O1-OPTS-NEXT:    AMDGPU Printf lowering
  ; GCN-O1-OPTS-NEXT:    Lower ctors and dtors for AMDGPU
@@ -3603,7 +3603,7 @@ index a97c1955c94f..672e34ec259f 100644
  ; GCN-O2-NEXT:    Pre-ISel Intrinsic Lowering
  ; GCN-O2-NEXT:    FunctionPass Manager
  ; GCN-O2-NEXT:      Expand IR instructions
-+; GCN-O2-NEXT:    AMDGPU exact-region keep code layout
++; GCN-O2-NEXT:    AMDGPU exact-schedule keep code layout
  ; GCN-O2-NEXT:    AMDGPU Remove Incompatible Functions
  ; GCN-O2-NEXT:    AMDGPU Printf lowering
  ; GCN-O2-NEXT:    Lower ctors and dtors for AMDGPU
@@ -3627,7 +3627,7 @@ index a97c1955c94f..672e34ec259f 100644
  ; GCN-O3-NEXT:    Pre-ISel Intrinsic Lowering
  ; GCN-O3-NEXT:    FunctionPass Manager
  ; GCN-O3-NEXT:      Expand IR instructions
-+; GCN-O3-NEXT:    AMDGPU exact-region keep code layout
++; GCN-O3-NEXT:    AMDGPU exact-schedule keep code layout
  ; GCN-O3-NEXT:    AMDGPU Remove Incompatible Functions
  ; GCN-O3-NEXT:    AMDGPU Printf lowering
  ; GCN-O3-NEXT:    Lower ctors and dtors for AMDGPU
@@ -3659,11 +3659,11 @@ index 1cc640a947a4..23a7070bda89 100644
  ; O0-NEXT: SI Fix VGPR copies
  
  
-diff --git a/llvm/test/Transforms/LICM/keep-code-layout-amdgpu-exact-region.ll b/llvm/test/Transforms/LICM/keep-code-layout-amdgpu-exact-region.ll
+diff --git a/llvm/test/Transforms/LICM/keep-code-layout-amdgpu-exact-schedule.ll b/llvm/test/Transforms/LICM/keep-code-layout-amdgpu-exact-schedule.ll
 new file mode 100644
-index 000000000000..e3ac59d83a62
+index 000000000000..f537c20b9a01
 --- /dev/null
-+++ b/llvm/test/Transforms/LICM/keep-code-layout-amdgpu-exact-region.ll
++++ b/llvm/test/Transforms/LICM/keep-code-layout-amdgpu-exact-schedule.ll
 @@ -0,0 +1,67 @@
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -passes='default<O2>' -S < %s | FileCheck %s
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -passes=licm -S < %s | FileCheck -check-prefix=LICM %s
@@ -3683,7 +3683,7 @@ index 000000000000..e3ac59d83a62
 +; CHECK:       attributes #[[ATTR]] = {{.*}}"keep-code-layout"
 +define amdgpu_kernel void @region(ptr addrspace(3) %lds, ptr addrspace(1) %out, i32 %base, i32 %n) {
 +entry:
-+  call void @llvm.amdgcn.exact.region.begin(i32 509)
++  call void @llvm.amdgcn.exact.schedule.begin(i32 509)
 +  br label %loop
 +
 +loop:
@@ -3698,7 +3698,7 @@ index 000000000000..e3ac59d83a62
 +  br i1 %c, label %loop, label %exit, !llvm.loop !0
 +
 +exit:
-+  call void @llvm.amdgcn.exact.region.end()
++  call void @llvm.amdgcn.exact.schedule.end()
 +  store i32 %acc.next, ptr addrspace(1) %out
 +  ret void
 +}
@@ -3727,8 +3727,8 @@ index 000000000000..e3ac59d83a62
 +  ret void
 +}
 +
-+declare void @llvm.amdgcn.exact.region.begin(i32 immarg)
-+declare void @llvm.amdgcn.exact.region.end()
++declare void @llvm.amdgcn.exact.schedule.begin(i32 immarg)
++declare void @llvm.amdgcn.exact.schedule.end()
 +
 +!0 = distinct !{!0, !1}
 +!1 = !{!"llvm.loop.unroll.disable"}

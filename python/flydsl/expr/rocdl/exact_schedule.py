@@ -3,8 +3,8 @@
 
 """Exact schedule: emit a block of kernel code exactly as written (gfx1250).
 
-Needs an LLVM with ``llvm.amdgcn.exact.region.begin/end`` (sandbox branch
-``exact-asm``). Between the markers the backend inserts no s_wait_* counters,
+Needs an LLVM with ``llvm.amdgcn.exact.schedule.begin/end`` (branch
+``exact-schedule``). Between the markers the backend inserts no s_wait_* counters,
 s_wait_alu, hazard nops, s_delay_alu, s_clause or s_set_vgpr_msb, fuses nothing
 (VOPD), keeps the source order and does not move code in or out. It still
 checks the author: an operand the current VGPR MSB mode cannot reach, a strict
@@ -71,9 +71,9 @@ FLUSH_NONE = 0
 FLUSH_DEFAULT = FLUSH_ALL & ~(DSCNT | TENSORCNT)  # 0x1fd
 _NO_ENTRY_HAZARDS = 1 << 16
 
-_begin = ffi("llvm.amdgcn.exact.region.begin", ["int32"], "void")
+_begin = ffi("llvm.amdgcn.exact.schedule.begin", ["int32"], "void")
 _set_vgpr_msb = ffi("llvm.amdgcn.s.set.vgpr.msb", ["int32"], "void")
-_end = ffi("llvm.amdgcn.exact.region.end", [], "void")
+_end = ffi("llvm.amdgcn.exact.schedule.end", [], "void")
 
 _depth = 0
 
