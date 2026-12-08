@@ -17,9 +17,9 @@ and compile for gfx950, and that document is the reference for everything below.
 | File | Shows | What you see when you run it |
 | --- | --- | --- |
 | `00-starter.py` | start here: the smallest whole kernel, loads, MFMAs and stores, the MFMA written as `fx.gemm` in a manual region; a `fx.range_constexpr` loop; the region report printed | the row of the region says `manual`, order `ok`, and the waits are the compiler's; the listing is the written order, two loads and an MFMA per K step |
-| `01-written_order.py` | `mode="manual"` against `mode="auto"`, with and without scheduler hints; fragments placed with `reg.register_place`; the row and the listing of the report | the listing of the region is the schedule table, row by row; two rows swapped in the table are swapped in the listing; in `"auto"` code a line says whether the compiler's order happens to be the table's |
-| `08-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` as a schedule table: manual regions, placed fragments, the report | the instructions of the loop body are the steps of the table, the memory accesses and the A and B operands of the MFMAs on their placed registers, and every wait is the compiler's; the last two stages, behind the loop, are a second manual region, `tail`, checked against the same table |
-| `09-hints_to_manual.py` | a loop with scheduler hints (`fx.rocdl.sched_*`) migrated to a manual region; the two forms compared at compile level | one line per form: both have the same loads and MFMAs, the manual loop body is in the order of the table, and it is longer than the hinted one: the loop-invariant arithmetic stays in the loop, and the compiler adds two copies |
+| `01-written_order.py` | direct `fx.copy` and `fx.gemm` calls in a manual region, plus an `"auto"` build | moving an independent load across an MFMA changes the manual listing; both written schedules compute the same tile |
+| `02-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` as a schedule table: manual regions, placed fragments, the report | the instructions of the loop body are the steps of the table, the memory accesses and the A and B operands of the MFMAs on their placed registers, and every wait is the compiler's; the last two stages, behind the loop, are a second manual region, `tail`, checked against the same table |
+| `03-hints_to_manual.py` | a loop with scheduler hints (`fx.rocdl.sched_*`) migrated to a manual region; the two forms compared at compile level | one line per form: both have the same loads and MFMAs, the manual loop body is in the order of the table, and it is longer than the hinted one: the loop-invariant arithmetic stays in the loop, and the compiler adds two copies |
 
 ## Running them
 
@@ -44,9 +44,9 @@ device the script launches what it compiled.
 
 | Part | Example |
 | --- | --- |
-| `mode="auto"` | 01, 09 |
-| `mode="manual"` | 00, 01, 08, 09 |
-| `reg.register_place` | 01, 08 |
-| scheduler hints migrated to a manual region | 09 (and 01, the same table both ways) |
-| the region report | 00 (the whole text report), 01 (row, listing), 08 (rows, listing), 09 (counts, copies) |
-| `fx.range_constexpr`, `fx.const_expr` (Python that runs while the kernel is traced) | 00 (`fx.range_constexpr`), 08 |
+| `mode="auto"` | 01 (compile hint), 03 |
+| `mode="manual"` | 00, 01, 02, 03 |
+| `reg.register_place` | 02 |
+| scheduler hints migrated to a manual region | 03 |
+| the region report | 00 (the whole text report), 01 (order and listing), 02 (rows and listing), 03 (counts and copies) |
+| `fx.range_constexpr`, `fx.const_expr` (Python that runs while the kernel is traced) | 00 (`fx.range_constexpr`), 01 (`fx.const_expr`), 02 |

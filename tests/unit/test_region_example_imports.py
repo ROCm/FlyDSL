@@ -45,7 +45,8 @@ def test_the_scan_sees_an_import_of_the_tests_of_the_repository():
 
 
 def test_the_examples_are_found():
-    assert "08-gemm_hot_loop.py" in [p.name for p in SCRIPTS]
+    names = {p.name for p in SCRIPTS}
+    assert {"02-gemm_hot_loop.py", "03-hints_to_manual.py"} <= names
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.stem)

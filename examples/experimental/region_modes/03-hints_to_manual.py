@@ -14,7 +14,7 @@ scale and four MFMAs, in the order of ``TABLE``. It is compiled in two forms (``
 - ``manual``: the same body in a ``mode="manual"`` region. The order is the table, and the compiler does
   not move anything out of the loop: that arithmetic runs in every iteration.
 
-Run: ``python3 examples/experimental/region_modes/09-hints_to_manual.py``
+Run: ``python3 examples/experimental/region_modes/03-hints_to_manual.py``
 
 Look at ``the forms side by side``: one line per form with the instructions of the loop body, the waits and
 nops the compiler added, its copies, and the VGPRs of the kernel; under it the loads (``L``) and MFMAs

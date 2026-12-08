@@ -136,7 +136,7 @@ for k in range(0, n, 2):
 - The control flow has to be made of `if` / `else` and loops with one exit. Anything else is the violation
   `shape`, which names the block.
 - A region that is the body of a loop, rather than the loop, keeps the loop's control out of the region: the
-  usual form for a hot loop (example `08-gemm_hot_loop.py`).
+  usual form for a hot loop (example `02-gemm_hot_loop.py`).
 
 ### Scheduler hints in manual-mode code
 
@@ -230,7 +230,7 @@ A value or fragment placed with `reg.register_place` or `reg.register_value` (fr
 `flydsl.experimental.register_allocation`; see [`register_allocation.md`](register_allocation.md)) inside
 manual-mode code stays where it is written, in the written order of the region, like any instruction-level op
 around it. What a placement asks for is described in `register_allocation.md`; the listing of the report shows
-the registers each instruction got. Example `08-gemm_hot_loop.py` places the accumulators, the A and B
+the registers each instruction got. Example `02-gemm_hot_loop.py` places the accumulators, the A and B
 fragments and the copy fragment, so that the listing of the region names the memory accesses of its schedule
 table, and the A and B operands of its MFMAs, by their registers:
 
@@ -240,7 +240,7 @@ reg.register_place(mma_frag_A, reg.rocdl.VGPR32, start_idx=64)
 ```
 
 A placed value carried around a loop, such as an accumulator in VGPRs, can be in other registers across the
-back edge, in manual-mode code as outside it (see the limitations in `register_allocation.md`): in example 08
+back edge, in manual-mode code as outside it (see the limitations in `register_allocation.md`): in example 02
 the last MFMA of the loop body writes one accumulator to other registers, and the first one reads it there. A
 placed value that is used again where it was made costs a copy at the placement, as it does outside a
 region. The occupancy line of the report shows what the placed registers cost.
@@ -395,9 +395,9 @@ The examples show the steps on small kernels:
 | Example | Shows |
 | --- | --- |
 | `00-starter.py` | the smallest whole kernel with a manual region: loads, an MFMA per K step and a store; the listing is the written order; the report printed |
-| `01-written_order.py` | a schedule table driving a manual region: the listing of the region is the table, row by row, and two rows swapped in the table are swapped in the listing; the same steps in an `"auto"` region, with and without scheduler hints |
-| `08-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` (ordered there by `hot_loop_scheduler()`) as a schedule table in a manual region, on placed fragments, with the last two stages behind the loop as a second manual region |
-| `09-hints_to_manual.py` | one loop body in two forms, `hints` and `manual`, compiled and compared side by side |
+| `01-written_order.py` | direct `fx.copy` and `fx.gemm` calls in a manual region; moving an independent load across an MFMA changes the reported order; an `"auto"` build shows the compiler's order |
+| `02-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` (ordered there by `hot_loop_scheduler()`) as a schedule table in a manual region, on placed fragments, with the last two stages behind the loop as a second manual region |
+| `03-hints_to_manual.py` | one loop body in two forms, `hints` and `manual`, compiled and compared side by side |
 
 ### The steps
 
@@ -408,9 +408,9 @@ The examples show the steps on small kernels:
    on a one-atom slice is one `ds_read`, `ds_write` or `buffer_load`, and `fx.gemm` on rank-1 slices one MFMA.
    A fragment whose first mode is nested, such as the accumulator's `(4, 1)`, is indexed `frag[(None, 0), m,
    n]`. Write each access once and use its value.
-3. **Write the order as data.** A schedule table, a string of steps (`R(m,kb)` an LDS read, `M(m,n,k)` an MFMA,
-   `LA(i)` / `LB(j)` a global load, `W(i)` an LDS write, `BAR` a barrier), and one emitter that makes one call
-   per step: a reorder is then an edit of the table (examples 01 and 08). Take the order from the reference
+3. **Write the order.** Put each instruction-level call on its own line for a short region, as in example 01.
+   For a longer schedule, example 02 uses a table of steps (`R(m,kb)` for an LDS read, `M(m,n,k)` for an MFMA,
+   `W(i)` for an LDS write, `BAR` for a barrier) and emits one call per step. Take the order from the reference
    listing, not from the source: with the hints deleted, the code of an `"auto"` build comes out in source
    order, which is not the order the hinted build emitted. Check the table at import with a model of the data
    flow (no MFMA before the read of its operands, no register overwritten while still needed), so that a
@@ -426,9 +426,9 @@ The examples show the steps on small kernels:
    compiles the same source with every region `"auto"`: the compiler's build of the migrated kernel, for the
    instruction count, the waits and the run time. Compare the output with the reference on a device.
 
-### What example 09 shows
+### What example 03 shows
 
-`09-hints_to_manual.py` accumulates `C += (scale * A_k) @ B_k^T` over the K tiles, with `scale = alpha *
+`03-hints_to_manual.py` accumulates `C += (scale * A_k) @ B_k^T` over the K tiles, with `scale = alpha *
 LOG2E` and `alpha` a kernel argument. Its loop body has four loads, the two multiplies by the scale and four
 MFMAs, in the order of a table. The form `hints` writes the body with one scheduler hint per step of the table
 (in an `"auto"` region, so that the report counts the body); the form `manual` writes the same calls in a

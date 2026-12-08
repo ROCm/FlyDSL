@@ -8,7 +8,7 @@ and one emitter turns the steps into calls inside a `mode="manual"` region. The 
 build of example 04 with its hints, so the listing can be read against that build. The first loads, the
 zeroing and the store of C are outside the regions and stay the compiler's.
 
-Run: `python3 examples/experimental/region_modes/08-gemm_hot_loop.py`
+Run: `python3 examples/experimental/region_modes/02-gemm_hot_loop.py`
 
 Look at:
 - "the listing against the table": the memory accesses, the MFMAs and the barrier of the region `hot` are the
