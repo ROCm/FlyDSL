@@ -13,7 +13,7 @@ is a compile error. Outside the region the kernel is compiled normally.
 
 Wrap the whole loop op, not its body::
 
-    from flydsl.expr.rocdl.exact_schedule import exact_schedule
+    from flydsl.expr.rocdl.experimental.exact_schedule import exact_schedule
 
     with exact_schedule():               # default: dscnt / tensorcnt inherited
         while more:                      # scf loop -> begin in the preheader,

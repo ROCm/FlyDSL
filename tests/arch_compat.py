@@ -37,4 +37,5 @@ EXAMPLE_ARCHITECTURES = {
     "extension/coop/01-warp_collectives.py": ("*",),
     "extension/coop/02-block_scan.py": ("*",),
     "experimental/register_allocation.py": ("gfx942", "gfx95*"),
+    "experimental/exact_schedule.py": ("gfx1250*",),
 }

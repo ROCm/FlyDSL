@@ -825,8 +825,8 @@ index 000000000000..0269faee5100
 +//
 +//===----------------------------------------------------------------------===//
 +
-+#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTREGION_H
-+#define LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTREGION_H
++#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTSCHEDULE_H
++#define LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTSCHEDULE_H
 +
 +#include "llvm/ADT/DenseMap.h"
 +#include "llvm/ADT/DenseSet.h"
@@ -922,7 +922,7 @@ index 000000000000..0269faee5100
 +} // namespace AMDGPU
 +} // namespace llvm
 +
-+#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTREGION_H
++#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUEXACTSCHEDULE_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
 index 40d893b681e4..74b381fec1a0 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
