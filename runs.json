@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-08T08:30:33Z",
+ "updated": "2026-12-08T08:55:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,22 +10,13 @@
    "branch": "fix/gfx1250-fp8-tile-check",
    "event": "pull_request",
    "title": "[Bugfix][gfx1250] Reject FP8 and A8W4 GEMM tiles that issue no WMMA",
-   "status": "completed",
-   "conclusion": "failure",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908",
    "created_at": "2026-12-08T07:01:25Z",
-   "updated_at": "2026-12-08T08:28:39Z",
+   "updated_at": "2026-12-08T08:31:14Z",
    "actor": "jhinpan",
    "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T07:14:49Z",
-     "completed_at": "2026-12-08T07:30:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908/job/147281866823"
-    },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
@@ -33,7 +24,7 @@
      "conclusion": "success",
      "started_at": "2026-12-08T07:15:38Z",
      "completed_at": "2026-12-08T07:46:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908/job/147281866881",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908/job/147319391486",
      "machine": "gbt350-odcdh2-b02-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
@@ -45,7 +36,16 @@
      "conclusion": "success",
      "started_at": "2026-12-08T07:15:03Z",
      "completed_at": "2026-12-08T08:28:38Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908/job/147281866947"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908/job/147319391948"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T07:14:49Z",
+     "completed_at": "2026-12-08T07:30:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48007056908/job/147319392216"
     }
    ]
   },
@@ -56,11 +56,11 @@
    "branch": "jli/exact-schedule",
    "event": "pull_request",
    "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48004924686",
    "created_at": "2026-12-08T06:45:59Z",
-   "updated_at": "2026-12-08T07:43:09Z",
+   "updated_at": "2026-12-08T08:53:00Z",
    "actor": "jli-melchior",
    "jobs": [
     {
