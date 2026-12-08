@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-08T01:46:42Z",
+ "updated": "2026-12-08T02:50:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47973588895,
+   "pr": 1598,
+   "commit": "bae2270bb0b6dead3e1b0a80d8e04566bfb9c6d3",
+   "branch": "jli/exact-schedule",
+   "event": "pull_request",
+   "title": "[LLVM] Add exact-schedule extension for region-level instruction scheduling",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47973588895",
+   "created_at": "2026-12-08T02:46:58Z",
+   "updated_at": "2026-12-08T02:48:15Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 47952492035,
    "pr": 1540,
@@ -1698,21 +1713,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589/job/146097023396"
     }
    ]
-  },
-  {
-   "run_id": 47652185327,
-   "pr": null,
-   "commit": "4c98f1f3d8c4ce43f6acf8d90e2c5f35b11e3dd6",
-   "branch": "main",
-   "event": "push",
-   "title": "[AOT] Use backend name instead of hardcoded HIP in load_module errors\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652185327",
-   "created_at": "2026-12-06T12:57:54Z",
-   "updated_at": "2026-12-06T13:05:31Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
