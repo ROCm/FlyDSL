@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-08T00:42:26Z",
+ "updated": "2026-12-08T00:58:18Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -87,11 +87,11 @@
    "branch": "doc/range-loops-and-compile-only",
    "event": "pull_request",
    "title": "[Doc] Say that every range() loop is a runtime scf.for; document range_constexpr and compile_only",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144",
    "created_at": "2026-12-07T22:46:56Z",
-   "updated_at": "2026-12-07T23:34:23Z",
+   "updated_at": "2026-12-08T00:56:13Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -118,10 +118,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-07T23:12:25Z",
-     "completed_at": null,
+     "completed_at": "2026-12-08T00:56:13Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057454174"
     }
    ]
