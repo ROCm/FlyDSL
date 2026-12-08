@@ -11,12 +11,11 @@ import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import arith
 from flydsl.compiler.diagnostics import DSLCompileError, SourceFrame
-from flydsl.compiler.jit_function import _run_pipeline
+from flydsl.compiler.jit_function import _create_mlir_context, _run_pipeline
 
 
 @pytest.mark.l1a_compile_no_target_dialect
 def test_pass_pipeline_error_keeps_the_source_chain():
-    # PassManager.run captures its errors into the MLIRError it raises, not into a context handler.
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.parse("func.func @f(%a: i32, %b: i64) { return }")
         block = module.body.operations[0].regions[0].blocks[0]
@@ -33,11 +32,31 @@ def test_pass_pipeline_error_keeps_the_source_chain():
 
 @pytest.mark.l1b_target_dialect
 @pytest.mark.rocm_lower
+def test_code_generation_error_of_a_succeeding_pass_is_raised():
+    # gpu-module-to-binary reports this LLVM code generation error and still succeeds.
+    asm = """
+    module attributes {gpu.container_module} {
+      gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
+        llvm.func @k() attributes {gpu.kernel, rocdl.kernel} {
+          %0 = llvm.inline_asm has_side_effects "v_mov_b32 $0, 0", "={v300}" : () -> i32
+          llvm.return
+        }
+      }
+    }
+    """
+    with _create_mlir_context():
+        module = ir.Module.parse(asm)
+        with pytest.raises(DSLCompileError, match=r"could not allocate output register for constraint '\{v300\}'"):
+            _run_pipeline(module, ['gpu-module-to-binary{format=isa opts=""}'], verifier=True, print_after_all=False)
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.rocm_lower
 def test_pass_pipeline_ir_keeps_user_locations_without_debug_info(tmp_path, monkeypatch):
     # Pass diagnostics can only point at user code if the IR the passes run on still has its source
     # locations, also when debug info is off.
     for name, value in {
-        "ARCH": "gfx942",
+        "FLYDSL_GPU_ARCH": "gfx942",
         "COMPILE_ONLY": "1",
         "FLYDSL_RUNTIME_ENABLE_CACHE": "0",
         "FLYDSL_DUMP_IR": "1",
@@ -61,13 +80,15 @@ def test_pass_pipeline_ir_keeps_user_locations_without_debug_info(tmp_path, monk
 
     launch(torch.empty(1, 64))
     first_pass_ir = sorted(tmp_path.glob("*/01_*.mlir"))[0].read_text()
-    assert f'loc("{__file__}"' in first_pass_ir
+    # MLIR escapes the backslashes of a Windows path when it prints a location.
+    printed_file = __file__.replace("\\", "\\\\")
+    assert f'loc("{printed_file}"' in first_pass_ir
 
 
 @pytest.mark.l1b_target_dialect
 @pytest.mark.rocm_lower
 def test_compile_error_points_at_the_kernel(monkeypatch):
-    for name, value in {"ARCH": "gfx942", "COMPILE_ONLY": "1", "FLYDSL_RUNTIME_ENABLE_CACHE": "0"}.items():
+    for name, value in {"FLYDSL_GPU_ARCH": "gfx942", "COMPILE_ONLY": "1", "FLYDSL_RUNTIME_ENABLE_CACHE": "0"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("FLYDSL_DUMP_IR", raising=False)
 

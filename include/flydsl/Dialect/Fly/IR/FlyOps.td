@@ -23,6 +23,8 @@ def Fly_TensorLikeType : AnyTypeOf<[Fly_CoordTensor, Fly_MemRef]>;
 def Fly_NarrowLayoutType : AnyTypeOf<[Fly_Layout, Fly_ComposedLayout]>;
 def Fly_LayoutLikeType : AnyTypeOf<[Fly_NarrowLayoutType, Fly_TensorLikeType]>;
 def Fly_IntTupleLikeType : AnyTypeOf<[Fly_IntTuple, Fly_LayoutLikeType]>;
+// What a dynamic leaf binds: an integer, or the handle of a fast-divmod divisor.
+def Fly_DynamicLeafType : AnyTypeOf<[I32, I64, Fly_FastDivMod]>;
 
 //===----------------------------------------------------------------------===//
 // Constraints
@@ -46,22 +48,22 @@ def Fly_StaticOp : Fly_Op<"static", [Pure]> {
 }
 
 def Fly_MakeIntTupleOp : Fly_Op<"make_int_tuple", [Pure]> {
-  let arguments = (ins Variadic<AnyTypeOf<[I32,I64]>>:$dyncElems);
+  let arguments = (ins Variadic<Fly_DynamicLeafType>:$dyncElems);
   let results = (outs Fly_IntTuple:$result);
 }
 
 def Fly_MakeShapeOp : Fly_Op<"make_shape", [Pure]> {
-  let arguments = (ins Variadic<AnyTypeOf<[I32,I64]>>:$dyncElems);
+  let arguments = (ins Variadic<Fly_DynamicLeafType>:$dyncElems);
   let results = (outs Fly_IntTuple:$result);
 }
 
 def Fly_MakeStrideOp : Fly_Op<"make_stride", [Pure]> {
-  let arguments = (ins Variadic<AnyTypeOf<[I32,I64]>>:$dyncElems);
+  let arguments = (ins Variadic<Fly_DynamicLeafType>:$dyncElems);
   let results = (outs Fly_IntTuple:$result);
 }
 
 def Fly_MakeCoordOp : Fly_Op<"make_coord", [Pure]> {
-  let arguments = (ins Variadic<AnyTypeOf<[I32,I64]>>:$dyncElems);
+  let arguments = (ins Variadic<Fly_DynamicLeafType>:$dyncElems);
   let results = (outs Fly_IntTuple:$result);
 }
 
@@ -85,6 +87,12 @@ def Fly_MakeComposedLayoutOp : Fly_Op<"make_composed_layout", [Pure, DeclareOpIn
                        Fly_IntTuple:$offset,
                        Fly_NarrowLayoutType:$outer);
   let results = (outs Fly_ComposedLayout:$result);
+}
+
+// Operands fill the dynamic leaves of the tile's layouts in Core traversal order.
+def Fly_MakeTileOp : Fly_Op<"make_tile", [Pure]> {
+  let arguments = (ins Variadic<Fly_DynamicLeafType>:$dyncElems);
+  let results = (outs Fly_Tile:$result);
 }
 
 def Fly_MakeIdentityLayoutOp : Fly_Op<"make_identity_layout", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
@@ -115,11 +123,14 @@ def Fly_MakeFragmentLayoutLikeOp : Fly_Op<"make_fragment_layout_like", [Pure, De
 def Fly_GetScalarOp : Fly_Op<"get_scalar", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
   let arguments = (ins Fly_IntTuple:$int_tuple);
   let results = (outs AnyType:$result);
+  let hasFolder = 1;
 }
 
+// The dynamic leaves of the input; its static leaves live in the type.
 def Fly_GetLeavesOp : Fly_Op<"get_leaves", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
-  let arguments = (ins Fly_IntTuple:$input, DefaultValuedAttr<BoolAttr, "false">:$dynamicOnly);
-  let results = (outs Variadic<AnyTypeOf<[I32, I64]>>:$results);
+  let arguments = (ins AnyTypeOf<[Fly_IntTuple, Fly_Layout, Fly_Tile,
+      Fly_ComposedLayout, Fly_CoordTensor, Fly_MemRef]>:$input);
+  let results = (outs Variadic<Fly_DynamicLeafType>:$results);
 }
 
 def Fly_GetShapeOp : Fly_Op<"get_shape", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
@@ -140,6 +151,7 @@ def Fly_GetLayoutOp : Fly_Op<"get_layout", [Pure, DeclareOpInterfaceMethods<Infe
 def Fly_GetIterOp : Fly_Op<"get_iter", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
   let arguments = (ins Fly_TensorLikeType:$memref);
   let results = (outs Fly_IteratorLikeType:$result);
+  let hasFolder = 1;
 }
 
 
@@ -295,12 +307,12 @@ def Fly_ComplementOp : Fly_Op<"complement", [Pure, DeclareOpInterfaceMethods<Inf
 }
 
 def Fly_RightInverseOp : Fly_Op<"right_inverse", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
-  let arguments = (ins Fly_NarrowLayoutType:$layout);
-  let results = (outs Fly_NarrowLayoutType:$result);
+  let arguments = (ins Fly_Layout:$layout);
+  let results = (outs Fly_Layout:$result);
 }
 def Fly_LeftInverseOp : Fly_Op<"left_inverse", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
-  let arguments = (ins Fly_NarrowLayoutType:$layout);
-  let results = (outs Fly_NarrowLayoutType:$result);
+  let arguments = (ins Fly_Layout:$layout);
+  let results = (outs Fly_Layout:$result);
 }
 
 class Fly_LayoutDivideOp<string mnemonic>
@@ -475,7 +487,7 @@ def Fly_GemmOp : Fly_Op<"gemm", [AttrSizedOperandSegments]> {
 // MemRef and Ptr operations
 //===----------------------------------------------------------------------===//
 
-def Fly_MakePtrOp : Fly_Op<"make_ptr", []> {
+def Fly_MakePtrOp : Fly_Op<"make_ptr", [DeclareOpInterfaceMethods<Fly_ResourceUsageOpInterface>]> {
   let arguments = (ins Variadic<AnyType>:$args, OptionalAttr<DictionaryAttr>:$dictAttrs);
   let results = (outs Fly_Pointer:$result);
 }
@@ -544,6 +556,29 @@ def Fly_MemRefStoreOp : Fly_Op<"memref.store", []> {
 }
 
 //===----------------------------------------------------------------------===//
+// Fast division
+//===----------------------------------------------------------------------===//
+
+// The handle of `divisor`, an i32 or i64 in [1, 2^(width-1)): the divisor with
+// the magic numbers of its fast division.
+def Fly_MakeFastDivModOp : Fly_Op<"make_fast_divmod", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
+  let arguments = (ins AnyTypeOf<[I32, I64]>:$divisor);
+  let results = (outs Fly_FastDivMod:$result);
+}
+
+// The quotient and remainder of `dividend`, as wide as the divisor and in
+// [0, 2^(width-1)), by a multiply-high, an add and a shift.
+def Fly_FastDivModOp : Fly_Op<"fast_divmod", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
+  let arguments = (ins AnyTypeOf<[I32, I64]>:$dividend, Fly_FastDivMod:$divisor);
+  let results = (outs AnyTypeOf<[I32, I64]>:$quotient, AnyTypeOf<[I32, I64]>:$remainder);
+}
+
+def Fly_FastDivModGetDivisorOp : Fly_Op<"fast_divmod_get_divisor", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
+  let arguments = (ins Fly_FastDivMod:$divisor);
+  let results = (outs AnyTypeOf<[I32, I64]>:$result);
+}
+
+//===----------------------------------------------------------------------===//
 // Utility ops
 //===----------------------------------------------------------------------===//
 
@@ -565,6 +600,24 @@ def Fly_ExtractAlignedPointerAsIndexOp : Fly_Op<"extract_aligned_pointer_as_inde
   let arguments = (ins Fly_MemRef:$source);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
+}
+
+//===----------------------------------------------------------------------===//
+// Experimental features
+//===----------------------------------------------------------------------===//
+
+// Compile-time declaration; intentionally effectful until promotion consumes it.
+def Fly_RegisterPlaceOp : Fly_Op<"register_place"> {
+  let summary = "Assign existing register memory to members of an LLVM register class";
+  let arguments = (ins AnyType:$storage, Fly_RegisterClassAttr:$registerClass, I32Attr:$startIdx);
+}
+
+// Created by register_value for an SSA value, and when placed register memory is promoted to SSA slices.
+def Fly_RegisterValueOp : Fly_Op<"register_value", [SameOperandsAndResultType]> {
+  let summary = "Place an SSA value at members of an LLVM register class";
+  let arguments = (ins AnyType:$value, Fly_RegisterClassAttr:$registerClass, I32Attr:$startIdx,
+                       I32Attr:$bitOffset);
+  let results = (outs AnyType:$result);
 }
 
 #endif // FLY_OPS

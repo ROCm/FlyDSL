@@ -308,9 +308,6 @@ lds_tile = lds.tile.view(fx.make_layout((128, 64), (64, 1)))
 
 The compiler sizes the per-leaf static LDS global automatically (default
 ``static=True``), so ``launch(smem=...)`` is normally left unset.
-``SharedAllocator`` is the allocator for new kernels; the legacy
-``flydsl.utils.smem_allocator`` path is kept for backward compatibility, but it
-is not recommended and warns when used.
 
 ### 5.3 Swizzling (bank conflict avoidance)
 
@@ -434,7 +431,7 @@ launch(A_torch, B_torch, C_torch, ..., stream=torch.cuda.Stream())
 | Variable | Description |
 |---|---|
 | `FLYDSL_COMPILE_BACKEND=rocm` | Compile backend id |
-| `ARCH` | Target architecture (for example, `gfx942`, `gfx950`) |
+| `FLYDSL_GPU_ARCH` | Target architecture (for example, `gfx942`, `gfx950`) |
 | `FLYDSL_DUMP_IR=1` | Dump intermediate MLIR IR |
 | `FLYDSL_DUMP_DIR=/path` | IR dump location |
 | `COMPILE_ONLY=1` | Skip execution, compile only |

@@ -1,13 +1,19 @@
-# FlyDSL (<span style="color:#2f81f7"><strong>F</strong></span>lexible <span style="color:#2f81f7"><strong>l</strong></span>ayout p<span style="color:#2f81f7"><strong>y</strong></span>thon DSL)
+<div align="center" id="logo">
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ROCm/FlyDSL/main/docs/assets/flydsl_logo_dark.png">
+  <img src="docs/assets/flydsl_logo.png" alt="FlyDSL" width="400">
+</picture>
 
-<div align="center" id="badges">
-
-[![CI](https://github.com/ROCm/FlyDSL/actions/workflows/ci.yaml/badge.svg)](https://github.com/ROCm/FlyDSL/actions/workflows/ci.yaml)
-[![Benchmark](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml/badge.svg)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml)
-[![Dashboard](https://img.shields.io/badge/Performance-Dashboard-blue)](https://rocm.github.io/FlyDSL/ci-dashboard/)
-[![Docs](https://img.shields.io/badge/Docs-rocm.github.io%2FFlyDSL-blue)](https://rocm.github.io/FlyDSL)
+[![CI](https://img.shields.io/github/actions/workflow/status/ROCm/FlyDSL/flydsl.yaml?branch=main&event=push&label=CI&logo=githubactions&logoColor=white)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml?query=branch%3Amain)
+[![Dashboard](https://img.shields.io/badge/Performance-Dashboard-blue?logo=speedtest&logoColor=white)](https://rocm.github.io/FlyDSL/ci-dashboard/)
+[![Docs](https://img.shields.io/badge/Docs-rocm.github.io%2FFlyDSL-blue?logo=readthedocs&logoColor=white)](https://rocm.github.io/FlyDSL)
+[![Downstream](https://img.shields.io/github/actions/workflow/status/ROCm/FlyDSL/flydsl.yaml?branch=main&event=schedule&label=Downstream&logo=githubactions&logoColor=white)](https://github.com/ROCm/FlyDSL/actions/workflows/flydsl.yaml?query=event%3Aschedule)
 
 </div>
+
+--------------------------------------------------------------------------------
+
+## FlyDSL (Flexible layout python DSL)
 
 > A Python DSL and a MLIR stack for authoring high‑performance GPU kernels with explicit layouts and tiling.
 
@@ -91,6 +97,10 @@ Prerequisites for source builds:
 
 - **Build tools**: `cmake` (>=3.20), C++17 compiler, optionally `ninja`
 - **Python deps**: `nanobind`, `numpy`, `pybind11` (installed by `scripts/build_llvm.sh`; install them manually if you skip that step)
+- **ROCm device bitcode**: `scripts/build.sh` bundles `amdgcn/bitcode/*.bc` from the ROCm found via
+  `ROCM_PATH`/`ROCM_ROOT`/`ROCM_HOME` or `/opt/rocm`, so kernels calling `__ocml_*` compile wherever the
+  package is later installed. Override with `-DFLYDSL_ROCM_BITCODE_DIR=<dir>`; skipping it only means
+  those kernels need `FLYDSL_COMPILE_ROCM_PATH` or `ROCM_PATH` set at compile time.
 
 ```bash
 # Clone ROCm LLVM and build MLIR (takes ~30min with -j64)
@@ -147,7 +157,8 @@ $env:FLY_BUILD_DIR = "$PWD\build-fly"; .venv\Scripts\python setup.py bdist_wheel
 ```
 
 Without a torch that sees the GPU, set `FLYDSL_GPU_ARCH` (for example `gfx1201`).
-AOT export (`export_to_c`) is Linux-only.
+AOT export (`export_to_c`) writes a COFF `.obj`; link it with `amdhip64.lib`
+(see [docs/api/compiler.rst](docs/api/compiler.rst)).
 
 ### Run tests
 
@@ -291,7 +302,7 @@ Python Function (@flyc.kernel / @flyc.jit)
         ▼  MlirCompiler.compile()
    ┌──────────────────────────────────────────────────────────┐
    │ A. pre_binary_fragments  (Fly → ROCDL)                   │
-   │    fly-rewrite-func-signature → fly-canonicalize →       │
+   │    fly-canonicalize → fly-rocdl-expand-ops →             │
    │    fly-layout-lowering → fly-int-swizzle-simplify →      │
    │    canonicalize → fly-convert-atom-call-to-ssa-form →    │
    │    fly-promote-regmem-to-vectorssa →                     │
@@ -300,13 +311,12 @@ Python Function (@flyc.kernel / @flyc.jit)
    │       convert-gpu-to-rocdl{...}, fly-rocdl-cluster-attr) │
    ├──────────────────────────────────────────────────────────┤
    │ B. binary_prep_fragments  (→ LLVM)                       │
-   │    rocdl-attach-target{chip=gfxNNN} →                    │
-   │    convert-scf-to-cf → convert-cf-to-llvm →              │
-   │    gpu-to-llvm → convert-vector/arith/func-to-llvm →     │
+   │    func.func(convert-scf-to-cf) →                        │
+   │    convert-vector-to-llvm → gpu-to-llvm →                │
    │    reconcile-unrealized-casts                            │
    ├──────────────────────────────────────────────────────────┤
    │ C. binary_fragment                                       │
-   │    gpu-module-to-binary{format=fatbin}                   │
+   │    fly-emit-gpu-binary                                   │
    └──────────────────────────────────────────────────────────┘
         │
         ▼
@@ -440,13 +450,14 @@ See `examples/` for more examples including tiled copy (`02-tiledCopy.py`), tile
 
 ## 🙏 Acknowledgements
 
-FlyDSL's design is inspired by ideas from several projects:
+FlyDSL builds on and is inspired by several projects:
 
 - [Categorical Foundations for CuTe Layouts](https://arxiv.org/abs/2601.05972) — mathematical framework for layout algebra ([companion code](https://github.com/ColfaxResearch/layout-categories))
 - [NVIDIA CUTLASS](https://github.com/NVIDIA/cutlass) — CuTe layout algebra concepts (BSD-3-Clause parts only; no EULA-licensed code was referenced)
-- [ROCm Composable Kernel](https://github.com/ROCm/composable_kernel) — tile-based kernel design patterns for AMD GPUs
 - [ROCm AIter](https://github.com/ROCm/aiter) — test infrastructure and performance comparison baselines (MIT)
+- [ROCm MORI](https://github.com/ROCm/mori) — multi-GPU communication runtime; its SHMEM/CCO symmetric memory and device-initiated communication primitives power the `kernels/comm` dispatch/combine and MegaMoE kernels
 - [Triton](https://github.com/triton-lang/triton) — Python DSL for GPU kernel authoring
+- [ROCm Composable Kernel](https://github.com/ROCm/composable_kernel) — tile-based kernel design patterns for AMD GPUs
 - [HipKittens](https://github.com/HazyResearch/HipKittens) — minimal, opinionated C++ embedded primitives for fast AMD AI kernels (part of the ThunderKittens family)
 
 ## 📄 License

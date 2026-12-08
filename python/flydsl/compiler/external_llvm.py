@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from .._mlir import ir
+from .._mlir.passmanager import PassManager
 from ..utils import env
 
 
@@ -84,7 +85,14 @@ def _file_hash(path: Path) -> str:
 def external_llvm_fingerprint(llvm_dir: Optional[str] = None) -> str:
     prefix = Path(llvm_dir).expanduser().resolve() if llvm_dir else _llvm_dir()
     mlir_opt = _tool(prefix, "mlir-opt")
-    return f"external-binary:{prefix}:{_file_hash(mlir_opt)}"
+    # A shared-library LLVM build keeps its code generator in these, not in mlir-opt.
+    libs = sorted(
+        p for p in (prefix / "lib").glob("lib*.so*") if p.name.startswith(("libLLVM", "libMLIR")) and not p.is_symlink()
+    )
+    h = hashlib.sha256(_file_hash(mlir_opt).encode())
+    for lib in libs:
+        h.update(f"{lib.name}:{_file_hash(lib)}".encode())
+    return f"external-binary:{prefix}:{h.hexdigest()}"
 
 
 def _single_top_level_op(module: ir.Module, op_name: str) -> ir.Operation:
@@ -114,6 +122,50 @@ def _replace_gpu_module_with_binary_op(module: ir.Module, external_binary_module
 
     ir.InsertionPoint(gpu_module).insert(gpu_binary.clone())
     gpu_module.erase()
+
+
+def _has_assembly_objects(module: ir.Module) -> bool:
+    from .._mlir.dialects import gpu
+
+    return any(
+        gpu.ObjectAttr(obj).format == gpu.CompilationTarget.Assembly
+        for op in module.body.operations
+        if op.operation.name == "gpu.binary"
+        for obj in ir.ArrayAttr(op.operation.attributes["objects"])
+    )
+
+
+def link_external_assembly(module: ir.Module, binary_fragment: str) -> None:
+    """Assemble+link the Assembly objects an external ``format=isa`` codegen left in ``module``.
+
+    External ROCDL serialization stops at format=isa so it never spawns ld.lld;
+    the in-process LLD path finishes the link. Only Assembly objects are
+    touched, so this is a no-op once they are linked. The JIT also calls it
+    after ``run_external_binary_codegen``, so a replacement of that hook that
+    only runs ``binary_fragment`` (the pre-0.5.1 contract) still yields a
+    loadable binary.
+    """
+    from .backends.rocm import FLY_GPU_BINARY_PASS, HAS_INPROCESS_LLD, rocm_toolkit_path
+
+    if not (HAS_INPROCESS_LLD and "format=isa" in binary_fragment and _has_assembly_objects(module)):
+        return
+    toolkit = rocm_toolkit_path()
+    link_opts = 'opts=""'
+    if toolkit:
+        link_opts = f'toolkit="{toolkit}" {link_opts}'
+    link_pipeline = f"builtin.module({FLY_GPU_BINARY_PASS}{{{link_opts}}})"
+    from .jit_function import _run_pass_manager
+
+    try:
+        pm = PassManager.parse(link_pipeline, context=module.context)
+        pm.enable_verifier(True)
+        _run_pass_manager(pm, module)
+    except Exception as exc:
+        raise ExternalLLVMError(
+            "In-process LLD failed to link the external LLVM Assembly into a fatbin.\n"
+            f"pipeline: {link_pipeline}\n"
+            f"error: {exc}"
+        ) from exc
 
 
 def run_external_binary_codegen(
@@ -198,6 +250,8 @@ def run_external_binary_codegen(
             external_output_path.read_text(encoding="utf-8"), context=module.context
         )
         _replace_gpu_module_with_binary_op(module, external_binary_module)
+        link_external_assembly(module, binary_fragment)
+
         output_path.write_text(
             module.operation.get_asm(enable_debug_info=env.debug.enable_debug_info), encoding="utf-8"
         )

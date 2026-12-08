@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright (c) 2025 FlyDSL Project Contributors
+# Copyright (c) 2026 FlyDSL Project Contributors
 
+from __future__ import annotations
+
+import builtins
 import ctypes
 import enum
 import operator
 import types
 from collections.abc import Callable as AbcCallable
+from fractions import Fraction
 from inspect import isclass
-from typing import Any, Callable, List, Type, get_origin, overload
+from typing import TYPE_CHECKING, Callable, List, Type, TypeVar, get_origin, overload
 
 from .._mlir import ir
-from .._mlir.dialects import arith, gpu, vector
+from .._mlir.dialects import arith, fly, gpu, vector
 from .meta import dsl_loc_tracing
 from .numeric import (  # noqa: F401
     BFloat16,
@@ -60,7 +64,14 @@ from .utils.arith import (
     resolve_fastmath,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Sequence
+
+    from .._mlir.dialects.arith import FastMathFlags
+    from .derived import ThrCopy, ThrMma
+
 __all__ = [
+    "NumericOrVectorT",
     # MLIR type helpers
     "Types",
     "T",
@@ -74,13 +85,16 @@ __all__ = [
     "IntTuple",
     "Layout",
     "Swizzle",
+    "CoordSwizzle",
     "ComposedLayout",
     "Pointer",
     "Tensor",
     "CopyAtom",
+    "MmaAtom",
     "Tile",
     "TiledCopy",
     "TiledMma",
+    "FastDivmodDivisor",
     "Stream",
     "Tuple3D",
     "Basis",
@@ -191,8 +205,16 @@ __all__ = [
 ]
 
 
-def as_ir_value(value, *, keep_static=False):
-    """Convert any DslType value into a raw ``ir.Value``
+NumericOrVectorT = TypeVar("NumericOrVectorT", bound="Numeric | Vector")
+"""A DSL scalar or vector type kept from argument to result; a scalar keeps its type, a vector its element type and shape."""
+
+
+def as_ir_value(
+    value,
+    *,
+    keep_static: bool = False,
+):
+    """Return the ``ir.Value`` of a DSL value (tuples and lists elementwise); ``keep_static=True`` keeps static numbers.
 
     This is the *canonical* "DSL -> ir.Value" converter. Body code that
     needs to feed an MLIR builder should call this explicitly per argument.
@@ -236,9 +258,9 @@ def as_ir_value(value, *, keep_static=False):
 
 
 def as_dsl_value(value, exemplar=None):
-    """Wrap a raw ``ir.Value`` back into a DSL value. This is the inverse
-    of :func:`as_ir_value` (``ir.Value -> DslType``).
+    """Wrap an ``ir.Value`` as a DSL value of the class ``exemplar`` (or ``exemplar``'s type), else by its MLIR type.
 
+    This is the inverse of :func:`as_ir_value` (``ir.Value -> DslType``).
     ``exemplar`` is an optional *type template* describing how to wrap ``value``:
       - a DslType class                         -> constructed directly via ``exemplar(value)``
       - a DslType instance                      -> ``type(exemplar)(value)``
@@ -287,7 +309,7 @@ def as_dsl_value(value, exemplar=None):
 
 
 class Types:
-    """Property-based MLIR type constructors backed by DSL numeric classes.
+    """MLIR types by short name, read from the instance ``T``: ``T.f32`` is ``f32``, ``T.i32x4`` is ``vector<4xi32>``.
 
     Usage::
 
@@ -295,6 +317,8 @@ class Types:
         T.f16            # ir.F16Type
         T.i32x4          # vector<4xi32>
         T.vec(8, T.f16)  # vector<8xf16>
+
+    :meta private:
     """
 
     # ---- Index ----
@@ -416,7 +440,8 @@ class Types:
         return Float64.ir_type
 
 
-T = Types()
+T: Types = Types()
+""":meta private:"""
 
 
 def address_space_from_attr(address_space):
@@ -437,13 +462,27 @@ def address_space_from_attr(address_space):
     return address_space
 
 
-def is_generic_address_space(address_space, expected: AddressSpace) -> bool:
+def is_generic_address_space(
+    address_space: AddressSpace | int | ir.Attribute,
+    expected: AddressSpace,
+) -> bool:
+    """Whether ``address_space`` (an ``AddressSpace``, int or attribute) is the core address space ``expected``.
+
+    :meta private:
+    """
     if not isinstance(expected, AddressSpace):
         raise TypeError(f"expected must be an AddressSpace enum, got {type(expected).__name__}")
     return address_space_from_attr(address_space) == expected
 
 
-def is_target_address_space(address_space, expected) -> bool:
+def is_target_address_space(
+    address_space: AddressSpace | int | ir.Attribute,
+    expected: ir.Attribute,
+) -> bool:
+    """Whether ``address_space`` is the target-specific address space attribute ``expected``; never for a core space.
+
+    :meta private:
+    """
     if isinstance(expected, AddressSpace):
         raise TypeError("expected must be a target-specific address-space attribute; use is_generic_address_space")
 
@@ -455,12 +494,21 @@ def is_target_address_space(address_space, expected) -> bool:
 
 
 class Constexpr:
+    """Type of a compile-time Python parameter or struct field, e.g. ``Constexpr[int]``; each value compiles separately.
+
+    ``Constexpr[T]`` takes ``int``, ``bool``, ``float``, ``str``, ``tuple`` (of those, nested) or ``Callable`` (a
+    lambda without free variables or globals). The value is part of the JIT cache key.
+    """
+
     _annotation_cache: dict = {}
     _value_cache: dict = {}
 
     value_type: type | None = None
-    value: Any = None
+    """:meta private:"""
+    value = None
+    """:meta private:"""
     is_specialized: bool = False
+    """:meta private:"""
 
     @staticmethod
     def _type_name(param) -> str:
@@ -534,6 +582,10 @@ class Constexpr:
 
     @staticmethod
     def value_signature(value):
+        """Return the hashable cache signature of a constexpr value.
+
+        :meta private:
+        """
         scalar_sig = Constexpr._scalar_cache_signature(value)
         if scalar_sig is not None:
             return scalar_sig
@@ -643,13 +695,23 @@ class Constexpr:
 
     @staticmethod
     def is_constexpr_annotation(annotation) -> bool:
+        """Whether ``annotation`` is ``Constexpr`` or a ``Constexpr[...]`` type.
+
+        :meta private:
+        """
         if annotation is Constexpr:
             return True
         return isinstance(annotation, type) and issubclass(annotation, Constexpr)
 
 
 class BuiltinDslType(ir.Value):
-    def __init__(self, value):
+    """Base class of the DSL values that wrap one MLIR value of a Fly type, such as ``Layout`` and ``Tensor``."""
+
+    def __init__(self, value: ir.Value) -> None:
+        """Wrap ``value``, an MLIR value of this class's type; functions return these values already wrapped.
+
+        :meta private:
+        """
         super().__init__(value)
 
     def __str__(self):
@@ -669,24 +731,31 @@ class BuiltinDslType(ir.Value):
 
 @ir.register_value_caster(IntTupleType.static_typeid, replace=True)
 class IntTuple(BuiltinDslType):
+    """A nested tuple of integers (a shape, stride or coordinate); each leaf is a static int or a dynamic value."""
+
     @property
     def rank(self) -> int:
+        """Number of top-level modes; 1 for a leaf."""
         return self.type.rank
 
     @property
     def depth(self) -> int:
+        """Nesting depth, 0 for a leaf, 1 for a flat tuple, one more per level of nesting."""
         return self.type.depth
 
     @property
     def is_leaf(self) -> bool:
+        """Whether this is a single integer rather than a tuple."""
         return self.type.is_leaf
 
     @property
     def is_static(self) -> bool:
+        """Whether every leaf is known at compile time."""
         return self.type.is_static
 
     @property
     def get_static_leaf_int(self) -> int:
+        """The value of a static leaf as a Python int; raises ``ValueError`` for a tuple or a dynamic leaf."""
         if not self.type.is_leaf or not self.type.is_static:
             raise ValueError("IntTuple is not a static leaf")
         return self.type.get_static_leaf_int
@@ -696,7 +765,7 @@ class IntTuple(BuiltinDslType):
         if ty.is_leaf_basis:
             bt = ty.get_leaf_as_basis
             return Basis(bt.value, list(bt.modes))
-        return ty.get_static_leaf_int
+        return ty.static_value
 
     @staticmethod
     def _dynamic_leaf_to_py(ty, value):
@@ -709,17 +778,23 @@ class IntTuple(BuiltinDslType):
     def _static_to_py_value(ty):
         if ty.is_leaf:
             return IntTuple._static_leaf_to_py(ty)
-        return tuple(IntTuple._static_to_py_value(ty.at(i)) for i in range(ty.rank))
+        return tuple(IntTuple._static_to_py_value(ty.at(i)) for i in range_constexpr(ty.rank))
 
     def _rebuild_py_value(self, leaf_iter):
         if self.is_leaf:
             if self.is_static:
                 return IntTuple._static_leaf_to_py(self.type)
             return next(leaf_iter)
-        return tuple(get_(self, i)._rebuild_py_value(leaf_iter) for i in range(self.rank))
+        return tuple(get_(self, i)._rebuild_py_value(leaf_iter) for i in range_constexpr(self.rank))
 
     @dsl_loc_tracing
-    def to_py_value(self):
+    def to_py_value(self) -> int | Integer | Basis | tuple:
+        """Return the value as Python data: nested tuples of ints (static leaves) and DSL integers (dynamic leaves).
+
+        A leaf returns its value alone; a basis leaf returns a ``Basis``.
+
+        :prefer: ``fx.IntTuple.unpack``; the same value; ``unpack`` is the common name
+        """
         if self.is_static:
             return IntTuple._static_to_py_value(self.type)
         leaves = get_leaves(self, dynamic_only=True)
@@ -727,11 +802,15 @@ class IntTuple(BuiltinDslType):
         return self._rebuild_py_value(leaf_iter)
 
     @dsl_loc_tracing
-    def unpack(self):
+    def unpack(self) -> int | Integer | Basis | tuple:
+        """Return the value as Python data: nested tuples of ints for static leaves, DSL integers for dynamic ones.
+
+        A leaf returns its value alone and a basis leaf a ``Basis``, e.g. ``m, n = tensor.shape.unpack()``.
+        """
         return self.to_py_value()
 
     @dsl_loc_tracing
-    def __getitem__(self, mode):
+    def __getitem__(self, mode: int | Sequence[int]) -> IntTuple:
         if isinstance(mode, int):
             mode = [mode]
         if self.rank <= mode[0]:
@@ -741,69 +820,104 @@ class IntTuple(BuiltinDslType):
 
 @ir.register_value_caster(TileType.static_typeid, replace=True)
 class Tile(BuiltinDslType):
+    """A tiler built by ``make_tile``: a tuple whose modes are ints, ``Layout`` values or ``None``."""
+
     @property
     def rank(self) -> int:
+        """Number of top-level modes."""
         return self.type.rank
 
     @dsl_loc_tracing
-    def unpack(self):
-        """Return the value on each mode, mirroring ``IntTuple.unpack``.
+    def unpack(self) -> tuple | int | Layout | None:
+        """Return the modes as Python data: int modes as ints, layout modes as ``Layout`` values, ``None`` as ``None``.
 
-        Int modes become Python ints, layout modes become ``Layout`` values, and
-        nested modes become tuples.
+        Mirrors ``IntTuple.unpack``: nested modes become tuples. A dynamic layout
+        mode is rebuilt from the tile's runtime leaves, which follow the modes in order.
         """
+        leaves = None
+
+        def dynamic_leaf_count(ty):
+            if ty.is_leaf:
+                return 0 if ty.is_static else 1
+            return sum(dynamic_leaf_count(ty.at(i)) for i in range_constexpr(ty.rank))
+
+        def int_tuple(ty):
+            nonlocal leaves
+            if ty.is_static:
+                return static(ty)
+            if leaves is None:
+                leaves = iter(fly.GetLeavesOp(self).results)
+            return fly.make_int_tuple(ty, [next(leaves) for _ in range_constexpr(dynamic_leaf_count(ty))])
 
         def to_py_value(ty):
             ty = ty.maybe_downcast()
             if isinstance(ty, LayoutType):
-                return static(ty)
+                if ty.is_static:
+                    return static(ty)
+                return make_layout(int_tuple(IntTupleType(ty.shape)), int_tuple(IntTupleType(ty.stride)))
             if not isinstance(ty, TileType):
                 return IntTuple._static_to_py_value(ty)
             if ty.is_leaf:
                 return to_py_value(ty.at(0))
-            return tuple(to_py_value(ty.at(i)) for i in range(ty.rank))
+            return tuple(to_py_value(ty.at(i)) for i in range_constexpr(ty.rank))
 
         return to_py_value(self.type)
 
 
 @ir.register_value_caster(LayoutType.static_typeid, replace=True)
 class Layout(BuiltinDslType):
+    """A function from coordinates to indices given by a shape and a stride: ``index = sum(coord_i * stride_i)``."""
+
     @property
     def rank(self) -> int:
+        """Number of top-level modes of the shape."""
         return self.type.rank
 
     @property
     def depth(self) -> int:
+        """Nesting depth of the shape, 0 for a single integer, 1 for a flat tuple, one more per level of nesting."""
         return self.type.depth
 
     @property
     def is_leaf(self) -> bool:
+        """Whether the shape is a single integer."""
         return self.type.is_leaf
 
     @property
     def is_static(self) -> bool:
+        """Whether shape and stride are both known at compile time."""
         return self.type.is_static
 
     @property
     def is_static_shape(self) -> bool:
+        """Whether the shape is known at compile time.
+
+        :prefer: the same as ``layout.shape.is_static``
+        """
         return self.type.is_static_shape
 
     @property
     def is_static_stride(self) -> bool:
+        """Whether the stride is known at compile time.
+
+        :prefer: the same as ``layout.stride.is_static``
+        """
         return self.type.is_static_stride
 
     @property
     @dsl_loc_tracing
     def shape(self) -> IntTuple:
+        """The shape, the extent of each mode."""
         return get_shape(self)
 
     @property
     @dsl_loc_tracing
     def stride(self) -> IntTuple:
+        """The stride, the index step of each mode."""
         return get_stride(self)
 
     @dsl_loc_tracing
-    def __getitem__(self, mode):
+    def __getitem__(self, mode: int | Sequence[int]) -> Layout:
         if isinstance(mode, int):
             mode = [mode]
         if self.rank <= mode[0]:
@@ -811,7 +925,7 @@ class Layout(BuiltinDslType):
         return get_(self, mode)
 
     @dsl_loc_tracing
-    def __call__(self, *coord):
+    def __call__(self, *coord: IntTuple) -> IntTuple | Layout:
         if not isinstance(coord, IntTuple):
             coord = make_int_tuple(coord)
 
@@ -821,111 +935,162 @@ class Layout(BuiltinDslType):
             return crd2idx(coord, self)
 
     @dsl_loc_tracing
-    def get_hier_coord(self, index):
+    def get_hier_coord(self, index: IntTuple) -> IntTuple:
+        """Return the coordinate of ``index`` with leaves ``(index // stride_i) % shape_i``, nested like the shape."""
         return idx2crd(index, self)
 
     @dsl_loc_tracing
-    def get_flat_coord(self, index):
+    def get_flat_coord(self, index: IntTuple) -> IntTuple:
+        """Return one coordinate per top-level mode: that mode's part of ``get_hier_coord(index)`` as a 1-D index.
+
+        The 1-D index within a mode is column-major (the first sub-mode varies fastest).
+        """
         return get_flat_coord(index, self)
 
     @dsl_loc_tracing
-    def get_1d_coord(self, index):
+    def get_1d_coord(self, index: IntTuple) -> IntTuple:
+        """Return ``get_hier_coord(index)`` as one column-major index into the shape."""
         return get_1d_coord(index, self)
 
 
 @ir.register_value_caster(SwizzleType.static_typeid, replace=True)
 class Swizzle(BuiltinDslType):
+    """A static index swizzle: ``i ^ ((i >> shift) & (((1 << mask) - 1) << base))`` for ``shift >= 0``."""
+
+    @property
+    def is_static(self) -> bool:
+        """Always ``True``; a swizzle is known at compile time."""
+        return True
+
     @property
     def mask(self) -> int:
+        """Number of bits the swizzle XORs; 0 is the identity."""
         return self.type.mask
 
     @property
     def base(self) -> int:
+        """Number of low bits the swizzle neither reads nor changes."""
         return self.type.base
 
     @property
     def shift(self) -> int:
+        """How far above the changed bits the XORed-in bits lie; negative when they lie below."""
         return self.type.shift
 
 
 @ir.register_value_caster(CoordSwizzleType.static_typeid, replace=True)
 class CoordSwizzle(BuiltinDslType):
+    """A static coordinate swizzle: ``col ^= ((row >> base_row) & ((1 << mask) - 1)) << base_col``."""
+
+    @property
+    def is_static(self) -> bool:
+        """Always ``True``; a swizzle is known at compile time."""
+        return True
+
     @property
     def mask(self) -> int:
+        """Number of row bits XORed into the column; 0 is the identity."""
         return self.type.mask
 
     @property
     def base_row(self) -> int:
+        """Lowest bit of the row coordinate that is read."""
         return self.type.base_row
 
     @property
     def mode_row(self) -> list[int]:
+        """Mode path of the row coordinate within the input coordinate."""
         return self.type.mode_row
 
     @property
     def base_col(self) -> int:
+        """Lowest bit of the column coordinate that is changed."""
         return self.type.base_col
 
     @property
     def mode_col(self) -> list[int]:
+        """Mode path of the column coordinate within the input coordinate."""
         return self.type.mode_col
 
 
 @ir.register_value_caster(ComposedLayoutType.static_typeid, replace=True)
 class ComposedLayout(BuiltinDslType):
+    """A layout ``inner(offset + outer(coord))``: an outer layout, a constant offset, and an inner layout or swizzle."""
+
     @property
     def rank(self) -> int:
+        """Number of top-level modes of the shape (the outer layout's)."""
         return self.type.rank
 
     @property
     def depth(self) -> int:
+        """Nesting depth of the shape (the outer layout's), 0 for a single integer, 1 for a flat tuple."""
         return self.type.depth
 
     @property
     def is_leaf(self) -> bool:
+        """Whether the shape (the outer layout's) is a single integer."""
         return self.type.is_leaf
 
     @property
     def is_static(self) -> bool:
+        """Whether inner, offset and outer are all known at compile time."""
         return self.type.is_static
 
     @property
     def is_static_outer(self) -> bool:
+        """Whether the outer layout is known at compile time.
+
+        :prefer: the same as ``composed_layout.outer.is_static``
+        """
         return self.type.is_static_outer
 
     @property
     def is_static_inner(self) -> bool:
+        """Whether the inner layout or swizzle is known at compile time.
+
+        :prefer: the same as ``composed_layout.inner.is_static``
+        """
         return self.type.is_static_inner
 
     @property
     def is_static_offset(self) -> bool:
+        """Whether the offset is known at compile time.
+
+        :prefer: the same as ``composed_layout.offset.is_static``
+        """
         return self.type.is_static_offset
 
     @property
     def shape(self) -> IntTuple:
+        """The shape, which is the outer layout's shape."""
         return get_shape(self)
 
     @property
     def stride(self) -> IntTuple:
+        """Always raises ``TypeError``; a composed layout has no single stride."""
         raise TypeError("ComposedLayout doesn't have a meaningful stride")
 
     @property
     @dsl_loc_tracing
-    def inner(self):
+    def inner(self) -> Layout | Swizzle | CoordSwizzle | ComposedLayout:
+        """The function applied last, to ``offset + outer(coord)``, a layout or a swizzle."""
         return composed_get_inner(self)
 
     @property
     @dsl_loc_tracing
     def offset(self) -> IntTuple:
+        """The constant added to the outer layout's result."""
         return composed_get_offset(self)
 
     @property
     @dsl_loc_tracing
-    def outer(self) -> "Layout | ComposedLayout":
+    def outer(self) -> Layout | ComposedLayout:
+        """The layout applied first, to the coordinate."""
         return composed_get_outer(self)
 
     @dsl_loc_tracing
-    def __getitem__(self, mode):
+    def __getitem__(self, mode: int | Sequence[int]) -> ComposedLayout:
         if isinstance(mode, int):
             mode = [mode]
         if self.rank <= mode[0]:
@@ -933,7 +1098,7 @@ class ComposedLayout(BuiltinDslType):
         return get_(self, mode)
 
     @dsl_loc_tracing
-    def __call__(self, *coord):
+    def __call__(self, *coord: IntTuple) -> IntTuple | ComposedLayout:
         if not isinstance(coord, IntTuple):
             coord = make_int_tuple(coord)
 
@@ -945,6 +1110,8 @@ class ComposedLayout(BuiltinDslType):
 
 @ir.register_value_caster(PointerType.static_typeid, replace=True)
 class Pointer(BuiltinDslType):
+    """A typed pointer in an address space; ``ptr + n`` moves it ``n`` elements and ``ptr[i]`` loads element ``i``."""
+
     _alias_cache = {}
 
     def __class_getitem__(cls, params):
@@ -1035,119 +1202,164 @@ class Pointer(BuiltinDslType):
         return alias
 
     @property
-    def element_type(self):
+    def element_type(self) -> type[Numeric]:
+        """The element type, the same as ``dtype``.
+
+        :prefer: ``fx.Pointer.dtype``; the same value; ``dtype`` is the common name
+        """
         return Numeric.from_ir_type(self.type.element_type)
 
     @property
-    def dtype(self):
+    def dtype(self) -> type[Numeric]:
+        """The element type, such as ``Float32``."""
         return self.element_type
 
     @property
-    def value_type(self):
+    def value_type(self) -> type[Numeric]:
+        """The element type, the same as ``dtype``.
+
+        :prefer: ``fx.Pointer.dtype``; the same value; ``dtype`` is the common name
+        """
         return self.element_type
 
     @property
-    def address_space(self):
+    def address_space(self) -> AddressSpace | ir.Attribute:
+        """The address space, an ``AddressSpace`` member or a target-specific attribute."""
         return address_space_from_attr(self.type.address_space)
 
     @property
-    def memspace(self):
+    def memspace(self) -> AddressSpace | ir.Attribute:
+        """The address space, the same as ``address_space``.
+
+        :prefer: ``fx.Pointer.address_space``; the same value; ``address_space`` is the common name
+        """
         return self.address_space
 
     @property
-    def alignment(self):
+    def alignment(self) -> int:
+        """Known alignment of the address in bytes, a Python int."""
         return self.type.alignment
 
     @property
-    def llvm_ptr(self):
+    def llvm_ptr(self) -> ir.Value:
+        """The same address as an ``!llvm.ptr`` value in the target's numbered address space."""
         return to_llvm_ptr(self)
 
     @dsl_loc_tracing
-    def load(self, dtype=None):
+    def load(self, dtype: type[Numeric] | type[Vector] = None):
+        """Load one value at the pointer: an element, or a scalar or vector of type ``dtype`` such as ``Float32x4``."""
         return ptr_load(self, result_type=dtype)
 
     @dsl_loc_tracing
     def store(self, value):
+        """Store ``value``, a scalar or vector, at the pointer; a Python number is converted to the element type."""
         if isinstance(value, (bool, int, float)):
             value = self.element_type(value)
         return ptr_store(value, self)
 
     @dsl_loc_tracing
-    def __getitem__(self, offset):
+    def __getitem__(self, offset: Integer) -> Numeric:
         return (self + offset).load()
 
     @dsl_loc_tracing
-    def __setitem__(self, offset, value):
+    def __setitem__(
+        self,
+        offset: Integer,
+        value: Numeric,
+    ) -> None:
         (self + offset).store(value)
 
     @dsl_loc_tracing
-    def __add__(self, offset):
+    def __add__(self, offset: Integer) -> Pointer:
         return add_offset(self, offset)
 
     __radd__ = __add__
 
     @dsl_loc_tracing
-    def __sub__(self, offset):
+    def __sub__(self, offset: Integer) -> Pointer:
         if isinstance(offset, ir.Value) and not isinstance(offset, ArithValue):
             offset = ArithValue(offset)
         return add_offset(self, -offset)
 
     @dsl_loc_tracing
-    def view(self, layout):
+    def view(self, layout: Layout | ComposedLayout) -> Tensor:
+        """Return a ``Tensor`` that views the memory at the pointer through ``layout``; nothing is copied."""
         return make_view(self, layout)
 
 
 @ir.register_value_caster(MemRefType.static_typeid, replace=True)
 @ir.register_value_caster(CoordTensorType.static_typeid, replace=True)
 class Tensor(BuiltinDslType):
+    """A layout over an iterator: a ``Pointer`` to memory or registers, or a base coordinate (a coordinate tensor)."""
+
     @property
-    def element_type(self):
+    def element_type(self) -> type[Numeric]:
+        """The element type, the same as ``dtype``.
+
+        :prefer: ``fx.Tensor.dtype``; the same value; ``dtype`` is the common name
+        """
         if isinstance(self.type, CoordTensorType):
             raise TypeError("CoordTensor doesn't have an element type")
         return Numeric.from_ir_type(self.type.element_type)
 
     @property
-    def dtype(self):
+    def dtype(self) -> type[Numeric]:
+        """The element type, such as ``Float32``; raises ``TypeError`` for a coordinate tensor."""
         return self.element_type
 
     @property
-    def value_type(self):
+    def value_type(self) -> type[Numeric]:
+        """The element type, the same as ``dtype``.
+
+        :prefer: ``fx.Tensor.dtype``; the same value; ``dtype`` is the common name
+        """
         return self.element_type
 
     @property
-    def address_space(self):
+    def address_space(self) -> AddressSpace | ir.Attribute:
+        """The address space of the memory, an ``AddressSpace`` member or a target-specific attribute."""
         return address_space_from_attr(self.type.address_space)
 
     @property
-    def memspace(self):
+    def memspace(self) -> AddressSpace | ir.Attribute:
+        """The address space, the same as ``address_space``.
+
+        :prefer: ``fx.Tensor.address_space``; the same value; ``address_space`` is the common name
+        """
         return self.address_space
 
     @property
-    def alignment(self):
+    def alignment(self) -> int:
+        """Known alignment of the base address in bytes, a Python int."""
         return self.type.alignment
 
     @property
-    def leading_dim(self):
+    def leading_dim(self) -> int | tuple[int, ...] | None:
+        """The first mode whose stride is statically 1, as an int, a tuple path into nested modes, or ``None``."""
         return self.type.leading_dim
 
     @property
-    def layout(self) -> Layout:
+    def layout(self) -> Layout | ComposedLayout:
+        """The layout from coordinates to element offsets; a ``ComposedLayout`` for a swizzled tensor."""
         return get_layout(self)
 
     @property
     def shape(self) -> IntTuple:
+        """The shape of the layout."""
         return self.layout.shape
 
     @property
     def stride(self) -> IntTuple:
+        """The stride of the layout; raises ``TypeError`` for a composed layout."""
         return self.layout.stride
 
     @property
-    def iter(self):
+    def iter(self) -> Pointer | IntTuple:
+        """The iterator the layout offsets, a ``Pointer`` or the base coordinate of a coordinate tensor."""
         return get_iter(self)
 
     @dsl_loc_tracing
-    def __getitem__(self, coord):
+    def __getitem__(self, coord: IntTuple) -> Numeric | IntTuple | Tensor:
         if not isinstance(coord, IntTuple):
             coord = make_int_tuple(coord)
 
@@ -1157,7 +1369,11 @@ class Tensor(BuiltinDslType):
             return memref_load(self, coord)
 
     @dsl_loc_tracing
-    def __setitem__(self, coord, value):
+    def __setitem__(
+        self,
+        coord: IntTuple,
+        value: Numeric | Vector,
+    ) -> None:
         if not isinstance(coord, IntTuple):
             coord = make_int_tuple(coord)
 
@@ -1167,52 +1383,71 @@ class Tensor(BuiltinDslType):
             memref_store(value, self, coord)
 
     @dsl_loc_tracing
-    def load(self):
+    def load(self) -> Vector:
+        """Read every element into a ``Vector`` shaped like the tensor."""
         return memref_load_vec(self)
 
     @dsl_loc_tracing
-    def store(self, vector):
+    def store(self, vector: Vector) -> ir.OpView:
+        """Write the elements of ``vector`` to the tensor, the inverse of ``load``."""
         return memref_store_vec(vector, self)
 
     @dsl_loc_tracing
-    def fill(self, value):
+    def fill(self, value: Numeric) -> ir.OpView:
+        """Set every element to ``value``, converted to the element type."""
         filled_vec = full(self.shape.to_py_value(), value, self.dtype)
         return self.store(filled_vec)
 
 
 @ir.register_value_caster(CopyAtomType.static_typeid, replace=True)
 class CopyAtom(BuiltinDslType):
+    """A copy atom (``make_copy_atom``): one copy operation with (thread, value) layouts for source and destination."""
+
     @property
-    def val_bits(self):
+    def val_bits(self) -> int:
+        """Bits per value that the (thread, value) layouts count in, a Python int."""
         return self.type.val_bits
 
     @property
-    def thr_layout(self):
+    def thr_layout(self) -> Layout:
+        """Static layout of the threads that perform one atom (``1:1`` for a single thread)."""
         return static(self.type.thr_layout)
 
     @property
-    def thr_id(self):
+    def thr_id(self) -> Layout:
+        """The thread layout, the same as ``thr_layout``.
+
+        :prefer: ``fx.CopyAtom.thr_layout``; the same layout; ``thr_layout`` is the common name
+        """
         return self.thr_layout
 
     @property
-    def layout_src_tv(self):
+    def layout_src_tv(self) -> Layout:
+        """Static layout from (thread, value) to the source value's index in one atom, in ``val_bits`` units."""
         return static(self.type.tv_layout_src)
 
     @property
-    def layout_dst_tv(self):
+    def layout_dst_tv(self) -> Layout:
+        """Static layout from (thread, value) to the destination value's index in one atom, in ``val_bits`` units."""
         return static(self.type.tv_layout_dst)
 
     @property
-    def layout_ref_tv(self):
+    def layout_ref_tv(self) -> Layout:
+        """Static reference (thread, value) layout of one atom; its two mode sizes are the thread and value counts."""
         return static(self.type.tv_layout_ref)
 
     @overload
-    def set_value(self, field: str, value): ...
+    def set_value(self, field: str, value: Numeric | IntTuple) -> CopyAtom: ...
     @overload
-    def set_value(self, field: dict): ...
+    def set_value(self, field: dict[str, Numeric | IntTuple]) -> CopyAtom: ...
 
     @dsl_loc_tracing
-    def set_value(self, field, value=None):
+    def set_value(
+        self,
+        field: str | dict[str, Numeric | IntTuple],
+        value: Numeric | IntTuple | None = None,
+    ) -> CopyAtom:
+        """Return a new atom with state ``field`` set to ``value`` (or each field of a dict); ``self`` is unchanged."""
         if isinstance(field, dict):
             result = self
             for k, v in field.items():
@@ -1227,37 +1462,53 @@ class CopyAtom(BuiltinDslType):
 
 @ir.register_value_caster(MmaAtomType.static_typeid, replace=True)
 class MmaAtom(BuiltinDslType):
+    """An MMA atom (``make_mma_atom``): one matrix multiply-accumulate with (thread, value) layouts for A, B and C."""
+
     @property
-    def thr_layout(self):
+    def thr_layout(self) -> Layout:
+        """Static layout of the threads that perform one atom."""
         return static(self.type.thr_layout)
 
     @property
-    def thr_id(self):
+    def thr_id(self) -> Layout:
+        """The thread layout, the same as ``thr_layout``.
+
+        :prefer: ``fx.MmaAtom.thr_layout``; the same layout; ``thr_layout`` is the common name
+        """
         return self.thr_layout
 
     @property
-    def shape_mnk(self):
+    def shape_mnk(self) -> IntTuple:
+        """The static ``(M, N, K)`` shape of one atom."""
         return static(self.type.shape_mnk)
 
     @property
-    def layout_A_tv(self):
+    def layout_A_tv(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index ``m + M * k`` of an A element of the atom."""
         return static(self.type.tv_layout_a)
 
     @property
-    def layout_B_tv(self):
+    def layout_B_tv(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index ``n + N * k`` of a B element of the atom."""
         return static(self.type.tv_layout_b)
 
     @property
-    def layout_C_tv(self):
+    def layout_C_tv(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index ``m + M * n`` of a C element of the atom."""
         return static(self.type.tv_layout_c)
 
     @overload
-    def set_value(self, field: str, value): ...
+    def set_value(self, field: str, value: Numeric | IntTuple) -> MmaAtom: ...
     @overload
-    def set_value(self, field: dict): ...
+    def set_value(self, field: dict[str, Numeric | IntTuple]) -> MmaAtom: ...
 
     @dsl_loc_tracing
-    def set_value(self, field, value=None):
+    def set_value(
+        self,
+        field: str | dict[str, Numeric | IntTuple],
+        value: Numeric | IntTuple | None = None,
+    ) -> MmaAtom:
+        """Return a new atom with state ``field`` set to ``value`` (or each field of a dict); ``self`` is unchanged."""
         if isinstance(field, dict):
             result = self
             for k, v in field.items():
@@ -1272,13 +1523,20 @@ class MmaAtom(BuiltinDslType):
 
 @ir.register_value_caster(TiledCopyType.static_typeid, replace=True)
 class TiledCopy(BuiltinDslType):
+    """A tiled copy (``make_tiled_copy``): a copy atom over threads, mapping (thread, value) into a ``tile_mn`` tile."""
+
     @overload
-    def set_value(self, field: str, value): ...
+    def set_value(self, field: str, value: Numeric | IntTuple) -> TiledCopy: ...
     @overload
-    def set_value(self, field: dict): ...
+    def set_value(self, field: dict[str, Numeric | IntTuple]) -> TiledCopy: ...
 
     @dsl_loc_tracing
-    def set_value(self, field, value=None):
+    def set_value(
+        self,
+        field: str | dict[str, Numeric | IntTuple],
+        value: Numeric | IntTuple | None = None,
+    ) -> TiledCopy:
+        """Return a new tiled copy with ``field`` set to ``value`` (or each field of a dict); ``self`` is unchanged."""
         if isinstance(field, dict):
             result = self
             for k, v in field.items():
@@ -1291,39 +1549,52 @@ class TiledCopy(BuiltinDslType):
         return atom_set_value(self, field, value)
 
     @property
-    def tile_mn(self):
+    def tile_mn(self) -> Tile:
+        """The tile that all threads of the tiled copy cover together, as given to ``make_tiled_copy``."""
         return static(self.type.tile_mn)
 
     @property
-    def layout_tv_tiled(self):
+    def layout_tv_tiled(self) -> Layout:
+        """The (thread, value) layout given to ``make_tiled_copy``, mapping into the ``tile_mn`` tile."""
         return static(self.type.layout_thr_val)
 
     @property
-    def layout_src_tv_tiled(self):
+    def layout_src_tv_tiled(self) -> Layout:
+        """Static layout from (thread, value) to the source element's index in the ``tile_mn`` tile."""
         return static(self.type.tiled_tv_layout_src)
 
     @property
-    def layout_dst_tv_tiled(self):
+    def layout_dst_tv_tiled(self) -> Layout:
+        """Static layout from (thread, value) to the destination element's index in the ``tile_mn`` tile."""
         return static(self.type.tiled_tv_layout_dst)
 
-    def get_slice(self, thr_idx):
+    def get_slice(self, thr_idx: Int32) -> ThrCopy:
+        """Return the ``ThrCopy`` of thread ``thr_idx``, which partitions source and destination tensors for it."""
         from .derived import ThrCopy
 
         return ThrCopy(self, thr_idx)
 
-    def thr_slice(self, thr_idx):
+    def thr_slice(self, thr_idx: Int32) -> ThrCopy:
+        """:prefer: ``fx.TiledCopy.get_slice``; the same method; ``get_slice`` is the common name"""
         return self.get_slice(thr_idx)
 
 
 @ir.register_value_caster(TiledMmaType.static_typeid, replace=True)
 class TiledMma(BuiltinDslType):
+    """An MMA atom tiled over threads and repeated over the M, N and K modes (``make_tiled_mma``)."""
+
     @overload
-    def set_value(self, field: str, value): ...
+    def set_value(self, field: str, value: Numeric | IntTuple) -> TiledMma: ...
     @overload
-    def set_value(self, field: dict): ...
+    def set_value(self, field: dict[str, Numeric | IntTuple]) -> TiledMma: ...
 
     @dsl_loc_tracing
-    def set_value(self, field, value=None):
+    def set_value(
+        self,
+        field: str | dict[str, Numeric | IntTuple],
+        value: Numeric | IntTuple | None = None,
+    ) -> TiledMma:
+        """Return a new tiled MMA with ``field`` set to ``value`` (or each field of a dict); ``self`` is unchanged."""
         if isinstance(field, dict):
             result = self
             for k, v in field.items():
@@ -1336,69 +1607,172 @@ class TiledMma(BuiltinDslType):
         return atom_set_value(self, field, value)
 
     @property
-    def mma_atom(self):
+    def mma_atom(self) -> MmaAtomType:
+        """The MMA atom's type, an ``MmaAtomType`` (not an ``MmaAtom`` value)."""
         return self.type.mma_atom
 
     @property
-    def atom_layout(self):
+    def atom_layout(self) -> Layout:
+        """Static layout of the atoms over the ``(M, N, K)`` modes, as given to ``make_tiled_mma``."""
         return static(self.type.atom_layout)
 
     @property
-    def permutation_mnk(self):
+    def permutation_mnk(self) -> Tile:
+        """The ``(M, N, K)`` permutation tile given to ``make_tiled_mma``, with ``None`` modes when none was given."""
         return static(self.type.permutation)
 
     @property
-    def tile_size_mnk(self):
+    def tile_size_mnk(self) -> IntTuple:
+        """The static ``(M, N, K)`` size of the whole tiled MMA."""
         return static(self.type.tile_size_mnk)
 
     @property
-    def thr_layout_vmnk(self):
+    def thr_layout_vmnk(self) -> Layout:
+        """Static layout from (thread within the atom, M, N, K atom coordinate) to the thread index."""
         return static(self.type.thr_layout_vmnk)
 
     @property
-    def tv_layout_A_tiled(self):
+    def tv_layout_A_tiled(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index of an A element in the ``M x K`` tile."""
         return static(self.type.tiled_tv_layout_a)
 
     @property
-    def tv_layout_B_tiled(self):
+    def tv_layout_B_tiled(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index of a B element in the ``N x K`` tile."""
         return static(self.type.tiled_tv_layout_b)
 
     @property
-    def tv_layout_C_tiled(self):
+    def tv_layout_C_tiled(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index of a C element in the ``M x N`` tile."""
         return static(self.type.tiled_tv_layout_c)
 
-    def get_slice(self, thr_idx):
+    def get_slice(self, thr_idx: Int32) -> ThrMma:
+        """Return the ``ThrMma`` of thread ``thr_idx``, which partitions the A, B and C tensors for it."""
         from .derived import ThrMma
 
         return ThrMma(self, thr_idx)
 
-    def thr_slice(self, thr_idx):
+    def thr_slice(self, thr_idx: Int32) -> ThrMma:
+        """:prefer: ``fx.TiledMma.get_slice``; the same method; ``get_slice`` is the common name"""
         return self.get_slice(thr_idx)
 
     @dsl_loc_tracing
-    def make_fragment_A(self, a: Tensor, *, stages=None):
+    def make_fragment_A(
+        self,
+        a: Tensor,
+        *,
+        stages: int | None = None,
+    ) -> Tensor:
+        """Create the per-thread register fragment of A for the ``M x K`` tensor ``a``, with the atom's A element type.
+
+        The static extents of ``a`` must be multiples of ``tile_size_mnk``; ``stages`` appends a mode of that many
+        buffers.
+        """
         return mma_make_fragment(MmaOperand.A, self, a, stages=stages)
 
     @dsl_loc_tracing
-    def make_fragment_B(self, b: Tensor, *, stages=None):
+    def make_fragment_B(
+        self,
+        b: Tensor,
+        *,
+        stages: int | None = None,
+    ) -> Tensor:
+        """Create the per-thread register fragment of B for the ``N x K`` tensor ``b``, with the atom's B element type.
+
+        The static extents of ``b`` must be multiples of ``tile_size_mnk``; ``stages`` appends a mode of that many
+        buffers.
+        """
         return mma_make_fragment(MmaOperand.B, self, b, stages=stages)
 
     @dsl_loc_tracing
-    def make_fragment_C(self, c: Tensor, *, stages=None):
+    def make_fragment_C(
+        self,
+        c: Tensor,
+        *,
+        stages: int | None = None,
+    ) -> Tensor:
+        """Create the per-thread register fragment of C for the ``M x N`` tensor ``c``, with the atom's C element type.
+
+        The static extents of ``c`` must be multiples of ``tile_size_mnk``; ``stages`` appends a mode of that many
+        buffers.
+        """
         return mma_make_fragment(MmaOperand.C, self, c, stages=stages)
 
 
-class Stream:
-    """Opaque async queue handle for kernel launch.
+@ir.register_value_caster(FastDivModType.static_typeid, replace=True)
+class FastDivmodDivisor(BuiltinDslType):
+    """A divisor with precomputed magic numbers, so ``x // d``, ``x % d`` and ``divmod(x, d)`` need no division.
 
-    ``None`` is the default queue; an :class:`int` is a raw pointer. Any other
-    value is interpreted by the active device runtime
-    (:mod:`flydsl.runtime.device_runtime`).
+    Dividing by it is then a multiply-high, an add and a shift::
+
+        divisor = fx.FastDivmodDivisor(n)
+        q, r = divmod(x, divisor)
+        q = x // divisor
+        r = x % divisor
+
+    The divisor must be in [1, 2^(width-1)) and the dividend in
+    [0, 2^(width-1)), where width is that of the divisor. ``divisor`` reads the
+    divisor back, inside a kernel too. As a shape leaf, e.g.
+    ``fx.make_shape(divisor, 8)``, it makes the layout algebra divide by it
+    the same way.
+    """
+
+    def __init__(self, divisor: Int32 | Int64) -> None:
+        """Create the divisor from ``divisor``, an ``Int32`` or ``Int64`` in ``[1, 2^(width-1))``.
+
+        This computes the magic numbers once (``make_fast_divmod``): in a
+        ``@flyc.jit`` function on the host, which passes the divisor to a kernel
+        as one argument; in a kernel on the GPU.
+        """
+        if not (isinstance(divisor, ir.Value) and isinstance(divisor.type, FastDivModType)):
+            divisor = make_fast_divmod(divisor)
+        super().__init__(divisor)
+
+    @property
+    def width(self) -> int:
+        """Bit width of the divisor, 32 or 64; a dividend may be at most this wide."""
+        return self.type.divisor_type.width
+
+    @property
+    def divisor(self) -> Int32 | Int64:
+        """The divisor value, read back as an ``Int32`` or ``Int64``."""
+        return fast_divmod_get_divisor(self)
+
+    def _dividend(self, dividend):
+        dtype = Int32 if self.width == 32 else Int64
+        if isinstance(dividend, ir.Value) and not isinstance(dividend, Numeric):
+            dividend = as_dsl_value(dividend)
+        dividend = as_numeric(dividend)
+        if not isinstance(dividend, Integer) or dividend.width > self.width:
+            raise TypeError(
+                f"a {self.width}-bit FastDivmodDivisor cannot divide {type(dividend).__name__}; "
+                f"pass an integer at most {self.width} bits wide"
+            )
+        return dividend if type(dividend) is dtype else dividend.to(dtype)
+
+    def __rdivmod__(self, dividend: Integer) -> tuple[Integer, Integer]:
+        return fast_divmod(self._dividend(dividend), self)
+
+    def __rfloordiv__(self, dividend: Integer) -> Integer:
+        return self.__rdivmod__(dividend)[0]
+
+    def __rmod__(self, dividend: Integer) -> Integer:
+        return self.__rdivmod__(dividend)[1]
+
+
+class Stream:
+    """The stream a ``@flyc.jit`` function launches kernels on, declared as ``stream: fx.Stream = fx.Stream(None)``.
+
+    Without such a parameter the kernels launch on the default stream.
     """
 
     _is_stream_param = True
 
-    def __init__(self, value=None):
+    def __init__(self, value=None) -> None:
+        """Wrap ``value``: ``None`` for the default stream, an ``int`` raw stream handle, or a ``torch.cuda.Stream``.
+
+        Any object with a ``cuda_stream`` attribute is read through it; other values raise ``ValueError`` at launch.
+        """
         self.value = value
 
     def __get_ir_types__(self):
@@ -1430,7 +1804,13 @@ class Stream:
 
 
 class Tuple3D:
+    """The three components of a GPU index such as ``fx.thread_idx``: ``.x``, ``.y``, ``.z`` as ``Int32``; iterable."""
+
     def __init__(self, factory, dtype=Int32):
+        """Wrap ``factory``, called with ``"x"``, ``"y"`` or ``"z"``; each component is converted to ``dtype``.
+
+        :meta private:
+        """
         self.factory = factory
         self.dtype = dtype
 
@@ -1441,12 +1821,22 @@ class Tuple3D:
             return self.dtype(self.factory(name, loc=capture_user_location()))
         raise AttributeError(name)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Int32]:
         return iter((self.x, self.y, self.z))
 
 
 class Basis:
-    def __init__(self, value, modes):
+    """A stride leaf ``value * E<modes>`` that steps along the coordinate mode at path ``modes`` (identity layouts)."""
+
+    def __init__(
+        self,
+        value: Integer | Basis,
+        modes: int | Sequence[int],
+    ) -> None:
+        """Create ``value * E<modes>``; ``modes`` is a non-negative int or a path of them.
+
+        A ``Basis`` passed as ``value`` contributes its value.
+        """
         if isinstance(value, Basis):
             value = value.value
         if isinstance(modes, int):
@@ -1460,9 +1850,9 @@ class Basis:
         self.value = value
         self.modes = modes
 
-    def __mul__(self, other):
-        if not isinstance(other, (int, Integer)):
-            raise TypeError(f"Basis multiplication requires int or Integer, got {type(other)}")
+    def __mul__(self, other: Fraction | Integer) -> Basis:
+        if not isinstance(other, (int, Fraction, Integer)):
+            raise TypeError(f"Basis multiplication requires int, Fraction, or Integer, got {type(other)}")
         return Basis(self.value * other, self.modes)
 
     __rmul__ = __mul__
@@ -1481,8 +1871,8 @@ class Basis:
         return f"{self.value}" + "".join(f"E{m}" for m in self.modes)
 
 
-def E(*mode):
-    """Build a unit basis stride leaf ``E<modes>`` (scale=1).
+def E(*mode: int | Sequence[int]) -> Basis | int:
+    """Return the unit basis stride ``E<mode...>``, a ``Basis`` with value 1; ``E()`` returns the int 1.
 
     Examples:
         E()         -> 1       # fall back to scalar
@@ -1506,6 +1896,8 @@ def E(*mode):
 
 
 class ReductionOp(enum.Enum):
+    """A reduction kind: ``ADD``, ``MUL``, ``MAX`` or ``MIN``; ``Vector.reduce`` also takes the lowercase names."""
+
     ADD = "add"
     MUL = "mul"
     MAX = "max"
@@ -1515,6 +1907,8 @@ class ReductionOp(enum.Enum):
 _REDUCE_KINDS = {
     "add": (vector.CombiningKind.ADD, vector.CombiningKind.ADD, vector.CombiningKind.ADD),
     "mul": (vector.CombiningKind.MUL, vector.CombiningKind.MUL, vector.CombiningKind.MUL),
+    # TODO: Use MAXIMUMF for float "max" to match "min" and the fx.max default. It stays NaN-ignoring because MAXIMUMF
+    # has no fused max3 on gfx942: every combine expands to max + cmp + cndmask (an 8-element reduce: 4 -> 21 VALU).
     "max": (vector.CombiningKind.MAXNUMF, vector.CombiningKind.MAXSI, vector.CombiningKind.MAXUI),
     "min": (vector.CombiningKind.MINIMUMF, vector.CombiningKind.MINSI, vector.CombiningKind.MINUI),
 }
@@ -1573,39 +1967,55 @@ def _resolve_combining_kind(op, is_float, signed):
 
 @ir.register_value_caster(ir.VectorType.static_typeid, replace=True)
 class Vector(ArithValue):
-    """Thread-local register vector with value semantics.
+    """A thread-local value vector of one ``Numeric`` type with a static shape; ``Vector[Float32, 4]`` is ``Float32x4``.
 
-    Wraps a flat ``vector<NxTy>`` ir.Value with shape and dtype metadata.
-    Arithmetic operators are inherited from ArithValue; scalar operands
-    are auto-broadcast via ``_coerce_other``.
+    Arithmetic, bitwise and comparison operators apply elementwise; scalar
+    operands are broadcast to every element.
+
+    ``Vector[dtype, n]`` is the class named ``<dtype>x<n>`` (``Float32x4``,
+    also ``Float32x3`` for counts without a predefined alias); a nested shape
+    gives a class named like ``Vector[Float32, (2, 4)]``. Operations return
+    plain ``Vector`` objects, so ``isinstance(v, Float32x4)`` holds only for a
+    value constructed as that class.
     """
 
     _alias_cache = {}
 
     def __class_getitem__(cls, params):
-        """Return the cached fixed-dtype, fixed-shape ``VectorAlias`` type."""
+        """Return the vector class ``Vector[dtype, lanes]`` of that element type and static shape (``Float32x4``)."""
         if cls is not Vector:
             raise TypeError(f"{cls.__name__} is already specialized; use Vector[dtype, lanes]")
         if not isinstance(params, tuple) or len(params) != 2:
             raise TypeError("Vector expects Vector[dtype, lanes]")
         return VectorAlias(*params)
 
-    def __init__(self, value, shape=None, dtype=None):
+    def __init__(
+        self,
+        value: Vector,
+        shape: int | tuple | None = None,
+        dtype: type[Numeric] | None = None,
+    ) -> None:
+        """Wrap the vector ``value``, optionally with a static ``shape`` of equal size and an element ``dtype``.
+
+        ``dtype`` must match the element type; it picks e.g. ``Uint32`` instead of the inferred ``Int32`` for ``i32``.
+        """
         if not isinstance(value, ir.Value) and hasattr(value, "ir_value"):
             value = value.ir_value()
         vty = ir.VectorType(value.type)
-        if shape is None:
-            shape = tuple(vty.shape)
         if dtype is None:
             dtype = Numeric.from_ir_type(vty.element_type)
 
-        shape = self._canonical_shape(shape)
-        if not all(isinstance(dim, int) for dim in self._flatten_static(shape)):
-            raise ValueError("dynamic vector shape is not supported")
-        if self._numel_from_shape(shape) != self._numel_from_shape(tuple(vty.shape)):
-            raise ValueError(
-                f"shape {shape} has {self._numel_from_shape(shape)} elements, but value has type {value.type}"
-            )
+        if shape is None:
+            # Read off the value's own type: already canonical, static and the right size.
+            shape = tuple(vty.shape)
+        else:
+            shape = self._canonical_shape(shape)
+            if not all(isinstance(dim, int) for dim in self._flatten_static(shape)):
+                raise ValueError("dynamic vector shape is not supported")
+            if self._numel_from_shape(shape) != self._numel_from_shape(tuple(vty.shape)):
+                raise ValueError(
+                    f"shape {shape} has {self._numel_from_shape(shape)} elements, but value has type {value.type}"
+                )
         if dtype.ir_type != vty.element_type:
             raise ValueError(f"dtype {dtype} does not match vector element type {vty.element_type}")
         signed = dtype.signed if isclass(dtype) and issubclass(dtype, Integer) else False
@@ -1623,19 +2033,26 @@ class Vector(ArithValue):
             raise TypeError(f"expects {cls.__name__}, got {type(value).__name__} ({exc})") from exc
 
     @property
-    def dtype(self) -> Type[Numeric]:
+    def dtype(self) -> type[Numeric]:
+        """The element type, such as ``Float32``."""
         return self._dtype
 
     @property
-    def element_type(self) -> Type[Numeric]:
+    def element_type(self) -> type[Numeric]:
+        """The element type, the same as ``dtype``.
+
+        :prefer: ``fx.Vector.dtype``; the same value; ``dtype`` is the common name
+        """
         return self._dtype
 
     @property
-    def shape(self):
+    def shape(self) -> tuple:
+        """The static shape, a tuple of Python ints, nested when the shape nests."""
         return self._shape
 
     @property
     def numel(self) -> int:
+        """Number of elements, the product of the shape."""
         return self._numel_from_shape(self._shape)
 
     @staticmethod
@@ -1690,8 +2107,14 @@ class Vector(ArithValue):
         return n
 
     @staticmethod
-    def make_type(shape, dtype: Type[Numeric]) -> ir.Type:
-        """Return the flat MLIR vector type for a FlyDSL vector shape/dtype."""
+    def make_type(
+        shape: int | tuple,
+        dtype: type[Numeric],
+    ) -> ir.VectorType:
+        """Return the flat MLIR vector type ``vector<numel x dtype>`` of ``shape`` and ``dtype``.
+
+        :prefer: __class_getitem__, Vector[dtype, shape]
+        """
         if not isclass(dtype) or not issubclass(dtype, Numeric):
             raise TypeError(f"dtype must be a Numeric type, got {type(dtype)}")
         shape = Vector._canonical_shape(shape)
@@ -1739,7 +2162,13 @@ class Vector(ArithValue):
             return cls(values[0], exemplar._shape, exemplar._dtype)
         return cls(values[0])
 
-    def to(self, dtype: Type[Numeric], *, rounding_mode=None) -> "Vector":
+    def to(
+        self,
+        dtype: type[Numeric],
+        *,
+        rounding_mode: arith.RoundingMode | None = None,
+    ) -> Vector:
+        """Convert each element to ``dtype`` by value; ``rounding_mode`` applies to a narrowing float-to-float cast."""
         if dtype is ir.Value:
             if rounding_mode is not None:
                 raise TypeError("rounding_mode is only supported for float-to-float casts")
@@ -1770,10 +2199,15 @@ class Vector(ArithValue):
             res = int_to_int(self, dtype)
         return Vector(res, self._shape, dtype)
 
-    def ir_value(self):
+    def ir_value(self) -> Vector:
+        """Return this vector, which is already an ``ir.Value``."""
         return self
 
     def with_signedness(self, signed):
+        """Return the value as a plain ``ArithValue`` with signedness ``signed``.
+
+        :meta private:
+        """
         return ArithValue(self, signed)
 
     def _wrap_op_result(self, result, shape, dtype):
@@ -1837,134 +2271,145 @@ class Vector(ArithValue):
         return self._wrap_op_result(result, shape, result_dtype)
 
     def apply_op(self, op, other, flip=False):
+        """Apply the binary ``operator`` function ``op`` elementwise; the operators call this.
+
+        :meta private:
+        """
         method_name = _VECTOR_OP_METHODS.get(op)
         if method_name is None:
             raise NotImplementedError(f"Vector.apply_op does not support {op}")
         return self._apply_op(method_name, op, other, flip=flip)
 
-    def __add__(self, other):
+    def __add__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.add, other)
 
-    def __radd__(self, other):
+    def __radd__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.add, other, flip=True)
 
-    def __sub__(self, other):
+    def __sub__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.sub, other)
 
-    def __rsub__(self, other):
+    def __rsub__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.sub, other, flip=True)
 
-    def __mul__(self, other):
+    def __mul__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.mul, other)
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.mul, other, flip=True)
 
-    def __truediv__(self, other):
+    def __truediv__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.truediv, other)
 
-    def __rtruediv__(self, other):
+    def __rtruediv__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.truediv, other, flip=True)
 
-    def __floordiv__(self, other):
+    def __floordiv__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.floordiv, other)
 
-    def __rfloordiv__(self, other):
+    def __rfloordiv__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.floordiv, other, flip=True)
 
-    def __mod__(self, other):
+    def __mod__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.mod, other)
 
-    def __rmod__(self, other):
+    def __rmod__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.mod, other, flip=True)
 
-    def __pow__(self, other):
+    def __pow__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.pow, other)
 
-    def __rpow__(self, other):
+    def __rpow__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.pow, other, flip=True)
 
-    def __pos__(self):
+    def __pos__(self) -> Vector:
         return self
 
-    def __neg__(self):
+    def __neg__(self) -> Vector:
         result = ArithValue.__neg__(self.with_signedness(getattr(self._dtype, "signed", None)))
         return self._wrap_op_result(result, self._shape, self._dtype)
 
-    def __invert__(self):
+    def __invert__(self) -> Vector:
         if getattr(self._dtype, "is_float", False):
             raise TypeError(f"bitwise NOT requires an integer element type, got {self._dtype.__name__}")
         result = ArithValue.__invert__(self.with_signedness(getattr(self._dtype, "signed", None)))
         return self._wrap_op_result(result, self._shape, self._dtype)
 
-    def __abs__(self):
+    def __abs__(self) -> Vector:
         signed = getattr(self._dtype, "signed", None)
         result = abs(self.with_signedness(signed))
         return self._wrap_op_result(result, self._shape, self._dtype)
 
-    def __divmod__(self, other):
+    def __divmod__(self, other: Vector | Numeric) -> tuple[Vector, Vector]:
         quotient = self.__floordiv__(other)
         if quotient is NotImplemented:
             return NotImplemented
         return (quotient, self.__mod__(other))
 
-    def __rdivmod__(self, other):
+    def __rdivmod__(self, other: Vector | Numeric) -> tuple[Vector, Vector]:
         quotient = self.__rfloordiv__(other)
         if quotient is NotImplemented:
             return NotImplemented
         return (quotient, self.__rmod__(other))
 
-    def __lshift__(self, other):
+    def __lshift__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.lshift, other)
 
-    def __rlshift__(self, other):
+    def __rlshift__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.lshift, other, flip=True)
 
-    def __rshift__(self, other):
+    def __rshift__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.rshift, other)
 
-    def __rrshift__(self, other):
+    def __rrshift__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.rshift, other, flip=True)
 
-    def __and__(self, other):
+    def __and__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.and_, other)
 
-    def __rand__(self, other):
+    def __rand__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.and_, other, flip=True)
 
-    def __or__(self, other):
+    def __or__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.or_, other)
 
-    def __ror__(self, other):
+    def __ror__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.or_, other, flip=True)
 
-    def __xor__(self, other):
+    def __xor__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.xor, other)
 
-    def __rxor__(self, other):
+    def __rxor__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.xor, other, flip=True)
 
-    def __lt__(self, other):
+    def __lt__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.lt, other)
 
-    def __le__(self, other):
+    def __le__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.le, other)
 
-    def __gt__(self, other):
+    def __gt__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.gt, other)
 
-    def __ge__(self, other):
+    def __ge__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.ge, other)
 
-    def __eq__(self, other):
+    def __eq__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.eq, other)
 
-    def __ne__(self, other):
+    def __ne__(self, other: Vector | Numeric) -> Vector:
         return self.apply_op(operator.ne, other)
 
     @dsl_loc_tracing
-    def select(self, true_value, false_value) -> "Vector":
-        """Lane-wise ternary select driven by this vector condition."""
+    def select(
+        self,
+        true_value: Vector | Numeric,
+        false_value: Vector | Numeric,
+    ) -> Vector:
+        """Take ``true_value`` where this vector is nonzero, else ``false_value``; scalars broadcast to its shape.
+
+        The result has the common element type of the two branches.
+        """
         cond = self if self._dtype is Boolean else (self != 0)
         dtypes = [
             dtype
@@ -1987,7 +2432,20 @@ class Vector(ArithValue):
         return Vector(result, self.shape, common_dtype)
 
     @dsl_loc_tracing
-    def reduce(self, op, init_val=None, reduction_profile=None, *, fastmath=None):
+    def reduce(
+        self,
+        op: ReductionOp | str | vector.CombiningKind,
+        init_val: Numeric | None = None,
+        reduction_profile: None = None,
+        *,
+        fastmath: str | FastMathFlags | None = None,
+    ) -> Numeric:
+        """Reduce all elements with ``op`` (a ``ReductionOp`` or its lowercase name) to one scalar of the element type.
+
+        ``init_val``, a scalar of the element type, is combined in as well;
+        ``reduction_profile`` is ignored. For floats ``"max"`` ignores NaN
+        operands while ``"min"`` propagates them.
+        """
         is_fp = self._dtype.is_float
         signed = getattr(self._dtype, "signed", True)
         kind = _resolve_combining_kind(op, is_fp, signed)
@@ -1997,6 +2455,8 @@ class Vector(ArithValue):
         if fastmath is not None:
             kwargs["fastmath"] = fastmath
         if init_val is not None:
+            if isinstance(init_val, (int, float, bool)):
+                init_val = self._dtype(init_val)
             if isinstance(init_val, Numeric):
                 init_val = init_val.ir_value()
             kwargs["acc"] = _to_raw(init_val)
@@ -2017,7 +2477,7 @@ class Vector(ArithValue):
         raise ValueError(f"expected numeric vector element, got {type(element)}")
 
     @dsl_loc_tracing
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: Integer | builtins.slice | tuple | None) -> Numeric | Vector:
         if idx is None:
             return self
         if isinstance(idx, int):
@@ -2036,6 +2496,14 @@ class Vector(ArithValue):
                 dynamic_position=[dyn_idx],
             ).result
             return self._dtype(res)
+        if isinstance(idx, builtins.slice):  # `slice` here is the layout primitive from .primitive
+            # Like an int index, a slice addresses the flat (row-major) element positions.
+            if not all(bound is None or isinstance(bound, int) for bound in (idx.start, idx.stop, idx.step)):
+                raise TypeError(f"vector slice bounds must be Python ints, got {idx}")
+            positions = list(range_constexpr(*idx.indices(self.numel)))
+            if not positions:
+                raise IndexError(f"vector slice {idx} is empty for numel {self.numel}")
+            return self.shuffle(self, positions)
         if isinstance(idx, tuple):
             coord = self._canonical_shape(idx)
             if not any(part is None for part in self._flatten_static(coord)):
@@ -2066,11 +2534,11 @@ class Vector(ArithValue):
     def __len__(self) -> int:
         return self.numel
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Numeric]:
         # Without this, list()/unpacking falls back to the legacy sequence
         # protocol (self[0], self[1], ...), which spins forever because the
         # int branch of __getitem__ used to never raise IndexError (see #793).
-        for i in range(self.numel):
+        for i in range_constexpr(self.numel):
             yield self[i]
 
     def _build_result(self, value, shape, *, row_major=False) -> "Vector":
@@ -2079,14 +2547,16 @@ class Vector(ArithValue):
         flat_value = vector.shape_cast(flat_ty, value)
         return Vector(flat_value, shape, self._dtype)
 
-    def reshape(self, shape) -> "Vector":
+    def reshape(self, shape: int | tuple) -> Vector:
+        """Return the same elements, in the same order, with the static ``shape`` of equal size."""
         shape = self._canonical_shape(shape)
         if self.numel != self._numel_from_shape(shape):
             raise ValueError(f"expected reshaped size to match: {self._shape} -> {shape}")
         return Vector(self, shape, self._dtype)
 
     @dsl_loc_tracing
-    def broadcast_to(self, target_shape) -> "Vector":
+    def broadcast_to(self, target_shape: int | tuple) -> Vector:
+        """Broadcast to ``target_shape`` by numpy rules: dimensions of size 1 and missing leading dimensions repeat."""
         target_shape = self._canonical_shape(target_shape)
         if self._shape == target_shape:
             return self
@@ -2110,7 +2580,8 @@ class Vector(ArithValue):
         return self._build_result(res, target_shape, row_major=True)
 
     @dsl_loc_tracing
-    def bitcast(self, dtype: Type[Numeric]) -> "Vector":
+    def bitcast(self, dtype: type[Numeric]) -> Vector:
+        """Reinterpret the bits as ``dtype`` elements: the total width is kept and the result is flat (1-D)."""
         src_bits = self.numel * self._dtype.width
         dst_count = src_bits // dtype.width
         dst_vec_ty = ir.VectorType.get([dst_count], dtype.ir_type)
@@ -2118,14 +2589,24 @@ class Vector(ArithValue):
         return Vector(res, (dst_count,), dtype)
 
     @dsl_loc_tracing
-    def shuffle(self, other, mask) -> "Vector":
+    def shuffle(
+        self,
+        other: Vector,
+        mask: Sequence[int],
+    ) -> Vector:
+        """Return a flat vector whose element ``i`` is element ``mask[i]`` of this vector followed by ``other``."""
         other_val = other if not isinstance(other, Vector) else ir.Value(other)
         res = vector.shuffle(self, other_val, mask)
         return Vector(res, (len(mask),), self._dtype)
 
     @classmethod
     @dsl_loc_tracing
-    def from_elements(cls, elements, dtype: Type[Numeric] | None = None) -> "Vector":
+    def from_elements(
+        cls,
+        elements: Iterable[Numeric],
+        dtype: type[Numeric] | None = None,
+    ) -> Vector:
+        """Build a flat vector from scalars converted to ``dtype``, by default the type of the first element."""
         elements = list(elements)
         if not elements:
             raise ValueError("Vector.from_elements requires at least one element")
@@ -2146,7 +2627,16 @@ class Vector(ArithValue):
 
     @classmethod
     @dsl_loc_tracing
-    def load(cls, result_type, memref, indices) -> "Vector":
+    def load(
+        cls,
+        result_type: ir.VectorType,
+        memref: ir.Value,
+        indices: Sequence[Integer],
+    ) -> Vector:
+        """Load a vector of MLIR type ``result_type`` from the MLIR ``memref`` at ``indices`` (``vector.load``).
+
+        :meta private:
+        """
         vty = ir.VectorType(result_type)
         dtype = Numeric.from_ir_type(vty.element_type)
         raw_indices = []
@@ -2160,7 +2650,17 @@ class Vector(ArithValue):
         return cls(res, dtype=dtype)
 
     @dsl_loc_tracing
-    def store(self, memref, indices, *, alignment=None):
+    def store(
+        self,
+        memref: ir.Value,
+        indices: Sequence[Integer],
+        *,
+        alignment: int | None = None,
+    ) -> ir.OpView:
+        """Store this vector into the MLIR ``memref`` at ``indices`` (``vector.store``); ``alignment`` is in bytes.
+
+        :meta private:
+        """
         raw_indices = []
         for index in indices:
             if isinstance(index, int):
@@ -2175,7 +2675,13 @@ class Vector(ArithValue):
 
     @classmethod
     @dsl_loc_tracing
-    def filled(cls, shape, fill_value, dtype: Type[Numeric]) -> "Vector":
+    def filled(
+        cls,
+        shape: int | tuple,
+        fill_value: Numeric,
+        dtype: type[Numeric],
+    ) -> Vector:
+        """:prefer: ``fx.full``; the same vector; the free function is the common form"""
         shape = cls._canonical_shape(shape)
         n = cls._numel_from_shape(shape)
         if isinstance(fill_value, (int, float, bool)):
@@ -2189,47 +2695,100 @@ class Vector(ArithValue):
         return cls(val, shape, dtype)
 
     @classmethod
-    def filled_like(cls, template: "Vector", fill_value, dtype=None) -> "Vector":
+    def filled_like(
+        cls,
+        template: Vector,
+        fill_value: Numeric,
+        dtype: type[Numeric] | None = None,
+    ) -> Vector:
+        """:prefer: ``fx.full_like``; the same vector; the free function is the common form"""
         if dtype is None:
             dtype = template.dtype
         return cls.filled(template.shape, fill_value, dtype)
 
     @classmethod
-    def zeros_like(cls, template: "Vector", dtype=None) -> "Vector":
+    def zeros_like(
+        cls,
+        template: Vector,
+        dtype: type[Numeric] | None = None,
+    ) -> Vector:
+        """:prefer: ``fx.zeros_like``; the same vector; the free function is the common form"""
         if dtype is None:
             dtype = template.dtype
         return cls.filled(template.shape, 0.0 if dtype.is_float else 0, dtype)
 
 
-def full(shape, fill_value, dtype: Type[Numeric]) -> Vector:
+def full(
+    shape: int | tuple,
+    fill_value: Numeric,
+    dtype: type[Numeric],
+) -> Vector:
+    """Create a vector of static ``shape`` whose every element is ``fill_value`` converted to ``dtype``."""
     return Vector.filled(shape, fill_value, dtype)
 
 
-def full_like(a: Vector, fill_value, dtype=None) -> Vector:
+def full_like(
+    a: Vector,
+    fill_value: Numeric,
+    dtype: type[Numeric] | None = None,
+) -> Vector:
+    """Create a vector shaped like ``a`` whose every element is ``fill_value``, of ``dtype`` or ``a``'s element type."""
     return Vector.filled_like(a, fill_value, dtype)
 
 
-def empty_like(a: Vector, dtype=None) -> Vector:
+def empty_like(
+    a: Vector,
+    dtype: type[Numeric] | None = None,
+) -> Vector:
+    """Create a vector shaped like ``a``, of ``dtype`` or ``a``'s element type, for values set later; it holds zeros.
+
+    :prefer: ``fx.zeros_like``; it also fills zeros, so the name misleads
+    """
     return Vector.filled_like(a, 0, dtype)
 
 
-def ones_like(a: Vector, dtype=None) -> Vector:
+def ones_like(
+    a: Vector,
+    dtype: type[Numeric] | None = None,
+) -> Vector:
+    """Create a vector shaped like ``a`` whose every element is one, of ``dtype`` or ``a``'s element type."""
     return Vector.filled_like(a, 1, dtype)
 
 
-def zeros_like(a: Vector, dtype=None) -> Vector:
+def zeros_like(
+    a: Vector,
+    dtype: type[Numeric] | None = None,
+) -> Vector:
+    """Create a vector shaped like ``a`` whose every element is zero, of ``dtype`` or ``a``'s element type."""
     return Vector.zeros_like(a, dtype)
 
 
 class Array:
+    """Storage type ``Array[dtype, size(, align)]``; its value (``peek()``) indexes elements, ``.view(layout)`` is a ``Tensor``.
+
+    ``Array[dtype, size]`` or ``Array[dtype, size, align]`` holds ``size`` storable
+    elements, the base aligned to ``align`` bytes (default: the element's). The
+    value of an array (a struct field, or ``Storage[Array[...]].peek()``) wraps a
+    pointer to the first element: ``a[i]`` loads element ``i``, ``a[i] = v``
+    stores it, ``a.ptr`` is the pointer and ``a.view(layout)`` returns a
+    ``Tensor`` over numeric elements.
+    """
+
     _cache: dict[tuple, type] = {}
 
     class _Base:
         dtype = None
+        """The element type."""
         size = None
+        """The number of elements."""
         align = None
+        """The alignment of the array base in bytes."""
 
         def __init__(self, ptr_value):
+            """Wrap ``ptr_value``, a pointer to the first element.
+
+            :meta private:
+            """
             # Non-numeric elements use byte strides. The caller may supply a
             # pointer whose original element is wider.
             self._ptr_value = ptr_value if self._is_numeric else recast_iter(Uint8, ptr_value)
@@ -2241,7 +2800,8 @@ class Array:
             return f"Array[{name}, {cls.size}{suffix}]({self._ptr_value})"
 
         @property
-        def ptr(self):
+        def ptr(self) -> Pointer:
+            """The pointer to the first element; a byte pointer when the elements are not numeric."""
             return self._ptr_value
 
         @classmethod
@@ -2294,12 +2854,14 @@ class Array:
 
             poke_into_ptr(self.dtype, self._element_ptr(offset), value)
 
-        def view(self, layout):
+        def view(self, layout: Layout | ComposedLayout) -> Tensor:
+            """Return a ``Tensor`` over the elements through ``layout``; numeric elements only."""
             if not self._is_numeric:
                 raise TypeError("Array.view(layout) requires Numeric elements; index the array directly")
             return make_view(self._ptr_value, layout)
 
     def __class_getitem__(cls, params):
+        """Return the type of ``size`` ``dtype`` elements, base aligned to ``align`` bytes (default: the element's)."""
         if not isinstance(params, tuple):
             params = (params,)
         if len(params) == 2:
@@ -2370,6 +2932,8 @@ def VectorAlias(
     ``lanes`` accepts a count or a logical shape, including nested tuples/lists,
     using Vector's shape normalization. Type identity and names retain the full
     logical shape; only the MLIR representation is flattened.
+
+    :prefer: ``fx.Vector``; ``Vector[dtype, lanes]`` returns the same class
     """
     if not isinstance(alias_dtype, type) or not issubclass(alias_dtype, Numeric) or alias_dtype._ir_type is None:
         raise TypeError(f"Vector dtype must be a concrete Numeric type, got {alias_dtype!r}")
@@ -2430,7 +2994,16 @@ def VectorAlias(
             value = value.bitcast(Uint8)
         ptr_store(value, ptr)
 
-    def __init__(self, value, shape=None, dtype=None):
+    def __init__(
+        self,
+        value: Vector | Numeric | Sequence[Numeric],
+        shape: int | tuple | None = None,
+        dtype: type[Numeric] | None = None,
+    ) -> None:
+        """Create a vector of this class's type and shape from a vector value, a scalar to broadcast, or elements.
+
+        ``shape`` and ``dtype``, when given, must equal the class's own.
+        """
         if shape is not None and Vector._canonical_shape(shape) != expected_shape:
             raise ValueError(f"{type(self).__name__} expects shape {expected_shape}, got {shape}")
         if dtype is not None and dtype is not alias_dtype:

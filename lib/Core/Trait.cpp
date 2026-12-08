@@ -408,9 +408,13 @@ Leaf<Trait> mod(Leaf<Trait> a, Leaf<Trait> b) {
         range = {true, 0, static_cast<int32_t>(av)};
       else if (av < 0 && isInInt32Range(av))
         range = {true, static_cast<int32_t>(av), 0};
-      return dynamic(logWidth, 1, range);
+      // a % b = a - q * b keeps every common factor of a and b.
+      auto magnitude = av < 0 ? uint64_t{0} - static_cast<uint64_t>(av) : static_cast<uint64_t>(av);
+      return dynamic(logWidth,
+                     static_cast<int32_t>(std::gcd(magnitude, static_cast<uint64_t>(b.div_))),
+                     range);
     }
-    return dynamic(logWidth, 1);
+    return dynamic(logWidth, std::gcd(a.div_, b.div_));
   }
   if (b.isZero())
     return Leaf<Trait>::getError(ErrorCode::DivisionByZero);
@@ -1064,6 +1068,31 @@ Leaf<Trait> signum(Leaf<Trait> a) {
 #endif
   }
   return scale;
+}
+
+Leaf<Trait> cast(Leaf<Trait> a, LogWidth width) {
+  if (a.isError())
+    return a;
+  auto failure = [](ErrorCode code) {
+    return Leaf<Trait>::getError(ErrorInfo(code).withFrame(AlgebraOp::Cast));
+  };
+  auto scale = a.scale();
+  if (scale.isRatio())
+    return failure(ErrorCode::UnsupportedRatioOperation);
+  if (scale.isSInt()) {
+    // i1 is a predicate: 0 or 1. Every other width is signed.
+    auto bits = 1u << width;
+    auto value = scale.staticValue();
+    auto fits = bits == 1 ? value == 0 || value == 1
+                          : bits >= 64 || (value >= -(int64_t{1} << (bits - 1)) &&
+                                           value <= (int64_t{1} << (bits - 1)) - 1);
+    return fits ? a : failure(ErrorCode::IntegerOverflow);
+  }
+  // An integer that has the width already is itself, a fast-divmod divisor
+  // with its handle. At another width that handle no longer applies.
+  if (scale.logWidth() == width)
+    return a;
+  return trait::dynamic(width, scale.divisibility(), trait::rangeOf(scale)).withModes(a);
 }
 
 void print(Leaf<Trait> l, llvm::raw_ostream &os) {

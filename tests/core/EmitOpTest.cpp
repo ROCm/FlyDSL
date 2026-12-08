@@ -104,6 +104,11 @@ const LeafOp ops[] = {
     UNARY("neg", -a),
     UNARY("abs", abs(a)),
     UNARY("signum", signum(a)),
+    UNARY("cast i1", cast(a, LogWidth::I1)),
+    UNARY("cast i8", cast(a, LogWidth::I8)),
+    UNARY("cast i16", cast(a, LogWidth::I16)),
+    UNARY("cast i32", cast(a, LogWidth::I32)),
+    UNARY("cast i64", cast(a, LogWidth::I64)),
 };
 // clang-format on
 
@@ -401,6 +406,40 @@ TEST_F(EmitOpCategory, IdentityShortcutsCastToTheTypeResult) {
   EXPECT_EQ((y / Leaf<EmitOp>::getOne()).value(), y.value());
 }
 
+TEST_F(EmitOpCategory, CastExtendsTruncatesOrReturnsTheOperand) {
+  auto narrow = arg(2), wide = arg(3), flag = arg(5);
+  auto extended = cast(narrow, LogWidth::I64);
+  check(extended, cast(to_trait(narrow), LogWidth::I64));
+  EXPECT_TRUE(extended.value().getDefiningOp<mlir::arith::ExtSIOp>());
+  auto truncated = cast(wide, LogWidth::I32);
+  check(truncated, cast(to_trait(wide), LogWidth::I32));
+  EXPECT_TRUE(truncated.value().getDefiningOp<mlir::arith::TruncIOp>());
+  // i1 is a predicate: it zero-extends.
+  auto predicate = cast(flag, LogWidth::I32);
+  check(predicate, cast(to_trait(flag), LogWidth::I32));
+  EXPECT_TRUE(predicate.value().getDefiningOp<mlir::arith::ExtUIOp>());
+
+  // An integer at its own width and a static integer are the operand: no IR.
+  auto ops = entry->getOperations().size();
+  EXPECT_EQ(cast(narrow, LogWidth::I32).value(), narrow.value());
+  auto five = cast(Leaf<EmitOp>::getSInt(5), LogWidth::I64);
+  EXPECT_EQ(to_trait(five), Leaf<Trait>::getSInt(5));
+  EXPECT_FALSE(five.value());
+  EXPECT_EQ(to_trait(cast(Leaf<EmitOp>::getSInt(int64_t{1} << 40), LogWidth::I32)).errorCode(),
+            ErrorCode::IntegerOverflow);
+  EXPECT_EQ(entry->getOperations().size(), ops);
+
+  // A fast-divmod divisor keeps its handle at its own width. At another width
+  // it is the integer it divides by.
+  auto divisor = narrow.withFastDivMod();
+  ASSERT_TRUE(divisor.hasFastDivMod());
+  EXPECT_EQ(cast(divisor, LogWidth::I32), divisor);
+  auto plain = cast(divisor, LogWidth::I64);
+  check(plain, cast(to_trait(divisor), LogWidth::I64));
+  EXPECT_FALSE(plain.hasFastDivMod());
+  EXPECT_TRUE(plain.value().getDefiningOp<mlir::arith::ExtSIOp>());
+}
+
 TEST_F(EmitOpCategory, ShiftsAndBooleanArithmeticUseTheTypeResult) {
   // A shift takes the wider operand type: an i64 amount is not truncated.
   auto shifted = Leaf<EmitOp>::getSInt(2) << arg(3);
@@ -517,6 +556,8 @@ TEST_F(EmitOpCategory, BindChecksScalarSignature) {
   ASSERT_EQ(values->scalars.size(), 2u);
   EXPECT_TRUE(values->scalars[0].getType().isInteger(32));
   EXPECT_TRUE(values->scalars[1].getType().isInteger(64));
+  EXPECT_EQ(get_binding_types(profile, ctx),
+            (llvm::SmallVector<mlir::Type, 8>{builder.getI32Type(), builder.getI64Type()}));
   EXPECT_TRUE(mlir::failed(bind(profile, EmitBindings{}, ctx)));
   auto wrong = *values;
   std::swap(wrong.scalars[0], wrong.scalars[1]);
@@ -566,6 +607,8 @@ TEST_F(EmitOpCategory, PointerArithmeticAndTensorBindingKeepOpaqueAddressSpace) 
   auto values = get_bindings(*bound, ctx);
   ASSERT_TRUE(mlir::succeeded(values));
   EXPECT_EQ(values->pointers.front(), pointer.value());
+  EXPECT_EQ(get_binding_types(profile, ctx),
+            (llvm::SmallVector<mlir::Type, 8>{builder.getI32Type()}));
   // A pointer of another context is rejected, as a scalar of another type is.
   auto foreignContext = mlir::MLIRContext();
   foreignContext.loadDialect<mlir::LLVM::LLVMDialect>();
@@ -977,6 +1020,8 @@ TEST_F(EmitOpCategory, EmitHooksBindAndEmitFastDivModHandles) {
   EXPECT_EQ(add.getRhs().getDefiningOp()->getName().getStringRef(), "test.divisor");
   // Binding checks the handle type of the hooks.
   auto profile = *IntTuple<Trait>::fromString("?{fdm}");
+  EXPECT_EQ(get_binding_types(profile, ctx),
+            (llvm::SmallVector<mlir::Type, 8>{hooks.getFastDivModType(ctx, 32)}));
   EXPECT_TRUE(mlir::succeeded(bind(profile, EmitBindings{{divisor.value()}, {}}, ctx)));
   EXPECT_TRUE(mlir::failed(bind(profile, EmitBindings{{arg(2).value()}, {}}, ctx)));
   ctx.hooks = nullptr;

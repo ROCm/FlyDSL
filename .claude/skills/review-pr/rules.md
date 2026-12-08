@@ -22,7 +22,7 @@ misses a shipped cache; under-keying serves a stale binary.
 
 **A1 — Over-keying: an input already captured elsewhere, or with no effect, enters the key** ⚠️/🔴
 The canonical case is an arch env var: AOT precompilation runs on a GPU-less build host with
-`ARCH=gfx950` injected, while runtime detects the arch from the device. The resolved target is
+`FLYDSL_GPU_ARCH=gfx950` injected, while runtime detects the arch from the device. The resolved target is
 identical, but the raw `_env_` segment differs, so every shipped cache misses.
 Real example (PR #624): `ARCH`, `FLYDSL_GPU_ARCH` and `HSA_OVERRIDE_GFX_VERSION` were removed
 from the invalidating env vars after aiter hit `RuntimeError: AOT cache miss`.
@@ -163,7 +163,8 @@ which kills the Python process with no traceback.
 Real examples: PR #544 (restrict a WMMA atom to gfx11 so older RDNA targets do not select it);
 PR #943 (narrowed `gfx12` to `gfx120` so it no longer overlaps gfx1250); PR #1122
 (`buffer_load ... lds` has no gfx11 hardware path; the fix raises `ValueError` at the kernel line,
-reading `ARCH` before `get_rocm_arch()` so cross-compilation gates the right target).
+gating on the compile target rather than the installed device so cross-compilation gates the
+right target).
 Severity: 🔴 when the target aborts or computes wrong values; ⚠️ for a predicate that selects an
 unsupported but failing-loudly path.
 → `🔴/⚠️ C2: [predicate] [also matches / does not gate] [arch], which lacks [feature] — [abort / wrong atom]; narrow or add the gate`
@@ -225,7 +226,9 @@ N=16512`, i32 output put the invalid tail row at byte offset exactly 2^32.
 → `⚠️/🔴 D3: the guard covers [one bound] but not [the other] — [input] passes validation and still wraps`
 
 **D4 — A defaulted width on a width-carrying C++ factory** ⚠️
-`IntAttr::getDynamic(MLIRContext*, int32_t width = 32, ...)` silently records width 32 for an i64.
+A factory that defaults the width records the wrong one: the former `IntAttr::getDynamic(MLIRContext*,
+int32_t width = 32, ...)` silently recorded width 32 for an i64. Core's `Leaf<Trait>::getDInt` takes the
+width explicitly, and `Leaf<EmitOp>::getDyn` reads it from the SSA value's type.
 Real example (PR #729): fixed by reading the actual `IntegerType` width and rejecting anything but
 32 or 64.
 → `⚠️ D4: getDynamic called without an explicit width — an i64 value is recorded as i32`
@@ -338,8 +341,9 @@ Real example (PR #973): `Uint32(0xFFFFFFFF) + Uint32(2)` folded to `0x100000001`
 ### G — Layout algebra and compiler internals
 
 **G1 — A `{value, attr}` adaptor pair describing different shapes** 🔴
-Pairing a scalar value with a nested-tuple attr in `IntTupleValueAdaptor` yields wrong coordinates,
-which can make edge predicates true and permit out-of-bounds accesses.
+Binding SSA scalars to a profile of another shape (`core::bind(profile, bindings, ctx)`, formerly the
+`IntTupleValueAdaptor` pair) yields wrong coordinates, which can make edge predicates true and permit
+out-of-bounds accesses.
 Real example (PR #1052): a `(48,48)` tile returned grid coordinate `(0,1)` as logical `(0,1)`
 instead of `(0,48)`.
 → `🔴 G1: [adaptor] pairs a [scalar] value with a [nested] attr — coordinates resolve to [wrong value]`
@@ -349,7 +353,8 @@ Real example (PR #707): `SliceOp` recomputed the layout and left the base unmove
 → `🔴 G2: [op]'s inferred type updates [component] but not [component] — addresses stay at the source base`
 
 **G3 — Reading a value off an attribute without its static predicate** 🔴
-A dynamic `IntAttr` carries `value == 0`, so `getValue()` without `isStatic()` returns 0.
+A static value read off a dynamic leaf is meaningless: the former `IntAttr` carried `value == 0`, so
+`getValue()` without `isStatic()` returned 0. Check `isStatic()` before `Leaf::staticValue()`.
 Real example (PR #926): `add_offset(reg_ptr, dynamic)` dropped the dynamic index and always
 accessed slot 0.
 → `🔴 G3: getValue() without isStatic() — a dynamic attr reads back as 0 and [access] targets slot 0`
@@ -562,7 +567,6 @@ Report at most one or two, and only when the diff makes them concrete.
 | HK1 | `ir.IntegerType`, `ArithValue`, `_to_raw` or raw `arith.`/`vector.`/`scf.`/`memref.`/`llvm.` builders on a `+` line in kernel code | `📝 HK1: use the fx.* surface (fx.Int32/fx.Int64, fx.copy, fx.gemm) rather than raw dialects` |
 | HK2 | `scf.IfOp` / `_if_then` in a kernel | `📝 HK2: use native Python if/for inside @flyc.jit; a device helper with control flow needs its own @flyc.jit` |
 | HK3 | `inline_asm` on a `+` line | `⚠️ HK3: prefer the s_waitcnt / sched_barrier wrappers; has_side_effects=True can create a data hazard (#1073)` |
-| HK4 | `SmemAllocator` / `SmemPtr` in new code | `📝 HK4: SmemAllocator is legacy — use SharedAllocator` |
 | HK5 | a new helper that copies an existing one | `📝 HK5: shared helpers belong in kernels/common/; reuse the existing one (#795)` |
 | HK6 | a tuned config table added inside a kernel file | `📝 HK6: tuning configs belong behind a dispatcher, not in the kernel file (#780)` |
 | HK7 | a direct `flyc.compile` in a launch path | `📝 HK7: route through _run_compiled so the CompiledFunction is cached (#776)` |

@@ -51,8 +51,8 @@ On first call, ``@flyc.jit`` runs the following pipeline:
 
    A. ``pre_binary_fragments`` (Fly → ROCDL):
 
-      - ``fly-rewrite-func-signature``
       - ``fly-canonicalize``
+      - ``fly-rocdl-expand-ops``
       - ``fly-layout-lowering``
       - ``fly-int-swizzle-simplify``
       - ``canonicalize``
@@ -60,17 +60,13 @@ On first call, ``@flyc.jit`` runs the following pipeline:
       - ``fly-promote-regmem-to-vectorssa``
       - ``convert-fly-to-rocdl``
       - ``canonicalize``
-      - ``gpu.module(convert-scf-to-cf, cse, convert-rocdl-fastmath-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)``
+      - ``gpu.module(convert-scf-to-cf, cse, convert-rocdl-math-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)``
 
    B. ``binary_prep_fragments`` (→ LLVM):
 
-      - ``rocdl-attach-target{chip=gfxNNN ...}``
-      - ``convert-scf-to-cf``
-      - ``convert-cf-to-llvm``
-      - ``gpu-to-llvm{use-bare-pointers-...=true}``
+      - ``func.func(convert-scf-to-cf)``
       - ``convert-vector-to-llvm``
-      - ``convert-arith-to-llvm``
-      - ``convert-func-to-llvm``
+      - ``gpu-to-llvm{use-bare-pointers-...=true}``
       - ``reconcile-unrealized-casts``
       - ``ensure-debug-info-scope-on-llvm-func`` (optional, gated by ``FLYDSL_DEBUG_ENABLE_DEBUG_INFO``)
 
@@ -111,11 +107,31 @@ The header exposes two calling styles:
   module and loads it on the current device before each call. It intentionally
   does not unload automatically, so asynchronous launches remain safe.
 
+The packed entry returns 0 once all its launches are submitted. Otherwise it
+returns the first error: a backend runtime error code (for example a HIP error
+code), -1 if the module is not initialized, or -2 if it is not loaded on the
+current device. A call stops at its first failed launch and skips the remaining
+ones; launches it already submitted still run.
+
 The current exporter targets 64-bit little-endian Linux ELF hosts and uses
 GNU-compatible relocatable linking and ``objcopy`` tools. The ROCm adapter
 requires HIP and pthread. Exported objects are tied to the host ABI and GPU
 target used during compilation. They can be moved and linked independently,
 but must run on a compatible backend and GPU architecture.
+
+On Windows x64, ``export_to_c`` writes a COFF ``<file_name>.obj`` instead and
+needs no external tools: the adapter is compiled into the object itself. Link
+it with MSVC ``cl`` (C callers need ``/std:c11``) or ``clang-cl`` against the
+HIP SDK's ``amdhip64.lib``, the link flag the header records::
+
+   cl /std:c11 main.c vector_add.obj amdhip64.lib /link /LIBPATH:<rocm>\lib
+
+``<rocm>`` is the ROCm SDK root, for example ``rocm-sdk path --root`` for
+TheRock wheels. The program loads ``amdhip64_7.dll`` at run time. Like objects
+compiled with ``/Zl``, the exported object names no C runtime library and takes
+the one the program's other objects use; a DLL linked from exported objects
+alone needs one named, for example ``msvcrt.lib``. Exports into one directory
+take turns on an empty ``.flydsl_export.lock`` file that stays in that directory.
 
 Tensor arguments
 -----------------
@@ -150,6 +166,12 @@ Calls to the returned ``CompiledFunction`` dispatch directly without constructin
 or looking up a JIT cache key. ``flyc.compile`` itself uses the existing JIT
 specialization cache.
 
+``CompiledFunction.binaries()`` returns the GPU code objects of the
+specialization as a ``dict`` mapping each ``gpu.binary`` symbol name to the raw
+bytes the JIT loads, for example an HSACO ELF on ROCm. Use it to inspect
+register, LDS, or ISA properties of a kernel instead of parsing the printed IR,
+whose format keywords are not a stable interface.
+
 The same compiled specialization can be exported as a position-independent
 host object with a generated C header:
 
@@ -175,15 +197,34 @@ initialization/load/unload functions, and embedded ABI metadata. When
 ``function_prefix`` is omitted, ``file_name`` is also used as the exported C
 symbol.
 
+``export_to_c`` returns that metadata as a dict, the same JSON object the
+object embeds as ``<symbol>__metadata``. ``schema_version`` identifies its
+layout. It names the exported symbols and the link flags, and ``abi`` lists
+the slots of the packed ``void **args`` array in order, each with its
+``kind``, ``ctype``, ``size`` and ``alignment``, so a build system needs
+neither to read the object nor to parse the header.
+
+``Float16`` and ``BFloat16`` scalar parameters are passed as their raw 16-bit
+patterns in ``uint16_t``, not as converted integers. The header names those
+parameters, and their ``abi`` slots carry the ``encoding`` ``float16_bits`` or
+``bfloat16_bits``.
+
 The lowered IR is parsed and its export ABI validated on the first
 ``export_to_c`` call. Each ``CompiledFunction`` keeps its own argument metadata
 for that export without retaining the example tensors passed to ``compile``.
+
+``flyc.compile(launcher, *args, compile_only=True)`` compiles without executing
+the launcher for any arguments, including live device arguments, and always
+returns a ``CompiledFunction``, also under ``COMPILE_ONLY=1``. Call the returned
+function to execute it. ``compile_only`` is reserved by ``flyc.compile`` and is
+not forwarded to the launcher. Without it, ``flyc.compile`` behaves as described
+below.
 
 Passing live device arguments to ``flyc.compile`` preserves its normal initial
 launch, including when other pointer arguments are null to disable optional
 inputs. For an offline or CPU-only build host, use null pointer wrappers created
 with ``flyc.from_c_void_p`` (or compatible non-device tensor placeholders) and
-set the target architecture explicitly, for example with ``ARCH=gfx950``.
+set the target architecture explicitly, for example with ``FLYDSL_GPU_ARCH=gfx950``.
 Null pointers suppress the initial launch only when no live device buffers are
 present. Non-device tensor placeholders still suppress execution even alongside
 device buffers. ``COMPILE_ONLY=1`` explicitly disables execution for all argument
@@ -191,6 +232,41 @@ combinations and returns ``None`` instead of a callable.
 Export currently supports tensor, pointer, scalar, structure, and stream
 arguments whose lowered types have a supported C ABI. Unsupported launchers
 report the export error when ``export_to_c`` is called.
+
+Loading an exported object
+--------------------------
+
+``flyc.load_module(path)`` loads an object written by ``export_to_c`` back into
+the current process and returns a ``CompiledFunction``:
+
+.. code-block:: python
+
+   fn = flyc.load_module(output / "vector_add.o")
+   fn(A, B, A.numel())
+
+The object is linked in memory by the in-process JIT linker, so no system
+linker, compiler, or shared library on disk is involved. Loading runs the
+object's module initialization and loads its GPU module on the current device.
+The function loads the module on any other device the first time it is called
+there, so only devices it runs on hold a copy. The module is unloaded from every
+device when the returned function is garbage collected. Each load is
+independent, so loading the same file twice links it twice.
+
+The returned function is called like the one ``flyc.compile`` returns. It
+takes the launcher's arguments positionally, ignores ``Constexpr`` arguments
+(their values are part of the object), and fills omitted trailing arguments
+from the launcher's defaults, which the export records with each parameter's
+name, kind, and annotation. Tensors are passed as framework tensors or DLPack
+objects, pointers as integers or pointer wrappers, and streams as stream
+objects or ``None``. A launch uses the current device. A failed call
+raises ``RuntimeError`` with the error code; as with the packed entry, its
+remaining launches are skipped.
+
+``load_module`` supports Linux x86-64 objects only. It rejects an object from
+a different metadata schema version, so objects must be exported again after
+a FlyDSL upgrade that changes the schema. The loaded function cannot be
+exported again, and ``max_blocks_per_cu()`` and ``binaries()`` are not
+available on it.
 
 ROCDL operations
 -----------------
