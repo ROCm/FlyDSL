@@ -15,11 +15,14 @@ import pytest
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl.compiler.backends.rocm import HAS_INPROCESS_LLD
 from flydsl.experimental import register_allocation as reg
 from tests.language.conftest import frontend_only_jit  # noqa: F401  (autouse: L1a cases skip backend compile)
 from tests.language.lang_utils import source_ir
 
 pytestmark = pytest.mark.l1a_compile_no_target_dialect
+
+keeps_text = pytest.mark.skipif(not HAS_INPROCESS_LLD, reason="this build does not assemble code objects in process")
 
 _PLACED_POINTER = re.compile(
     r"fly\.register_value\(%\S+\) \{[^}]*startIdx = (\d+) : i32\} : \(!fly\.ptr<f32, #fly_rocdl\.buffer_desc>\)"
@@ -144,6 +147,7 @@ def test_resource_takes_an_aligned_sgpr_quad(register_class, start, monkeypatch,
 
 
 @lowers
+@keeps_text
 def test_placed_resources_are_the_registers_of_the_accesses(monkeypatch, tmp_path):
     """Both resources are where they are placed: the load reads through one, the store writes through the other."""
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
@@ -162,6 +166,7 @@ def test_placed_resources_are_the_registers_of_the_accesses(monkeypatch, tmp_pat
 
 
 @lowers
+@keeps_text
 def test_value_used_after_its_placement_is_still_read(monkeypatch, tmp_path):
     """Only the returned value is placed; the value it was made from may still be used."""
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
