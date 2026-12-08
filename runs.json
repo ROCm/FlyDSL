@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-08T03:03:34Z",
+ "updated": "2026-12-08T03:17:57Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 47977399797,
+   "pr": 1598,
+   "commit": "6aec664fadd5063bf65c1f23a86fa83b04edd947",
+   "branch": "jli/exact-schedule",
+   "event": "pull_request",
+   "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977399797",
+   "created_at": "2026-12-08T03:15:39Z",
+   "updated_at": "2026-12-08T03:16:08Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47977304430,
+   "pr": 1600,
+   "commit": "b562c4fe498d5256a374013898cbf950b5b9b618",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977304430",
+   "created_at": "2026-12-08T03:14:59Z",
+   "updated_at": "2026-12-08T03:16:03Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 47975988613,
+   "pr": null,
+   "commit": "d6d74181a33d654004326a25f70755157970e65c",
+   "branch": "jli/exact-schedule",
+   "event": "pull_request",
+   "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47975988613",
+   "created_at": "2026-12-08T03:05:09Z",
+   "updated_at": "2026-12-08T03:15:59Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 47975368326,
    "pr": 1600,
@@ -10,17 +55,17 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47975368326",
    "created_at": "2026-12-08T03:00:38Z",
-   "updated_at": "2026-12-08T03:01:04Z",
+   "updated_at": "2026-12-08T03:16:03Z",
    "actor": "Phil-amd",
    "jobs": []
   },
   {
    "run_id": 47975117540,
-   "pr": 1598,
+   "pr": null,
    "commit": "91232a66ce684378e213f1786d76075b4905458d",
    "branch": "jli/exact-schedule",
    "event": "pull_request",
@@ -1557,79 +1602,6 @@
      "machine": "smci350-rck-g03-f12-31",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 47742083403,
-   "pr": null,
-   "commit": "4290682a0bf23af3f529230d71f0be488d191622",
-   "branch": "fix/flydsl-test-ci",
-   "event": "pull_request",
-   "title": "[CI] Wait for the Docker daemon; excuse a downstream test failure only if the image's own FlyDSL fails the same way",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742083403",
-   "created_at": "2026-12-07T03:23:44Z",
-   "updated_at": "2026-12-07T03:24:43Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47742051897,
-   "pr": 1583,
-   "commit": "dcef293df49175c596bded7c50cc624f099c758a",
-   "branch": "codegen-options-direct",
-   "event": "pull_request",
-   "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47742051897",
-   "created_at": "2026-12-07T03:23:26Z",
-   "updated_at": "2026-12-07T03:25:09Z",
-   "actor": "jli-melchior",
-   "jobs": []
-  },
-  {
-   "run_id": 47739578094,
-   "pr": 1583,
-   "commit": "cac9d578f7f4a975cefad3d9e8beea29288d5622",
-   "branch": "codegen-options-direct",
-   "event": "pull_request",
-   "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47739578094",
-   "created_at": "2026-12-07T03:02:16Z",
-   "updated_at": "2026-12-07T03:23:49Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T03:16:57Z",
-     "completed_at": "2026-12-07T03:23:36Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47739578094/job/146372787330"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T03:17:12Z",
-     "completed_at": "2026-12-07T03:23:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47739578094/job/146372787335"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T03:17:34Z",
-     "completed_at": "2026-12-07T03:23:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47739578094/job/146372787368"
     }
    ]
   }
