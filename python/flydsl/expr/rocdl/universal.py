@@ -29,6 +29,7 @@ from ..typing import (
     Pointer,
     Tensor,
     Vector,
+    as_ir_value,
     is_generic_address_space,
     is_target_address_space,
 )
@@ -395,3 +396,24 @@ def s_buffer_load(
         aux=ir.IntegerAttr.get(i32, cache_modifier),
     )
     return Int32(result) if count == 1 else Vector(result, dtype=Int32)
+
+
+@dsl_loc_tracing
+def cvt_pk_bf16_f32(src_a_f32, src_b_f32):
+    """gfx950: v_cvt_pk_bf16_f32 vdst, vsrc0, vsrc1.
+
+    Pack two f32 values into 2xbf16 in i32.
+    dst[15:0] = bf16(src_a), dst[31:16] = bf16(src_b).
+
+    A truncation of the pair, not inline asm: LLVM selects it as the one
+    instruction on gfx950 and inserts the wait states it needs next to an MFMA,
+    which its hazard recognizer does not do for inline asm.
+    """
+    from ..._mlir.dialects import vector
+    from ..utils.arith import fp_to_fp
+
+    pair = vector.from_elements(
+        ir.VectorType.get([2], ir.F32Type.get()), [as_ir_value(src_a_f32), as_ir_value(src_b_f32)]
+    )
+    packed = vector.bitcast(ir.VectorType.get([1], ir.IntegerType.get_signless(32)), fp_to_fp(pair, ir.BF16Type.get()))
+    return vector.extract(packed, static_position=[0], dynamic_position=[])
