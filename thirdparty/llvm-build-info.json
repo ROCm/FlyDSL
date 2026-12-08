@@ -44,6 +44,12 @@
         "upstream_status": "merged upstream as cac3cc283676 and cfc479d87d4e but not in pin e2ce52c885; drop when the pin passes cfc479d87d4e"
       }
     ],
-    "extensions": []
+    "extensions": [
+      {
+        "file": "exact-schedule.patch",
+        "description": "Region-level instruction scheduling control via llvm.amdgcn.exact.region.begin/end intrinsics (gfx1250). Within marked regions the backend suppresses waitcnt, hazard nops, delay_alu, wait_alu, s_clause, VOPD pairing, peepholes and code motion, giving the kernel author full control of the emitted instruction stream. Includes auto-msb (-amdgpu-exact-region-auto-msb) and auto-hazards (-amdgpu-exact-region-auto-hazards) flags. Adapted from jli/exact-schedule (LLVM ecb8fdaf27c5, itself pinned on e2ce52c885).",
+        "upstream_status": "not yet submitted"
+      }
+    ]
   }
 }
