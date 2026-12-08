@@ -1,11 +1,60 @@
 {
  "schema": 1,
- "updated": "2026-12-08T03:37:03Z",
+ "updated": "2026-12-08T04:38:50Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
-   "run_id": 47979719240,
+   "run_id": 47987906225,
+   "pr": 1600,
+   "commit": "31608f99c6884848f41738719ad1219c12157a5d",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47987906225",
+   "created_at": "2026-12-08T04:36:50Z",
+   "updated_at": "2026-12-08T04:37:01Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 47980189222,
    "pr": 1598,
+   "commit": "71531f0a29fbf920ddee3d2f5de63b00ed440783",
+   "branch": "jli/exact-schedule",
+   "event": "pull_request",
+   "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47980189222",
+   "created_at": "2026-12-08T03:36:51Z",
+   "updated_at": "2026-12-08T04:09:20Z",
+   "actor": "jli-melchior",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-08T04:09:20Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47980189222/job/147200973553"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-08T04:09:45Z",
+     "completed_at": "2026-12-08T04:11:33Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47980189222/job/147200973712"
+    }
+   ]
+  },
+  {
+   "run_id": 47979719240,
+   "pr": null,
    "commit": "7ff33b88630d850f59152e9a9c1bb277e12420d8",
    "branch": "jli/exact-schedule",
    "event": "pull_request",
@@ -70,13 +119,44 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977304430",
    "created_at": "2026-12-08T03:14:59Z",
-   "updated_at": "2026-12-08T03:17:06Z",
+   "updated_at": "2026-12-08T04:36:51Z",
    "actor": "Phil-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T03:54:00Z",
+     "completed_at": "2026-12-08T04:19:14Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977304430/job/147194371917",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T03:54:09Z",
+     "completed_at": "2026-12-08T04:36:40Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977304430/job/147194371990"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-08T04:06:13Z",
+     "completed_at": "2026-12-08T04:17:33Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977304430/job/147194372016"
+    }
+   ]
   },
   {
    "run_id": 47975988613,
@@ -164,11 +244,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-08T03:27:17Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47974338946/job/147183015043"
+     "completed_at": "2026-12-08T03:59:14Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47974338946/job/147183015043",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -1529,67 +1612,6 @@
      "started_at": "2026-12-07T04:29:23Z",
      "completed_at": "2026-12-07T04:54:10Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47745422999/job/146432422280"
-    }
-   ]
-  },
-  {
-   "run_id": 47744250904,
-   "pr": 1583,
-   "commit": "8c0b136d3baba0ae4450b7e550ffbaa04670e20f",
-   "branch": "codegen-options-direct",
-   "event": "pull_request",
-   "title": "[LLVM] Access CodeGenOptions::Global directly for scoped llvm_options",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47744250904",
-   "created_at": "2026-12-07T03:42:43Z",
-   "updated_at": "2026-12-07T03:53:37Z",
-   "actor": "jli-melchior",
-   "jobs": []
-  },
-  {
-   "run_id": 47743039213,
-   "pr": 1562,
-   "commit": "cc237c78580c0a5f7baa9977f42494afe885191f",
-   "branch": "jli/gfx1250-strict-w4-compat",
-   "event": "pull_request",
-   "title": "[gfx1250-strict][compiler] Split 32x16x128 f4 WMMA into two 16x16x128 f8f6f4 on gfx1250-strict",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47743039213",
-   "created_at": "2026-12-07T03:32:06Z",
-   "updated_at": "2026-12-07T05:29:21Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T05:17:57Z",
-     "completed_at": "2026-12-07T05:29:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47743039213/job/146407401934"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T03:45:43Z",
-     "completed_at": "2026-12-07T04:15:09Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47743039213/job/146407402882"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T04:01:00Z",
-     "completed_at": "2026-12-07T04:35:57Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47743039213/job/146407404173",
-     "machine": "gbt350-odcdh2-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
