@@ -127,7 +127,6 @@ class exact_schedule:
 # src0[1:0] | src1[3:2] | src2[5:4] | dst[7:6].
 
 
-
 def _bank4(b, what):
     if isinstance(b, int):
         b = (b, b, b, b)
