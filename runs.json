@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-08T03:17:57Z",
+ "updated": "2026-12-08T03:19:47Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "jli/exact-schedule",
    "event": "pull_request",
    "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977399797",
    "created_at": "2026-12-08T03:15:39Z",
-   "updated_at": "2026-12-08T03:16:08Z",
+   "updated_at": "2026-12-08T03:17:21Z",
    "actor": "jli-melchior",
    "jobs": []
   },
@@ -25,11 +25,11 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47977304430",
    "created_at": "2026-12-08T03:14:59Z",
-   "updated_at": "2026-12-08T03:16:03Z",
+   "updated_at": "2026-12-08T03:17:06Z",
    "actor": "Phil-amd",
    "jobs": []
   },
