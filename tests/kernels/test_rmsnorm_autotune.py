@@ -109,13 +109,13 @@ def test_rmsnorm_autotuned_default_uses_current_stream_and_skips_search(monkeypa
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     observed_streams = []
-    original_run_config = _rmsnorm_tuner._run_config
+    original_resolve_config = _rmsnorm_tuner.resolve_config
 
-    def checked_run_config(config, args, kwargs):
+    def checked_resolve_config(*args, **kwargs):
         observed_streams.append(kwargs["stream"].cuda_stream)
-        return original_run_config(config, args, kwargs)
+        return original_resolve_config(*args, **kwargs)
 
-    monkeypatch.setattr(_rmsnorm_tuner, "_run_config", checked_run_config)
+    monkeypatch.setattr(_rmsnorm_tuner, "resolve_config", checked_resolve_config)
 
     with torch.cuda.stream(stream):
         rmsnorm_autotuned(x, g, out, x.shape[0])
@@ -211,6 +211,74 @@ def test_rmsnorm_autotuned_search_then_cache_hit(monkeypatch):
 
     assert completed == len(_SEARCH_CONFIGS)
     _assert_close(offline, ref)
+
+
+def test_rmsnorm_autotuned_reuses_compiled_launcher(monkeypatch):
+    x, g, ref = _inputs(M=8)
+    out = torch.empty_like(x)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+    _assert_close(out, ref)
+
+    monkeypatch.setattr(
+        rmsnorm_direct,
+        "_trace",
+        lambda *args, **kwargs: pytest.fail("a warm call should not trace again"),
+    )
+    for M in (8, 1, 37):
+        x, g, ref = _inputs(M=M)
+        out = torch.empty_like(x)
+        rmsnorm_autotuned(x, g, out, x.shape[0])
+        torch.cuda.synchronize()
+        _assert_close(out, ref)
+
+
+@pytest.mark.parametrize("change", ("env", "hints"))
+def test_rmsnorm_autotuned_compiles_again_when_jit_inputs_change(monkeypatch, change):
+    from flydsl.compiler.kernel_function import CompilationContext
+
+    x, g, ref = _inputs(M=8)
+    out = torch.empty_like(x)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+
+    traces = []
+    original_trace = rmsnorm_direct._trace
+
+    def counted_trace(*args, **kwargs):
+        traces.append(1)
+        return original_trace(*args, **kwargs)
+
+    monkeypatch.setattr(rmsnorm_direct, "_trace", counted_trace)
+    out = torch.empty_like(x)
+    if change == "env":
+        monkeypatch.setenv("FLYDSL_COMPILE_OPT_LEVEL", "1")
+        rmsnorm_autotuned(x, g, out, x.shape[0])
+    else:
+        with CompilationContext.compile_hints({"waves_per_eu": 1}):
+            rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+
+    assert traces == [1]
+    _assert_close(out, ref)
+
+
+def test_rmsnorm_autotuned_compile_only_does_not_launch_after_warm_call(monkeypatch):
+    x, g, ref = _inputs(M=8)
+    out = torch.empty_like(x)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+
+    untouched = torch.full_like(x, float("nan"))
+    monkeypatch.setenv("COMPILE_ONLY", "1")
+    rmsnorm_autotuned(x, g, untouched, x.shape[0])
+    torch.cuda.synchronize()
+    assert bool(torch.isnan(untouched).all())
+
+    monkeypatch.delenv("COMPILE_ONLY")
+    rmsnorm_autotuned(x, g, untouched, x.shape[0])
+    torch.cuda.synchronize()
+    _assert_close(untouched, ref)
 
 
 def test_rmsnorm_weight_dtype_has_distinct_tuning_identity():
