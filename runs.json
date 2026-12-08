@@ -1,15 +1,60 @@
 {
  "schema": 1,
- "updated": "2026-12-08T02:50:06Z",
+ "updated": "2026-12-08T03:01:43Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
-   "run_id": 47973588895,
+   "run_id": 47975117540,
    "pr": 1598,
+   "commit": "91232a66ce684378e213f1786d76075b4905458d",
+   "branch": "jli/exact-schedule",
+   "event": "pull_request",
+   "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47975117540",
+   "created_at": "2026-12-08T02:58:43Z",
+   "updated_at": "2026-12-08T03:00:04Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 47974596879,
+   "pr": 1600,
+   "commit": "88d4d3f787628e1e8e8a7cf87f9cfcbb18378cdf",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47974596879",
+   "created_at": "2026-12-08T02:54:37Z",
+   "updated_at": "2026-12-08T02:57:01Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 47974338946,
+   "pr": 1599,
+   "commit": "88d4d3f787628e1e8e8a7cf87f9cfcbb18378cdf",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL] Introduce a framework for low-level tuning in FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47974338946",
+   "created_at": "2026-12-08T02:52:38Z",
+   "updated_at": "2026-12-08T02:54:35Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 47973588895,
+   "pr": null,
    "commit": "bae2270bb0b6dead3e1b0a80d8e04566bfb9c6d3",
    "branch": "jli/exact-schedule",
    "event": "pull_request",
-   "title": "[LLVM] Add exact-schedule extension for region-level instruction scheduling",
+   "title": "[LLVM] Add exact-schedule extension for exact instruction scheduling",
    "status": "completed",
    "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47973588895",
@@ -1607,110 +1652,6 @@
      "machine": "gbt350-odcdh2-b13-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 47684673059,
-   "pr": null,
-   "commit": "7c837ca7809cd21bd9a2b0d3e9cd8ad6d7c1df81",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47684673059",
-   "created_at": "2026-12-06T18:20:46Z",
-   "updated_at": "2026-12-06T19:09:11Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47652900909,
-   "pr": null,
-   "commit": "7c837ca7809cd21bd9a2b0d3e9cd8ad6d7c1df81",
-   "branch": "main",
-   "event": "push",
-   "title": "[Misc] Bump version to 0.6.0 (#1582)",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652900909",
-   "created_at": "2026-12-06T13:05:15Z",
-   "updated_at": "2026-12-06T14:21:11Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-06T13:35:56Z",
-     "completed_at": "2026-12-06T14:02:46Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652900909/job/146102023622"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-06T13:36:04Z",
-     "completed_at": "2026-12-06T14:21:10Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652900909/job/146102023642",
-     "machine": "gbt350-odcdh2-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-06T13:38:55Z",
-     "completed_at": "2026-12-06T13:48:12Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652900909/job/146102023674"
-    }
-   ]
-  },
-  {
-   "run_id": 47652289589,
-   "pr": 1582,
-   "commit": "10727ff091f870c5a25bdb5b4ddfde9e72902e72",
-   "branch": "chore/bump-0.6.0",
-   "event": "pull_request",
-   "title": "[Misc] Bump version to 0.6.0",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589",
-   "created_at": "2026-12-06T12:59:04Z",
-   "updated_at": "2026-12-06T14:13:36Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-06T13:19:36Z",
-     "completed_at": "2026-12-06T14:13:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589/job/146097023321"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-06T13:19:40Z",
-     "completed_at": "2026-12-06T13:20:45Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589/job/146097023354"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-06T13:19:24Z",
-     "completed_at": "2026-12-06T13:28:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47652289589/job/146097023396"
     }
    ]
   }
