@@ -1,4 +1,4 @@
-# Run skillscope on evals.json (same intake criteria as amd/skills)
+# Run skillgauge on evals.json (same intake criteria as amd/skills)
 
 name: AMD Skills Checks
 
@@ -29,7 +29,7 @@ permissions:
 jobs:
   evals:
     name: AMD Skills Checks
-    uses: amd/skillscope/.github/workflows/reusable.yml@v0.1.3
+    uses: amd/skillgauge/.github/workflows/reusable.yml@v0.2.0
     secrets:
       api_key: ${{ secrets.ANTHROPIC_API_KEY }}
     with:
