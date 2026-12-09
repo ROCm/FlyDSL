@@ -29,7 +29,7 @@ permissions:
 jobs:
   evals:
     name: AMD Skills Checks
-    uses: amd/skillgauge/.github/workflows/reusable.yml@v0.2.0
+    uses: amd/skillgauge/.github/workflows/reusable.yml@c526ceac7b9490718b7eb2a4c35c7d236ac4611d # v0.2.0
     secrets:
       api_key: ${{ secrets.ANTHROPIC_API_KEY }}
     with:
