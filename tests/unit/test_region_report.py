@@ -416,27 +416,6 @@ def test_tool_fails_on_a_folder_without_reports_and_names_the_one_below(tmp_path
     assert tool.main([str(run / "regions")]) == 0
 
 
-def test_each_region_says_what_it_asks_of_the_author_and_the_report_whether_anything_does():
-    """``regions[].action`` is "none" or "edit"; ``action_needed`` is true when any region, or the kernel's
-    own status, asks for something."""
-    clean = rr.name_report(_report(), {3: rr.RegionInfo("mma")})
-    assert clean["regions"][0]["action"] == "none" and clean["action_needed"] is False
-    violation = _report()
-    violation["regions"][0]["status"] = "violation"
-    violation = rr.name_report(violation)
-    assert violation["regions"][0]["action"] == "edit" and violation["action_needed"] is True
-    # The two keys are added; no other key of the report changes.
-    strip = lambda rep: {k: v for k, v in rep.items() if k != "action_needed"} | {  # noqa: E731
-        "regions": [{k: v for k, v in r.items() if k != "action"} for r in rep["regions"]]
-    }
-    assert strip(rr.mark_actions(copy.deepcopy(violation))) == strip(violation)
-    # A violation of the kernel: the kernel asks, no region does.
-    failed = _report()
-    failed["status"] = "violation"
-    failed = rr.name_report(failed, {3: rr.RegionInfo("mma")})
-    assert failed["regions"][0]["action"] == "none" and failed["action_needed"] is True
-
-
 def test_the_occupancy_line_says_that_it_counts_the_static_lds_only():
     counts = {"vgprs": 60, "agprs": 0, "sgprs": 30, "lds_bytes": 16384}
     limits = {"waves_per_simd": 4, "waves_by_registers": 8, "waves_by_lds": 4}

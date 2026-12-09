@@ -295,7 +295,7 @@ def name_report(
 
     Per entry: ``name``; ``parts``, the number of parts of its region; ``relocated``,
     the arithmetic written in it that was emitted elsewhere; ``added``, the waits,
-    nops and copies the compiler added. Then :func:`mark_actions`.
+    nops and copies the compiler added.
     """
     regions = regions or {}
     parts = region_parts(report)
@@ -327,20 +327,6 @@ def name_report(
             if m.group(1) is None or region.get("part") == m.group(1):
                 region["relocated"].append(text)
                 break
-    return mark_actions(report)
-
-
-def mark_actions(report: dict) -> dict:
-    """Write ``action`` into every entry of ``report["regions"]`` and ``action_needed`` into the report.
-
-    ``action`` is ``"edit"`` for an entry whose status is not ``"ok"``: the source has to change. Else it is
-    ``"none"``. ``action_needed`` is true when an entry's action is not ``"none"``, or the kernel's own status
-    is not ``"ok"``. The keys are added; no other key of the report changes.
-    """
-    for region in report["regions"]:
-        region["action"] = "edit" if region["status"] != "ok" else "none"
-    kernel = report.get("status", "ok") != "ok"
-    report["action_needed"] = kernel or any(region["action"] != "none" for region in report["regions"])
     return report
 
 

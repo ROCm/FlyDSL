@@ -341,8 +341,7 @@ One object per kernel: `kernel`, `arch`, `llvm`, `kernel_mode`, `fenced_loops`, 
  "violations": [],
  "listing": [{"pos": 0, "k": 7, "asm": "ds_read_b128 v[30:33], v2", "defs": ["v[30:33]"], "src": "...", "ir": "..."}],
  "added_lines": [{"after_pos": 9, "asm": "s_waitcnt lgkmcnt(0)", "origin": "compiler", "for_pos": 10}],
- "added": {"waits": 1, "nops": 0, "copies": 0},
- "action": "none"}
+ "added": {"waits": 1, "nops": 0, "copies": 0}}
 ```
 
 `status` decides: any value but `"ok"` is a violation, and the items whose `result` is not `"ok"` say why. A
@@ -358,10 +357,6 @@ Two more keys are at the top level:
   region and kind: `{"region": 1, "kind": "load.as3", "count": 32}`. A kind is `load.as<address space>` or
   `store.as<address space>`; region 0, where it appears, is the code outside every region. A read or write
   through a buffer resource is not counted, so the list can be empty.
-
-A script asks the JSON whether anything is to be done: `"action_needed"` at the top level is `true` when a
-region or the kernel asks for a change, and every entry of `"regions"` has `"action"`: `"none"`, or `"edit"`
-for a violation.
 
 ## Migrating a kernel off scheduler hints
 
