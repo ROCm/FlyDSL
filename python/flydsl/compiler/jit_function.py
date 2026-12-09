@@ -634,7 +634,6 @@ def _enforce_region_reports(
                 kernel_mode=kernel["mode"],
                 written=(written or {}).get(symbol),
                 lds_loads=(lds_loads or {}).get(symbol),
-                waves_asked=kernel.get("waves_per_eu"),
             )
     return reports
 
@@ -674,7 +673,6 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
     for symbol, kernel in kernels.items():
         infos = _region_infos(kernel)
         report = rr.name_report(copy.deepcopy(reports[symbol]), infos)
-        rr.add_asked_waves(report, kernel.get("waves_per_eu"))
         try:
             rr.check_complete(report, infos, kernel["mode"])
         except rr.RegionError:
@@ -685,7 +683,6 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
             if env.region.report:
                 rr.save_report(report, os.path.expanduser(env.region.report))
             rr.check_lds_loads(report)
-            rr.check_waves(report)
     # Every kernel passed: region_reports() gives what was checked.
     for symbol, report in zip(kernels, named):
         reports[symbol] = report

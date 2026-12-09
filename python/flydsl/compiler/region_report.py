@@ -30,10 +30,8 @@ __all__ = [
     "RegionError",
     "RegionWarning",
     "RegionInfo",
-    "add_asked_waves",
     "check_complete",
     "check_lds_loads",
-    "check_waves",
     "check_report",
     "check_written",
     "enforce",
@@ -571,45 +569,6 @@ def _loc_src(loc: str) -> str:
     return f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
 
 
-def add_asked_waves(report: dict, asked: Optional[int]) -> None:
-    """Record ``waves_asked``: the lower bound of the kernel's ``rocdl.waves_per_eu``, 0 when it has none.
-
-    ``None`` means the caller did not read it, and leaves a report as it is: a
-    report without the key prints and checks as before it was read.
-    """
-    if asked is not None:
-        report["waves_asked"] = asked
-
-
-def check_waves(report: dict) -> None:
-    """The kernel asked for more waves per SIMD (``waves_per_eu``) than the registers it ended with allow.
-
-    A :class:`RegionWarning`: every check passes at the lower number, and
-    without it nothing tells the author that the kernel runs with fewer waves
-    than it asked for. Registers written in the kernel source (placements,
-    the values a manual region keeps) can need more than the budget the
-    asked number gives. A number above what a SIMD of the target holds is not
-    applied at all (the kernel then gets the registers of a kernel without it), so
-    the cure names both. A report without ``occupancy`` has nothing to compare.
-    """
-    asked = report.get("waves_asked") or 0
-    occupancy = report.get("occupancy") or {}
-    allowed = occupancy.get("waves_by_registers")
-    if not asked or allowed is None or allowed >= asked:
-        return
-    by_lds = occupancy.get("waves_by_lds")
-    # Fewer registers alone do not reach the asked number when the LDS of the compile allows fewer waves too.
-    lds = f" (the static LDS of this compile allows {by_lds})" if by_lds is not None and by_lds < asked else ""
-    _warn(
-        f"kernel {report.get('kernel', '?')} ({report.get('arch', '?')}): waves_per_eu asks for at least {asked} "
-        f"waves per SIMD, and the registers of the compiled kernel ({occupancy.get('vgprs', '?')} VGPRs, "
-        f"{occupancy.get('agprs', '?')} AGPRs) allow {allowed}: the compile passed every check, and the kernel "
-        f"runs with fewer waves than it asked for. fix: ask for what the registers allow with "
-        f"waves_per_eu={allowed}, or hold fewer registers in the kernel (its placements, the values its manual "
-        f"regions keep) until {asked} waves fit, if a SIMD of this target holds {asked} waves at all{lds}"
-    )
-
-
 def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]]]) -> None:
     """Raise :class:`RegionError` if a load or store written in manual-mode code did not reach the code generator.
 
@@ -774,10 +733,6 @@ def format_report(report: dict, *, listing: bool = False) -> str:
     if occupancy:
         # The LDS a launch adds (dynamic LDS) is not in the code object: the count is of the static LDS only.
         limits = f"registers allow {occupancy['waves_by_registers']}, LDS allows {occupancy['waves_by_lds']}"
-        # The number the kernel asked for, beside the one its registers allow: check_waves warns when it is lower.
-        if "waves_asked" in report:
-            asked = report["waves_asked"]
-            limits += f"; waves_per_eu asks for {asked}" if asked else "; waves_per_eu not set"
         lines.append(
             f"registers {occupancy['vgprs']} VGPRs, {occupancy['agprs']} AGPRs, {occupancy['sgprs']} SGPRs, LDS "
             f"{occupancy['lds_bytes']} bytes (static LDS only): {occupancy['waves_per_simd']} waves per SIMD ({limits})"
@@ -837,7 +792,6 @@ def enforce(
     kernel_mode: Optional[str] = None,
     written: Optional[Mapping[int, Mapping[str, int]]] = None,
     lds_loads: Optional[Mapping] = None,
-    waves_asked: Optional[int] = None,
 ) -> dict:
     """What a compile does with its region report; raises :class:`RegionError` or returns the report.
 
@@ -845,14 +799,11 @@ def enforce(
     directory, then checks that it covers what was declared, the violations,
     the loads into LDS of a manual region that have no alias scope (a :class:`RegionWarning`, given last and
     only when nothing is wrong: a compile that fails gives the error and no warning; :func:`check_lds_loads`;
-    ``lds_loads`` is what the front end found, :func:`_add_lds_loads`), and
-    the waves per SIMD the kernel asked for and its registers do not allow (:func:`check_waves`; ``waves_asked``
-    is the lower bound of its ``rocdl.waves_per_eu``, 0 for none, :func:`add_asked_waves`).
+    ``lds_loads`` is what the front end found, :func:`_add_lds_loads`).
     The caller must not return or cache the binary when this raises.
     """
     report = name_report(load_report(report_path), regions)
     _add_lds_loads(report, lds_loads)
-    add_asked_waves(report, waves_asked)
     if env.region.report:
         save_report(report, os.path.expanduser(env.region.report))
     check_complete(report, regions or {}, kernel_mode)
@@ -868,5 +819,4 @@ def enforce(
         raise RegionError("\n".join(problems), report=report)
     # Last: a compile that fails gives no warning.
     check_lds_loads(report)
-    check_waves(report)
     return report

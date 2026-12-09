@@ -275,7 +275,7 @@ when it stops before code generation.
 The first line names the kernel, the target, the LLVM, the kernel's mode and the fenced loops. The second line is the occupancy of the whole kernel:
 
 ```
-registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3 waves per SIMD (registers allow 3, LDS allows 4; waves_per_eu not set)
+registers 150 VGPRs, 0 AGPRs, 20 SGPRs, LDS 16384 bytes (static LDS only): 3 waves per SIMD (registers allow 3, LDS allows 4)
 ```
 
 The number of waves a SIMD holds follows from the highest register the kernel uses, anywhere in it (on
@@ -332,9 +332,6 @@ is unchanged, and an auto region gets none.
   `fix: give the load a scope: make its LDS address an offset of its variable (fx.add_offset on the variable's
   pointer, not inttoptr); the compiler then adds the wait a read needs, and none where your own s_waitcnt vmcnt
   already covers it`. JSON: `regions[].unscoped_lds_loads`.
-- A kernel that asks for more waves per SIMD (`waves_per_eu`) than the registers it ended with allow: every
-  check passes at the lower number, and the warning names both numbers and the cure, `waves_per_eu=<allowed>`
-  or fewer registers held. The occupancy line then ends `waves_per_eu asks for <n>`.
 
 ### The JSON
 
@@ -357,7 +354,7 @@ nested region has entries of its own, with `parent`. A manual-mode block of a ke
 entry without `id`. `added_lines` holds the waits and nops of a part, each with `origin` `"author"` or
 `"compiler"`; one the compiler added has `for_pos`, the index in `listing` of the instruction it was added for.
 
-Three more keys are at the top level:
+Two more keys are at the top level:
 
 - `tagged` is `true` when the instructions of the kernel carry the tags the order check reads; with `false` the
   order of a manual region cannot be checked, and the region is a violation.
@@ -365,7 +362,6 @@ Three more keys are at the top level:
   region and kind: `{"region": 1, "kind": "load.as3", "count": 32}`. A kind is `load.as<address space>` or
   `store.as<address space>`; region 0, where it appears, is the code outside every region. A read or write
   through a buffer resource is not counted, so the list can be empty.
-- `waves_asked` is the lower bound of the kernel's `waves_per_eu`, 0 when the kernel has none.
 
 A script asks the JSON whether anything is to be done: `"action_needed"` at the top level is `true` when a
 region or the kernel asks for a change, and every entry of `"regions"` has `"action"`: `"none"`, or `"edit"`

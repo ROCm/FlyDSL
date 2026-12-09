@@ -470,12 +470,10 @@ class RocmBackend(BaseBackend):
     region_report_llvm_option = "amdgpu-fly-region-report"
 
     def region_kernels(self, module, *, compile_hints: dict) -> dict:
-        """Kernels LLVM must write a region report for: ``{symbol: {"mode", "regions", "waves_per_eu"}}``.
+        """Kernels LLVM must write a region report for: ``{symbol: {"mode", "regions"}}``.
 
         A kernel is in it when its default mode is ``"manual"`` or it declares
-        a region. ``waves_per_eu`` is the lower bound of its
-        ``rocdl.waves_per_eu``, 0 when it has none: the hint and a kernel's own
-        attribute both end there.
+        a region.
         """
         from ..._mlir import ir as _ir
         from ...expr.region import kernel_regions
@@ -490,7 +488,6 @@ class RocmBackend(BaseBackend):
                 kernels[_ir.StringAttr(func_op.attributes["sym_name"]).value] = {
                     "mode": mode,
                     "regions": regions,
-                    "waves_per_eu": _min_waves_per_eu(func_op),
                 }
         return kernels
 
@@ -823,19 +820,6 @@ def _iter_gpu_kernel_funcs(module):
         for op in top.regions[0].blocks[0].operations:
             if op.operation.name == "gpu.func" and ("kernel" in op.attributes or "gpu.kernel" in op.attributes):
                 yield op
-
-
-def _min_waves_per_eu(func_op) -> int:
-    """Lower bound of a kernel's ``rocdl.waves_per_eu`` (int or ``"min[,max]"``); 0 if unset."""
-    from ..._mlir import ir
-
-    if "rocdl.waves_per_eu" not in func_op.attributes:
-        return 0
-    attr = func_op.attributes["rocdl.waves_per_eu"]
-    try:
-        return ir.IntegerAttr(attr).value
-    except (TypeError, ValueError):
-        return int(ir.StringAttr(attr).value.split(",")[0])
 
 
 def _add_passthrough_default(func_op, key: str, value: str) -> None:
