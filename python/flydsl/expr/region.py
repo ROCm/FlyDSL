@@ -303,3 +303,51 @@ class region:
         table.append(entry)
         self._func.attributes[REGIONS_ATTR] = ir.StringAttr.get(json.dumps(table, sort_keys=True))
         return False
+
+
+def manual_code(call: str, fix: str) -> bool:
+    """Refuse ``call`` outside manual code; return whether the code being traced is compiled ``"manual"``.
+
+    Manual code is written so: a region with ``mode="manual"``, or a kernel with the compile hint
+    ``region_mode="manual"`` outside its ``"auto"`` regions. Code written ``"manual"`` that a switch
+    compiles ``"auto"`` passes and gives ``False``: the caller then leaves the order to the compiler.
+    """
+    from ..compiler.kernel_function import CompilationContext
+
+    hints = CompilationContext.get_compile_hints()
+    hint = _parse_modes(hints.get("region_mode"), _HINT)
+    stack = _open_regions()
+    mode = current_mode()
+    written = (stack[-1].declared or hint.get(stack[-1].base_name) if stack else None) or hint.get("*")
+    if "manual" not in (mode, written):
+        raise ValueError(
+            f'{call}: only in manual code, a mode="manual" region or a kernel compiled with region_mode="manual", '
+            f"where the written order is kept. fix: {fix}"
+        )
+    return mode == "manual"
+
+
+def check_m0_writes(func) -> None:
+    """Check each ``fx.copy(..., m0=)`` of the kernel ``func`` just traced against its ``fx.rocdl.write_m0`` calls.
+
+    Here and not at the copy: only when the trace is over are all the copies known that read a write.
+    """
+    writes = getattr(_active, "m0_writes", None)
+    _active.m0_writes = None
+    states = []
+
+    def visit(op):
+        if op.name == "fly.atom.set_value" and ir.StringAttr(op.attributes["field"]).value == "m0":
+            states.append(op)
+        return ir.WalkResult.ADVANCE
+
+    func.operation.walk(visit, ir.WalkOrder.PRE_ORDER)
+    if states or writes:
+        from .rocdl.m0 import check_writes  # a target module; keep this one importable without it
+
+        check_writes(states, writes or [])
+
+
+def forget_m0_writes() -> None:
+    """The trace of a kernel is over or failed: its ``fx.rocdl.write_m0`` calls are of no later kernel."""
+    _active.m0_writes = None

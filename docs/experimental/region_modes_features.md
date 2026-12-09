@@ -41,6 +41,8 @@ The words in a cell:
 | memory | LDS reads and writes through `SharedAllocator` | works | works | differs [3] |
 | memory | load into LDS (`fx.copy` with `BufferCopyLDS32b`), LDS address from `fx.add_offset` | works | works | works |
 | memory | load into LDS, LDS address an integer | works | works | warns [4] |
+| memory | load into LDS with its M0 written by `fx.rocdl.write_m0` (`fx.copy(..., m0=)`) | error | error | works [16] |
+| machine instructions | `fx.rocdl.mir` | error | error | works |
 | arithmetic | `maxnumf`, `exp2` with fast math, `select`, `.to()`, `shuffle_xor` | works | works | works |
 | arithmetic | lane ops: `readfirstlane`, `ballot`, `ds_bpermute` | works | works | works |
 | arithmetic | `fx.gemm`, one MFMA (16x16x4 f32) | works | works | works |
@@ -79,7 +81,8 @@ The words in a cell:
 2. With `pred=` the address arithmetic moves from the VALU (`v_mad_u64_u32`, `v_lshl_add_u64`) to the SALU
    (`s_mul_i32`, `s_add_u32`). The result is the same.
 3. In a manual region two LDS writes and two LDS reads stay four instructions (`ds_write_b32`, `ds_read_b32`); without
-   a region and in auto code the compiler fuses them (`ds_write2st64_b32`, `ds_read2st64_b32`).
+   a region and in auto code the compiler fuses them (`ds_write2st64_b32`, `ds_read2st64_b32`). To have the wide
+   access in manual code, write it with `fx.rocdl.mir` ([`region_modes.md`](region_modes.md#limits)).
 4. RegionWarning: a load into LDS written in a manual region has no alias scope. Take the LDS address as an offset
    of the variable's pointer (`fx.add_offset`), not through `inttoptr`; the compiler then adds the wait a later read
    needs.
@@ -109,6 +112,8 @@ The words in a cell:
     `fx.printf` outside the manual region.
 15. ValueError: an auto region inside a manual region is not supported. Write the outer region auto, and the part
     that is ordered by hand as a manual region.
+16. The load reads M0 as `write_m0` wrote it, and the warning of note 4 does not appear: the report says in one
+    line that the wait for a later LDS read of the load is the kernel's to write.
 
 **A kernel that is manual as a whole** (`region_mode="manual"` and no region) behaves as the manual column, except:
 the kernel arguments are read with two `s_load_dwordx2` where the other code uses one `s_load_dwordx4`; a runtime
@@ -119,6 +124,8 @@ warning of note 4 does not appear.
 **The override `FLYDSL_REGION_MODE=*=auto`** compiles every manual region as auto, and every cell that compiles in
 the auto column gives code identical to it. The cells that are errors in the manual column (hints [10], an auto
 region inside a manual one [15]) compile under the override, and the differences of notes 3 and 9 do not appear.
+Under the override `fx.rocdl.mir` still emits its instruction, and `fx.rocdl.write_m0` writes nothing: the
+load writes M0 itself.
 
 ## Not shown here
 

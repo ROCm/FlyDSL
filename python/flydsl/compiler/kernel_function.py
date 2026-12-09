@@ -13,6 +13,7 @@ from .._mlir import ir
 from .._mlir.dialects import arith, gpu
 from ..expr.meta import capture_user_location, file_location, tracing_context
 from ..expr.numeric import Index, Integer
+from ..expr.region import check_m0_writes, forget_m0_writes
 from ..expr.typing import Constexpr, as_ir_value
 from .ast_rewriter import ASTRewriter
 from .diagnostics import install_excepthook, warn_annotation_value_mismatch, warn_invalid_annotations
@@ -649,7 +650,9 @@ class KernelFunction:
                         else:
                             self._func(**dsl_args)
                     gpu.ReturnOp([])
+                    check_m0_writes(gpu_func)
         finally:
+            forget_m0_writes()
             KernelFunction._current = None
 
         # The static memory size is handled by compiler.

@@ -7,10 +7,10 @@
 
 // -----
 
-// State struct is {i32, i32} (soffset, imm_offset)
+// State struct is {i32, i32, i32} (soffset, imm_offset, m0)
 
 // CHECK-LABEL: @test_buffer_copy_lds_type
-// CHECK-SAME: (%{{.*}}: !llvm.struct<(i32, i32)>)
+// CHECK-SAME: (%{{.*}}: !llvm.struct<(i32, i32, i32)>)
 func.func @test_buffer_copy_lds_type(
     %atom: !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>) {
   return
@@ -18,16 +18,19 @@ func.func @test_buffer_copy_lds_type(
 
 // -----
 
-// make_copy_atom produces default state (soffset = 0, imm_offset = 0)
+// make_copy_atom produces default state (soffset = 0, imm_offset = 0, m0 = -1:
+// no address was written to M0 for the load)
 
 // CHECK-LABEL: @test_make_copy_atom_lds_default
 func.func @test_make_copy_atom_lds_default(
     %src: !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>,
     %dst: !fly.memref<f32, shared, 1:1>) {
-  // CHECK-DAG: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i32, i32)>
+  // CHECK-DAG: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i32, i32, i32)>
   // CHECK-DAG: %[[C0:.*]] = arith.constant 0 : i32
   // CHECK: %[[S1:.*]] = llvm.insertvalue %[[C0]], %[[UNDEF]][0]
-  // CHECK: %[[ATOM:.*]] = llvm.insertvalue %[[C0]], %[[S1]][1]
+  // CHECK: %[[S2:.*]] = llvm.insertvalue %[[C0]], %[[S1]][1]
+  // CHECK: %[[NONE:.*]] = arith.constant -1 : i32
+  // CHECK: %[[ATOM:.*]] = llvm.insertvalue %[[NONE]], %[[S2]][2]
   %atom = fly.make_copy_atom {valBits = 32 : i32} : !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>
   // CHECK: rocdl.raw.ptr.buffer.load.lds
   fly.copy_atom_call(%atom, %src, %dst) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>, !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>, !fly.memref<f32, shared, 1:1>) -> ()
@@ -39,7 +42,7 @@ func.func @test_make_copy_atom_lds_default(
 // set soffset then copy: soffset flows into rocdl.raw.ptr.buffer.load.lds
 
 // CHECK-LABEL: @test_buffer_copy_lds_set_soffset
-// CHECK-SAME: (%[[ATOM:.*]]: !llvm.struct<(i32, i32)>, %[[SOFF:.*]]: i32,
+// CHECK-SAME: (%[[ATOM:.*]]: !llvm.struct<(i32, i32, i32)>, %[[SOFF:.*]]: i32,
 func.func @test_buffer_copy_lds_set_soffset(
     %atom: !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>,
     %soff: i32,
@@ -60,7 +63,7 @@ func.func @test_buffer_copy_lds_set_soffset(
 // set imm_offset then copy: imm_offset flows into rocdl.raw.ptr.buffer.load.lds offset arg
 
 // CHECK-LABEL: @test_buffer_copy_lds_set_imm_offset
-// CHECK-SAME: (%[[ATOM:.*]]: !llvm.struct<(i32, i32)>, %[[IMM:.*]]: i32,
+// CHECK-SAME: (%[[ATOM:.*]]: !llvm.struct<(i32, i32, i32)>, %[[IMM:.*]]: i32,
 func.func @test_buffer_copy_lds_set_imm_offset(
     %atom: !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>,
     %imm: i32,
@@ -89,8 +92,8 @@ func.func @test_buffer_copy_lds_set_both(
     %dst: !fly.memref<f32, shared, 1:1>) {
   %a1 = fly.atom.set_value(%atom, "soffset", %soff) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<128>, 128>, i32) -> !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<128>, 128>
   %a2 = fly.atom.set_value(%a1, "imm_offset", %imm) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<128>, 128>, i32) -> !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<128>, 128>
-  // CHECK: %[[SOFF_RAW:.*]] = llvm.extractvalue %{{.*}}[0] : !llvm.struct<(i32, i32)>
-  // CHECK: %[[IMM_OFF:.*]] = llvm.extractvalue %{{.*}}[1] : !llvm.struct<(i32, i32)>
+  // CHECK: %[[SOFF_RAW:.*]] = llvm.extractvalue %{{.*}}[0] : !llvm.struct<(i32, i32, i32)>
+  // CHECK: %[[IMM_OFF:.*]] = llvm.extractvalue %{{.*}}[1] : !llvm.struct<(i32, i32, i32)>
   // CHECK: %[[SOFF_BYTES:.*]] = arith.muli %[[SOFF_RAW]], %{{.*}}
   // CHECK: rocdl.raw.ptr.buffer.load.lds %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %[[SOFF_BYTES]], %[[IMM_OFF]]
   fly.copy_atom_call(%a2, %src, %dst) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<128>, 128>, !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>, !fly.memref<f32, shared, 1:1>) -> ()
@@ -136,5 +139,49 @@ func.func @test_buffer_copy_lds_const_both(
   // LLVM: %[[SOFF:.*]] = llvm.mul %[[C64]], %[[C4]]
   // LLVM: rocdl.raw.ptr.buffer.load.lds %{{.*}}, %{{.*}}, %{{.*}}, %[[SOFF]], %[[C256]], 0
   fly.copy_atom_call(%a2, %src, %dst) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>, !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>, !fly.memref<f32, shared, 1:1>) -> ()
+  return
+}
+
+// -----
+
+// m0 set: the load takes the address that was written to M0, not the
+// destination's pointer; with no m0 the destination's pointer is the operand
+
+// LLVM-LABEL: @test_buffer_copy_lds_m0
+// LLVM-SAME: (%[[M0:.*]]: i32, %{{.*}}: !llvm.struct<(ptr<8>, i32)>, %[[DST:.*]]: !llvm.ptr<3>)
+func.func @test_buffer_copy_lds_m0(
+    %m0: i32,
+    %src: !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>,
+    %dst: !fly.memref<f32, shared, 1:1>) {
+  %atom = fly.make_copy_atom {valBits = 32 : i32} : !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>
+  %a1 = fly.atom.set_value(%atom, "m0", %m0) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>, i32) -> !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>
+  // LLVM: %[[P:.*]] = llvm.inttoptr %[[M0]] : i32 to !llvm.ptr<3>
+  // LLVM: rocdl.raw.ptr.buffer.load.lds %{{.*}}, %[[P]],
+  fly.copy_atom_call(%a1, %src, %dst) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>, !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>, !fly.memref<f32, shared, 1:1>) -> ()
+  // LLVM-NOT: llvm.inttoptr
+  // LLVM-NOT: llvm.select
+  // LLVM: rocdl.raw.ptr.buffer.load.lds %{{.*}}, %[[DST]],
+  fly.copy_atom_call(%atom, %src, %dst) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>, !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>, !fly.memref<f32, shared, 1:1>) -> ()
+  return
+}
+
+// -----
+
+// A state that comes from outside the function: whether m0 was set is decided
+// when the load runs
+
+// LLVM-LABEL: @test_buffer_copy_lds_m0_state_from_outside
+// LLVM-SAME: (%[[ATOM:.*]]: !llvm.struct<(i32, i32, i32)>, %{{.*}}: !llvm.struct<(ptr<8>, i32)>, %[[DST:.*]]: !llvm.ptr<3>)
+func.func @test_buffer_copy_lds_m0_state_from_outside(
+    %atom: !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>,
+    %src: !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>,
+    %dst: !fly.memref<f32, shared, 1:1>) {
+  // LLVM-DAG: %[[NONE:.*]] = llvm.mlir.constant(-1 : i32) : i32
+  // LLVM: %[[M0:.*]] = llvm.extractvalue %[[ATOM]][2]
+  // LLVM: %[[UNSET:.*]] = llvm.icmp "eq" %[[M0]], %[[NONE]]
+  // LLVM: %[[P:.*]] = llvm.inttoptr %[[M0]] : i32 to !llvm.ptr<3>
+  // LLVM: %[[TO:.*]] = llvm.select %[[UNSET]], %[[DST]], %[[P]]
+  // LLVM: rocdl.raw.ptr.buffer.load.lds %{{.*}}, %[[TO]],
+  fly.copy_atom_call(%atom, %src, %dst) : (!fly.copy_atom<!fly_rocdl.cdna3.buffer_copy_lds<32>, 32>, !fly.memref<f32, #fly_rocdl.buffer_desc, 1:1>, !fly.memref<f32, shared, 1:1>) -> ()
   return
 }

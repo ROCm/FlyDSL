@@ -14,6 +14,7 @@ import pytest
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl._mlir.dialects import rocdl as mlir_rocdl
 from flydsl.compiler import region_report as rr
 from tests.unit.region_support import compile_alone, needs_region_modes
 
@@ -42,12 +43,17 @@ def _rows(ptr):
 
 def _launcher(address="integer"):
     """A wave that loads a dword per lane into LDS by ``fx.copy`` in a manual region, waits, and reads both LDS
-    variables back. ``address``: the LDS address of the load is made from an integer (``"integer"``) or is an
-    offset of the variable (``"offset"``).
+    variables back. ``address``: the LDS address of the load is made from an integer (``"integer"``), is an
+    offset of the variable (``"offset"``) or is the integer one written to M0 by ``fx.rocdl.write_m0``
+    (``"m0"``).
     """
 
     # Chosen outside the kernel: a Python `if` inside it is traced as a branch of the kernel.
     as_offset = address == "offset"
+    by_m0 = address == "m0"
+
+    def _m0(dst):
+        return {"m0": fx.rocdl.write_m0(dst)} if by_m0 else {}
 
     def _destination(first):
         if as_offset:
@@ -68,7 +74,7 @@ def _launcher(address="integer"):
         copy_atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS32b(), 32)
         dst = _destination(first)
         with fx.region("load", mode="manual"):
-            fx.copy(copy_atom, src, dst, soffset=fx.Int32(0))  # the load into LDS
+            fx.copy(copy_atom, src, dst, soffset=fx.Int32(0), **_m0(dst))  # the load into LDS
         fx.rocdl.s_waitcnt(vmcnt=0)
         fx.barrier()
         total = fx.slice(_rows(first), (None, tid)).load() + fx.slice(_rows(second), (None, tid)).load()
@@ -116,3 +122,16 @@ def test_an_address_that_is_an_offset_of_its_variable_is_silent(recwarn):
     assert not _found(recwarn)
     (report,) = compiled.region_reports().values()
     assert "unscoped_lds_loads" not in report["regions"][0]
+
+
+@pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_mir_se"), reason="LLVM built without the fly-machine-op extension")
+def test_a_load_by_the_address_of_write_m0_is_told_without_a_warning(recwarn):
+    # Its author writes the wait (s_waitcnt vmcnt) that a scope would have made the compiler add.
+    compiled = _compile(_launcher(address="m0"))
+    assert not _found(recwarn)
+    (report,) = compiled.region_reports().values()
+    assert [item["cause"] for item in report["regions"][0]["unscoped_lds_loads"]] == ["m0"]
+    assert (
+        "1 load into LDS takes the address of fx.rocdl.write_m0 (fx.copy(m0=)), in a kernel with 2 LDS variables"
+        in rr.format_report(report)
+    )
