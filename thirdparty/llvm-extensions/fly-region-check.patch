@@ -1886,6 +1886,105 @@ index 000000000..fb3c7dac6
 +}
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="auto" "uniform-work-group-size" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave-gfx1250.ll b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave-gfx1250.ll
+new file mode 100644
+index 000000000..793266f50
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave-gfx1250.ll
+@@ -0,0 +1,93 @@
++; FlyDSL region modes, gfx1250: a barrier written in manual-mode code of a
++; work-group of one wave (32 lanes, wave32) is emitted. gfx1250 has split
++; barriers: s_barrier is lowered to s_barrier_signal and s_barrier_wait, and
++; the kernel source may write the split form (signal, signal_isfirst, wait)
++; itself. Each of them is kept in manual-mode code (flags 1); outside it such a
++; barrier synchronises nothing and is dropped, as without region modes (flags
++; 0, an "auto" region).
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/man.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/man. -o - %t/man.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
++; RUN: FileCheck --check-prefixes=JSON,JSON-KEPT %s < %t/man.plain.json
++; RUN: FileCheck --check-prefixes=JSON,JSON-KEPT %s < %t/man.split.json
++; RUN: FileCheck --check-prefixes=JSON,JSON-KEPT %s < %t/man.isfirst.json
++; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/auto.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/auto. -o - %t/auto.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
++; RUN: FileCheck --check-prefixes=JSON,JSON-AUTO %s < %t/auto.plain.json
++; RUN: FileCheck --check-prefixes=JSON,JSON-AUTO %s < %t/auto.split.json
++; RUN: FileCheck --check-prefixes=JSON,JSON-AUTO %s < %t/auto.isfirst.json
++
++; ASM-LABEL: plain:
++; ASM:            ; fly_region_begin id(1)
++; ASM-NEXT:       v_add_nc_u32_e32 v20, 7, v0
++; ASM-KEPT-NEXT:  s_barrier_signal -1
++; ASM-KEPT-NEXT:  s_barrier_wait -1
++; ASM-AUTO-NEXT:  ; wave barrier
++; ASM-NOT:        s_barrier
++; ASM:            ; fly_region_end id(1)
++
++; ASM-LABEL: split:
++; ASM:            ; fly_region_begin id(1)
++; ASM-NEXT:       v_add_nc_u32_e32 v20, 7, v0
++; ASM-KEPT-NEXT:  s_barrier_signal -1
++; ASM-KEPT-NEXT:  s_barrier_wait -1
++; ASM-AUTO-NEXT:  ; wave barrier
++; ASM-NOT:        s_barrier
++; ASM:            ; fly_region_end id(1)
++
++; ASM-LABEL: isfirst:
++; ASM:            ; fly_region_begin id(1)
++; ASM-KEPT:       s_barrier_signal_isfirst -1
++; ASM-KEPT:       s_barrier_wait -1
++; ASM-AUTO-NOT:   s_barrier
++; ASM:            ; fly_region_end id(1)
++
++; JSON:           "status": "ok",
++; JSON-NEXT:      "violations": [],
++; JSON-KEPT:      "asm": "s_barrier_signal{{(_isfirst)?}} -1",
++; JSON-KEPT:      "asm": "s_barrier_wait -1",
++; JSON-AUTO-NOT:  s_barrier
++
++define amdgpu_kernel void @plain(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %x = add i32 %tid, 7
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 20, i32 1)
++  call void @llvm.amdgcn.s.barrier()
++  %y = add i32 %x.p, %tid
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y, i32 21, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %y.p, ptr addrspace(1) %g
++  ret void
++}
++
++define amdgpu_kernel void @split(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %x = add i32 %tid, 7
++  %x.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %x, i32 20, i32 1)
++  call void @llvm.amdgcn.s.barrier.signal(i32 -1)
++  call void @llvm.amdgcn.s.barrier.wait(i16 -1)
++  %y = add i32 %x.p, %tid
++  %y.p = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %y, i32 21, i32 1)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %y.p, ptr addrspace(1) %g
++  ret void
++}
++
++define amdgpu_kernel void @isfirst(ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
++  %first = call i1 @llvm.amdgcn.s.barrier.signal.isfirst(i32 -1)
++  call void @llvm.amdgcn.s.barrier.wait(i16 -1)
++  %v = select i1 %first, i32 %tid, i32 7
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %v, ptr addrspace(1) %g
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="32,32" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll
 new file mode 100644
 index 000000000..d131cb61d
