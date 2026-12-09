@@ -18,6 +18,7 @@ import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import rocdl as mlir_rocdl
 from flydsl.compiler import jit_function
+from flydsl.runtime.device import get_rocm_arch
 
 region_mod = importlib.import_module("flydsl.expr.region")
 
@@ -28,6 +29,27 @@ pytestmark = [
 ]
 
 _VARIABLE, _HINT = "FLYDSL_REGION_MODE", "the region_mode hint"
+#: What a test compiles for when its subject is not specific to one architecture: wave64 CDNA and wave32 gfx1250.
+_ARCHS = ["gfx942", "gfx1250"]
+
+
+@pytest.fixture
+def arch():
+    """The architecture a test compiles for; a test of each of ``_ARCHS`` parametrizes it."""
+    return "gfx942"
+
+
+@pytest.fixture(autouse=True)
+def _arch(monkeypatch, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+
+
+def _wait():
+    """An instruction to fill a region with: a wait for the loads, which gfx1250 spells without ``s_waitcnt``."""
+    if str(get_rocm_arch()).startswith("gfx1250"):
+        fx.rocdl.s_wait_loadcnt(0)
+    else:
+        fx.rocdl.s_waitcnt(vmcnt=0)
 
 
 class _Stop(Exception):
@@ -47,7 +69,6 @@ def _launcher(body):
 
 
 def _environment(monkeypatch):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     for name in ("FLYDSL_REGION_REPORT", "FLYDSL_REGION_MODE", "FLYDSL_DUMP_IR"):
         monkeypatch.delenv(name, raising=False)
@@ -81,9 +102,9 @@ def _modes(regions) -> dict:
 def _two(a, n, hot="manual"):
     """One region written manual, one not written."""
     with fx.region("hot", mode=hot):
-        fx.rocdl.s_waitcnt(vmcnt=0)
+        _wait()
     with fx.region("cold"):
-        fx.rocdl.s_waitcnt(vmcnt=0)
+        _wait()
 
 
 # ──────────────────────────────────────────────────────────────
@@ -91,6 +112,7 @@ def _two(a, n, hot="manual"):
 # ──────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_1_a_name_in_a_switch_wins_over_star_auto(monkeypatch):
     for switch in ("*=auto,hot=manual", "hot=manual,*=auto"):
         _asm, regions = _prepare(monkeypatch, _two, env=switch)
@@ -102,6 +124,7 @@ def test_1_a_name_in_a_switch_wins_over_star_auto(monkeypatch):
     assert _modes(regions) == {"hot": "manual", "cold": "auto"}
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 @pytest.mark.parametrize("switch", ["*=auto", "auto"])
 def test_2_star_auto_also_switches_a_region_written_manual(monkeypatch, switch):
     _asm, written_auto = _prepare(monkeypatch, lambda a, n: _two(a, n, hot="auto"))
@@ -114,6 +137,7 @@ def test_2_star_auto_also_switches_a_region_written_manual(monkeypatch, switch):
         assert regions == written_auto
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_3_the_written_mode_wins_over_the_kernel_default(monkeypatch):
     _asm, regions = _prepare(monkeypatch, _two)
     assert _modes(regions) == {"hot": "manual", "cold": "auto"}
@@ -122,10 +146,11 @@ def test_3_the_written_mode_wins_over_the_kernel_default(monkeypatch):
     assert _modes(regions)["hot"] == "manual"
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_4_star_manual_is_the_default_of_a_region_without_a_written_mode(monkeypatch):
     def written_auto(a, n):
         with fx.region("warm", mode="auto"):
-            fx.rocdl.s_waitcnt(vmcnt=0)
+            _wait()
 
     for switch in ("*=manual", "manual"):
         _asm, regions = _prepare(monkeypatch, _two, env=switch)
@@ -152,6 +177,7 @@ _HINT_OPS = re.compile(r"rocdl\.sched\.(?:group\.)?barrier")
 _REFUSED = 'sched_group_barrier is a scheduling hint, and it is written in "manual"'
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_a_shared_helper_with_hints_is_refused_in_manual_code_without_the_block(monkeypatch):
     def body(a, n):
         with fx.region("hot", mode="manual"):
@@ -162,11 +188,12 @@ def test_a_shared_helper_with_hints_is_refused_in_manual_code_without_the_block(
     assert "drop_hints_in_manual()" in str(no.value)
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_drop_hints_in_manual_drops_the_hints_in_manual_code_only(monkeypatch):
     def reference(a, n):
         _shared_helper()
         with fx.region("hot", mode="manual"):
-            fx.rocdl.s_waitcnt(vmcnt=0)
+            _wait()
         _shared_helper()
 
     def migrated(a, n):
@@ -174,7 +201,7 @@ def test_drop_hints_in_manual_drops_the_hints_in_manual_code_only(monkeypatch):
             _shared_helper()  # auto code: emitted as without the block
             with fx.region("hot", mode="manual"):
                 _shared_helper()  # manual code: the three hints are dropped, sched_barrier(0) stays
-                fx.rocdl.s_waitcnt(vmcnt=0)
+                _wait()
         _shared_helper()
 
     ref, _regions = _prepare(monkeypatch, reference)
@@ -192,6 +219,7 @@ def test_drop_hints_in_manual_drops_the_hints_in_manual_code_only(monkeypatch):
     assert _modes(regions) == {"hot": "auto"} and len(_HINT_OPS.findall(hot)) == 4
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_a_hint_outside_the_block_is_still_refused_in_the_same_region(monkeypatch):
     def body(a, n):
         with fx.region("hot", mode="manual"):

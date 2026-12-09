@@ -42,9 +42,10 @@ def _compiler():
 
 
 @pytest.fixture
-def clean(monkeypatch, tmp_path):
-    """gfx942, a JIT cache of the test's own, no region switch from outside."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+def clean(request, monkeypatch, tmp_path):
+    """gfx942 (or the architecture a test parametrizes), a JIT cache of the test's own, no region switch from
+    outside."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", getattr(request, "param", "gfx942"))
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for switch in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(switch, raising=False)
@@ -128,6 +129,7 @@ def _compile_module(monkeypatch, path: Path, above: str, cache: Path):
     return report, line
 
 
+@pytest.mark.parametrize("clean", ["gfx942", "gfx1250"], indirect=True)
 def test_an_edit_above_a_region_moves_the_line_its_report_names(clean, monkeypatch):
     _compiler()
     path = clean / "moved.py"

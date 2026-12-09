@@ -105,6 +105,27 @@ def test_invalid_start(offset):
         reg.RegisterAllocator(reg.rocdl.VGPR32, offset)
 
 
+@pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
+def test_agpr_placement_is_rejected_where_there_are_no_agprs(arch, monkeypatch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+
+    def place_memory():
+        reg.RegisterAllocator(reg.rocdl.AGPR32, 0).allocate(fx.Float32)
+
+    def place_value():
+        reg.register_value(fx.Float32(1.0), reg.rocdl.AGPR32, start_idx=0)
+
+    for body in (place_memory, place_value):
+        with pytest.raises(ValueError, match=f"{arch} has no AGPRs"):
+            source_ir(body)
+
+    # VGPRs exist everywhere.
+    def place_vgpr():
+        reg.RegisterAllocator(reg.rocdl.VGPR32, 0).allocate(fx.Float32)
+
+    source_ir(place_vgpr)
+
+
 def test_storage_roundtrip_and_loop():
     @flyc.kernel
     def kernel(n: fx.Int32):

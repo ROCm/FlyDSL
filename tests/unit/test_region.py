@@ -25,6 +25,7 @@ from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH
 from flydsl.compiler.diagnostics import DSLCompileError
 from flydsl.compiler.llvm_options import internal_llvm_options
 from flydsl.experimental import register_allocation as reg
+from flydsl.runtime.device import get_rocm_arch
 
 torch = pytest.importorskip("torch")
 # ``flydsl.expr.region`` the attribute is the context manager; this is its module.
@@ -51,6 +52,39 @@ _ROWS, _COLS = 16, 64
 _CFG = {}
 #: The text of the inline asm of a variant.
 _ASM = {"asm": "s_nop 0"}
+#: What a test compiles for when its subject is not specific to one architecture: wave64 CDNA and wave32 gfx1250.
+_ARCHS = ["gfx942", "gfx1250"]
+#: The instructions the tests name, as each architecture spells them.
+_ISA = {
+    "gfx942": {
+        "load128": "global_load_dwordx4",
+        "load32": "global_load_dword",
+        "store32": "global_store_dword",
+        "wait": "s_waitcnt vmcnt(0) lgkmcnt(0)",
+    },
+    "gfx1250": {
+        "load128": "global_load_b128",
+        "load32": "global_load_b32",
+        "store32": "global_store_b32",
+        "wait": "s_wait_loadcnt 0x0",
+    },
+}
+#: For a test whose subject is the numbers of one architecture: ``compile_region`` on gfx942 only.
+_GFX942_ONLY = pytest.mark.parametrize("compile_region", ["gfx942"], indirect=True)
+
+
+def _xfail_on_gfx1250(reason):
+    """``compile_region`` on each of ``_ARCHS``, the gfx1250 build expected to fail for ``reason``."""
+    xfail = pytest.mark.xfail(reason=f"gfx1250: {reason}", strict=True)
+    return pytest.mark.parametrize("compile_region", ["gfx942", pytest.param("gfx1250", marks=xfail)], indirect=True)
+
+
+def _wait_for_loads():
+    """The wait an author writes for the loads before it: gfx1250 has no ``s_waitcnt``."""
+    if str(get_rocm_arch()).startswith("gfx1250"):
+        fx.rocdl.s_wait_loadcnt(0)
+    else:
+        fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
 
 
 # Plain helpers: Python decides at trace time which variant is traced.
@@ -99,7 +133,7 @@ def _kernel(A: fx.Tensor, C: fx.Tensor, tiled_copy: fx.TiledCopy, n: fx.Int32):
     def accumulate():
         fx.copy(copy_atom, thr_gA, rA)  # loop-invariant
         if _CFG.get("variant") == "wait_after_load":
-            fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+            _wait_for_loads()
         _sum(rC, rA)
 
     def in_region():
@@ -107,10 +141,10 @@ def _kernel(A: fx.Tensor, C: fx.Tensor, tiled_copy: fx.TiledCopy, n: fx.Int32):
             accumulate()
             if _CFG.get("variant") == "nested":
                 with fx.region("inner"):
-                    fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+                    _wait_for_loads()
             if _CFG.get("variant") == "loop":
                 for _ in range(n):
-                    fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+                    _wait_for_loads()
             if _CFG.get("variant") == "branch":
                 # A branch on a device value, as the wave that issues a load is picked in a loop body.
                 if (tid >> 4) == n:
@@ -154,13 +188,14 @@ def _launch(A: fx.Tensor, C: fx.Tensor, n: fx.Int32, stream: fx.Stream = fx.Stre
     _kernel(A, C, tiled_copy, n).launch(grid=(_ROWS // tile_m, _COLS // tile_n, 1), block=(4 * 16, 1, 1), stream=stream)
 
 
-@pytest.fixture
-def compile_region(monkeypatch, tmp_path):
+@pytest.fixture(params=_ARCHS)
+def compile_region(request, monkeypatch, tmp_path):
     """compile(region=..., variant=..., hints=...) -> the compiled function.
 
-    ``.counter["n"]`` counts real compiles, ``.counter["ir"]`` is the IR text the last one was given.
+    ``.counter["n"]`` counts real compiles, ``.counter["ir"]`` is the IR text the last one was given, ``.arch``
+    the architecture it compiles for.
     """
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", request.param)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT", "FLYDSL_DUMP_IR", "COMPILE_ONLY"):
@@ -190,6 +225,7 @@ def compile_region(monkeypatch, tmp_path):
 
     compile.counter = counter
     compile.cache = tmp_path / "cache"
+    compile.arch = request.param
     return compile
 
 
@@ -316,7 +352,8 @@ def test_an_instruction_moved_out_of_its_loop_is_reported(compile_region, monkey
     author writes it before the loop.
     """
     monkeypatch.setenv("FLYDSL_REGION_MODE", "manual")
-    moved = r"moved: 'global_load_dwordx4 .*' in bb\.\d+ \(load\.as1\) was written inside a loop and is outside it"
+    load = _ISA[compile_region.arch]["load128"]
+    moved = rf"moved: '{load} .*' in bb\.\d+ \(load\.as1\) was written inside a loop and is outside it"
     with pytest.raises(flydsl.RegionError, match=moved):
         compile_region(variant="no_region")
     assert not list(compile_region.cache.rglob("*.pkl"))
@@ -349,7 +386,8 @@ def test_a_wait_in_a_manual_region_is_in_the_report_with_who_wrote_it(compile_re
 
         # The author writes the wait: it is the author's, the compiler adds none, and nothing warns.
         (body,) = _only_report(compile_region(region={"mode": "manual"}, variant="wait_after_load"))["regions"]
-    assert [(p["asm"], p["origin"]) for p in body["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    wait = _ISA[compile_region.arch]["wait"]
+    assert [(p["asm"], p["origin"]) for p in body["added_lines"]] == [(wait, "author")]
     assert body["status"] == "ok" and body["added"]["waits"] == 0
 
 
@@ -429,8 +467,9 @@ def test_a_switch_that_names_no_region_is_an_error_for_the_hint_and_a_warning_fo
         region_mod.check_switch_names({"region_mode": "mma.2=manual"}, ["mma", "mma", "epi"])
 
 
-def test_current_mode_is_the_mode_of_the_innermost_region(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_current_mode_is_the_mode_of_the_innermost_region(monkeypatch, tmp_path, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -447,7 +486,7 @@ def test_current_mode_is_the_mode_of_the_innermost_region(monkeypatch, tmp_path)
         with fx.region("a"):
             note("auto region")
         with fx.region("m", mode="manual"):
-            fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+            _wait_for_loads()
             note("manual region")
         C[tid] = x
 
@@ -490,11 +529,12 @@ def test_inline_asm_in_a_manual_region_is_one_entry_of_the_listing(compile_regio
     assert body["status"] == "ok" and "inlineasm" in _asm(body)
 
 
-def test_an_error_code_generation_reports_without_failing_is_a_compile_error(monkeypatch, tmp_path):
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_an_error_code_generation_reports_without_failing_is_a_compile_error(monkeypatch, tmp_path, arch):
     """Code generation can report an error and still finish, here for an inline asm operand that asks for a
     register the target does not have. A compile with a region turns that report into a ``DSLCompileError``
     that carries it, instead of handing back an object that is not the code written."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -527,6 +567,10 @@ def _parts(report: dict, name: str) -> dict:
     return {r.get("part", "0"): r for r in report["regions"] if r.get("name") == name}
 
 
+@_xfail_on_gfx1250(
+    "per-lane branch lowering on gfx10.3+: SIOptimizeExecMasking forms a v_cmpx outside the region that carries "
+    "the region's tag, and the checker reports it as moved out of the region (a documented limitation)"
+)
 def test_a_manual_region_may_hold_a_branch(compile_region):
     """The region is checked and reported per block; each block is named by its place in the source."""
     report = _only_report(compile_region(region={"mode": "manual"}, variant="branch"))
@@ -562,7 +606,8 @@ def test_regions_nest_and_the_inner_one_overrides(compile_region):
     outer = _parts(report, "body")
     assert inner["parent"] == next(iter(outer.values()))["id"] and inner["mode"] == "auto"
     assert list(outer) == ["0", "0+1"], "the outer region is the stretches before and after the inner one"
-    assert [(p["asm"], p["origin"]) for p in inner["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
+    wait = _ISA[compile_region.arch]["wait"]
+    assert [(p["asm"], p["origin"]) for p in inner["added_lines"]] == [(wait, "author")]
     # A manual region inside an auto one: the override of one region by name.
     report = _only_report(compile_region(variant="nested", hints={"region_mode": "inner=manual"}))
     assert {r["mode"] for r in _parts(report, "inner").values()} == {"manual"}
@@ -670,10 +715,10 @@ def _two_kernels_in_one_launch(second_written):
     return compile
 
 
-@pytest.fixture
-def two_kernels(monkeypatch, tmp_path):
+@pytest.fixture(params=_ARCHS)
+def two_kernels(request, monkeypatch, tmp_path):
     """The environment of a compile of ``_two_kernels_in_one_launch``; the list counts its real compiles."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", request.param)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT", "COMPILE_ONLY"):
@@ -754,7 +799,7 @@ def test_a_placed_fragment_is_loaded_into_its_registers_in_a_manual_region(compi
     assert report["status"] == "ok"
     # The load goes into the placed registers.
     (body,) = report["regions"]
-    assert body["listing"][0]["asm"].startswith("global_load_dwordx4 v[40:43]")
+    assert body["listing"][0]["asm"].startswith(_ISA[compile_region.arch]["load128"] + " v[40:43]")
 
 
 def test_a_placed_fragment_that_is_zero_filled_and_carried_through_a_loop(compile_region):
@@ -925,10 +970,11 @@ def _compile_pointer_loads(written, mode):
     return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 @pytest.mark.parametrize("written", ["twice", "unused"])
-def test_a_load_the_front_end_merges_or_deletes_is_reported(monkeypatch, tmp_path, written):
+def test_a_load_the_front_end_merges_or_deletes_is_reported(monkeypatch, tmp_path, written, arch):
     """The front end merges identical loads and deletes unused ones before LLVM tags anything: counted instead."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -943,7 +989,7 @@ def test_a_load_the_front_end_merges_or_deletes_is_reported(monkeypatch, tmp_pat
 
     # Written once it is emitted and nothing is reported; in an auto region the load is the compiler's.
     (region,) = _only_report(_compile_pointer_loads("once", "manual"))["regions"]
-    assert region["status"] == "ok" and _asm(region).count("global_load_dword") == 1
+    assert region["status"] == "ok" and _asm(region).count(_ISA[arch]["load32"]) == 1
     (region,) = _only_report(_compile_pointer_loads(written, "auto"))["regions"]
     assert region["status"] == "ok"
 
@@ -983,9 +1029,10 @@ def _compile_stores_in_two_arms(same_value, constants=False):
     ],
     ids=["same-value-in-both-arms", "constants-in-both-arms", "two-identical-loads", "unused-load"],
 )
-def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monkeypatch, tmp_path, kind, build):
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monkeypatch, tmp_path, kind, build, arch):
     """The front end merges two accesses into one or deletes one: the message names the causes and their cures."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -998,8 +1045,9 @@ def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monk
     assert "use the value of a deleted one" in text
 
 
-def test_arms_that_store_different_computed_values_stay_two_stores(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_arms_that_store_different_computed_values_stay_two_stores(monkeypatch, tmp_path, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -1008,9 +1056,10 @@ def test_arms_that_store_different_computed_values_stay_two_stores(monkeypatch, 
     report = _only_report(_compile_stores_in_two_arms(same_value=False))
     parts = _parts(report, "body")
     assert report["status"] == "ok"
-    assert [_asm(parts[arm]).count("global_store_dword") for arm in ("0.then.0", "0.else.0")] == [1, 1]
+    assert [_asm(parts[arm]).count(_ISA[arch]["store32"]) for arm in ("0.then.0", "0.else.0")] == [1, 1]
 
 
+@_GFX942_ONLY
 def test_the_waves_per_simd_of_the_kernel_are_in_the_report(compile_region):
     """The register count of the whole kernel decides how many waves a SIMD holds."""
 
@@ -1026,9 +1075,10 @@ def test_the_waves_per_simd_of_the_kernel_are_in_the_report(compile_region):
     assert occupancy(64) == (68, 0, 7)
 
 
-def test_the_lds_of_a_launch_limits_its_waves_per_simd(monkeypatch, tmp_path):
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_the_lds_of_a_launch_limits_its_waves_per_simd(monkeypatch, tmp_path, arch):
     """Two work-group sizes of one kernel: other waves per SIMD, the same waves by its registers."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -1165,8 +1215,9 @@ def _compile_class_level_queries(seen, hint):
     return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
-def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):

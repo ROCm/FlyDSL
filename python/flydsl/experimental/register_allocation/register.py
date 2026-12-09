@@ -238,6 +238,27 @@ class RegisterAllocator(Arena):
         return Storage[storable](ptr)
 
 
+# Targets with accumulation registers (AGPRs): CDNA1 to CDNA4. gfx1250 and the RDNA targets have none.
+_AGPR_ARCHES = ("gfx908", "gfx90a", "gfx94", "gfx95")
+
+
+def _check_register_class_exists(register_class: RegisterClass):
+    """Rejects a placement in AGPRs on a target that has none, before LLVM is reached.
+
+    LLVM has no such register to place the value in and stops with an assertion instead of a message.
+    """
+    if not register_class.name.startswith("AGPR"):
+        return
+    from ...compiler.backends import current_target
+
+    arch = current_target().arch
+    if not arch.startswith(_AGPR_ARCHES):
+        raise ValueError(
+            f"{arch} has no AGPRs, so a value cannot be placed in {register_class.name}. "
+            "fix: place it in VGPRs (reg.rocdl.VGPR32); AGPRs exist on gfx908, gfx90a, gfx942 and gfx950"
+        )
+
+
 @dsl_loc_tracing
 def register_place(
     storage,
@@ -264,6 +285,7 @@ def register_place(
         raise TypeError("register_class must be a RegisterClass descriptor")
     if isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31:
         raise ValueError("start_idx must be a nonnegative int32 register class index")
+    _check_register_class_exists(register_class)
 
     value = as_ir_value(storage)
     if not hasattr(value.type, "address_space") or not is_generic_address_space(
@@ -311,6 +333,7 @@ def register_value(
 
     if isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31:
         raise ValueError("start_idx must be a nonnegative int32 register class index")
+    _check_register_class_exists(register_class)
 
     ir_value = as_ir_value(value)
     if not hasattr(ir_value.type, "address_space"):

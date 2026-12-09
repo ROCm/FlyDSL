@@ -43,9 +43,13 @@ def launch_gemm_bf16(
     cluster_n: Constexpr[int] = 1,
     tdm_balance: Constexpr[int] = 0,
     wmma_b2b: Constexpr[int] = 0,
+    manual_k_loop: Constexpr[int] = 0,
 ):
     """Requires N % tile_n == 0, K % 8 == 0 and ceil(K / tile_k) >= num_buffers - 1; M is clamped per tile, and when
-    tile_k does not divide K the last K-tile is clamped by the TDM K extent (the hardware zero-fills A and B past K)."""
+    tile_k does not divide K the last K-tile is clamped by the TDM K extent (the hardware zero-fills A and B past K).
+
+    ``manual_k_loop=1`` writes the steady-state K-tile body as the manual region ``"k_loop"``: it is emitted in the
+    written order, its scheduling hints are dropped, and the region checker verifies it (``fx.region``)."""
     WMMA_M = WMMA_N = 16
     WMMA_K = 32
     WAVE = 32
@@ -259,7 +263,12 @@ def launch_gemm_bf16(
         for kt in range(n_steady):
             buf = _bidx(_buf_ptr(kt % num_buffers))
             pipeline_fence(outstanding=TDM_PW * (num_buffers - 2), use_cluster=False)
-            compute_ktile(buf, kt + (num_buffers - 1))
+            if const_expr(manual_k_loop):
+                with fx.region("k_loop", mode="manual"):
+                    with fx.region.drop_hints_in_manual():
+                        compute_ktile(buf, kt + (num_buffers - 1))
+            else:
+                compute_ktile(buf, kt + (num_buffers - 1))
             if const_expr(use_cluster) and kt % num_buffers == num_buffers - 1:
                 cluster.cluster_barrier()
         for j in range_constexpr(num_buffers - 1):

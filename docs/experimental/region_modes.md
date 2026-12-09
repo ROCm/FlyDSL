@@ -507,13 +507,49 @@ Before anything is compiled, Python's rule applies: an unknown keyword, or an ar
 | a switch that is not a string (a `TypeError`) | `the region_mode hint: expected a string such as "manual" or "*=auto,mma=manual", got ...` |
 | a name in the `region_mode` hint that is no region of the compile | `the region_mode hint: no region is named 'qk'; ...` (in `FLYDSL_REGION_MODE` a `RegionWarning`) |
 
+## gfx1250
+
+gfx1250 is wave32 and uses WMMA instead of MFMA, so the CDNA examples need a port; `01-written_order.py` has
+a gfx1250 form (16x16x32 bf16 `fx.rocdl.WMMA`, one wave32, `fx.rocdl.BufferCopy128b` loads), picked from the
+resolved target. Device runs on gfx1250 so far are for that example and for experiments, not a full suite.
+
+What works in a `"manual"` region on gfx1250:
+
+- WMMA through `fx.gemm`, with one `fx.copy` per atom (a 16-value bf16 fragment is two 128-bit loads).
+- TDM copies, buffer loads and stores, and global loads.
+- Runtime loops (`fx.range(...)`, not unrolled) and loops written with `fx.range_constexpr`.
+- VGPR placement (`reg.rocdl.VGPR32`) with `reg.register_place` and `reg.register_value`.
+- The hot-loop pattern of the bf16 GEMM (TDM loads into LDS, barriers, WMMA) as a region around the loop body.
+- Compiler-inserted padding (`s_delay_alu`, `s_clause`, `s_set_vgpr_msb`, `v_nop`, `s_wait_alu`) is classified as
+  padding, not as a created instruction. Padding that carries the tag of a region instruction and stands outside
+  the region (such as `s_wait_xcnt`, which was already padding) is not reported as moved out of the region.
+- A single-wave workgroup keeps its split barriers in manual code.
+- The bf16 GEMM has an opt-in `manual_k_loop=1`, which writes the steady-state K-tile body as the manual region
+  `"k_loop"`.
+
+Known limits, none of them fixed by region modes:
+
+- A branch on a per-lane value inside a manual region is refused (the `v_cmpx` that fuses the compare with the
+  lane mask is not recognised); a wave-uniform branch works.
+- The checker does not yet cover the gfx1250-specific memory instructions (`ds_load_tr*`, async and cluster
+  loads): the checker does not know them yet.
+- VOPD dual issue is not formed in manual code.
+- gfx1250 has no AGPRs: placing a value in `reg.rocdl.AGPR32` is a `ValueError` at trace time.
+- The whole bf16 GEMM kernel in manual mode is refused: the workgroup-id instructions the compiler builds
+  without a tag (`s_add_co_i32` and others) can be reported as `moved out of the region ... lost its tag on the
+  way` when an address add of the same opcode was folded. Write the region around the steady-state K loop
+  (`manual_k_loop=1`), which is the supported pattern.
+- Examples 00, 02 and 03 are not ported; they stay gfx942 only.
+
 ## Limits
 
-- Targets: gfx942 on the device, gfx950 compile only. `tests/unit/test_region_examples.py` compiles the
-  examples for both; with a gfx942 device the examples also run their kernels and compare the output with torch.
+- Targets: gfx942 on the device, gfx950 compile only, gfx1250 on the device for the cases in section "gfx1250".
+  `tests/unit/test_region_examples.py` compiles the examples for gfx942 and gfx950, and the ones with a gfx1250
+  form (`01-written_order.py`) also for gfx1250; with a gfx942 device the examples also run their kernels and
+  compare the output with torch.
   On gfx1250 a `"manual"` region keeps its order, and dual-issue pairing is kept out of it.
 - gfx1250: a `"manual"` region with a branch on a per-lane value (`if tid < n:`) is refused with `order: moved
-  out of the region: ... s_wait_xcnt 0x0` and `... v_cmpx_gt_i32_e32 ...`. The emitted code is in the written
+  out of the region: ... v_cmpx_gt_i32_e32 ...`. The emitted code is in the written
   order; the checker does not recognise the compare that is fused with the write of the lane mask. A branch on a
   wave-uniform value (`if wave == w:`) works there.
 - A region fixes its own instructions, not the `"auto"` code around it: a placement, the fences and the region's

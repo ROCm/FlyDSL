@@ -919,7 +919,7 @@ index 2c316456d..31c2e9665 100644
    const GCNSubtarget &ST = DAGInstrs->MF.getSubtarget<GCNSubtarget>();
    TII = ST.getInstrInfo();
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
-index e8c42bd05..65196cadb 100644
+index e8c42bd05..ae030345a 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
 @@ -12,6 +12,7 @@
@@ -935,9 +935,9 @@ index e8c42bd05..65196cadb 100644
    }
  
 +  // FlyDSL extension: a barrier written in manual-mode code is emitted, as
-+  // every instruction written there is.
++  // every instruction written there is: s_barrier, and the split signal and
++  // wait it is lowered to here on targets with split barriers.
 +  if (IsWorkgroupScope && IsSingleWaveWG &&
-+      I.getIntrinsicID() == Intrinsic::amdgcn_s_barrier &&
 +      AMDGPU::isFlyManualTag(I.getDebugLoc()))
 +    IsSingleWaveWG = false;
 +

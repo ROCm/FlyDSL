@@ -37,11 +37,19 @@ pytestmark = [
 ]
 
 _HEAD = "a fx.copy or fx.gemm in a manual region is several atom calls"
+#: What a test compiles for when its subject is not specific to one architecture: wave64 CDNA and wave32 gfx1250.
+_ARCHS = ["gfx942", "gfx1250"]
+
+
+@pytest.fixture
+def arch():
+    """The architecture a test compiles for; a test of each of ``_ARCHS`` parametrizes it."""
+    return "gfx942"
 
 
 @pytest.fixture(autouse=True)
-def _compile_alone(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+def _compile_alone(monkeypatch, tmp_path, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for switch in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(switch, raising=False)
@@ -83,6 +91,7 @@ def _line_of(code: str) -> str:
     return f"test_region_atom_calls.py:{number}"
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_a_copy_of_four_atoms_in_a_manual_region_warns_with_its_count_and_the_cure():
     with pytest.warns(rr.RegionWarning) as caught:
         compiled = _compile(_launcher("four", "manual"))
@@ -97,6 +106,7 @@ def test_a_copy_of_four_atoms_in_a_manual_region_warns_with_its_count_and_the_cu
     assert report["regions"][0]["atom_calls"] == [{"op": "fx.copy", "src": where, "ops": 1, "calls": 4}]
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_copies_of_one_atom_each_give_no_finding(recwarn):
     compiled = _compile(_launcher("one", "manual"))
     assert not [w for w in recwarn if _HEAD in str(w.message)]
@@ -104,11 +114,13 @@ def test_copies_of_one_atom_each_give_no_finding(recwarn):
     assert "atom_calls" not in report["regions"][0]
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_an_auto_region_is_the_compiler_to_expand(recwarn):
     _compile(_launcher("four", "auto"))
     assert not [w for w in recwarn if _HEAD in str(w.message)]
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_a_disk_cache_hit_gives_the_same_warning(monkeypatch):
     compiles = []
     real = jit_function.MlirCompiler.compile.__func__
