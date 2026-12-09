@@ -21,6 +21,9 @@ pytestmark = [pytest.mark.l2_device, pytest.mark.rocm_lower]
 import flydsl.compiler as flyc  # noqa: E402,I001
 import flydsl.expr as fx  # noqa: E402
 
+from flydsl._mlir._mlir_libs import _mlirDialectsFly  # noqa: E402
+from flydsl.compiler import region_report as rr  # noqa: E402
+from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH  # noqa: E402
 from flydsl.runtime.device import get_rocm_arch  # noqa: E402
 from kernels.gemm.gemm_bf16_gfx1250 import launch_gemm_bf16  # noqa: E402
 from tests.test_common import run_perftest  # noqa: E402
@@ -67,6 +70,7 @@ def _build_case(
     const_val=None,
     tdm_balance=0,
     wmma_b2b=0,
+    manual_k_loop=0,
 ):
     """Inputs, a make_args(stream) thunk, the f32 reference, and tolerances."""
     if (N // tile_n) % cluster_n:
@@ -104,6 +108,7 @@ def _build_case(
             cluster_n,
             tdm_balance,
             wmma_b2b,
+            manual_k_loop,
         )
 
     # bf16/f16 inputs with f32 accumulation: error grows with sqrt(K).
@@ -175,6 +180,32 @@ def test_gemm_dtypes(dtype):
 def test_gemm_cluster(cluster_m, cluster_n):
     # 4 M-tiles x 4 N-tiles so every cluster shape has real peers to span.
     _run_case(64, 512, 512, 16, 128, 128, 1, 2, 2, cluster_m=cluster_m, cluster_n=cluster_n)
+
+
+def _has_region_modes_switch() -> bool:
+    try:
+        previous = _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, False)
+        _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, previous)
+        return True
+    except RuntimeError:
+        return False
+
+
+@pytest.mark.skipif(not _has_region_modes_switch(), reason="LLVM built without the fly-region-modes extension")
+def test_gemm_manual_k_loop():
+    """The steady-state K-tile body as a manual region: correct, checked, and emitted in the written order."""
+    _c, _make_args, compiled = _run_case(128, 128, 512, 128, 128, 128, 2, 2, 2, manual_k_loop=1)
+    (report,) = compiled.region_reports().values()
+    rr.check_report(report)  # the compile raised no RegionError; the report it kept agrees
+    parts = [entry for entry in report["regions"] if entry.get("name") == "k_loop"]
+    assert parts, rr.format_report(report)
+    for part in parts:
+        assert part["mode"] == "manual" and part["status"] == "ok", rr.format_report(report)
+        order = part["order"]
+        assert order["result"] == "ok", rr.format_report(report)
+        # "removed" holds what was folded away (allowed); "created" the compiler's own instructions.
+        for kind in ("reordered", "moved_out", "duplicated"):
+            assert not order.get(kind), rr.format_report(report)
 
 
 def _parse_csv_ints(value, n, name):
