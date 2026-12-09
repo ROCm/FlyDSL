@@ -21,10 +21,10 @@ index 4ce5b2f52..677f9c6ec 100644
  #endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 new file mode 100644
-index 000000000..dbeafee6a
+index 000000000..e304d62e8
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
-@@ -0,0 +1,1395 @@
+@@ -0,0 +1,1427 @@
 +//===- AMDGPUFlyRegionCheck.cpp - FlyDSL region checker -------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -913,9 +913,38 @@ index 000000000..dbeafee6a
 +  }
 +};
 +
-+bool isPadding(const MachineInstr &MI) {
++/// A wait: a wait counter, or a wait for an ALU dependency (s_wait_alu).
++bool isWait(const MachineInstr &MI) {
 +  return SIInstrInfo::isWaitcnt(MI.getOpcode()) ||
-+         MI.getOpcode() == AMDGPU::S_NOP;
++         MI.getOpcode() == AMDGPU::S_WAITCNT_DEPCTR;
++}
++
++/// What the compiler adds for the hardware, wherever its location points: a
++/// wait, a nop, and on GFX11 and later the instructions that describe the code
++/// behind them (s_delay_alu, s_clause, s_set_vgpr_msb). Of these the author
++/// writes only waits and s_nop.
++bool isPadding(const MachineInstr &MI) {
++  switch (MI.getOpcode()) {
++  case AMDGPU::S_NOP:
++  case AMDGPU::V_NOP_e32:
++  case AMDGPU::S_DELAY_ALU:
++  case AMDGPU::S_CLAUSE:
++  case AMDGPU::S_SET_VGPR_MSB:
++    return true;
++  default:
++    return isWait(MI);
++  }
++}
++
++/// True for padding that the author wrote: a wait or an s_nop under the tag
++/// of one written in the kernel source. The compiler gives what it adds the
++/// location, and so the tag, of an instruction near it.
++bool isWrittenPadding(const MachineInstr &MI, const MDTuple *Table) {
++  StringRef IR = tagDescription(Table, AMDGPU::getFlyTag(MI));
++  return (MI.getOpcode() == AMDGPU::S_NOP ||
++          SIInstrInfo::isWaitcnt(MI.getOpcode())) &&
++         (IR.starts_with("llvm.amdgcn.s.wait") ||
++          IR.starts_with("llvm.amdgcn.s.nop"));
 +}
 +
 +const DILocation *tagOriginal(const MDTuple *Table, unsigned K) {
@@ -1162,15 +1191,16 @@ index 000000000..dbeafee6a
 +      unsigned Tag = AMDGPU::getFlyTag(*MI);
 +      std::string Text = Asm.print(*MI);
 +      if (isPadding(*MI)) {
-+        StringRef IR = tagDescription(Table, Tag);
 +        Pad P;
 +        P.AfterPos = Pos;
 +        P.K = Tag;
 +        P.Asm = Text;
-+        P.Author = IR.starts_with("llvm.amdgcn.s.wait") ||
-+                   IR.starts_with("llvm.amdgcn.s.nop");
++        P.Author = isWrittenPadding(*MI, Table);
 +        E.Padding.push_back(std::move(P));
-+        ++(MI->getOpcode() == AMDGPU::S_NOP ? E.Nops : E.Waits);
++        if (MI->getOpcode() == AMDGPU::S_NOP)
++          ++E.Nops;
++        else if (isWait(*MI))
++          ++E.Waits;
 +        continue;
 +      }
 +      ++Pos;
@@ -1248,12 +1278,14 @@ index 000000000..dbeafee6a
 +        Entries[Index].Removed.push_back({-1, Tag, "", ""});
 +  }
 +
-+  // An instruction of a region that is now outside of it.
++  // An instruction of a region that is now outside of it. Not padding that
++  // the compiler added: it has the tag of an instruction near it.
 +  for (const Span &S : Spans)
 +    for (MachineInstr *MI : S.Insts) {
 +      unsigned Tag = AMDGPU::getFlyTag(*MI);
 +      auto HR = Snap.HomeRegion.find(Tag);
-+      if (!Tag || HR == Snap.HomeRegion.end() || HR->second == S.Region)
++      if (!Tag || HR == Snap.HomeRegion.end() || HR->second == S.Region ||
++          (isPadding(*MI) && !isWrittenPadding(*MI, Table)))
 +        continue;
 +      auto RE = RegionEntry.find(HR->second);
 +      if (RE == RegionEntry.end())
@@ -2178,6 +2210,88 @@ index 000000000..9418e4394
 +  bb.2:
 +    S_ENDPGM 0
 +...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-padding-gfx1250.mir b/llvm/test/CodeGen/AMDGPU/fly-region-check-padding-gfx1250.mir
+new file mode 100644
+index 000000000..5a729f918
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-check-padding-gfx1250.mir
+@@ -0,0 +1,76 @@
++# FlyDSL region checker, gfx1250: what the compiler adds for the hardware is
++# padding, wherever it is and whatever location it was given. A v_nop of the
++# hazard recognizer and an s_wait_alu (s_waitcnt_depctr) are listed under
++# "padding", not as instructions the compiler created. A wait the compiler
++# added behind the region with the location, and so the tag, of an instruction
++# of the region (here s_wait_xcnt and s_wait_alu) is not an instruction of the
++# region that moved out of it.
++#
++# RUN: rm -rf %t && mkdir %t
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -run-pass=amdgpu-fly-region-snapshot,amdgpu-fly-region-check -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ %s -o /dev/null
++# RUN: FileCheck %s < %t/padded.json
++
++# CHECK:      "status": "ok",
++# CHECK-NEXT: "violations": [],
++# CHECK:      "regions": [
++# CHECK:       "status": "ok",
++# CHECK:        "moved_out": [],
++# CHECK:        "created": []
++# CHECK:       "instructions": 2,
++# CHECK-NEXT:  "waits": 1,
++# CHECK-NEXT:  "nops": 0,
++# CHECK:       "padding": [
++# CHECK-NEXT:   {
++# CHECK-NEXT:    "after_pos": -1,
++# CHECK-NEXT:    "asm": "v_nop",
++# CHECK-NEXT:    "origin": "compiler",
++# CHECK-NEXT:    "for_pos": 0
++# CHECK-NEXT:   },
++# CHECK-NEXT:   {
++# CHECK-NEXT:    "after_pos": 0,
++# CHECK-NEXT:    "asm": "s_wait_alu 0xffe3",
++# CHECK-NEXT:    "origin": "compiler",
++# CHECK-NEXT:    "for_pos": 1
++# CHECK-NEXT:   }
++# CHECK-NEXT:  ]
++
++--- |
++  define amdgpu_kernel void @padded() #0 !dbg !3 !amdgpu.fly.tags !6 {
++    ret void
++  }
++  attributes #0 = { "amdgpu-fly-regions"="manual" }
++  !llvm.dbg.cu = !{!0}
++  !llvm.module.flags = !{!2}
++  !0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, producer: "flydsl", isOptimized: true, runtimeVersion: 0, emissionKind: NoDebug)
++  !1 = !DIFile(filename: "<fly-region>", directory: ".")
++  !2 = !{i32 2, !"Debug Info Version", i32 3}
++  !3 = distinct !DISubprogram(name: "padded", scope: !1, file: !1, type: !4, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)
++  !4 = !DISubroutineType(types: !5)
++  !5 = !{}
++  !6 = !{!7, !9, !10}
++  !7 = !DILexicalBlockFile(scope: !3, file: !8, discriminator: 0)
++  !8 = !DIFile(filename: "<fly-region-tags>", directory: ".")
++  !9 = !{i32 1, i32 1, !"load.as1", null, i32 0, i32 1}
++  !10 = !{i32 2, i32 1, !"add", null, i32 0, i32 2}
++  !12 = !DILocation(line: 1, column: 1, scope: !7)
++  !13 = !DILocation(line: 2, column: 1, scope: !7)
++...
++---
++name:            padded
++tracksRegLiveness: true
++machineFunctionInfo:
++  isEntryFunction: true
++body:             |
++  bb.0:
++    liveins: $vgpr0, $sgpr0_sgpr1
++
++    FLY_REGION_BEGIN 1, 1
++    V_NOP_e32 implicit $exec
++    renamable $vgpr1 = GLOBAL_LOAD_DWORD_SADDR $sgpr0_sgpr1, $vgpr0, 0, 0, implicit $exec, debug-location !12 :: (load (s32), addrspace 1)
++    S_WAITCNT_DEPCTR 65507, debug-location !13
++    renamable $vgpr2 = V_ADD_U32_e32 1, $vgpr0, implicit $exec, debug-location !13
++    FLY_REGION_END 1
++    S_WAIT_XCNT 0, debug-location !13
++    S_WAITCNT_DEPCTR 65507, debug-location !13
++    S_ENDPGM 0
++...
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-region.ll b/llvm/test/CodeGen/AMDGPU/fly-region-check-region.ll
 new file mode 100644
 index 000000000..493a4bceb
@@ -2401,6 +2515,118 @@ index 000000000..1b45eaa05
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 +attributes #1 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="auto" }
 +attributes #2 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-written-wait.mir b/llvm/test/CodeGen/AMDGPU/fly-region-check-written-wait.mir
+new file mode 100644
+index 000000000..5c47c0300
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-check-written-wait.mir
+@@ -0,0 +1,106 @@
++# FlyDSL region checker: padding the compiler adds may carry the tag of an
++# instruction of a region and stand outside it (it borrowed the location of a
++# neighbour); it is not reported as moved out. A wait that the author wrote in
++# a manual region is no such padding: under its own tag outside the region it
++# is reported under "moved_out", on gfx942 (s_waitcnt) and on gfx1250
++# (s_wait_loadcnt). Behind the region stand the author's wait (tag 2) and a
++# compiler wait with the tag of the add (tag 1); only the first is listed.
++#
++# RUN: rm -rf %t && split-file %s %t
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=amdgpu-fly-region-snapshot,amdgpu-fly-region-check -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ %t/gfx942.mir -o /dev/null
++# RUN: FileCheck --check-prefixes=CHECK,GFX942 %s < %t/written.json
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -run-pass=amdgpu-fly-region-snapshot,amdgpu-fly-region-check -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ %t/gfx1250.mir -o /dev/null
++# RUN: FileCheck --check-prefixes=CHECK,GFX1250 %s < %t/written.json
++
++# CHECK:          "regions": [
++# CHECK:           "status": "violation",
++# CHECK:            "moved_out": [
++# CHECK-NEXT:        {
++# CHECK-NEXT:         "pos": -1,
++# CHECK-NEXT:         "k": 2,
++# GFX942-NEXT:        "asm": "s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)",
++# GFX1250-NEXT:       "asm": "s_wait_loadcnt 0x0",
++# CHECK-NEXT:         "by": "now in bb.0",
++# GFX942-NEXT:        "ir": "llvm.amdgcn.s.waitcnt"
++# GFX1250-NEXT:       "ir": "llvm.amdgcn.s.wait.loadcnt"
++# CHECK-NEXT:        }
++# CHECK-NEXT:       ],
++
++#--- gfx942.mir
++--- |
++  define amdgpu_kernel void @written() #0 !dbg !3 !amdgpu.fly.tags !6 {
++    ret void
++  }
++  attributes #0 = { "amdgpu-fly-regions"="manual" }
++  !llvm.dbg.cu = !{!0}
++  !llvm.module.flags = !{!2}
++  !0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, producer: "flydsl", isOptimized: true, runtimeVersion: 0, emissionKind: NoDebug)
++  !1 = !DIFile(filename: "<fly-region>", directory: ".")
++  !2 = !{i32 2, !"Debug Info Version", i32 3}
++  !3 = distinct !DISubprogram(name: "written", scope: !1, file: !1, type: !4, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)
++  !4 = !DISubroutineType(types: !5)
++  !5 = !{}
++  !6 = !{!7, !9, !10}
++  !7 = !DILexicalBlockFile(scope: !3, file: !8, discriminator: 0)
++  !8 = !DIFile(filename: "<fly-region-tags>", directory: ".")
++  !9 = !{i32 1, i32 1, !"add", null, i32 0, i32 2}
++  !10 = !{i32 2, i32 1, !"llvm.amdgcn.s.waitcnt", null, i32 0, i32 1}
++  !12 = !DILocation(line: 1, column: 1, scope: !7)
++  !13 = !DILocation(line: 2, column: 1, scope: !7)
++...
++---
++name:            written
++tracksRegLiveness: true
++machineFunctionInfo:
++  isEntryFunction: true
++body:             |
++  bb.0:
++    liveins: $vgpr0
++
++    FLY_REGION_BEGIN 1, 1
++    renamable $vgpr1 = V_ADD_U32_e32 1, $vgpr0, implicit $exec, debug-location !12
++    S_WAITCNT 0, debug-location !13
++    FLY_REGION_END 1
++    S_WAITCNT 0, debug-location !13
++    S_WAITCNT 0, debug-location !12
++    S_ENDPGM 0
++...
++#--- gfx1250.mir
++--- |
++  define amdgpu_kernel void @written() #0 !dbg !3 !amdgpu.fly.tags !6 {
++    ret void
++  }
++  attributes #0 = { "amdgpu-fly-regions"="manual" }
++  !llvm.dbg.cu = !{!0}
++  !llvm.module.flags = !{!2}
++  !0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, producer: "flydsl", isOptimized: true, runtimeVersion: 0, emissionKind: NoDebug)
++  !1 = !DIFile(filename: "<fly-region>", directory: ".")
++  !2 = !{i32 2, !"Debug Info Version", i32 3}
++  !3 = distinct !DISubprogram(name: "written", scope: !1, file: !1, type: !4, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)
++  !4 = !DISubroutineType(types: !5)
++  !5 = !{}
++  !6 = !{!7, !9, !10}
++  !7 = !DILexicalBlockFile(scope: !3, file: !8, discriminator: 0)
++  !8 = !DIFile(filename: "<fly-region-tags>", directory: ".")
++  !9 = !{i32 1, i32 1, !"add", null, i32 0, i32 2}
++  !10 = !{i32 2, i32 1, !"llvm.amdgcn.s.wait.loadcnt", null, i32 0, i32 1}
++  !12 = !DILocation(line: 1, column: 1, scope: !7)
++  !13 = !DILocation(line: 2, column: 1, scope: !7)
++...
++---
++name:            written
++tracksRegLiveness: true
++machineFunctionInfo:
++  isEntryFunction: true
++body:             |
++  bb.0:
++    liveins: $vgpr0
++
++    FLY_REGION_BEGIN 1, 1
++    renamable $vgpr1 = V_ADD_U32_e32 1, $vgpr0, implicit $exec, debug-location !12
++    S_WAIT_LOADCNT 0, debug-location !13
++    FLY_REGION_END 1
++    S_WAIT_LOADCNT 0, debug-location !13
++    S_WAIT_LOADCNT 0, debug-location !12
++    S_ENDPGM 0
++...
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
 new file mode 100644
 index 000000000..8cb21a23b
@@ -2725,6 +2951,69 @@ index 000000000..a5cfe3969
 +}
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-padding-gfx1250.ll b/llvm/test/CodeGen/AMDGPU/fly-region-padding-gfx1250.ll
+new file mode 100644
+index 000000000..6dcea5c2d
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-padding-gfx1250.ll
+@@ -0,0 +1,57 @@
++; FlyDSL region modes, gfx1250: the instructions the compiler adds in a manual
++; region for the hardware (s_clause in front of a run of loads, s_delay_alu
++; between dependent ALU instructions, s_set_vgpr_msb in front of an instruction
++; that names a VGPR above v255) are padding, as waits and nops are: the report
++; lists them under "padding" and not as instructions the compiler created.
++; They are counted neither as instructions nor as waits.
++;
++; RUN: rm -rf %t && mkdir %t
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-region-modes -passes='default<O2>' %s -o %t/pad.bc
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/ -o - %t/pad.bc | FileCheck --check-prefix=ASM %s
++; RUN: FileCheck --check-prefix=JSON %s < %t/pad.json
++
++; ASM-LABEL: pad:
++; ASM:       ; fly_region_begin id(1) flags(1)
++; ASM:       s_clause 0x2
++; ASM:       s_delay_alu
++; ASM:       s_set_vgpr_msb
++; ASM:       ; fly_region_end id(1)
++
++; JSON:      "kernel": "pad",
++; JSON:      "status": "ok",
++; JSON:      "regions": [
++; JSON:       "status": "ok",
++; JSON:        "moved_out": [],
++; JSON:        "created": []
++; JSON:       "instructions": 11,
++; JSON-NEXT:  "waits": 3,
++; JSON-NEXT:  "nops": 0,
++; JSON:       "padding": [
++; JSON:        "asm": "s_clause 0x2",
++; JSON-NEXT:   "origin": "compiler",
++; JSON:        "asm": "s_delay_alu instid0(VALU_DEP_2) | instskip(NEXT) | instid1(VALU_DEP_2)",
++; JSON-NEXT:   "origin": "compiler",
++; JSON:        "asm": "s_set_vgpr_msb 64",
++; JSON-NEXT:   "origin": "compiler",
++
++define amdgpu_kernel void @pad(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %pa = getelementptr <4 x float>, ptr addrspace(1) %a, i32 %tid
++  %pa1 = getelementptr <4 x float>, ptr addrspace(1) %pa, i32 64
++  %pa2 = getelementptr <4 x float>, ptr addrspace(1) %pa, i32 128
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %l0 = load <4 x float>, ptr addrspace(1) %pa
++  %l1 = load <4 x float>, ptr addrspace(1) %pa1
++  %l2 = load <4 x float>, ptr addrspace(1) %pa2
++  %s0 = fadd <4 x float> %l0, %l1
++  %s1 = fmul <4 x float> %s0, %l2
++  %s2 = fadd <4 x float> %s1, %l0
++  %hi = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %s2, i32 300, i32 1)
++  %s3 = fmul <4 x float> %hi, %s0
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %c, i32 %tid
++  store <4 x float> %s3, ptr addrspace(1) %gc
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="256,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
 new file mode 100644
 index 000000000..8a4be5429
