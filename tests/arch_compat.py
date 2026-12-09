@@ -38,7 +38,7 @@ EXAMPLE_ARCHITECTURES = {
     "extension/coop/02-block_scan.py": ("*",),
     "experimental/register_allocation.py": ("gfx942", "gfx95*"),
     "experimental/region_modes/00-starter.py": ("gfx942",),
-    "experimental/region_modes/01-written_order.py": ("gfx942",),
+    "experimental/region_modes/01-written_order.py": ("gfx942", "gfx1250*"),
     "experimental/region_modes/02-gemm_hot_loop.py": ("gfx942",),
     "experimental/region_modes/03-hints_to_manual.py": ("gfx942",),
 }

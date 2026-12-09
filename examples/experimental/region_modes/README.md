@@ -12,7 +12,8 @@ manual region and lists the region in the region report; a compile that did not 
 
 Region modes are experimental: they need a FlyDSL build with the LLVM extensions that
 [`docs/experimental/region_modes.md`](../../../docs/experimental/region_modes.md) lists, they run on gfx942
-and compile for gfx950, and that document is the reference for everything below.
+and compile for gfx950; `01-written_order.py` also has a WMMA, wave32 form that runs on gfx1250 (the other
+three are written for MFMA and wave64). That document is the reference for everything below.
 
 | File | Shows | What you see when you run it |
 | --- | --- | --- |
@@ -36,7 +37,8 @@ resolves, `FLYDSL_GPU_ARCH` when it is set, else the device. Where no device is 
 that part with `No device: compiled only.`: everything it shows was checked, and no kernel ran. With a device
 it then runs the kernels, compares their output with a reference computed in torch, and ends with
 `Result correct: True`. `tests/unit/test_region_examples.py` runs the compile part for gfx942 and gfx950
-(`-k gfx950` above selects the second), and `scripts/run_tests.sh` runs the scripts on a gfx942 device. Set
+(`-k gfx950` above selects the second) and, for the example that has a form for it, gfx1250.
+`scripts/run_tests.sh` runs the scripts on a gfx942 device, and `01-written_order.py` also on gfx1250. Set
 `FLYDSL_GPU_ARCH` to a target other than the visible device's only on a machine with no visible device: with a
 device the script launches what it compiled.
 

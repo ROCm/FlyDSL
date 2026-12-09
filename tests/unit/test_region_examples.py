@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""The region examples compile for both CDNA targets and their claims hold.
+"""The region examples compile for both CDNA targets and their claims hold; one also compiles for gfx1250.
 
 Every script under ``examples/experimental/region_modes/`` asserts what it shows in ``compile_demo()``, which
 compiles on host tensors and needs no device. ``scripts/run_tests.sh`` runs the same scripts on the device; this
@@ -45,9 +45,15 @@ def test_examples_are_found():
     assert SCRIPTS[0].name == "00-starter.py", "the first example a reader opens"
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+# Examples that also have a WMMA, wave32 form for gfx1250; the others are written for MFMA and wave64.
+GFX1250_SCRIPTS = frozenset({"01-written_order"})
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"])
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.stem)
 def test_example_compiles_and_its_claims_hold(script, arch, monkeypatch, tmp_path, capsys):
+    if arch == "gfx1250" and script.stem not in GFX1250_SCRIPTS:
+        pytest.skip("this example is written for MFMA and wave64")
     monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     monkeypatch.chdir(tmp_path)
@@ -73,6 +79,7 @@ def test_examples_leave_the_checkout_as_it_was():
 def test_example_is_registered_for_the_example_run(script):
     """``scripts/run_tests.sh`` looks every example it globs up in this table, by its path under ``examples/``."""
     key = script.relative_to(REPO_ROOT / "examples").as_posix()
-    assert EXAMPLE_ARCHITECTURES.get(key) == ("gfx942",), key
+    expected = ("gfx942", "gfx1250*") if script.stem in GFX1250_SCRIPTS else ("gfx942",)
+    assert EXAMPLE_ARCHITECTURES.get(key) == expected, key
     loop = (REPO_ROOT / "scripts" / "run_tests.sh").read_text()
     assert '"${REPO_ROOT}"/examples/experimental/region_modes/*.py' in loop
