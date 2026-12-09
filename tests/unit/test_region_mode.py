@@ -29,6 +29,7 @@ from flydsl.compiler.jit_function import _artifact_cache_key, _create_mlir_conte
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.compiler.llvm_options import internal_llvm_options, llvm_options
 from flydsl.experimental import register_allocation as reg
+from tests.unit.region_support import HAS_REGION_MODES, needs_region_modes
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
@@ -38,17 +39,6 @@ _MODULE = """module attributes {gpu.container_module} {
     gpu.func @helper() { gpu.return }
   }
 }"""
-
-
-def _has_region_modes_switch() -> bool:
-    """True when the linked LLVM carries the region-modes extension."""
-    try:
-        # The setter returns the previous value, so this restores what it read.
-        previous = _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, False)
-        _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, previous)
-        return True
-    except RuntimeError:
-        return False
 
 
 def _llvm_ir_with_hints(compile_hints: dict) -> str:
@@ -237,7 +227,7 @@ def _run_accumulate(hints: dict):
 
 @_needs_device
 @pytest.mark.l2_device
-@pytest.mark.skipif(not _has_region_modes_switch(), reason="LLVM built without the fly-region-modes extension")
+@needs_region_modes
 def test_manual_kernel_runs_with_the_same_result_and_a_clean_report(monkeypatch):
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     auto_out, expected, _, auto_reports = _run_accumulate({})
@@ -253,7 +243,7 @@ def test_manual_kernel_runs_with_the_same_result_and_a_clean_report(monkeypatch)
 
 @_needs_device
 @pytest.mark.l2_device
-@pytest.mark.skipif(_has_region_modes_switch(), reason="LLVM carries the fly-region-modes extension")
+@pytest.mark.skipif(HAS_REGION_MODES, reason="LLVM carries the fly-region-modes extension")
 def test_manual_kernel_fails_without_the_extension(monkeypatch):
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     with pytest.raises(RuntimeError, match=REGION_MODES_LLVM_SWITCH):
@@ -311,7 +301,7 @@ def _run_region(body):
 
 @_needs_device
 @pytest.mark.l2_device
-@pytest.mark.skipif(not _has_region_modes_switch(), reason="LLVM built without the fly-region-modes extension")
+@needs_region_modes
 def test_manual_region_with_placed_values_runs_as_its_auto_build(monkeypatch, rocm_arch):
     if rocm_arch.split(":", 1)[0] not in ("gfx942", "gfx950"):
         pytest.skip(f"the placed-load assembly check requires gfx942 or gfx950, got {rocm_arch}")

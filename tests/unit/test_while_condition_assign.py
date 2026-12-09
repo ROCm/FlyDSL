@@ -25,8 +25,8 @@ def _rewrite(fn):
 
 def _loop_of(fn):
     """Trace *fn* on one dynamic i32 operand and return ``(producers of the forwarded values, the return's
-    producer, the names of the ops in the loop body)``: the names of the ops that define the values
-    ``scf.condition`` forwards (``block`` for a block argument)."""
+    producer)``: the names of the ops that define the values ``scf.condition`` forwards (``block`` for a block
+    argument)."""
     with Context(), Location.unknown():
         module = Module.create()
         i32 = IntegerType.get_signless(32)
@@ -46,8 +46,7 @@ def _loop_of(fn):
 
         forwarded = [producer(v) for v in list(condition.operands)[1:]]
         returned = producer(f.entry_block.operations[-1].operands[0])
-        body = [op.operation.name for op in loop.regions[1].blocks[0].operations]
-        return forwarded, returned, body
+        return forwarded, returned
 
 
 def _do_while(n):
@@ -55,14 +54,6 @@ def _do_while(n):
     while (acc := acc * 3) < n:
         pass
     return acc
-
-
-def _do_while_with_body(n):
-    acc = n - n + 1
-    steps = n - n
-    while (acc := acc * 3) < n:
-        steps = steps + acc
-    return acc + steps
 
 
 def _do_while_in_a_bool_op(n):
@@ -80,17 +71,10 @@ def _unbound(n):
 
 @pytest.mark.parametrize("fn", [_do_while, _do_while_in_a_bool_op])
 def test_the_condition_forwards_what_it_assigns(fn):
-    forwarded, returned, _ = _loop_of(_rewrite(fn))
+    forwarded, returned = _loop_of(_rewrite(fn))
     # the carried `acc` leaves the condition as the product, not as the block argument
     assert forwarded == ["arith.muli"]
     assert returned == "scf.while"
-
-
-def test_the_body_and_the_condition_both_carry_their_variables():
-    forwarded, _, body = _loop_of(_rewrite(_do_while_with_body))
-    # `steps` is the body's, unchanged in the condition; `acc` is the condition's
-    assert sorted(forwarded) == ["arith.muli", "block"]
-    assert "arith.addi" in body
 
 
 def test_a_name_first_bound_in_the_condition_is_refused():

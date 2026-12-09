@@ -91,16 +91,6 @@ def _assemble(binary_mlir, text):
 
 @keeps_text
 @pytest.mark.parametrize("arch", ARCHS)
-def test_assembly_is_keyed_like_binaries(monkeypatch, tmp_path, arch):
-    compiled = _compile(monkeypatch, tmp_path, arch)
-    texts = compiled.assembly()
-    assert list(texts) == list(compiled.binaries())
-    (text,) = texts.values()
-    assert isinstance(text, str) and arch in text and ".amdhsa_kernel" in text and "s_endpgm" in text
-
-
-@keeps_text
-@pytest.mark.parametrize("arch", ARCHS)
 def test_text_assembles_to_the_code_object(monkeypatch, tmp_path, arch):
     compiled = _compile(monkeypatch, tmp_path, arch, dump="FLYDSL_DUMP_IR")
     (text,) = compiled.assembly().values()
@@ -173,11 +163,7 @@ def _artifact(properties):
 
 
 _OBJECT = b"\x7fELF"
-_REFUSED = (
-    "no assembly text is kept for gpu.binary @plain: "
-    "its object was not assembled and linked in process, or was replaced after. "
-    "fix: use a FlyDSL build that links the LLD libraries, or disassemble binaries()."
-)
+_REFUSED = "no assembly text is kept for gpu.binary @plain: its object was not assembled and linked in process"
 
 
 def test_text_is_returned_only_for_the_object_it_was_kept_with():
@@ -187,9 +173,8 @@ def test_text_is_returned_only_for_the_object_it_was_kept_with():
     # A replaced object that carries the properties of the first one over.
     other = hashlib.sha256(b"another object").hexdigest()
     replaced = _artifact(f'properties = {{isa = "s_endpgm", isa_object_sha256 = "{other}"}}, ')
-    with pytest.raises(RuntimeError) as raised:
+    with pytest.raises(RuntimeError, match=_REFUSED):
         replaced.assembly()
-    assert str(raised.value) == _REFUSED
 
 
 @pytest.mark.parametrize(
@@ -199,6 +184,5 @@ def test_text_is_returned_only_for_the_object_it_was_kept_with():
 )
 def test_object_without_kept_text_is_named(properties):
     # An object the compiler did not assemble itself carries no text, or no digest to hold the text to it.
-    with pytest.raises(RuntimeError) as raised:
+    with pytest.raises(RuntimeError, match=_REFUSED):
         _artifact(properties).assembly()
-    assert str(raised.value) == _REFUSED

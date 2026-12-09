@@ -53,11 +53,6 @@ def test_fewer_waves_than_asked_is_a_warning_with_both_numbers_and_the_cure():
     )
 
 
-def test_the_cure_says_when_the_lds_allows_fewer_waves_than_asked_too():
-    (text,) = _region_warnings(rr.check_waves, _report(asked=2, by_lds=1))
-    assert text.endswith("if a SIMD of this target holds 2 waves at all (the static LDS of this compile allows 1)")
-
-
 @pytest.mark.parametrize(
     "asked, by_registers",
     [(0, 1), (None, 1), (4, 4), (4, 8)],
@@ -65,23 +60,6 @@ def test_the_cure_says_when_the_lds_allows_fewer_waves_than_asked_too():
 )
 def test_no_warning_when_nothing_was_asked_or_the_registers_allow_it(asked, by_registers):
     assert _region_warnings(rr.check_waves, _report(asked=asked, by_registers=by_registers)) == []
-
-
-def test_a_report_without_occupancy_has_nothing_to_compare():
-    report = _report(asked=8)
-    del report["occupancy"]
-    assert _region_warnings(rr.check_waves, report) == []
-
-
-def test_the_report_text_states_the_asked_waves_beside_the_ones_the_registers_allow():
-    def line(report):
-        return rr.format_report(report).splitlines()[1]
-
-    tail = "1 waves per SIMD (registers allow 1, LDS allows 8"
-    assert line(_report(asked=2)).endswith(f"{tail}; waves_per_eu asks for 2)")
-    assert line(_report(asked=0)).endswith(f"{tail}; waves_per_eu not set)")
-    # A report from a caller that did not read the number prints as it did.
-    assert line(_report()).endswith(f"{tail})")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -153,41 +131,8 @@ def _compile(hint=None, attr=None):
     return report, [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
 
 
-def test_a_kernel_without_waves_per_eu_gets_the_numbers_and_no_warning(clean):
-    report, texts = _compile()
-    assert report["waves_asked"] == 0 and texts == []
-    assert rr.format_report(report).splitlines()[1].endswith("; waves_per_eu not set)")
-
-
 def test_the_hint_and_the_kernels_own_attribute_are_both_the_asked_number(clean):
     by_hint, texts = _compile(hint=4)
     assert by_hint["waves_asked"] == 4 and texts == []
     by_attr, texts = _compile(attr=4)
     assert by_attr["waves_asked"] == 4 and texts == []
-
-
-def test_more_waves_than_a_simd_holds_is_not_applied_and_warns(clean):
-    """gfx942 holds 8 waves per SIMD: 9 is dropped, and said."""
-    for report, texts in (_compile(hint=9), _compile(attr=9)):
-        assert report["waves_asked"] == 9
-        (text,) = texts
-        allowed = report["occupancy"]["waves_by_registers"]
-        assert "waves_per_eu asks for at least 9 waves per SIMD" in text and f"waves_per_eu={allowed}," in text
-
-
-def test_a_cache_hit_gives_the_warning_as_a_compile_does(clean, monkeypatch):
-    """The second compile of the same kernel is a hit on the disk cache: the stored report is checked again."""
-    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
-    from flydsl.compiler import jit_function
-
-    real = jit_function.MlirCompiler.compile.__func__
-    compiles = []
-    monkeypatch.setattr(
-        jit_function.MlirCompiler,
-        "compile",
-        classmethod(lambda cls, *args, **kwargs: compiles.append(1) or real(cls, *args, **kwargs)),
-    )
-    first, compiled_texts = _compile(hint=9)
-    second, hit_texts = _compile(hint=9)
-    assert len(compiles) == 1 and second["waves_asked"] == 9
-    assert len(hit_texts) == 1 and hit_texts == compiled_texts

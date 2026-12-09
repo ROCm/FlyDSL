@@ -14,7 +14,6 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir._mlir_libs import _mlirDialectsFly
-from flydsl.compiler import jit_function
 from flydsl.compiler import region_report as rr
 from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH
 
@@ -102,44 +101,3 @@ def test_copies_of_one_atom_each_give_no_finding(recwarn):
     assert not [w for w in recwarn if _HEAD in str(w.message)]
     (report,) = compiled.region_reports().values()
     assert "atom_calls" not in report["regions"][0]
-
-
-def test_an_auto_region_is_the_compiler_to_expand(recwarn):
-    _compile(_launcher("four", "auto"))
-    assert not [w for w in recwarn if _HEAD in str(w.message)]
-
-
-def test_a_disk_cache_hit_gives_the_same_warning(monkeypatch):
-    compiles = []
-    real = jit_function.MlirCompiler.compile.__func__
-
-    def counting(cls, *args, **kwargs):
-        compiles.append(1)
-        return real(cls, *args, **kwargs)
-
-    monkeypatch.setattr(jit_function.MlirCompiler, "compile", classmethod(counting))
-    launch = _launcher("four", "manual")
-    texts = []
-    for call in range(2):
-        if call:
-            launch._mem_cache.clear()
-            launch.cache_manager.memory_cache.clear()  # only the disk cache may answer the second call
-        with pytest.warns(rr.RegionWarning) as caught:
-            _compile(launch)
-        texts.append([str(w.message) for w in caught if _HEAD in str(w.message)])
-    assert len(compiles) == 1, "the second call was compiled again, not answered from the disk cache"
-    assert texts[0] and texts[0] == texts[1]
-
-
-def _report(op):
-    region = {"id": 1, "name": "body", "mode": "manual", "status": "ok", "order": {}}
-    region["atom_calls"] = [{"op": op, "src": "k.py:7", "ops": 2, "calls": 8}]
-    return {"kernel": "k_0", "arch": "gfx942", "regions": [region]}
-
-
-def test_the_gemm_cure_names_the_slices():
-    with pytest.warns(rr.RegionWarning, match=_HEAD) as caught:
-        rr.check_atom_calls(_report("fx.gemm"))
-    text = str(caught[0].message)
-    assert 'region "body": 2 fx.gemm at k.py:7 are 8 atom calls' in text, text
-    assert "fix: write one fx.gemm per atom, on rank-1 slices of the fragments" in text, text

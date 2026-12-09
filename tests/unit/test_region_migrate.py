@@ -16,16 +16,12 @@ import pytest
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
-from flydsl._mlir.dialects import rocdl as mlir_rocdl
 from flydsl.compiler import jit_function
+from tests.unit.region_support import needs_region_modes
 
 region_mod = importlib.import_module("flydsl.expr.region")
 
-pytestmark = [
-    pytest.mark.l1b_target_dialect,
-    pytest.mark.rocm_lower,
-    pytest.mark.skipif(not hasattr(mlir_rocdl, "fly_region_begin"), reason="LLVM without the region markers"),
-]
+pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower, needs_region_modes]
 
 _VARIABLE, _HINT = "FLYDSL_REGION_MODE", "the region_mode hint"
 

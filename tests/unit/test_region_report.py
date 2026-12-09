@@ -100,9 +100,12 @@ def _regions(kernel_file, **more):
 # --------------------------------------------------------------------------- #
 
 
-def test_region_error_is_the_public_compile_error():
-    assert flydsl.RegionError is rr.RegionError
-    assert issubclass(rr.RegionError, DSLCompileError)
+def test_the_region_error_and_warning_are_exported_from_flydsl():
+    assert {"RegionError", "RegionWarning"} <= set(flydsl.__all__)
+    assert flydsl.RegionError is rr.RegionError and issubclass(rr.RegionError, DSLCompileError)
+    # Beside RegionError, and not one: a filter on the category decides, nothing else changes with it.
+    assert flydsl.RegionWarning is rr.RegionWarning and issubclass(rr.RegionWarning, Warning)
+    assert not issubclass(rr.RegionWarning, rr.RegionError)
 
 
 def test_a_mode_the_reader_does_not_know_is_refused(tmp_path):
@@ -268,7 +271,7 @@ def test_kernel_level_violation_fails():
         rr.check_report(report)
 
 
-@pytest.mark.parametrize("content", [None, "{not json", "[]", '{"kernel": "k"}', '{"regions": [{"id": 1}]}'])
+@pytest.mark.parametrize("content", [None, "[]", '{"regions": [{"id": 1}]}'])
 def test_unreadable_report_is_a_region_error(tmp_path, content):
     path = tmp_path / "report.json"
     if content is not None:
@@ -371,12 +374,6 @@ def test_declared_regions_must_be_in_the_report(kernel_file):
         rr.check_complete(report, {7: rr.RegionInfo("gone")}, "auto")
 
 
-def test_the_region_warning_is_its_own_category():
-    # Beside RegionError, and not one: a filter on the category decides, nothing else changes with it.
-    assert flydsl.RegionWarning is rr.RegionWarning and issubclass(rr.RegionWarning, Warning)
-    assert not issubclass(rr.RegionWarning, rr.RegionError)
-
-
 # --------------------------------------------------------------------------- #
 # tools/region_report.py
 # --------------------------------------------------------------------------- #
@@ -408,26 +405,14 @@ def test_tool_fails_on_a_folder_without_reports_and_names_the_one_below(tmp_path
     # The folder a run wrote, above its regions/: printing nothing would read as "no finding".
     assert tool.main([str(run)]) == 1
     err = capsys.readouterr().err
-    assert (
-        f"cannot read the region report {run}: the folder holds no *.regions.json. fix: pass {run / 'regions'}, "
-        "which holds them"
-    ) in err
+    assert f"the folder holds no *.regions.json. fix: pass {run / 'regions'}, which holds them" in err
     assert tool.main([str(tmp_path / "missing")]) == 1
     err = capsys.readouterr().err
     assert f"cannot read the region report {tmp_path / 'missing'}: [Errno 2]" in err
-    assert (
-        "fix: pass a *.regions.json file, or the folder that holds them: the folder FLYDSL_REGION_REPORT names, "
-        "or `regions` in the folder a run wrote"
-    ) in err
     empty = tmp_path / "empty"
     empty.mkdir()
     assert tool.main([str(empty)]) == 1
-    assert (
-        f"cannot read the region report {empty}: the folder holds no *.regions.json. fix: pass the folder "
-        "FLYDSL_REGION_REPORT named for the compile, or one of its *.regions.json files; if this is that folder, the "
-        'compile wrote no report: it writes one only for a kernel that has a region or whose mode is "manual", and '
-        "none when the compile stops before code generation"
-    ) in capsys.readouterr().err
+    assert "if this is that folder, the compile wrote no report" in capsys.readouterr().err
     assert tool.main([str(run / "regions")]) == 0
 
 

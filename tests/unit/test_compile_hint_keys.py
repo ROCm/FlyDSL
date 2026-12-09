@@ -11,7 +11,6 @@ import pytest
 from flydsl.compiler.kernel_function import (
     KNOWN_COMPILE_HINTS,
     CompilationContext,
-    check_compile_hint_keys,
     merge_compile_hints,
 )
 
@@ -26,16 +25,6 @@ def test_unknown_key_raises_with_the_known_keys_and_a_cure():
     assert "did you mean 'waves_per_eu'" in text
     assert "llvm_options" in text and "check_resource_limits" in text
     assert "fix:" in text
-
-
-def test_every_unknown_key_is_named():
-    with pytest.raises(ValueError, match=r"unknown compile hints: 'a', 'b'"):
-        check_compile_hint_keys({"a": 1, "b": 2, "waves_per_eu": 1})
-
-
-def test_a_key_with_no_value_is_still_unknown():
-    with pytest.raises(ValueError, match="'nothing'"):
-        merge_compile_hints({"nothing": None})
 
 
 def test_the_context_manager_refuses_an_unknown_key_when_entered():

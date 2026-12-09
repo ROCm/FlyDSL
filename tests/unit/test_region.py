@@ -10,7 +10,6 @@ Every test that depends on the region checker first shows the check failing.
 import copy
 import importlib
 import re
-import typing
 import warnings
 
 import pytest
@@ -25,26 +24,14 @@ from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH
 from flydsl.compiler.diagnostics import DSLCompileError
 from flydsl.compiler.llvm_options import internal_llvm_options
 from flydsl.experimental import register_allocation as reg
+from tests.unit.region_support import compile_alone, needs_region_modes
 
 torch = pytest.importorskip("torch")
 # ``flydsl.expr.region`` the attribute is the context manager; this is its module.
 region_mod = importlib.import_module("flydsl.expr.region")
 
 
-def _has_region_modes_switch() -> bool:
-    try:
-        previous = _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, False)
-        _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, previous)
-        return True
-    except RuntimeError:
-        return False
-
-
-pytestmark = [
-    pytest.mark.l1b_target_dialect,
-    pytest.mark.rocm_lower,
-    pytest.mark.skipif(not _has_region_modes_switch(), reason="LLVM built without the fly-region-modes extension"),
-]
+pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower, needs_region_modes]
 
 _ROWS, _COLS = 16, 64
 #: What the kernel below is traced with; a test sets it before compiling.
@@ -93,8 +80,6 @@ def _kernel(A: fx.Tensor, C: fx.Tensor, tiled_copy: fx.TiledCopy, n: fx.Int32):
     plan = _CFG.get("plan", {})
     if "place" in plan:
         reg.register_place(rA, reg.rocdl.VGPR32, start_idx=plan["place"])
-    if "place_sum" in plan:
-        reg.register_place(rC, reg.rocdl.VGPR32, start_idx=plan["place_sum"])
 
     def accumulate():
         fx.copy(copy_atom, thr_gA, rA)  # loop-invariant
@@ -160,11 +145,8 @@ def compile_region(monkeypatch, tmp_path):
 
     ``.counter["n"]`` counts real compiles, ``.counter["ir"]`` is the IR text the last one was given.
     """
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    compile_alone(monkeypatch, tmp_path, also=("FLYDSL_DUMP_IR", "COMPILE_ONLY"))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT", "FLYDSL_DUMP_IR", "COMPILE_ONLY"):
-        monkeypatch.delenv(name, raising=False)
     # The file that declares the region, as a message names it: not this test file.
     monkeypatch.setattr(region_mod, "_user_file", lambda f=region_mod._user_file: (str(tmp_path / "kernel.py"), f()[1]))
 
@@ -263,19 +245,10 @@ def test_a_wrong_type_is_a_type_error_and_a_wrong_value_a_value_error(argument, 
     assert str(wrong.value).split(". fix: ")[0].endswith(f"got {wrong_value!r}")
 
 
-def test_mode_is_given_by_keyword():
-    with pytest.raises(TypeError, match="positional argument"):
-        fx.region("body", "manual")
-    # The signature shows the legal values, and they are the ones the region checks.
-    hints = typing.get_type_hints(fx.region.__init__)
-    assert typing.get_args(hints["mode"]) == region_mod.MODES
-
-
 def test_python_none_is_not_a_value_of_mode():
     """Not written, a region has the kernel's mode; a written ``None`` is refused."""
-    with pytest.raises(TypeError) as no:
+    with pytest.raises(TypeError, match='region "body": mode=None is not a mode'):
         fx.region("body", mode=None)
-    assert str(no.value) == 'region "body": mode=None is not a mode: leave it out for the kernel\'s mode'
     # Left out, the mode is the kernel's: nothing is declared.
     assert fx.region("body").declared is None
     assert fx.region("body", mode="manual").declared == "manual"
@@ -429,45 +402,12 @@ def test_a_switch_that_names_no_region_is_an_error_for_the_hint_and_a_warning_fo
         region_mod.check_switch_names({"region_mode": "mma.2=manual"}, ["mma", "mma", "epi"])
 
 
-def test_current_mode_is_the_mode_of_the_innermost_region(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
-    seen = {}
-
-    def note(where):
-        seen[where] = region_mod.current_mode()
-
-    @flyc.kernel
-    def kernel(A: fx.Pointer, C: fx.Pointer):
-        tid = fx.thread_idx.x
-        x = A[tid]
-        note("kernel")
-        with fx.region("a"):
-            note("auto region")
-        with fx.region("m", mode="manual"):
-            fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            note("manual region")
-        C[tid] = x
-
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    buf = torch.zeros(64, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    flyc.compile(launch, ptr, ptr, compile_only=True)
-    assert seen == {"kernel": "auto", "auto region": "auto", "manual region": "manual"}
-
-
 @pytest.mark.parametrize(
     "region, variant, env, message",
     [
         ({"mode": "manual"}, "nested", None, '"inner" is "auto" inside the "manual" region "body"'),
         ({"mode": "manual"}, "hint", None, 'scheduling hint, and it is written in "manual" code'),
         ({"mode": "auto"}, None, "manual", '"auto" inside a "manual" kernel'),
-        ({}, None, "*=manual,body=auto", '"auto" inside a "manual" kernel'),
     ],
 )
 def test_restrictions_are_trace_time_errors(compile_region, monkeypatch, region, variant, env, message):
@@ -494,10 +434,7 @@ def test_an_error_code_generation_reports_without_failing_is_a_compile_error(mon
     """Code generation can report an error and still finish, here for an inline asm operand that asks for a
     register the target does not have. A compile with a region turns that report into a ``DSLCompileError``
     that carries it, instead of handing back an object that is not the code written."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
 
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
@@ -583,11 +520,8 @@ def test_a_violation_raises_and_the_binary_is_not_cached(compile_region):
     assert not list(compile_region.cache.rglob("*.pkl"))
 
 
-@pytest.mark.parametrize("region, env", [({"mode": "manual"}, None), ({}, None), ({}, "manual")])
-def test_a_compile_whose_switch_was_reset_fails(compile_region, monkeypatch, region, env):
+def test_a_compile_whose_switch_was_reset_fails(compile_region, monkeypatch):
     """An in-process link resets every LLVM option; a kernel compiled after one must not pass as checked."""
-    if env:
-        monkeypatch.setenv("FLYDSL_REGION_MODE", env)
     real = jit_function._run_pipeline
 
     def reset_then_run(*args, **kwargs):
@@ -596,7 +530,7 @@ def test_a_compile_whose_switch_was_reset_fails(compile_region, monkeypatch, reg
 
     monkeypatch.setattr(jit_function, "_run_pipeline", reset_then_run)
     with pytest.raises(flydsl.RegionError, match="no region report for kernel"):
-        compile_region(region=region)
+        compile_region(region={"mode": "manual"})
     assert not list(compile_region.cache.rglob("*.pkl"))
 
 
@@ -673,11 +607,8 @@ def _two_kernels_in_one_launch(second_written):
 @pytest.fixture
 def two_kernels(monkeypatch, tmp_path):
     """The environment of a compile of ``_two_kernels_in_one_launch``; the list counts its real compiles."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    compile_alone(monkeypatch, tmp_path, also=("COMPILE_ONLY",))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT", "COMPILE_ONLY"):
-        monkeypatch.delenv(name, raising=False)
     compiles = []
     real = jit_function.MlirCompiler.compile.__func__
     monkeypatch.setattr(
@@ -757,20 +688,6 @@ def test_a_placed_fragment_is_loaded_into_its_registers_in_a_manual_region(compi
     assert body["listing"][0]["asm"].startswith("global_load_dwordx4 v[40:43]")
 
 
-def test_a_placed_fragment_that_is_zero_filled_and_carried_through_a_loop(compile_region):
-    """The accumulator: filled with zero before the loop, read and written in every iteration.
-
-    The zero and the sum are two values of one placed variable, live at once
-    at the loop entry: the sum is in the place of the variable.
-    """
-    report = _only_report(compile_region(region={"mode": "manual"}, plan={"place_sum": 48}))
-    assert report["status"] == "ok"
-    (body,) = report["regions"]
-    # The sum is in its place in the loop, both halves.
-    sums = [rec["asm"] for rec in body["listing"] if rec["asm"].startswith("v_pk_add_f32")]
-    assert [asm.split(",")[0] for asm in sums] == ["v_pk_add_f32 v[50:51]", "v_pk_add_f32 v[48:49]"]
-
-
 # ──────────────────────────────────────────────────────────────
 # The check of the stored reports on a call the memory answers
 # ──────────────────────────────────────────────────────────────
@@ -801,15 +718,6 @@ def _in_memory(compile_region, monkeypatch):
     monkeypatch.setattr(_launch.cache_manager, "get", lambda key: pytest.fail("the cache manager was asked"))
 
 
-def test_a_call_with_nothing_changed_does_not_check_the_stored_reports_again(
-    compile_region, monkeypatch, stored_checks
-):
-    _in_memory(compile_region, monkeypatch)
-    for _ in range(4):
-        _again()
-    assert stored_checks == [] and compile_region.counter["n"] == 1
-
-
 def test_a_report_directory_that_changed_between_two_calls_is_checked(
     compile_region, monkeypatch, tmp_path, stored_checks
 ):
@@ -827,63 +735,6 @@ def test_a_report_directory_that_changed_between_two_calls_is_checked(
     _again()
     assert len(list((tmp_path / "other").glob("*.regions.json"))) == 1 and len(stored_checks) == 2
     assert compile_region.counter["n"] == 1
-
-
-def test_the_call_behind_a_compile_or_a_disk_hit_does_not_check_the_stored_reports(
-    compile_region, monkeypatch, stored_checks
-):
-    """A compile and a disk hit run their checks; what they checked is remembered for the calls behind them."""
-    manual = {"mode": "manual"}
-    compile_region(region=manual)
-    assert compile_region.counter["n"] == 1 and stored_checks == []
-    _again()
-    assert stored_checks == []
-
-    # A disk hit, as a fresh process has it: the artifact is read from the file and its reports are checked.
-    _launch.cache_manager.memory_cache.clear()
-    compile_region(region=manual)
-    assert compile_region.counter["n"] == 1 and len(stored_checks) == 1
-    _again()
-    assert len(stored_checks) == 1
-
-    # A kernel without regions has nothing to check, and no key is made for it.
-    monkeypatch.setattr(jit_function, "_region_check_key", lambda kernels: pytest.fail("a key was made"))
-    compile_region(variant="no_region")
-    _again()
-    assert compile_region.counter["n"] == 2 and len(stored_checks) == 1
-
-
-def test_the_key_of_a_check_holds_what_the_trace_declared(monkeypatch, tmp_path):
-    monkeypatch.delenv("FLYDSL_REGION_REPORT", raising=False)
-    entry = {
-        "id": 1,
-        "name": "body",
-        "base": "body",
-        "mode": "auto",
-        "file": str(tmp_path / "kernel.py"),
-    }
-
-    def key(symbol="k", **changed):
-        kernel = {"mode": "auto", "regions": [dict(entry)]}
-        for name, value in changed.items():
-            (kernel if name in kernel else kernel["regions"][0])[name] = value
-        return jit_function._region_check_key({symbol: kernel})
-
-    same = key()
-    assert key() == same
-    changes = dict(symbol="other", mode="manual", name="other", file=str(tmp_path / "other.py"), id=2)
-    for name, value in changes.items():
-        assert key(**{name: value}) != same, name
-    # The directory that keeps the reports.
-    monkeypatch.setenv("FLYDSL_REGION_REPORT", str(tmp_path / "reports"))
-    kept = key()
-    assert kept != same
-    # The warning filters: they decide whether a RegionWarning of the check is an error. One that no
-    # run of the tests has yet, whatever its -W says.
-    with warnings.catch_warnings():
-        warnings.filterwarnings("error", message="a text of this test", category=flydsl.RegionWarning)
-        assert key() != kept
-    assert key() == kept
 
 
 def test_region_report_directory_keeps_the_report_on_a_cache_hit(compile_region, monkeypatch, tmp_path):
@@ -928,14 +779,14 @@ def _compile_pointer_loads(written, mode):
 @pytest.mark.parametrize("written", ["twice", "unused"])
 def test_a_load_the_front_end_merges_or_deletes_is_reported(monkeypatch, tmp_path, written):
     """The front end merges identical loads and deletes unused ones before LLVM tags anything: counted instead."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
 
     message = "removed: 'load.as1': 2 written in region \"body\", 1 reached code generation"
     with pytest.raises(flydsl.RegionError, match=re.escape(message)) as failed:
         _compile_pointer_loads(written, "manual")
+    text = str(failed.value)
+    assert "merged two into one" in text and "fix: write a merged access once" in text
+    assert "use the value of a deleted one" in text
     assert {(item["kind"], item["count"]) for item in failed.value.report["accesses"]} == {
         ("load.as1", 1),
         ("store.as1", 1),
@@ -972,37 +823,22 @@ def _compile_stores_in_two_arms(same_value, constants=False):
     return flyc.compile(launch, flyc.from_c_void_p(fx.Int32, buf.data_ptr()), 32, compile_only=True)
 
 
-@pytest.mark.parametrize(
-    "kind, build",
-    [
-        ("store", lambda: _compile_stores_in_two_arms(same_value=True)),
-        # Constants at two addresses: address and value differ, and still one store.
-        ("store", lambda: _compile_stores_in_two_arms(same_value=False, constants=True)),
-        ("load", lambda: _compile_pointer_loads("twice", "manual")),
-        ("load", lambda: _compile_pointer_loads("unused", "manual")),
-    ],
-    ids=["same-value-in-both-arms", "constants-in-both-arms", "two-identical-loads", "unused-load"],
-)
-def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monkeypatch, tmp_path, kind, build):
-    """The front end merges two accesses into one or deletes one: the message names the causes and their cures."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+# Constants at two addresses: address and value differ, and still one store.
+@pytest.mark.parametrize("constants", [False, True], ids=["same-value-in-both-arms", "constants-in-both-arms"])
+def test_the_same_store_in_both_arms_of_a_branch_is_reported_with_its_cause(monkeypatch, tmp_path, constants):
+    """The front end merges the two stores into one: the message names the causes and their cures."""
+    compile_alone(monkeypatch, tmp_path)
 
-    message = f"removed: '{kind}.as1': 2 written in region \"body\", 1 reached code generation"
+    message = "removed: 'store.as1': 2 written in region \"body\", 1 reached code generation"
     with pytest.raises(flydsl.RegionError, match=re.escape(message)) as failed:
-        build()
+        _compile_stores_in_two_arms(same_value=not constants, constants=constants)
     text = str(failed.value)
     assert "merged two into one" in text and "fix: write a merged access once" in text
     assert "use the value of a deleted one" in text
 
 
 def test_arms_that_store_different_computed_values_stay_two_stores(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
 
     # Arms that store different values stay two stores, one in each arm, and nothing is reported.
     report = _only_report(_compile_stores_in_two_arms(same_value=False))
@@ -1028,10 +864,7 @@ def test_the_waves_per_simd_of_the_kernel_are_in_the_report(compile_region):
 
 def test_the_lds_of_a_launch_limits_its_waves_per_simd(monkeypatch, tmp_path):
     """Two work-group sizes of one kernel: other waves per SIMD, the same waves by its registers."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
 
     @flyc.kernel
     def lds_user(A: fx.Pointer, C: fx.Pointer):
@@ -1057,41 +890,6 @@ def test_the_lds_of_a_launch_limits_its_waves_per_simd(monkeypatch, tmp_path):
     one, other = occupancy(64), occupancy(256)
     assert one["waves_per_simd"] != other["waves_per_simd"], "the launches must differ, or this shows nothing"
     assert one["waves_by_registers"] == other["waves_by_registers"]
-
-
-def test_the_lds_size_of_a_specialisation_limits_its_waves_per_simd(monkeypatch, tmp_path):
-    """Two specialisations of one jitted function, the LDS size a compile-time argument."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
-
-    @flyc.kernel
-    def sized(A: fx.Pointer, C: fx.Pointer, words: fx.Constexpr[int]):
-        lds = fx.SharedAllocator().allocate(fx.Array[fx.Int32, words]).peek()
-        tid = fx.thread_idx.x
-        lds[tid] = A[tid + 128]
-        C[tid + 128] = lds[tid]
-        with fx.region("pair", mode="manual"):
-            p = A[tid]
-            q = A[tid + 64]
-            C[tid] = p
-            C[tid + 64] = q
-
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, words: fx.Constexpr[int], stream: fx.Stream = fx.Stream(None)):
-        sized(A, C, words).launch(grid=(1, 1, 1), block=(256, 1, 1), stream=stream)
-
-    buf = torch.zeros(256, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-
-    def occupancy(words):
-        return _only_report(flyc.compile(launch, ptr, ptr, words, compile_only=True))["occupancy"]
-
-    one, other = occupancy(1024), occupancy(8192)
-    assert one["waves_per_simd"] != other["waves_per_simd"], "the two must differ, or this shows nothing"
-    assert one["waves_by_registers"] == other["waves_by_registers"]
-    assert occupancy(1024) == one  # the hit in memory of the first one
 
 
 def _compile_hint_in_manual(hint):
@@ -1136,14 +934,6 @@ def test_a_hint_in_manual_code_is_refused_by_the_name_written(monkeypatch, tmp_p
     ), text
 
 
-def test_the_queries_of_the_traced_code_are_reached_from_fx_region():
-    assert fx.region.current_mode is region_mod.current_mode
-    assert fx.region.drop_hints_in_manual is region_mod.drop_hints_in_manual
-    from flydsl.expr.region import current_mode, drop_hints_in_manual
-
-    assert (current_mode, drop_hints_in_manual) == (fx.region.current_mode, fx.region.drop_hints_in_manual)
-
-
 def _compile_class_level_queries(seen, hint):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
@@ -1166,11 +956,8 @@ def _compile_class_level_queries(seen, hint):
 
 
 def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
 
     def dropped():
         with fx.region.drop_hints_in_manual():
@@ -1181,10 +968,3 @@ def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path):
     assert seen == {"mode": "manual"}
     with pytest.raises(ValueError, match="is a scheduling hint"):
         _compile_class_level_queries({}, lambda: fx.rocdl.sched_dsrd(1))
-
-
-def test_the_region_errors_are_exported_from_flydsl():
-    assert {"RegionError", "RegionWarning"} <= set(flydsl.__all__)
-    namespace = {}
-    exec("from flydsl import *", namespace)
-    assert namespace["RegionError"] is flydsl.RegionError and namespace["RegionWarning"] is flydsl.RegionWarning

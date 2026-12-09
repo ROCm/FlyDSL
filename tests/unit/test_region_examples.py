@@ -14,21 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from flydsl._mlir.dialects import rocdl as mlir_rocdl
 from tests.arch_compat import EXAMPLE_ARCHITECTURES
+from tests.unit.region_support import needs_region_modes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = REPO_ROOT / "examples" / "experimental" / "region_modes"
 SCRIPTS = sorted(EXAMPLES.glob("[0-9][0-9]-*.py"))
 
-pytestmark = [
-    pytest.mark.l1b_target_dialect,
-    pytest.mark.rocm_lower,
-    pytest.mark.skipif(
-        not hasattr(mlir_rocdl, "fly_region_begin"),
-        reason="LLVM without the region markers",
-    ),
-]
+pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower, needs_region_modes]
 
 
 def _load(path: Path, tag: str):

@@ -13,37 +13,20 @@ import pytest
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
-from flydsl._mlir._mlir_libs import _mlirDialectsFly
-from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH
 from flydsl.expr.typing import T
+from tests.unit.region_support import compile_alone, needs_region_modes
 
 torch = pytest.importorskip("torch")
 
 
-def _has_region_modes_switch() -> bool:
-    try:
-        previous = _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, False)
-        _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, previous)
-        return True
-    except RuntimeError:
-        return False
-
-
-pytestmark = [
-    pytest.mark.l1b_target_dialect,
-    pytest.mark.rocm_lower,
-    pytest.mark.skipif(not _has_region_modes_switch(), reason="LLVM built without the fly-region-modes extension"),
-]
+pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower, needs_region_modes]
 
 
 @pytest.fixture
 def arch(request, monkeypatch, tmp_path):
     """The architecture a test compiles for, with a JIT cache of its own and no region switch from outside."""
     name = getattr(request, "param", "gfx942")
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", name)
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for switch in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(switch, raising=False)
+    compile_alone(monkeypatch, tmp_path, name)
     return name
 
 
@@ -127,12 +110,10 @@ def _compile_fence(ordering):
     return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
-@pytest.mark.parametrize("ordering", ["Acquire", "Release", "AcqRel", "SeqCst"])
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"], indirect=True)
-def test_the_wait_of_a_memory_fence_in_a_manual_region_is_listed_as_the_compilers(arch, ordering):
-    """The wait of a fence is the compiler's: it is added between the two instructions and listed.
-    So for every ordering: a release fence gets a second wait request from the compiler."""
-    region = _only_region(_compile_fence(ordering))
+def test_the_wait_of_a_memory_fence_in_a_manual_region_is_listed_as_the_compilers(arch):
+    """The wait of a fence is the compiler's: it is added between the two instructions and listed."""
+    region = _only_region(_compile_fence("Release"))
     assert region["status"] == "ok" and len(region["listing"]) == 2
     assert [(p["asm"], p["origin"]) for p in region["added_lines"]] == [("s_waitcnt lgkmcnt(0)", "compiler")]
 

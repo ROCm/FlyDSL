@@ -8,6 +8,7 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.compiler import region_report as rr
+from tests.unit.region_support import compile_alone
 
 torch = pytest.importorskip("torch")
 
@@ -15,10 +16,7 @@ TEXT = "hints dropped in manual code: 112 (sched_group_barrier 104, sched_barrie
 
 
 def _compile(tmp_path, monkeypatch, hints):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
 
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
@@ -103,10 +101,7 @@ def test_a_cache_hit_counts_the_hints_of_its_own_trace(tmp_path, monkeypatch, wh
     # A dropped hint leaves nothing in the IR: with and without it the compile is the same, and the second is a hit.
     from flydsl.compiler import jit_function
 
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
+    compile_alone(monkeypatch, tmp_path)
     compiles = []
     lower = jit_function.MlirCompiler.compile
     monkeypatch.setattr(

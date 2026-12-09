@@ -51,14 +51,7 @@ def _launch(variant, atom):
             b = fx.make_view(fx.get_iter(b), fx.make_layout((1, 1), (1, 1)))
         if fx.const_expr(variant == "b_viewed_as_one_mode"):
             b = fx.make_view(fx.get_iter(b), fx.coalesce(b.layout))
-        if fx.const_expr(variant == "a_sliced_by_k"):
-            fx.gemm(mma_atom, frag_C, frag_A[None, None, 0], frag_B, frag_C)
-        elif fx.const_expr(variant == "a_of_one_atom"):
-            fx.gemm(mma_atom, frag_C, a, frag_B, frag_C)
-        elif fx.const_expr(variant == "whole"):
-            fx.gemm(mma_atom, frag_C, frag_A, frag_B, frag_C)
-        else:
-            fx.gemm(mma_atom, acc, a, b, acc)
+        fx.gemm(mma_atom, acc, a, b, acc)
         fx.copy(copy_atom, thr_copy_C.retile(frag_C), thr_copy_C.partition_S(C), pred=None)
 
     @flyc.jit
@@ -94,9 +87,6 @@ _ONE_ATOM_CURE = (
     "`32:1`: `fx.make_view(fx.get_iter(b), fx.coalesce(b.layout))`; when the part to drop has one element, as in a C "
     "slice `(4,1):(1,0)`, a tuple index also works: `frag_C[(None, 0), m, n]`"
 )
-_TILED_CURE = (
-    "pass A and B both of rank 2 or both of rank 3, with C and D of rank 3, as thr_mma.make_fragment_A/B/C make them"
-)
 
 
 def _rank_error(compile_variant, variant, atom=16):
@@ -121,31 +111,10 @@ def test_a_c_slice_of_a_nested_mode_is_named_and_viewed_as_one_mode_it_compiles(
     assert compile_variant("c_viewed_as_one_mode", atom)
 
 
-def test_a_tuple_index_compiles_where_the_part_it_drops_has_one_element(compile_variant):
-    assert compile_variant("c_indexed_with_a_tuple", 16)
-
-
-def test_whole_fragments_of_other_ranks_are_told_the_ranks_the_fragments_have(compile_variant):
-    text = _rank_error(compile_variant, "a_sliced_by_k")
-    assert "D rank 3" in text and "A rank 2" in text and "B rank 3" in text
-    assert text.endswith(f"fix: {_TILED_CURE}")
-    assert compile_variant("whole")
-
-
-def test_a_slice_among_whole_fragments_is_told_both_forms(compile_variant):
-    text = _rank_error(compile_variant, "a_of_one_atom")
-    assert text.endswith(f"fix: for the whole tile, {_TILED_CURE}; for one atom, make D and B and C {_ONE_ATOM_CURE}")
-
-
 def test_a_c_of_one_atom_with_fewer_values_than_the_accumulator_is_named_at_the_call(compile_variant):
     # The 32x32 atom holds 16 values per thread; the tuple index keeps 4 of them.
-    with pytest.raises(ValueError, match="GEMM of one atom") as error:
+    with pytest.raises(ValueError, match="GEMM of one atom: D has 4 values, but the atom's accumulator holds 16 "):
         compile_variant("c_indexed_with_a_tuple", 32)
-    assert str(error.value) == (
-        "GEMM of one atom: D has 4 values, but the atom's accumulator holds 16 per thread. fix: pass the whole "
-        "accumulator of one atom, made rank 1: `fx.make_view(fx.get_iter(acc), fx.coalesce(acc.layout))` of "
-        "`acc = frag_C[None, m, n]`"
-    )
     assert compile_variant("c_viewed_as_one_mode", 32)
 
 

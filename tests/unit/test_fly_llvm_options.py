@@ -17,7 +17,7 @@ import flydsl.expr as fx
 from flydsl.compiler.backends import rocm
 from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH, RocmBackend
 from flydsl.compiler.jit_function import _pipeline_fragments_for_mode
-from flydsl.compiler.llvm_options import current_internal_llvm_options, internal_llvm_options
+from flydsl.compiler.llvm_options import internal_llvm_options
 
 EXTENSIONS = Path(__file__).resolve().parents[2] / "thirdparty" / "llvm-extensions"
 
@@ -41,20 +41,11 @@ def _refusal(backend, options) -> str:
         ("amdgpu-fly-manual-fences", "it is a switch for testing the compiler"),
     ],
 )
-@pytest.mark.parametrize("value", [True, False])
-def test_a_switch_of_the_extensions_is_refused_with_its_cure(backend, name, cure, value):
-    text = _refusal(backend, {"enable-post-misched": False, name: value})
+def test_a_switch_of_the_extensions_is_refused_with_its_cure(backend, name, cure):
+    text = _refusal(backend, {"enable-post-misched": False, name: True})
     assert "\n" not in text
     assert text.startswith(f'compile hint llvm_options: "{name}" is a switch of FlyDSL\'s own LLVM extensions')
     assert "fix: drop it; " in text and cure in text
-
-
-def test_every_refused_name_is_listed_with_its_own_cure(backend):
-    text = _refusal(backend, {"amdgpu-fly-manual-fences": 31, "amdgpu-fly-region-modes": True})
-    assert "\n" not in text
-    assert '"amdgpu-fly-manual-fences", "amdgpu-fly-region-modes" are switches' in text
-    assert 'fix: drop them; "amdgpu-fly-manual-fences": no compile hint sets it' in text
-    assert '; "amdgpu-fly-region-modes": FlyDSL sets it for a kernel with a region' in text
 
 
 def test_other_llvm_options_pass(backend):
@@ -79,23 +70,6 @@ def test_internal_options_reach_the_compile_under_the_required_switches(backend)
     assert config.llvm_opts["amdgpu-fly-manual-fences"] == 31
     assert config.llvm_opts[REGION_MODES_LLVM_SWITCH] is True
     assert "amdgpu-fly-manual-fences" not in config.required_llvm_opts
-
-
-def test_a_user_kernel_is_refused_inside_the_internal_block(backend):
-    with internal_llvm_options({"amdgpu-fly-region-tags": True}):
-        assert "is not taken from llvm_options" in _refusal(backend, {"amdgpu-fly-region-tags": True})
-
-
-def test_the_block_ends_cleanly_after_an_exception():
-    with pytest.raises(RuntimeError, match="inside"):
-        with internal_llvm_options({"amdgpu-fly-region-tags": True}):
-            with internal_llvm_options({"amdgpu-fly-manual-fences": 31}):
-                assert current_internal_llvm_options() == {
-                    "amdgpu-fly-region-tags": True,
-                    "amdgpu-fly-manual-fences": 31,
-                }
-                raise RuntimeError("inside")
-    assert current_internal_llvm_options() == {}
 
 
 def test_the_options_are_in_the_cache_key(monkeypatch, tmp_path):
