@@ -34,8 +34,7 @@ def _load(path: Path, tag: str):
 
 
 def test_examples_are_found():
-    assert len(SCRIPTS) >= 4, [p.name for p in SCRIPTS]
-    assert SCRIPTS[0].name == "00-starter.py", "the first example a reader opens"
+    assert len(SCRIPTS) >= 3, [p.name for p in SCRIPTS]
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])

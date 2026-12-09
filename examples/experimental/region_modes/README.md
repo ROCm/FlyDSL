@@ -8,7 +8,6 @@ need: [`docs/experimental/region_modes.md`](../../../docs/experimental/region_mo
 
 | File | Shows | What you see when you run it |
 | --- | --- | --- |
-| `00-starter.py` | start here: the smallest whole kernel, loads, MFMAs and stores, the MFMA written as `fx.gemm` in a manual region; a `fx.range_constexpr` loop; the region report printed | the row of the region says `manual`, order `ok`, and the waits are the compiler's; the listing is the written order, two loads and an MFMA per K step |
 | `01-written_order.py` | direct `fx.copy` and `fx.gemm` calls in a manual region, plus an `"auto"` build | moving an independent load across an MFMA changes the manual listing; both written schedules compute the same tile |
 | `02-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` as a schedule table: manual regions, placed fragments, the report | the instructions of the loop body are the steps of the table, the memory accesses and the A and B operands of the MFMAs on their placed registers, and every wait is the compiler's; the last two stages, behind the loop, are a second manual region, `tail`, checked against the same table |
 | `03-hints_to_manual.py` | a loop with scheduler hints (`fx.rocdl.sched_*`) migrated to a manual region; the two forms compared at compile level | one line per form: both have the same loads and MFMAs, the manual loop body is in the order of the table, and it is longer than the hinted one: the loop-invariant arithmetic stays in the loop, and the compiler adds two copies |
@@ -18,7 +17,7 @@ need: [`docs/experimental/region_modes.md`](../../../docs/experimental/region_mo
 From the repository root, with FlyDSL importable as for the other examples:
 
 ```bash
-python3 examples/experimental/region_modes/00-starter.py
+python3 examples/experimental/region_modes/01-written_order.py
 python3 -m pytest tests/unit/test_region_examples.py -k gfx950
 ```
 
@@ -37,8 +36,8 @@ device the script launches what it compiled.
 | Part | Example |
 | --- | --- |
 | `mode="auto"` | 01 (compile hint), 03 |
-| `mode="manual"` | 00, 01, 02, 03 |
+| `mode="manual"` | 01, 02, 03 |
 | `reg.register_place` | 02 |
 | scheduler hints migrated to a manual region | 03 |
-| the region report | 00 (the whole text report), 01 (order and listing), 02 (rows and listing), 03 (counts and copies) |
-| `fx.range_constexpr`, `fx.const_expr` (Python that runs while the kernel is traced) | 00 (`fx.range_constexpr`), 01 (`fx.const_expr`), 02 |
+| the region report | 01 (order and listing), 02 (rows and listing), 03 (counts and copies) |
+| `fx.const_expr` (Python that runs while the kernel is traced) | 01, 02 |

@@ -368,7 +368,6 @@ The examples show the steps on small kernels:
 
 | Example | Shows |
 | --- | --- |
-| `00-starter.py` | the smallest whole kernel with a manual region: loads, an MFMA per K step and a store; the listing is the written order; the report printed |
 | `01-written_order.py` | direct `fx.copy` and `fx.gemm` calls in a manual region; moving an independent load across an MFMA changes the reported order; an `"auto"` build shows the compiler's order |
 | `02-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` (ordered there by `hot_loop_scheduler()`) as a schedule table in a manual region, on placed fragments, with the last two stages behind the loop as a second manual region |
 | `03-hints_to_manual.py` | one loop body in two forms, `hints` and `manual`, compiled and compared side by side |

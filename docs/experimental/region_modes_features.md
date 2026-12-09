@@ -99,7 +99,7 @@ The words in a cell:
     instructions in the order you want; for a helper shared with auto code, wrap its call in
     `fx.region.drop_hints_in_manual()`.
 11. `sched_barrier(0)` is accepted in manual code and does nothing there: with and without it the final code is the
-    same, although the LLVM IR holds the call (the starter example of `examples/experimental/region_modes/`, both
+    same, although the LLVM IR holds the call (measured on a kernel with one manual region, both
     builds compiled). In no-region and auto code it is a scheduling boundary.
 12. Accepted. In the kernel measured the code was the same with and without it, so its effect on generated code is
     not shown here.
