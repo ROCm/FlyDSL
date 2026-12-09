@@ -25,6 +25,7 @@ deprecation period.
 | `fx.rocdl.mir`, `fx.rocdl.write_m0`, `fx.copy(..., m0=)` | `python/flydsl/expr/rocdl/mir.py`, `python/flydsl/expr/rocdl/m0.py` |
 | register placement (`reg.register_place`, `reg.register_value`) | [`register_allocation.md`](register_allocation.md) |
 | examples | `examples/experimental/region_modes/` |
+| region forms of three kernels under `kernels/` | `examples/experimental/region_kernels/` |
 
 `tools/region_report.py` exits 0 when every region is ok, 1 on a violation or a report it cannot read (one
 line, no traceback), and 2 only on a usage error.
@@ -479,6 +480,48 @@ per-lane part of the four load addresses do not change across the loop, and in t
 moves them in front of the loop, while in the manual form they run in every iteration. That is the first row
 of the table of section "What the compiler still does in manual-mode code"; the cure is to compute them before
 the loop. On a device both forms then run, and their output is compared with torch.
+
+## Region forms of three kernels
+
+`examples/experimental/region_kernels/` holds three kernels of `kernels/` with their main loop written as manual
+regions instead of scheduler hints. What a form does not change it imports from the original.
+
+| Form | Original | What the manual region covers | Targets |
+| --- | --- | --- | --- |
+| `fp8_gemm_8wave_region.py` | `kernels/gemm/fp8_gemm_8wave.py` | the K pipeline, one region; each load into LDS gets its M0 write (`fx.rocdl.write_m0`) one stage ahead | gfx950 |
+| `preshuffle_gemm_region.py` | `kernels/gemm/preshuffle_gemm.py` | each stage of the K loop, in the order of a schedule table per tile; only with fp8 input on gfx950, `use_async_copy=True` and a tile that has a table; another configuration raises `NotImplementedError` that names the original | gfx950 |
+| `flash_attn_generic_region.py` | `kernels/attention/flash_attn_generic.py` | the body of the KV loop, one region (the N32 tile without DMA, 3-buffer prefetch or paged K/V); on gfx942 K packs 0 and 1 are one `ds_read2_b64` written with `fx.rocdl.mir` | gfx942, gfx950 |
+
+`loaders.py` holds the two helpers of the fp8 GEMM form that differ from those of `kernels/gemm/fp8_gemm_utils.py`.
+With `FLYDSL_REGION_MODE='*=auto'` every form compiles as the compiler orders it, from the same source.
+
+The lines of a form that are not in its original, counted with `git diff -w --no-index --numstat`
+(a line whose indentation alone differs is not counted):
+
+| Form | Lines not in the original | Lines of the form |
+| --- | --- | --- |
+| `fp8_gemm_8wave_region.py` | 20 | 273 |
+| `preshuffle_gemm_region.py` | 196 | 581 |
+| `flash_attn_generic_region.py` | 195 | 541 |
+
+**Compile and check.** `cases.py` names one small and one bench configuration per form (one for flash
+attention, whose batch and sequence length are launch arguments). `compile_all.py` compiles each for a target
+without a device and counts the kernel's assembly: instructions, waits, `s_nop` lines and VGPRs. From the
+repository root:
+
+```bash
+python3 examples/experimental/region_kernels/compile_all.py --arch gfx950 --check
+python3 examples/experimental/region_kernels/compile_all.py --arch gfx942 --check
+```
+
+`--check` fails when a count of instructions, waits or nops is above the one in `numbers.json`, or when the VGPR
+count differs from it; `--update` writes the counts of this compile, and `--case` selects cases.
+`tests/unit/test_region_kernels.py` runs `--check` on the small cases.
+
+**Compile level.** The forms are checked at compile level on gfx950, and the flash attention form also on
+gfx942: every case compiles, the order check of each manual region passes (a compile that did not keep the
+written order is a `RegionError`), and the counts are those of `numbers.json`. The flash attention form was run
+on gfx942 and gives the original's output bit for bit; the forms for gfx950 are checked at compile level only.
 
 ## Environment variables
 

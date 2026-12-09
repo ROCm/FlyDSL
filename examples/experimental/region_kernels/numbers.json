@@ -1,0 +1,42 @@
+{
+ "gfx942": {
+  "flash_attn_generic/s256": {
+   "instructions": 1446,
+   "nops": 48,
+   "vgprs": 276,
+   "waits": 60
+  }
+ },
+ "gfx950": {
+  "flash_attn_generic/s256": {
+   "instructions": 1213,
+   "nops": 91,
+   "vgprs": 208,
+   "waits": 43
+  },
+  "fp8_gemm_8wave/bench5120": {
+   "instructions": 8038,
+   "nops": 282,
+   "vgprs": 248,
+   "waits": 739
+  },
+  "fp8_gemm_8wave/small512": {
+   "instructions": 4726,
+   "nops": 127,
+   "vgprs": 152,
+   "waits": 408
+  },
+  "preshuffle_gemm/bench256": {
+   "instructions": 1595,
+   "nops": 2,
+   "vgprs": 84,
+   "waits": 256
+  },
+  "preshuffle_gemm/fp8_m33": {
+   "instructions": 367,
+   "nops": 4,
+   "vgprs": 100,
+   "waits": 39
+  }
+ }
+}
