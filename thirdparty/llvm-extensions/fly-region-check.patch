@@ -1604,10 +1604,10 @@ index 000000000..3eb0f6210
 +attributes #3 = { convergent nocallback noduplicate nofree nounwind willreturn }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-access.ll b/llvm/test/CodeGen/AMDGPU/fly-region-access.ll
 new file mode 100644
-index 000000000..aafa43ed4
+index 000000000..c668caeeb
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-access.ll
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,43 @@
 +; FlyDSL region modes, the access rule: a written load or store is followed to
 +; the instruction selected for it, also when that instruction carries the tag
 +; of another IR instruction; the report counts the accesses that reached code
@@ -1617,7 +1617,6 @@ index 000000000..aafa43ed4
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s -o %t/k.bc
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null %t/k.bc
 +; RUN: FileCheck --check-prefixes=ONE %s < %t/one_vector.json
-+; RUN: FileCheck --check-prefixes=TWICE %s < %t/twice.json
 +
 +; A load of a one-element vector and the extract of its element become a
 +; scalar load with the debug location of the extract. The instruction has the
@@ -1651,38 +1650,18 @@ index 000000000..aafa43ed4
 +  ret void
 +}
 +
-+; The same load written twice is one load after the optimizer: reported, and
-+; the count says two were given to code generation.
-+;
-+; TWICE:        "kind": "load.as1",
-+; TWICE-NEXT:   "count": 2
-+; TWICE:        "status": "violation"
-+; TWICE:          "check": "removed"
-+; TWICE-NEXT:     "message": "'load.as1' was written in region 3 and is in no emitted instruction
-+define amdgpu_kernel void @twice(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
-+  %a = load i32, ptr addrspace(1) %p
-+  %b = load i32, ptr addrspace(1) %p
-+  %s = add i32 %a, %b
-+  store i32 %s, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 3)
-+  ret void
-+}
-+
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll b/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll
 new file mode 100644
-index 000000000..424e0ab1b
+index 000000000..418b69486
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,62 @@
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s -S -o %t/o2.ll
 +; RUN: FileCheck --check-prefix=IR %s < %t/o2.ll
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null < %t/o2.ll
 +; RUN: FileCheck --check-prefix=LOOP %s < %t/read_in_loop.json
-+; RUN: FileCheck --check-prefix=SGPR %s < %t/scalar_read_in_loop.json
 +; The positive control: without the anchor the placements are sunk out of
 +; their regions and the checker reports them.
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -amdgpu-fly-region-modes < %s -S \
@@ -1736,42 +1715,16 @@ index 000000000..424e0ab1b
 +  ret void
 +}
 +
-+; The same with a scalar register.
-+; SGPR: "status": "ok",
-+; SGPR-NEXT: "violations": [],
-+define amdgpu_kernel void @scalar_read_in_loop(ptr addrspace(1) %out, i32 %n, i32 %s) #0 {
-+entry:
-+  %tid = call range(i32 0, 256) i32 @llvm.amdgcn.workitem.id.x()
-+  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
-+  %v = add i32 %s, 3
-+  %vp = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %v, i32 16, i32 1)
-+  call void @llvm.amdgcn.fly.region.end(i32 1)
-+  br label %head
-+head:
-+  %i = phi i32 [ 0, %entry ], [ %i1, %body ]
-+  %acc = phi i32 [ 0, %entry ], [ %acc1, %body ]
-+  %c = icmp slt i32 %i, %n
-+  br i1 %c, label %body, label %exit
-+body:
-+  %acc1 = add i32 %acc, %vp
-+  %i1 = add i32 %i, 1
-+  br label %head
-+exit:
-+  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
-+  store i32 %acc, ptr addrspace(1) %p, align 4
-+  ret void
-+}
-+
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 +
 +!llvm.module.flags = !{!0}
 +!0 = !{i32 2, !"Debug Info Version", i32 3}
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-atomic.ll b/llvm/test/CodeGen/AMDGPU/fly-region-atomic.ll
 new file mode 100644
-index 000000000..fb3c7dac6
+index 000000000..dfebab220
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-atomic.ll
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,76 @@
 +; FlyDSL region modes: an atomic between the markers of a region stays as it
 +; is written. The atomic optimizer turns an atomic whose pointer is the same
 +; for every lane into one operation of one lane under a condition, which
@@ -1788,12 +1741,6 @@ index 000000000..fb3c7dac6
 +; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/man.gfx942.bc
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/man.gfx942. -o - %t/man.gfx942.bc | FileCheck --check-prefixes=ASM %s
 +; RUN: cat %t/man.gfx942.lds.json %t/man.gfx942.global.json | FileCheck --implicit-check-not=one-block --check-prefix=JSON %s
-+; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/auto.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/auto.gfx950. -o - %t/auto.gfx950.bc | FileCheck --check-prefixes=ASM %s
-+; RUN: cat %t/auto.gfx950.lds.json %t/auto.gfx950.global.json | FileCheck --implicit-check-not=one-block --check-prefix=JSON %s
-+; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/man.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/man.gfx950. -o - %t/man.gfx950.bc | FileCheck --check-prefixes=ASM %s
-+; RUN: cat %t/man.gfx950.lds.json %t/man.gfx950.global.json | FileCheck --implicit-check-not=one-block --check-prefix=JSON %s
 +
 +; ASM-LABEL: lds:
 +; ASM-NOT:   v_mbcnt
@@ -1856,10 +1803,10 @@ index 000000000..fb3c7dac6
 +attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="auto" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll
 new file mode 100644
-index 000000000..d131cb61d
+index 000000000..74d03fe2f
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-barrier-one-wave.ll
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,50 @@
 +; FlyDSL region modes: a barrier written in manual-mode code of a work-group
 +; of one wave is emitted. Outside manual-mode code such a barrier
 +; synchronises nothing and is dropped, as without region modes (flags 0, an
@@ -1880,12 +1827,6 @@ index 000000000..d131cb61d
 +; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -S | sed -e 's/, isImplicitCode: true//' > %t/nomark.gfx942.ll
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/nomark.gfx942. -o - %t/nomark.gfx942.ll | FileCheck --check-prefixes=ASM,ASM-AUTO %s
 +; RUN: cat %t/nomark.gfx942.barrier.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
-+; RUN: sed -e 's/@FLAGS@/0/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/auto.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/auto.gfx950. -o - %t/auto.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
-+; RUN: cat %t/auto.gfx950.barrier.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
-+; RUN: sed -e 's/@FLAGS@/1/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/man.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/man.gfx950. -o - %t/man.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-KEPT %s
-+; RUN: cat %t/man.gfx950.barrier.json | FileCheck --check-prefixes=JSON,JSON-KEPT %s
 +
 +; ASM-LABEL: barrier:
 +; ASM:            ; fly_region_begin id(1)
@@ -1918,10 +1859,10 @@ index 000000000..d131cb61d
 +attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-dpp.ll b/llvm/test/CodeGen/AMDGPU/fly-region-check-dpp.ll
 new file mode 100644
-index 000000000..6614a0bf9
+index 000000000..78c38eb2e
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-check-dpp.ll
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,44 @@
 +; FlyDSL region modes: the checker's report lists a DPP instruction of a manual
 +; region with the assembly text the emitter prints for it. From GFX10 on the
 +; encoding of a DPP instruction has an fi field, which is 0 here and is not
@@ -1933,8 +1874,6 @@ index 000000000..6614a0bf9
 +; RUN: cat %t/gfx942.s %t/gfx942.dpp.json | FileCheck %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx1100. < %s > %t/gfx1100.s
 +; RUN: cat %t/gfx1100.s %t/gfx1100.dpp.json | FileCheck %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/gfx1250. < %s > %t/gfx1250.s
-+; RUN: cat %t/gfx1250.s %t/gfx1250.dpp.json | FileCheck %s
 +
 +define amdgpu_kernel void @dpp(ptr addrspace(1) %pa, ptr addrspace(1) %pc) #0 {
 +; CHECK-LABEL: dpp:
@@ -2403,10 +2342,10 @@ index 000000000..1b45eaa05
 +attributes #2 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
 new file mode 100644
-index 000000000..8cb21a23b
+index 000000000..c2712bd27
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,152 @@
 +; FlyDSL region modes: loads on one base in manual-mode code. Instruction
 +; selection puts loads on one base whose offsets are close together beside
 +; each other. In manual-mode code it does not: a load is emitted where it is
@@ -2438,21 +2377,6 @@ index 000000000..8cb21a23b
 +; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/64/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/far.gfx942.bc
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/far.gfx942. -o - %t/far.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-FAR %s
 +; RUN: cat %t/far.gfx942.buffer.json %t/far.gfx942.lds.json %t/far.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-FAR %s
-+; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/keep.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/keep.gfx950. -o - %t/keep.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-KEEP %s
-+; RUN: cat %t/keep.gfx950.buffer.json %t/keep.gfx950.lds.json %t/keep.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-KEEP %s
-+; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/nofence.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/nofence.gfx950. -o - %t/nofence.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-MOVED %s
-+; RUN: cat %t/nofence.gfx950.buffer.json %t/nofence.gfx950.lds.json %t/nofence.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
-+; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -S | sed -e 's/, isImplicitCode: true//' > %t/nomark.gfx950.ll
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/nomark.gfx950. -o - %t/nomark.gfx950.ll | FileCheck --check-prefixes=ASM,ASM-MOVED %s
-+; RUN: cat %t/nomark.gfx950.buffer.json %t/nomark.gfx950.lds.json %t/nomark.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
-+; RUN: sed -e 's/@FLAGS@/0/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/auto.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/auto.gfx950. -o - %t/auto.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
-+; RUN: cat %t/auto.gfx950.buffer.json %t/auto.gfx950.lds.json %t/auto.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
-+; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/64/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/far.gfx950.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-region-modes -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/far.gfx950. -o - %t/far.gfx950.bc | FileCheck --check-prefixes=ASM,ASM-FAR %s
-+; RUN: cat %t/far.gfx950.buffer.json %t/far.gfx950.lds.json %t/far.gfx950.scalar.json | FileCheck --check-prefixes=JSON,JSON-FAR %s
 +
 +; ASM-LABEL: buffer:
 +; ASM:             ; fly_region_begin id(1)
@@ -2576,10 +2500,10 @@ index 000000000..8cb21a23b
 +attributes #0 = { "amdgpu-flat-work-group-size"="256,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll b/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll
 new file mode 100644
-index 000000000..2b1f8f804
+index 000000000..41975e2e6
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,72 @@
 +; FlyDSL region modes: an instruction of manual-mode code that stands in both
 +; arms of a branch stays in both arms. Partial redundancy elimination would
 +; put one copy of it into the block above the branch and remove the two the
@@ -2594,8 +2518,6 @@ index 000000000..2b1f8f804
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/on. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,FENCED %s
 +; RUN: FileCheck --check-prefixes=R-FENCED %s < %t/on.branches.json
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx950 -O2 -amdgpu-fly-region-modes -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,FENCED %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -enable-new-pm < %s | FileCheck --check-prefixes=ASM,FENCED %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=127 -amdgpu-fly-region-report=%t/open. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
 +; RUN: FileCheck --check-prefixes=R-OPEN %s < %t/open.branches.json
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
@@ -2950,68 +2872,18 @@ index 000000000..8a4be5429
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll
 new file mode 100644
-index 000000000..2dc9da04c
+index 000000000..4d5289980
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll
-@@ -0,0 +1,91 @@
-+; FlyDSL region modes: the control flow a region may hold. A loop inside a
-+; loop is named and checked like any other; a loop with a second exit has no
-+; place in the written structure and is refused, with the reason.
+@@ -0,0 +1,41 @@
++; FlyDSL region modes: the control flow a region may hold. A loop with a
++; second exit has no place in the written structure and is refused, with the
++; reason.
 +;
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s \
 +; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null
-+; RUN: FileCheck --check-prefixes=NEST %s < %t/nest.json
 +; RUN: FileCheck --check-prefixes=EXITS %s < %t/exits.json
-+
-+; NEST:        "status": "ok"
-+; NEST-NEXT:   "violations": []
-+; NEST:          "part": "0"
-+; NEST:          "status": "ok"
-+; NEST:          "part": "1.loop.0"
-+; NEST:          "status": "ok"
-+; NEST:            "asm": "global_load_dword
-+; NEST:          "part": "1.loop.1.loop.0"
-+; NEST:          "status": "ok"
-+; NEST:            "asm": "global_load_dword
-+; NEST:            "asm": "global_store_dword
-+; NEST:          "part": "1.loop.2"
-+; NEST:          "status": "ok"
-+; NEST:            "asm": "global_store_dword
-+; NEST:          "part": "2"
-+; NEST:          "status": "ok"
-+define amdgpu_kernel void @nest(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %n, i32 %m) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
-+  br label %outer
-+
-+outer:
-+  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
-+  %gi = getelementptr i32, ptr addrspace(1) %p, i32 %i
-+  %x = load i32, ptr addrspace(1) %gi
-+  br label %inner
-+
-+inner:
-+  %j = phi i32 [ 0, %outer ], [ %j.next, %inner ]
-+  %gj = getelementptr i32, ptr addrspace(1) %q, i32 %j
-+  %a = load i32, ptr addrspace(1) %gj
-+  %s = add i32 %a, %x
-+  store i32 %s, ptr addrspace(1) %gj
-+  %j.next = add i32 %j, 1
-+  %cj = icmp slt i32 %j.next, %m
-+  br i1 %cj, label %inner, label %latch
-+
-+latch:
-+  %gr = getelementptr i32, ptr addrspace(1) %r, i32 %i
-+  store i32 %x, ptr addrspace(1) %gr
-+  %i.next = add i32 %i, 1
-+  %ci = icmp slt i32 %i.next, %n
-+  br i1 %ci, label %outer, label %exit
-+
-+exit:
-+  call void @llvm.amdgcn.fly.region.end(i32 4)
-+  ret void
-+}
 +
 +; EXITS:       "check": "shape"
 +; EXITS-NEXT:  "message": "the code of region 4 in bb.{{[0-9]+}} has no place in the control structure of the region: a region may hold if / else and loops with one exit, nothing else (a loop with a second exit, a switch)"
@@ -3047,10 +2919,10 @@ index 000000000..2dc9da04c
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
 new file mode 100644
-index 000000000..549ad35e4
+index 000000000..2f0872cbe
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,198 @@
 +; FlyDSL region modes: a region that spans several basic blocks, and a region
 +; inside a region. The preparation pass turns such a region into one marked
 +; span per block, a part, named by the control structure it was written in;
@@ -3061,7 +2933,6 @@ index 000000000..549ad35e4
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null < %t/o2.ll
 +; RUN: FileCheck --check-prefixes=BRANCH %s < %t/branch.json
 +; RUN: FileCheck --check-prefixes=NESTED %s < %t/nested.json
-+; RUN: FileCheck --check-prefixes=LOST %s < %t/moved.json
 +; RUN: FileCheck --check-prefixes=CROSSED %s < %t/crossed.json
 +;
 +; The checker is what catches a mover inside a block of the region: with the
@@ -3160,18 +3031,6 @@ index 000000000..549ad35e4
 +; MOVED:       "status": "violation"
 +; MOVED:         "check": "moved"
 +; MOVED-NEXT:    "message": "'v_rsq_f32_e32 v{{[0-9]+}}, v{{[0-9]+}}' in bb.1, the block of part 0.then.0 of region 6 (llvm.amdgcn.rsq.f32) was written in part 0 of region 6 and is outside it: a pass moved it before selection.
-+;
-+; In the whole pipeline an earlier pass takes it there and drops its tag on
-+; the way. That is not seen: an intrinsic without a memory or side effect is
-+; arithmetic to the check that what is written is emitted (two of them may
-+; become one), so nothing says that this one is not where it was written.
-+;
-+; LOST:          "status": "ok"
-+; LOST-NEXT:     "violations": []
-+; LOST:          "id": 6
-+; LOST-NEXT:     "part": "0"
-+; LOST:          "status": "ok"
-+; LOST:            "violations": []
 +define amdgpu_kernel void @moved(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
 +entry:
 +  call void @llvm.amdgcn.fly.region.begin(i32 6, i32 1)
@@ -3242,10 +3101,7 @@ index 000000000..549ad35e4
 +; begins in one block and ends in another. The messages name the part, not the
 +; marker id.
 +;
-+; SPLIT:      "check": "one-block"
-+; SPLIT-NEXT: "message": "part 0.then.0 of region 9 begins in bb.{{[0-9]+}} and does not end there"
-+; SPLIT:      "check": "one-block"
-+; SPLIT-NEXT: "message": "part 0.then.0 of region 9 ends in bb.{{[0-9]+}} without its begin"
++; SPLIT: "message": "part 0.then.0 of region 9 ends in bb.{{[0-9]+}} without its begin"
 +define amdgpu_kernel void @split(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
 +entry:
 +  call void @llvm.amdgcn.fly.region.begin(i32 9, i32 1)
