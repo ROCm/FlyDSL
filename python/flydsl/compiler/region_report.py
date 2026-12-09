@@ -10,7 +10,6 @@ the report as tables. The JSON fields: ``docs/experimental/region_modes.md``,
 section "The JSON".
 """
 
-import dataclasses
 import json
 import os
 import re
@@ -138,8 +137,6 @@ class RegionInfo:
     #: with it.
     line: int = 0
     mode: str = "manual"  # "auto" or "manual"
-    #: ``{hint op: count}`` of the scheduling hints the trace dropped in the region's manual code.
-    dropped_hints: Mapping[str, int] = dataclasses.field(default_factory=dict, compare=False)
 
 
 def _padding_kind(asm: str) -> Optional[str]:
@@ -312,12 +309,6 @@ def name_report(
             region["name"] = info.name
             if info.kernel_file and info.line:
                 region["src"] = f"{os.path.basename(info.kernel_file)}:{info.line}"
-            # Counted by this compile only: a dropped hint leaves no trace in the IR, so a cached report of the
-            # same IR may hold the count of hints that are gone from the source.
-            region.pop("dropped_hints", None)
-            # Counted for the region, so kept on its first part.
-            if info.dropped_hints and rid is not None and region is parts[rid][0]:
-                region["dropped_hints"] = dict(info.dropped_hints)
         if rid is not None:
             region["parts"] = len(parts[rid])
         region["relocated"] = []
@@ -714,11 +705,6 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
     return (["", *dead] if dead else []) + (["", "allowed, no action:", *out] if out else [])
 
 
-def _dropped_hints_text(counts: Mapping[str, int]) -> str:
-    each = ", ".join(f"{op} {n}" for op, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
-    return f"hints dropped in manual code: {sum(counts.values())} ({each})"
-
-
 def format_report(report: dict, *, listing: bool = False) -> str:
     """The report as text tables: one summary row per part, then what was found in each.
 
@@ -761,8 +747,6 @@ def format_report(report: dict, *, listing: bool = False) -> str:
         if rows:
             lines.extend(["", f"{_label(region)}: order"])
             lines.extend(_table(["finding", "instruction"], rows))
-        if region.get("dropped_hints"):
-            lines.extend(["", f"{_label(region)}: {_dropped_hints_text(region['dropped_hints'])}"])
         if listing:
             marks = f"'{_PADDING_MARK}' marks waits and nops the compiler added, '{_COPY_MARK}' a copy it added"
             lines.extend(["", f"{_label(region)}: listing ({marks})"])

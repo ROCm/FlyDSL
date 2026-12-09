@@ -553,15 +553,11 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_lds_variables=getattr(backend, "region_lds_variables", None),
     )
     if regions["region_kernels"] is not None:
-        from ..expr.region import check_switch_names, region_dropped_hints
+        from ..expr.region import check_switch_names
 
         # Behind the trace: every region of every kernel of the compile is known here.
         kernels = regions["region_kernels"].values()
         check_switch_names(compile_hints, [entry["base"] for kernel in kernels for entry in kernel["regions"]])
-        # Not in the kernel's region table, which is part of what is compiled.
-        for symbol, kernel in regions["region_kernels"].items():
-            for entry in kernel["regions"]:
-                entry["dropped_hints"] = region_dropped_hints(symbol, entry["id"])
     if _use_external_binary_codegen():
         pre_binary_fragments, binary_fragment = backend.external_binary_pipeline_fragments(compile_hints=compile_hints)
         return PipelineConfig(
@@ -596,7 +592,6 @@ def _region_infos(kernel: dict) -> dict:
             kernel_file=entry["file"] or None,
             line=entry.get("line", 0),
             mode=entry["mode"],
-            dropped_hints=entry.get("dropped_hints") or {},
         )
         for entry in kernel["regions"]
     }

@@ -153,7 +153,7 @@ A helper shared with `"auto"` code that emits hints is called inside `with fx.re
 (also `from flydsl.expr.region import drop_hints_in_manual`). In the block a hint traced in manual-mode code is
 dropped, and one traced in `"auto"` code is emitted as without the block, so the helper's other callers get the
 same code. Put the block around the call of the helper only: a hint written elsewhere in the region is still
-refused. The report counts the hints dropped per region (section "The report").
+refused.
 
 ```python
 with fx.region("hot", mode="manual"):
@@ -314,10 +314,6 @@ Under the table, each only where it has something to say:
 - per part, the order findings (`moved out of the region`, `reordered`, `duplicated`), each with the
   instruction, and the instructions the compiler added to the part (`created`), which are listed and are never
   a violation;
-- `region "<name>" (<file>:<line>): hints dropped in manual code: 6 (sched_group_barrier 6)`: the scheduling
-  hints a helper issued inside `fx.region.drop_hints_in_manual()` in that region (JSON
-  `regions[].dropped_hints`, on the region's first part only). A cache hit gives the counts of its own trace;
-  hints dropped outside every `fx.region` are counted nowhere;
 - with `--listing` (or `listing=True`), the instructions of each part with their source lines, where `~` marks
   a wait or nop the compiler added and `c` a copy it added.
 

@@ -136,28 +136,6 @@ def _mode_from(switches: list, base: str, written) -> str:
     return written
 
 
-def _dropped_hints() -> dict:
-    """``{(kernel symbol, region id): {hint op: count}}`` of the hints the last trace dropped in manual code."""
-    if not hasattr(_active, "dropped_hints"):
-        _active.dropped_hints = {}
-    return _active.dropped_hints
-
-
-def count_dropped_hint(op: str) -> None:
-    """Count a scheduling hint ``op`` that :func:`drop_hints_in_manual` dropped in the innermost region."""
-    stack = _open_regions()
-    if stack:
-        region = stack[-1]
-        symbol = ir.StringAttr(region._func.attributes["sym_name"]).value
-        counts = _dropped_hints().setdefault((symbol, region.id), {})
-        counts[op] = counts.get(op, 0) + 1
-
-
-def region_dropped_hints(symbol: str, region_id: int) -> dict:
-    """``{hint op: count}`` of the hints dropped in the region ``region_id`` of the last trace of ``symbol``."""
-    return dict(_dropped_hints().get((symbol, region_id), {}))
-
-
 def kernel_mode(compile_hints: dict) -> str:
     """A kernel's default mode: ``"auto"`` or ``"manual"``."""
     return resolve_modes(compile_hints).get("*", "auto")
@@ -289,11 +267,6 @@ class region:
         seen += sum(1 for r in opened if r.base_name == self.base_name)
         self.name = self.base_name if not seen else f"{self.base_name}.{seen + 1}"
         self.id = len(table) + len(opened) + 1
-        if self.id == 1:
-            symbol = ir.StringAttr(self._func.attributes["sym_name"]).value
-            dropped = _dropped_hints()
-            for key in [key for key in dropped if key[0] == symbol]:  # a new trace of the kernel
-                del dropped[key]
         self._file, self._line = _user_file()
         self._block = ir.InsertionPoint.current.block
 
