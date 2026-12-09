@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-09T07:09:12Z",
+ "updated": "2026-12-09T09:30:16Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48255816043,
+   "pr": 1607,
+   "commit": "2153badfd0f9768317eafa3c15aba8932e1ba330",
+   "branch": "ci/skillgauge-rename",
+   "event": "pull_request",
+   "title": "[CI] Fix skill evals (amd/skillgauge) and the zizmor HIGH findings",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043",
+   "created_at": "2026-12-09T07:53:10Z",
+   "updated_at": "2026-12-09T09:08:13Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-09T08:09:03Z",
+     "completed_at": "2026-12-09T08:21:06Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043/job/148144918040"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-09T08:35:37Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043/job/148144918144"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-09T08:10:36Z",
+     "completed_at": "2026-12-09T08:30:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043/job/148144918206",
+     "machine": "cv350-odcdh2-a06-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 48248050771,
    "pr": null,
@@ -14,9 +60,40 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771",
    "created_at": "2026-12-09T06:58:37Z",
-   "updated_at": "2026-12-09T07:03:09Z",
+   "updated_at": "2026-12-09T08:34:29Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-09T07:23:31Z",
+     "completed_at": "2026-12-09T07:46:23Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062745",
+     "machine": "cv350-odcdh2-a06-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-09T07:34:04Z",
+     "completed_at": "2026-12-09T07:48:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062768"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-09T08:34:27Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062849"
+    }
+   ]
   },
   {
    "run_id": 48235984621,
@@ -24,7 +101,7 @@
    "commit": "f2959e7f0b7744b4998bc7771cd37a4588929d61",
    "branch": "ci/skillgauge-rename",
    "event": "pull_request",
-   "title": "[CI] Point skill evals at amd/skillgauge v0.2.0",
+   "title": "[CI] Fix skill evals (amd/skillgauge) and the zizmor HIGH findings",
    "status": "completed",
    "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48235984621",
@@ -1503,49 +1580,6 @@
    "updated_at": "2026-12-07T09:15:48Z",
    "actor": "jli-melchior",
    "jobs": []
-  },
-  {
-   "run_id": 47785260627,
-   "pr": 1585,
-   "commit": "6d1ab0f99f432ed50a6f566c960cacebb98de4e7",
-   "branch": "fix/downstream-tests",
-   "event": "pull_request",
-   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47785260627",
-   "created_at": "2026-12-07T08:58:03Z",
-   "updated_at": "2026-12-07T09:41:43Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T09:21:31Z",
-     "completed_at": "2026-12-07T09:41:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47785260627/job/146522382625"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T09:13:54Z",
-     "completed_at": "2026-12-07T09:41:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47785260627/job/146522382668"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T09:20:24Z",
-     "completed_at": "2026-12-07T09:41:41Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47785260627/job/146522382692"
-    }
-   ]
   }
  ]
 }
