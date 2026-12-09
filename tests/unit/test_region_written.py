@@ -86,13 +86,13 @@ def _loads(region: dict) -> list:
     """(resource registers, offset or None) of each buffer load of a region, in the order of the listing."""
     found = []
     for rec in region["listing"]:
-        if rec["asm"].startswith("buffer_load_dword "):
+        if rec["asm"].startswith(("buffer_load_dword ", "buffer_load_b32 ")):
             offset = re.search(r"offset:(\d+)", rec["asm"])
             found.append((re.search(r"s\[\d+:\d+\]", rec["asm"]).group(0), offset and int(offset.group(1))))
     return found
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx950"], indirect=True)
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"], indirect=True)
 def test_loads_on_one_base_stay_where_they_are_written(arch):
     """Instruction selection puts loads on one base with close offsets together. In manual-mode code the
     load of B that is written between the two loads of A stays between them."""
@@ -193,7 +193,7 @@ def _compile_atomic(mode):
     return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx950"], indirect=True)
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"], indirect=True)
 def test_an_atomic_in_a_region_is_emitted_as_written(arch):
     """The compiler turns an atomic that is the same for every lane into one operation of one lane under a
     branch. In a region it stays one instruction in the block of the region, in an auto region as well."""

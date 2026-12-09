@@ -12,10 +12,12 @@ from flydsl.compiler import region_report as rr
 torch = pytest.importorskip("torch")
 
 TEXT = "hints dropped in manual code: 112 (sched_group_barrier 104, sched_barrier 8)"
+#: What a test compiles for when its subject is not specific to one architecture: wave64 CDNA and wave32 gfx1250.
+_ARCHS = ["gfx942", "gfx1250"]
 
 
-def _compile(tmp_path, monkeypatch, hints):
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+def _compile(tmp_path, monkeypatch, hints, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)
@@ -42,14 +44,15 @@ def _compile(tmp_path, monkeypatch, hints):
     return report
 
 
-def test_the_hints_a_manual_region_dropped_are_counted_by_the_op_they_stand_for(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_the_hints_a_manual_region_dropped_are_counted_by_the_op_they_stand_for(tmp_path, monkeypatch, arch):
     def hints():
         fx.rocdl.sched_mfma(1)
         fx.rocdl.sched_dsrd(1)
         fx.rocdl.sched_group_barrier(fx.rocdl.mask_mfma, 1, 0)
         fx.rocdl.sched_barrier(fx.rocdl.mask_dsrd)
 
-    report = _compile(tmp_path, monkeypatch, hints)
+    report = _compile(tmp_path, monkeypatch, hints, arch)
     by_name = {region["name"]: region for region in report["regions"]}
     assert by_name["hot"]["dropped_hints"] == {"sched_group_barrier": 3, "sched_barrier": 1}
     # A region that dropped nothing has no key and no line.
@@ -59,8 +62,9 @@ def test_the_hints_a_manual_region_dropped_are_counted_by_the_op_they_stand_for(
     assert text.count("hints dropped in manual code") == 1
 
 
-def test_a_region_that_drops_no_hint_has_no_key(tmp_path, monkeypatch):
-    report = _compile(tmp_path, monkeypatch, lambda: None)
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_a_region_that_drops_no_hint_has_no_key(tmp_path, monkeypatch, arch):
+    report = _compile(tmp_path, monkeypatch, lambda: None, arch)
     assert all("dropped_hints" not in region for region in report["regions"])
     assert "hints dropped" not in rr.format_report(report)
 
@@ -97,13 +101,14 @@ def _hot_hints(launch):
     return hot.get("dropped_hints")
 
 
+@pytest.mark.parametrize("arch", _ARCHS)
 @pytest.mark.parametrize("where", ["memory", "disk"])
 @pytest.mark.parametrize("first, then", [(_two_hints, lambda: None), (lambda: None, _two_hints)])
-def test_a_cache_hit_counts_the_hints_of_its_own_trace(tmp_path, monkeypatch, where, first, then):
+def test_a_cache_hit_counts_the_hints_of_its_own_trace(tmp_path, monkeypatch, where, first, then, arch):
     # A dropped hint leaves nothing in the IR: with and without it the compile is the same, and the second is a hit.
     from flydsl.compiler import jit_function
 
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(name, raising=False)

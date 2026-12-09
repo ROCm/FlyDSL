@@ -313,8 +313,11 @@ def _run_region(body):
 @pytest.mark.l2_device
 @pytest.mark.skipif(not _has_region_modes_switch(), reason="LLVM built without the fly-region-modes extension")
 def test_manual_region_with_placed_values_runs_as_its_auto_build(monkeypatch, rocm_arch):
-    if rocm_arch.split(":", 1)[0] not in ("gfx942", "gfx950"):
-        pytest.skip(f"the placed-load assembly check requires gfx942 or gfx950, got {rocm_arch}")
+    # The mnemonic of a 32-bit global load, as each architecture spells it.
+    load = {"gfx942": "global_load_dword ", "gfx950": "global_load_dword ", "gfx1250": "global_load_b32 "}
+    arch = rocm_arch.split(":", 1)[0]
+    if arch not in load:
+        pytest.skip(f"the placed-load assembly check requires gfx942, gfx950 or gfx1250, got {rocm_arch}")
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     a, auto_out, _ = _run_region(_placed_body("auto"))
     _, manual_out, reports = _run_region(_placed_body("manual"))
@@ -325,5 +328,5 @@ def test_manual_region_with_placed_values_runs_as_its_auto_build(monkeypatch, ro
     (region,) = report["regions"]
     assert (region["mode"], region["status"]) == ("manual", "ok")
     # The loads go into the placed registers.
-    loads = [rec["asm"] for rec in region["listing"] if rec["asm"].startswith("global_load_dword ")]
+    loads = [rec["asm"] for rec in region["listing"] if rec["asm"].startswith(load[arch])]
     assert [asm.split()[1] for asm in loads] == ["v40,", "v41,"]

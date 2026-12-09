@@ -107,9 +107,10 @@ def _compiler():
 
 
 @pytest.fixture
-def clean(monkeypatch, tmp_path):
-    """gfx942, a JIT cache of the test's own, no region switch from outside."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+def clean(request, monkeypatch, tmp_path):
+    """gfx942 (or the architecture a test parametrizes), a JIT cache of the test's own, no region switch from
+    outside."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", getattr(request, "param", "gfx942"))
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for switch in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(switch, raising=False)
@@ -153,12 +154,14 @@ def _compile(hint=None, attr=None):
     return report, [str(w.message) for w in caught if issubclass(w.category, flydsl.RegionWarning)]
 
 
+@pytest.mark.parametrize("clean", ["gfx942", "gfx1250"], indirect=True)
 def test_a_kernel_without_waves_per_eu_gets_the_numbers_and_no_warning(clean):
     report, texts = _compile()
     assert report["waves_asked"] == 0 and texts == []
     assert rr.format_report(report).splitlines()[1].endswith("; waves_per_eu not set)")
 
 
+@pytest.mark.parametrize("clean", ["gfx942", "gfx1250"], indirect=True)
 def test_the_hint_and_the_kernels_own_attribute_are_both_the_asked_number(clean):
     by_hint, texts = _compile(hint=4)
     assert by_hint["waves_asked"] == 4 and texts == []
