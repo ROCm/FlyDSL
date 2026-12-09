@@ -3,16 +3,8 @@
 
 # Region modes: examples
 
-A region is a `with fx.region(name, mode=...)` block in a kernel that says whether the author decides the order
-of the emitted instructions. In a `mode="auto"` region the compiler orders, and the stretch is only named in the
-region report. In a `mode="manual"` region the written order is the emitted order; the compiler still allocates
-registers and adds the waits and nops. After code generation the compiler checks that it kept the order of each
-manual region and lists the region in the region report; a compile that did not keep it is a
-`flydsl.RegionError` that names the instruction.
-
-Region modes are experimental: they need a FlyDSL build with the LLVM extensions that
-[`docs/experimental/region_modes.md`](../../../docs/experimental/region_modes.md) lists, they run on gfx942
-and compile for gfx950, and that document is the reference for everything below.
+Region modes are experimental; they run on gfx942 and compile for gfx950. The reference, with the build they
+need: [`docs/experimental/region_modes.md`](../../../docs/experimental/region_modes.md).
 
 | File | Shows | What you see when you run it |
 | --- | --- | --- |

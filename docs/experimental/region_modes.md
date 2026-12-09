@@ -30,7 +30,6 @@ line, no traceback), and 2 only on a usage error.
 
 Pages beside this reference:
 
-- [`region_modes_limits.md`](region_modes_limits.md): the known limits, by what you are doing.
 - [`region_modes_features.md`](region_modes_features.md): which FlyDSL feature works, warns or is refused in
   manual-mode code.
 - [`register_allocation.md`](register_allocation.md): placing values and fragments in given registers.
@@ -526,3 +525,11 @@ Before anything is compiled, Python's rule applies: an unknown keyword, or an ar
   not see them (section "What the compiler still does in manual-mode code").
 - Library code inside a manual region (`fx.coop.BlockReduce`, whose scalar LDS reads LLVM merges) fails with
   `removed`: write the wide access yourself, or end the region around the call.
+- On gfx1250 the written order costs registers: the VGPR count rises against a build with scheduler hints.
+- A wait the compiler adds for a given load cannot be switched off.
+- The addresses `fx.copy` computes inside itself cannot be placed.
+- A copy atom state carried through a runtime loop (`a = a.set_value(...)` in `for k in range(n)`) does not
+  compile: it is a `DSLCompileError`.
+- The text of a refusal that LLVM itself writes is relayed as it is, with the cure appended where the report
+  knows one.
+- The limits of register placement itself: [`register_allocation.md`](register_allocation.md#limitations).

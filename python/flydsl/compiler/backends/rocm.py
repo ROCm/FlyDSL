@@ -435,15 +435,7 @@ class RocmBackend(BaseBackend):
         return f"{self.target}:{toolkit}:{_device_bitcode_fingerprint(toolkit)}"
 
     def lower_compile_hints(self, module, *, compile_hints: dict) -> None:
-        """Materialize a scalar waves-per-EU override on kernel entries.
-
-        ``region_mode="manual"`` marks every kernel entry with
-        ``amdgpu-fly-region-mode=manual``: the instruction order written in the
-        kernel is then the emitted order within each basic block.  The default,
-        ``"auto"``, adds nothing.  ``"*=auto,mma=manual"`` sets the default and
-        single regions by name, as ``FLYDSL_REGION_MODE`` does; ``"*=auto"``
-        also sets regions written ``mode="manual"`` (:mod:`flydsl.expr.region`).
-        """
+        """Materialize a scalar waves-per-EU override and the region mode on kernel entries."""
         if compile_hints.get("maxnreg") is not None:
             raise ValueError(
                 "maxnreg is not supported. It only ever reached LLVM through "
@@ -520,8 +512,12 @@ class RocmBackend(BaseBackend):
         counts = {}
         with module.context:
             for func_op in _iter_gpu_kernel_funcs(module):
+                found: list = []
+                _collect_ops(func_op.regions, [], _pick_access, found)
                 per_region: dict = {}
-                _count_accesses(func_op.regions, [], per_region)
+                for region_id, kind in found:
+                    kinds = per_region.setdefault(region_id, {})
+                    kinds[kind] = kinds.get(kind, 0) + 1
                 counts[_ir.StringAttr(func_op.attributes["sym_name"]).value] = per_region
         return counts
 
@@ -719,42 +715,23 @@ _ACCESS_POINTER = {"llvm.load": 0, "llvm.store": 1}
 _PRIVATE_ADDRESS_SPACE = 5
 
 
-def _count_accesses(regions, open_regions: list, counts: dict) -> None:
-    """Add the loads and stores of ``regions`` to ``counts[innermost open region id][kind]``, in program order."""
-    for region in regions:
-        for block in region.blocks:
-            for op in block.operations:
-                name = op.operation.name
-                if name == "rocdl.fly.region.begin":
-                    open_regions.append(int(op.attributes["id"].value))
-                elif name == "rocdl.fly.region.end":
-                    open_regions.pop()
-                elif name in _ACCESS_POINTER:
-                    pointer = str(op.operands[_ACCESS_POINTER[name]].type)
-                    space = int(pointer[pointer.index("<") + 1 : -1]) if "<" in pointer else 0
-                    if space != _PRIVATE_ADDRESS_SPACE:
-                        kinds = counts.setdefault(open_regions[-1] if open_regions else 0, {})
-                        kind = f"{name[len('llvm.'):]}.as{space}"
-                        kinds[kind] = kinds.get(kind, 0) + 1
-                _count_accesses(op.regions, open_regions, counts)
+def _pick_access(op, name):
+    """``(kind,)`` of a load or store through a pointer; one to a stack variable is not taken."""
+    if name not in _ACCESS_POINTER:
+        return None
+    pointer = str(op.operands[_ACCESS_POINTER[name]].type)
+    space = int(pointer[pointer.index("<") + 1 : -1]) if "<" in pointer else 0
+    return None if space == _PRIVATE_ADDRESS_SPACE else (f"{name[len('llvm.'):]}.as{space}",)
 
 
 def _kernel_ops(module, pick) -> dict:
     """``{symbol: [(innermost open region id, *pick(op)), ...]}`` of the ops of each kernel that ``pick`` takes."""
-    from ..._mlir import ir as _ir
-
     found = {}
-    with module.context:
-        for top in module.body.operations:
-            if top.operation.name != "gpu.module":
-                continue
-            for func_op in top.regions[0].blocks[0].operations:
-                if func_op.operation.name not in ("gpu.func", "llvm.func") or "sym_name" not in func_op.attributes:
-                    continue
-                ops: list = []
-                _collect_ops(func_op.regions, [], pick, ops)
-                if ops:
-                    found[_ir.StringAttr(func_op.attributes["sym_name"]).value] = ops
+    for symbol, func_op, _lds in _kernel_funcs(module):
+        ops: list = []
+        _collect_ops(func_op.regions, [], pick, ops)
+        if ops:
+            found[symbol] = ops
     return found
 
 

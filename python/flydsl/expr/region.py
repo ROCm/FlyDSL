@@ -1,80 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Regions: a span of a kernel with its own mode.
+"""Regions: a span of a kernel with its own mode, ``"auto"`` or ``"manual"``.
 
-A kernel has a default mode, the compile hint ``region_mode`` (``"auto"`` unless
-set). ``with fx.region(name, mode=...)`` overrides it for the code written
-inside the block; ``mode=`` is given by keyword::
+``with fx.region(name, mode=...)`` overrides the kernel's mode for the code
+written inside the block; ``mode=`` is given by keyword::
 
     for k in range(0, n, 2):
         with fx.region("mma", mode="manual"):
             fx.copy(...)   # emitted in the order written here
             fx.gemm(...)
 
-Modes:
-
-``"auto"``
-    The compiler decides the instruction order inside the span, and the region
-    report names the span. The region is not transparent: its two ends are
-    scheduling boundaries, so the code differs from the same kernel without it.
-``"manual"``
-    The written instruction order is the emitted order. Checked after code
-    generation: a moved, reordered or duplicated instruction is a
-    :class:`flydsl.RegionError` that names it. That includes an instruction the
-    compiler took out of the region or out of the loop it was written in, such
-    as a loop-invariant load: write it where it is to run. The compiler
-    chooses the registers nobody placed and the encodings, and it adds the
-    waits and nops the code needs; the region report lists them.
-
-A region may hold dynamic branches (``if``) and loops, and other regions::
-
-    with fx.region("hot", mode="manual"):
-        fx.copy(...)
-        if lane < n:                              # a branch on a device value
-            fx.copy(...)
-        for i in range(0, k):                     # a loop, with its control, is covered
-            with fx.region("mma", mode="manual"):  # a region of its own
-                ...
-
-The region is then checked and reported as its **parts**: one per basic
-block, named by its place in the structure written here (``0``, ``0.then.0``,
-``1.loop.0``, ...). Inside a part the written order is the emitted order;
-between parts the compiler lays out the blocks and writes the branch
-instructions, and every part is emitted once. A loop is emitted in the shape it
-is written. The control flow has to be made of ``if`` / ``else`` and loops with
-one exit; anything else is a :class:`flydsl.RegionError` that says so.
-
-An ``"auto"`` region inside ``"manual"`` code, a kernel or a region, is
-rejected.
-
-In manual-mode code arithmetic (index and address computation) stays the
-compiler's: it is not hoisted out of a loop as written, so write loop-invariant
-arithmetic before the loop, but a pass that rewrites it (an address that
-depends on the loop counter, cheap arithmetic of a branch arm) may emit it in
-another place. The region report counts and lists these (``relocated``).
-
-Without editing the kernel, ``FLYDSL_REGION_MODE`` and the compile hint
-``region_mode`` override the modes, in one grammar: ``"manual"`` sets the kernel
-default, ``"*=auto,mma=manual"`` the default and single regions by name. The
-environment variable wins over the hint, the hint over the kernel source. The
-mode of a region, first match:
-
-1. its name in a switch;
-2. ``"*=auto"`` (or ``"auto"``): every region is ``"auto"``, also one written
-   ``mode="manual"``, so one switch gives the compiler's build of a migrated
-   kernel;
-3. the mode written on the region;
-4. the kernel default (``"manual"`` or ``"*=manual"`` sets it; else ``"auto"``).
-
-A name in a switch that no region of the compile has is a ``ValueError`` for
-the hint and a :class:`flydsl.RegionWarning` for the variable, which every
-kernel of the process sees.
-
-A scheduling hint in ``"manual"`` code is an error. A helper shared with
-``"auto"`` code that emits hints is called inside :func:`drop_hints_in_manual`:
-there its hints are dropped in ``"manual"`` code and emitted in ``"auto"`` code,
-so the helper is used as it is, not copied.
+The modes, nesting, the switches and the rules of manual-mode code:
+``docs/experimental/region_modes.md``.
 """
 
 import json
@@ -87,7 +25,7 @@ from typing import Literal
 
 from .._mlir import ir
 from ..utils import env
-from .meta import _frame_position, _is_framework_file, _source_path_and_positions, capture_user_location
+from .meta import _frame_position, _is_framework_file, capture_user_location
 
 __all__ = ["region"]
 
@@ -198,14 +136,6 @@ def _mode_from(switches: list, base: str, written) -> str:
     return written
 
 
-def region_mode(compile_hints: dict, base: str, written) -> str:
-    """The mode of the region written as ``base`` with ``mode=written`` (``None``: not written).
-
-    The order is the module's: a name, ``"*=auto"``, the written mode, the kernel default.
-    """
-    return _mode_from(_switches(compile_hints), base, written)
-
-
 def _dropped_hints() -> dict:
     """``{(kernel symbol, region id): {hint op: count}}`` of the hints the last trace dropped in manual code."""
     if not hasattr(_active, "dropped_hints"):
@@ -300,19 +230,12 @@ def _enclosing_kernel():
     raise ValueError("fx.region must be used inside a @flyc.kernel")
 
 
-def _user_file() -> str:
+def _user_file() -> tuple:
+    """File and line of the ``with`` statement being entered: messages name them beside the region's name."""
     frame = sys._getframe(2)
     while frame is not None and _is_framework_file(frame.f_code.co_filename):
         frame = frame.f_back
-    return _source_path_and_positions(frame.f_code)[0] if frame is not None else ""
-
-
-def _user_line() -> int:
-    """The line of the ``with`` statement being entered: messages name it beside the region's name."""
-    frame = sys._getframe(2)
-    while frame is not None and _is_framework_file(frame.f_code.co_filename):
-        frame = frame.f_back
-    return _frame_position(frame)[1] if frame is not None else 0
+    return _frame_position(frame)[:2] if frame is not None else ("", 0)
 
 
 class region:
@@ -347,7 +270,7 @@ class region:
 
         hints = CompilationContext.get_compile_hints()
         default = kernel_mode(hints)
-        self.mode = region_mode(hints, self.base_name, self.declared)
+        self.mode = _mode_from(_switches(hints), self.base_name, self.declared)
         stack = _open_regions()
         outer = stack[-1] if stack else None
         if self.mode == "auto" and (outer.mode if outer is not None else default) == "manual":
@@ -371,8 +294,7 @@ class region:
             dropped = _dropped_hints()
             for key in [key for key in dropped if key[0] == symbol]:  # a new trace of the kernel
                 del dropped[key]
-        self._file = _user_file()
-        self._line = _user_line()
+        self._file, self._line = _user_file()
         self._block = ir.InsertionPoint.current.block
 
         from . import rocdl  # the markers are target ops; keep this module importable without them

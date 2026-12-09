@@ -166,7 +166,7 @@ def compile_region(monkeypatch, tmp_path):
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT", "FLYDSL_DUMP_IR", "COMPILE_ONLY"):
         monkeypatch.delenv(name, raising=False)
     # The file that declares the region, as a message names it: not this test file.
-    monkeypatch.setattr(region_mod, "_user_file", lambda: str(tmp_path / "kernel.py"))
+    monkeypatch.setattr(region_mod, "_user_file", lambda f=region_mod._user_file: (str(tmp_path / "kernel.py"), f()[1]))
 
     real = jit_function.MlirCompiler.compile.__func__
     counter = {"n": 0, "ir": ""}

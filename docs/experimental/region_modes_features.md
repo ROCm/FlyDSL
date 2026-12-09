@@ -14,7 +14,7 @@ waits written by the author, the one-wave barrier) were compiled again for gfx95
 
 Columns, left to right: no region at all; a `mode="auto"` region; a `mode="manual"` region. What each mode
 promises: [`region_modes.md`](region_modes.md#modes). The other limits:
-[`region_modes_limits.md`](region_modes_limits.md).
+[Limits](region_modes.md#limits).
 
 The words in a cell:
 

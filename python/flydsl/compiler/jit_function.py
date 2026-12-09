@@ -1771,7 +1771,7 @@ class CompiledFunction:
         """Region report of each kernel of this specialization that has one, keyed by kernel symbol.
 
         A kernel has one when its mode is ``"manual"`` or it declares an
-        ``fx.region``; :mod:`flydsl.compiler.region_report` documents the
+        ``fx.region``; ``docs/experimental/region_modes.md`` documents the
         layout.
         """
         return dict(self._keepalive.region_reports or {})

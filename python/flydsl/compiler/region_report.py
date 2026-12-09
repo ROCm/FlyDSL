@@ -6,50 +6,8 @@
 The region checker in LLVM never fails a compile. It writes one JSON report per
 kernel; this module reads it, raises :class:`RegionError` for a region or a
 manual-mode block that does not keep what the kernel source declares, and prints
-the report as tables.
-
-Report, one object per kernel::
-
-    {"kernel": "gemm_kernel_0", "arch": "gfx942", "llvm": "...", "kernel_mode": "auto",
-     "fenced_loops": ["bb.5"], "status": "ok", "violations": [],
-     "relocated": ["'s_add_u32 ...' in bb.2 (getelementptr) was written in region 3 and is outside it"],
-     "regions": [{"id": 3, "part": "0.then.0", "parent": 2, "mode": "manual", "block": "bb.5",
-                  "status": "ok" | "violation",
-                  "order": {"result": "ok", "removed": [], "moved_out": [], "reordered": [],
-                            "duplicated": [], "created": [{"pos": 17, "asm": "...", "by": "allocation"}]},
-                  "violations": [{"check": "one-block", "message": "..."}],
-                  "listing": [{"pos": 0, "k": 7, "asm": "ds_read_b128 v[30:33], v2", "defs": ["v[30:33]"],
-                               "src": "...", "ir": "..."}],
-                  "added_lines": [{"after_pos": 9, "asm": "s_waitcnt lgkmcnt(0)", "origin": "compiler", "for_pos": 10}],
-                  "atom_calls": [{"op": "fx.copy", "src": "k.py:41", "ops": 1, "calls": 8}],
-                  "unscoped_lds_loads": [{"src": "k.py:52", "loads": 4, "lds_variables": 2, "cause": "integer"}]}]}
-
-``mode`` of an entry is ``"auto"`` or ``"manual"``.
-
-``status`` decides: any value but ``"ok"`` is a violation, and the items whose
-``result`` is not ``"ok"`` say why. A manual-mode block of a kernel without
-regions is an entry without ``id``. Ids are integers; the front end owns their
-names and passes them in (:class:`RegionInfo`).
-
-A region that holds a branch, a loop or another region is reported as its
-**parts**, one entry per part with the same ``id``: a part is a stretch of one
-basic block, named by its place in the control structure the kernel source wrote
-(``0``, ``1``, ``0.then.0``, ``0.else.0``, ``1.loop.0``, ``0+1`` for the stretch
-after a nested region). A nested region has entries of its own, with ``parent``.
-
-``added_lines`` holds the waits and nops of a part. ``origin`` is ``"author"`` for
-one the kernel source wrote and ``"compiler"`` for one LLVM added for the
-instruction at ``for_pos``. LLVM recomputes its own for the final order and
-registers; nothing here removes or weakens one.
-
-``accesses`` counts the loads and stores through a pointer that reached the code
-generator, per region and kind (``load.as<address space>``,
-``store.as<address space>``); a read or write through a buffer resource is not
-counted. The front end counts what was
-written (:func:`check_written`): a load it merged with an identical one, or
-deleted because nothing reads it, is a violation in manual-mode code, as one
-that LLVM removes is. ``occupancy`` holds the registers of the kernel and the
-number of waves of it a SIMD holds.
+the report as tables. The JSON fields: ``docs/experimental/region_modes.md``,
+section "The JSON".
 """
 
 import dataclasses
@@ -137,17 +95,8 @@ class RegionError(DSLCompileError):
 class RegionWarning(RuntimeWarning):
     """Something the compile went on with that the author of the kernel should know.
 
-    In manual code: a ``fx.copy`` / ``fx.gemm`` that is several atom calls, a
-    load into LDS without an alias scope, an unroll request on a loop. For
-    the kernel: fewer waves per SIMD than it asked for. For a switch: a name
-    in ``FLYDSL_REGION_MODE`` that no region of the compile has.
-
-    To make it an error: ``warnings.simplefilter("error", flydsl.RegionWarning)``
-    in the script; for pytest, ``-W error::flydsl.RegionWarning`` or a
-    ``filterwarnings`` entry. ``python -W`` and ``PYTHONWARNINGS``
-    cannot name the category (they look it up before flydsl is imported, and
-    ignore the option); ``error::RuntimeWarning`` there makes it an error
-    together with every other ``RuntimeWarning``.
+    What warns, and how to make it an error: ``docs/experimental/region_modes.md``,
+    section "Warnings".
     """
 
 
