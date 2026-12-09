@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-09T09:30:16Z",
+ "updated": "2026-12-09T10:58:11Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -56,11 +56,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Bugfix] Lower fx.rocdl.cvt_pk_bf16_f32 as a truncation so that LLVM \u2026",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771",
    "created_at": "2026-12-09T06:58:37Z",
-   "updated_at": "2026-12-09T08:34:29Z",
+   "updated_at": "2026-12-09T10:56:13Z",
    "actor": "jli-melchior",
    "jobs": [
     {
@@ -87,10 +87,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-09T08:34:27Z",
-     "completed_at": null,
+     "completed_at": "2026-12-09T10:54:39Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062849"
     }
    ]
