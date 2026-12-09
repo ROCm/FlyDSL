@@ -32,7 +32,6 @@ __all__ = [
     "RegionInfo",
     "add_asked_waves",
     "check_complete",
-    "check_atom_calls",
     "check_lds_loads",
     "check_waves",
     "check_report",
@@ -506,76 +505,6 @@ def check_report(report: dict) -> None:
     raise RegionError("\n".join(lines), report=report)
 
 
-_ATOM_CURES = {
-    "fx.copy": (
-        "fix: write one fx.copy per atom, on slices that hold the values of one atom (`src[None, i]`, "
-        "`dst[None, i]`), and place each one"
-    ),
-    "fx.gemm": (
-        "fix: write one fx.gemm per atom, on rank-1 slices of the fragments (`d[None, m, n]`, `a[None, m, k]`, "
-        "`b[None, n, k]`, `c[None, m, n]`), and place each one"
-    ),
-}
-
-
-def _add_atom_calls(report: dict, traced: Optional[Sequence[tuple]], expanded: Optional[Sequence[tuple]]) -> None:
-    """Record on the first part of a manual region each source line whose ``fx.copy`` / ``fx.gemm`` became more
-    atom calls than there are ops (``regions[].atom_calls``).
-
-    ``traced`` and ``expanded`` are ``[(region id, "fx.copy" | "fx.gemm", location, is atom call), ...]`` of the
-    kernel as traced and behind the pass that expands the ops into atom calls. An atom call written as one is in
-    both and counts for no op.
-    """
-    if traced is None or expanded is None:
-        return
-    ops = Counter((rid, op, loc) for rid, op, loc, call in traced if not call)
-    called = Counter((rid, op, loc) for rid, op, loc, call in traced if call)
-    calls = Counter((rid, op, loc) for rid, op, loc, call in expanded if call)
-    parts = region_parts(report)
-    for (rid, op, loc), count in ops.items():
-        made = calls[(rid, op, loc)] - called[(rid, op, loc)]
-        entries = parts.get(rid) or []
-        if made <= count or not entries or entries[0].get("mode") != "manual":
-            continue
-        m = _MLIR_LOC.search(loc)
-        src = f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
-        entries[0].setdefault("atom_calls", []).append({"op": op, "src": src, "ops": count, "calls": made})
-
-
-def _atom_call_line(region: dict, item: dict) -> str:
-    at = f" at {item['src']}" if item.get("src") else ""
-    what = f"{item['ops']} {item['op']}{at} are" if item.get("ops", 1) > 1 else f"the {item['op']}{at} is"
-    return (
-        f"{_label(region)}: {what} {item['calls']} atom calls, emitted in the order the expansion takes, which "
-        f"the region does not place. {_ATOM_CURES.get(item['op'], _ATOM_CURES['fx.copy'])}"
-    )
-
-
-def _atom_call_warning(report: dict) -> str:
-    """The text of :func:`check_atom_calls`; empty when no ``fx.copy`` / ``fx.gemm`` of a manual region is several
-    atom calls."""
-    found = [
-        f"  {_atom_call_line(region, item)}"
-        for region in report["regions"]
-        if region.get("mode") == "manual"
-        for item in region.get("atom_calls") or []
-    ]
-    if not found:
-        return ""
-    return "\n".join([f"a fx.copy or fx.gemm in a manual region is several atom calls: {_kernel_line(report)}"] + found)
-
-
-def check_atom_calls(report: dict) -> None:
-    """A ``fx.copy`` / ``fx.gemm`` of a manual region that is several atom calls (``regions[].atom_calls``).
-
-    A :class:`RegionWarning`: the region places what is written, and one op
-    written is several instructions in an order it does not show.
-    """
-    warning = _atom_call_warning(report)
-    if warning:
-        _warn(warning)
-
-
 def _add_lds_loads(report: dict, found: Optional[Mapping]) -> None:
     """Record on the first part of a manual region each source line whose loads into LDS have no alias scope
     (``regions[].unscoped_lds_loads``), in a kernel with two or more LDS variables.
@@ -811,7 +740,6 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         order = region.get("order") or {}
         # A register placement is a marker in the IR, not an instruction that was folded away.
         removed = [item for item in order.get("removed") or [] if not str(item.get("ir") or "").startswith(_PLACEMENT)]
-        dead.extend(_atom_call_line(region, item) for item in region.get("atom_calls") or [])
         unscoped = region.get("unscoped_lds_loads") or []
         dead.extend(_lds_load_line(region, item) for item in unscoped if item.get("cause") in _LDS_LOAD_CAUSES)
         if removed:
@@ -908,27 +836,21 @@ def enforce(
     *,
     kernel_mode: Optional[str] = None,
     written: Optional[Mapping[int, Mapping[str, int]]] = None,
-    atoms: Optional[Tuple[Optional[Sequence[tuple]], Optional[Sequence[tuple]]]] = None,
     lds_loads: Optional[Mapping] = None,
     waves_asked: Optional[int] = None,
 ) -> dict:
     """What a compile does with its region report; raises :class:`RegionError` or returns the report.
 
     Reads and names the report, keeps a copy when ``FLYDSL_REGION_REPORT`` names a
-    directory, then checks that it covers what was declared, the violations, the
-    ``fx.copy`` / ``fx.gemm`` of a manual region that is several atom calls (a
-    :class:`RegionWarning`, given last and only when nothing is wrong: a compile
-    that fails gives the error and no warning; :func:`check_atom_calls`; ``atoms``
-    is what the front end found traced and expanded, :func:`_add_atom_calls`),
-    the loads into LDS of a manual region that have no alias scope (:func:`check_lds_loads`; ``lds_loads``
-    is what the front end found, :func:`_add_lds_loads`), and
+    directory, then checks that it covers what was declared, the violations,
+    the loads into LDS of a manual region that have no alias scope (a :class:`RegionWarning`, given last and
+    only when nothing is wrong: a compile that fails gives the error and no warning; :func:`check_lds_loads`;
+    ``lds_loads`` is what the front end found, :func:`_add_lds_loads`), and
     the waves per SIMD the kernel asked for and its registers do not allow (:func:`check_waves`; ``waves_asked``
     is the lower bound of its ``rocdl.waves_per_eu``, 0 for none, :func:`add_asked_waves`).
     The caller must not return or cache the binary when this raises.
     """
     report = name_report(load_report(report_path), regions)
-    if atoms is not None:
-        _add_atom_calls(report, *atoms)
     _add_lds_loads(report, lds_loads)
     add_asked_waves(report, waves_asked)
     if env.region.report:
@@ -945,7 +867,6 @@ def enforce(
     if problems:
         raise RegionError("\n".join(problems), report=report)
     # Last: a compile that fails gives no warning.
-    check_atom_calls(report)
     check_lds_loads(report)
     check_waves(report)
     return report

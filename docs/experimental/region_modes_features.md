@@ -33,7 +33,7 @@ The words in a cell:
 | --- | --- | --- | --- | --- |
 | memory | pointer load and store `A[i]`, integer address arithmetic | works | works | works |
 | memory | `fx.copy`, one atom (`BufferCopy32b`) | works | works | works |
-| memory | `fx.copy`, several atoms | works | works | warns [1] |
+| memory | `fx.copy`, several atoms | works | works | differs [1] |
 | memory | tiled copy from `make_tiled_copy_tv`, no `pred=` | works | works | works |
 | memory | tiled copy with `pred=` | works | differs [2] | differs [2] |
 | memory | `make_layout`, `make_view`, slice made inside the region (no load) | works | works | works |
@@ -44,7 +44,7 @@ The words in a cell:
 | arithmetic | `maxnumf`, `exp2` with fast math, `select`, `.to()`, `shuffle_xor` | works | works | works |
 | arithmetic | lane ops: `readfirstlane`, `ballot`, `ds_bpermute` | works | works | works |
 | arithmetic | `fx.gemm`, one MFMA (16x16x4 f32) | works | works | works |
-| arithmetic | `fx.gemm`, several atoms | works | works | warns [1] |
+| arithmetic | `fx.gemm`, several atoms | works | works | differs [1] |
 | control flow | `range_constexpr`, `const_expr` (unrolled while tracing) | works | works | works |
 | control flow | runtime `for` inside the region | works | differs [5] | differs [5] |
 | control flow | region written inside the body of a runtime `for` | works | differs [5] | differs [5] |
@@ -73,9 +73,9 @@ The words in a cell:
 
 ## Notes
 
-1. A `fx.copy` or `fx.gemm` that expands into several atom calls warns in a manual region; the code is the code of
-   auto. Write one `fx.copy` per atom on `src[None, i]` and `dst[None, i]`, and one `fx.gemm` on a rank-1 slice such
-   as `d[None, m, n]`.
+1. A `fx.copy` or `fx.gemm` that expands into several atom calls is emitted in a manual region in the order the
+   expansion takes, which the region does not place; the code is the code of auto. Write one `fx.copy` per atom
+   on `src[None, i]` and `dst[None, i]`, and one `fx.gemm` on a rank-1 slice such as `d[None, m, n]`.
 2. With `pred=` the address arithmetic moves from the VALU (`v_mad_u64_u32`, `v_lshl_add_u64`) to the SALU
    (`s_mul_i32`, `s_add_u32`). The result is the same.
 3. In a manual region two LDS writes and two LDS reads stay four instructions (`ds_write_b32`, `ds_read_b32`); without
@@ -113,8 +113,8 @@ The words in a cell:
 **A kernel that is manual as a whole** (`region_mode="manual"` and no region) behaves as the manual column, except:
 the kernel arguments are read with two `s_load_dwordx2` where the other code uses one `s_load_dwordx4`; a runtime
 `if` is a RegionError (`order: moved out of the region`; write the operations that use a value inside the `if`);
-`fx.printf` is a RegionError (`order: duplicated`); an auto region inside it is a ValueError; and none of the
-warnings of notes 1 and 4 appears.
+`fx.printf` is a RegionError (`order: duplicated`); an auto region inside it is a ValueError; and the
+warning of note 4 does not appear.
 
 **The override `FLYDSL_REGION_MODE=*=auto`** compiles every manual region as auto, and every cell that compiles in
 the auto column gives code identical to it. The cells that are errors in the manual column (hints [10], an auto

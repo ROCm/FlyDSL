@@ -521,16 +521,6 @@ class RocmBackend(BaseBackend):
                 counts[_ir.StringAttr(func_op.attributes["sym_name"]).value] = per_region
         return counts
 
-    def region_atom_ops(self, module) -> dict:
-        """``fx.copy`` / ``fx.gemm`` ops and atom calls of each kernel: ``{symbol: [(region id, "fx.copy" |
-        "fx.gemm", location, is atom call), ...]}``.
-
-        Counted in the traced module and behind the pass that expands a copy or
-        a gemm into its atom calls: an expansion of one written op into several
-        calls is what the region cannot place.
-        """
-        return _kernel_ops(module, _pick_atom_op)
-
     def region_lds_loads(self, module) -> dict:
         """The loads into LDS of each kernel that the compiler waits for.
 
@@ -724,17 +714,6 @@ def _pick_access(op, name):
     return None if space == _PRIVATE_ADDRESS_SPACE else (f"{name[len('llvm.'):]}.as{space}",)
 
 
-def _kernel_ops(module, pick) -> dict:
-    """``{symbol: [(innermost open region id, *pick(op)), ...]}`` of the ops of each kernel that ``pick`` takes."""
-    found = {}
-    for symbol, func_op, _lds in _kernel_funcs(module):
-        ops: list = []
-        _collect_ops(func_op.regions, [], pick, ops)
-        if ops:
-            found[symbol] = ops
-    return found
-
-
 def _collect_ops(regions, open_regions: list, pick, found: list) -> None:
     for region in regions:
         for block in region.blocks:
@@ -751,21 +730,6 @@ def _collect_ops(regions, open_regions: list, pick, found: list) -> None:
                     if picked is not None:
                         found.append((open_regions[-1] if open_regions else 0, *picked))
                 _collect_ops(op.regions, open_regions, pick, found)
-
-
-_ATOM_OPS = {
-    "fly.copy": ("fx.copy", False),
-    "fly.gemm": ("fx.gemm", False),
-    "fly.copy_atom_call": ("fx.copy", True),
-    "fly.copy_atom_call_ssa": ("fx.copy", True),
-    "fly.mma_atom_call": ("fx.gemm", True),
-    "fly.mma_atom_call_ssa": ("fx.gemm", True),
-}
-
-
-def _pick_atom_op(op, name):
-    kind = _ATOM_OPS.get(name)
-    return None if kind is None else (kind[0], str(op.location), kind[1])
 
 
 #: Loads into LDS the compiler waits for, by the operand that is their LDS address. The asynchronous ones

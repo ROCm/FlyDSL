@@ -557,14 +557,21 @@ def test_a_cached_artifact_without_reports_is_rebuilt(compile_region):
 
 
 #: The head of the warning the first kernel of ``_two_kernels_in_one_launch`` gives.
-_ATOM_CALLS = "a fx.copy or fx.gemm in a manual region is several atom calls"
+_LDS_LOAD = "a load into LDS written in a manual region has no alias scope"
+
+
+@fx.struct
+class _TwoLds:
+    a: fx.Array[fx.Int32, 64, 16]
+    b: fx.Array[fx.Int32, 64, 16]
 
 
 def _two_kernels_in_one_launch(second_written):
     """A launch of two kernels with a manual region each; its compile, as a function of no arguments.
 
-    The first kernel gives a ``RegionWarning``: its region holds a ``fx.copy``
-    of four floats with a 32-bit atom, four atom calls. The second fails its
+    The first kernel gives a ``RegionWarning``: its region loads into LDS by an
+    address made from an integer, in a kernel of two LDS variables (see
+    ``test_region_lds_loads.py``). The second fails its
     check when ``second_written`` is ``"twice"``: the front end merges the
     load written twice (see ``_pointer_loads``); with ``"once"`` it passes.
     """
@@ -572,13 +579,24 @@ def _two_kernels_in_one_launch(second_written):
     @flyc.kernel
     def first(A: fx.Tensor, C: fx.Tensor):
         tid = fx.thread_idx.x
-        g_a = fx.slice(fx.rocdl.make_buffer_tensor(A), (None, None, tid))
-        g_c = fx.slice(fx.rocdl.make_buffer_tensor(C), (None, None, tid))
-        r_a = fx.make_fragment_like(g_a)
-        atom = fx.make_copy_atom(fx.rocdl.BufferCopy32b(), fx.Float32)
-        with fx.region("copy", mode="manual"):
-            fx.copy(atom, g_a, r_a)
-        fx.copy(atom, r_a, g_c)
+        src = fx.slice(fx.logical_divide(fx.rocdl.make_buffer_tensor(A), fx.make_layout(1, 1)), (None, tid))
+        out = fx.logical_divide(fx.rocdl.make_buffer_tensor(C), fx.make_layout(1, 1))
+        lds = fx.SharedAllocator().allocate(_TwoLds).peek()
+        # Something added: LLVM folds a bare round trip back to the variable, which keeps its scope.
+        address = fx.Int32(fx.ptrtoint(lds.a.ptr)) + fx.block_idx.x * 4
+        dst = fx.make_view(fx.inttoptr(fx.PointerType.get(fx.Int32.ir_type, 2, 16), address), fx.make_layout(1, 1))
+        atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS32b(), 32)
+        with fx.region("load", mode="manual"):
+            fx.copy(atom, src, dst, soffset=fx.Int32(0))
+        fx.rocdl.s_waitcnt(vmcnt=0)
+        fx.barrier()
+        # Both variables read: a kernel of one LDS variable gives no warning.
+        rows = [
+            fx.logical_divide(fx.make_view(p, fx.make_layout(64, 1)), fx.make_layout(1, 1))
+            for p in (lds.a.ptr, lds.b.ptr)
+        ]
+        total = fx.slice(rows[0], (None, tid)).load() + fx.slice(rows[1], (None, tid)).load()
+        fx.slice(out, (None, tid)).store(total)
 
     @flyc.kernel
     def second(P: fx.Pointer, Q: fx.Pointer):
@@ -588,8 +606,8 @@ def _two_kernels_in_one_launch(second_written):
 
     @flyc.jit
     def launch(A: fx.Tensor, C: fx.Tensor, P: fx.Pointer, Q: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        A = fx.Tensor(fx.make_view(fx.get_iter(A), fx.make_layout((1, 4, 64), (0, 64, 1))))
-        C = fx.Tensor(fx.make_view(fx.get_iter(C), fx.make_layout((1, 4, 64), (0, 64, 1))))
+        A = fx.Tensor(fx.make_view(fx.get_iter(A), fx.make_layout(64, 1)))
+        C = fx.Tensor(fx.make_view(fx.get_iter(C), fx.make_layout(64, 1)))
         first(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
         second(P, Q).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
 
@@ -597,7 +615,8 @@ def _two_kernels_in_one_launch(second_written):
     ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
 
     def compile():
-        return flyc.compile(launch, torch.zeros(256), torch.zeros(256), ptr, ptr, compile_only=True)
+        a = torch.zeros(64, dtype=torch.int32)
+        return flyc.compile(launch, a, torch.zeros_like(a), ptr, ptr, compile_only=True)
 
     compile.launch = launch
     compile.buf = buf  # the memory the pointers name lives as long as the compile function
@@ -638,11 +657,11 @@ def test_the_errors_of_every_kernel_of_a_launch_come_before_any_warning(two_kern
     assert len(two_kernels) == 2 and not list((tmp_path / "cache").rglob("*.pkl"))
 
     # When the second kernel passes, the first one's warning is given; with the filter it is the error.
-    with pytest.warns(flydsl.RegionWarning, match=_ATOM_CALLS):
+    with pytest.warns(flydsl.RegionWarning, match=_LDS_LOAD):
         _two_kernels_in_one_launch("once")()
     with warnings.catch_warnings():
         warnings.simplefilter("error", flydsl.RegionWarning)
-        with pytest.raises(flydsl.RegionWarning, match=_ATOM_CALLS):
+        with pytest.raises(flydsl.RegionWarning, match=_LDS_LOAD):
             _two_kernels_in_one_launch("once")()
 
 
@@ -654,7 +673,7 @@ def test_a_cache_hit_whose_stored_report_does_not_match_the_declared_regions_is_
     second kernel is auto), the hit is refused, before any check of any kernel, and the launch is compiled again.
     The first kernel's warning is then given once, by that compile, and not also by the refused hit."""
     compile = _two_kernels_in_one_launch("once")
-    with pytest.warns(flydsl.RegionWarning, match=_ATOM_CALLS):
+    with pytest.warns(flydsl.RegionWarning, match=_LDS_LOAD):
         compile()
     assert len(two_kernels) == 1
 
@@ -677,7 +696,7 @@ def test_a_cache_hit_whose_stored_report_does_not_match_the_declared_regions_is_
     assert answers and not any(answers)
     assert len(two_kernels) == 2
     (text,) = _region_warnings(seen)
-    assert text.startswith(_ATOM_CALLS), text
+    assert text.startswith(_LDS_LOAD), text
 
 
 def test_a_placed_fragment_is_loaded_into_its_registers_in_a_manual_region(compile_region):

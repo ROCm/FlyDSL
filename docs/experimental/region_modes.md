@@ -45,8 +45,7 @@ An instruction-level op is what the author wrote as one instruction: a memory ac
 load or store of a pointer or tensor), an MMA (`fx.gemm` of one atom, or the ROCDL MMA op it lowers to), a
 wait, a nop or a barrier. Arithmetic is not (section "What the compiler still does in manual-mode code"). A
 `fx.copy` or `fx.gemm` over several atoms is several instructions in the order the compiler expands it, which a
-manual region does not place: the report has a line for it (section "The report"). Write one per atom, on
-slices of one atom (`src[None, i]`).
+manual region does not place. Write one per atom, on slices of one atom (`src[None, i]`).
 
 ```python
 with fx.region("hot", mode="manual"):
@@ -327,17 +326,6 @@ Under the table, each only where it has something to say:
 Each of these is printed with the report and repeated as a `flydsl.RegionWarning`; the status of the region
 is unchanged, and an auto region gets none.
 
-- A `fx.copy` or `fx.gemm` of a manual region that the compiler expands into more atom calls than were written
-  at its line:
-
-  ```
-  a fx.copy or fx.gemm in a manual region is several atom calls: kernel ...
-    region "hot" (k.py:30): the fx.copy at k.py:41 is 8 atom calls, emitted in the order the expansion takes, which the region does not place. fix: write one fx.copy per atom, on slices that hold the values of one atom (`src[None, i]`, `dst[None, i]`), and place each one
-  ```
-
-  For `fx.gemm` the cure names rank-1 slices of the fragments (`d[None, m, n]`, `a[None, m, k]`,
-  `b[None, n, k]`, `c[None, m, n]`). JSON: `regions[].atom_calls = [{"op": "fx.copy", "src": "k.py:41",
-  "ops": 1, "calls": 8}]` on the region's first part.
 - A load into LDS written in a manual region whose LDS address is made from an integer, in a kernel with two or
   more LDS variables: a later LDS read that has an alias scope of its own, as LLVM gives each LDS variable, does
   not wait for it. The warning begins `a load into LDS written in a manual region has no alias scope` and ends

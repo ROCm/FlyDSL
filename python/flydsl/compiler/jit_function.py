@@ -525,11 +525,6 @@ class PipelineConfig:
     #: the loads and stores written per region, before a later pass merges or deletes one.
     region_accesses: Optional[Callable] = None
     region_written: Optional[dict] = None
-    #: ``backend.region_atom_ops``, and what it found in the traced module and behind ``_ATOMS_EXPANDED``:
-    #: one ``fx.copy`` / ``fx.gemm`` that became several atom calls.
-    region_atom_ops: Optional[Callable] = None
-    region_atoms_traced: Optional[dict] = None
-    region_atoms_expanded: Optional[dict] = None
     #: ``backend.region_lds_loads``, and what it found behind ``convert-fly-to-rocdl``: the loads into LDS
     #: of each kernel that the compiler waits for, and whether LLVM can tell which LDS each one writes;
     #: ``backend.region_lds_variables`` adds the LDS variables each kernel uses behind ``_HANDED_TO_LLVM``.
@@ -554,7 +549,6 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         region_kernels=backend.region_kernels(module, compile_hints=compile_hints) if module is not None else None,
         region_report_opt=backend.region_report_llvm_option,
         region_accesses=getattr(backend, "region_accesses", None),
-        region_atom_ops=getattr(backend, "region_atom_ops", None),
         region_lds_loads=getattr(backend, "region_lds_loads", None),
         region_lds_variables=getattr(backend, "region_lds_variables", None),
     )
@@ -612,7 +606,6 @@ def _enforce_region_reports(
     report_dir: str,
     kernels: dict,
     written: Optional[dict] = None,
-    atoms: Optional[tuple] = None,
     lds_loads: Optional[dict] = None,
 ) -> dict:
     """Read and check the region report of every kernel that must have one; raise ``RegionError``.
@@ -620,7 +613,6 @@ def _enforce_region_reports(
     The report is the proof that the checked code generation path ran: a kernel
     without one was compiled with the switch off, whatever was asked for.
     ``written`` is what ``backend.region_accesses`` counted for each kernel,
-    ``atoms`` what ``backend.region_atom_ops`` found traced and expanded,
     ``lds_loads`` what ``backend.region_lds_loads`` found.
     The errors of every kernel come before the ``RegionWarning`` of any.
     """
@@ -641,18 +633,10 @@ def _enforce_region_reports(
                 _region_infos(kernel),
                 kernel_mode=kernel["mode"],
                 written=(written or {}).get(symbol),
-                atoms=_kernel_atoms(atoms, symbol),
                 lds_loads=(lds_loads or {}).get(symbol),
                 waves_asked=kernel.get("waves_per_eu"),
             )
     return reports
-
-
-def _kernel_atoms(atoms: Optional[tuple], symbol: str) -> Optional[tuple]:
-    """The two counts of one kernel; ``None`` when either was not taken."""
-    if not atoms or atoms[0] is None or atoms[1] is None:
-        return None
-    return atoms[0].get(symbol, []), atoms[1].get(symbol, [])
 
 
 @contextmanager
@@ -665,7 +649,6 @@ def _checked_region_reports(config: PipelineConfig, llvm_ctx, report_dir: str):
             report_dir,
             config.region_kernels,
             config.region_written,
-            (config.region_atoms_traced, config.region_atoms_expanded),
             config.region_lds_found,
         )
     finally:
@@ -701,7 +684,6 @@ def _accept_cached_region_reports(reports: Optional[dict], kernels: dict) -> boo
         for report in named:
             if env.region.report:
                 rr.save_report(report, os.path.expanduser(env.region.report))
-            rr.check_atom_calls(report)
             rr.check_lds_loads(report)
             rr.check_waves(report)
     # Every kernel passed: region_reports() gives what was checked.
@@ -731,8 +713,6 @@ def _region_check_key(kernels: dict) -> tuple:
 
 #: The last MLIR pass: behind it the module is what LLVM is given.
 _HANDED_TO_LLVM = "reconcile-unrealized-casts"
-#: The pass that expands ``fly.copy`` and ``fly.gemm`` into their atom calls.
-_ATOMS_EXPANDED = "fly-layout-lowering"
 
 
 def _run_pipeline(module: ir.Module, fragments: list, *, verifier: bool, print_after_all: bool, after=None) -> None:
@@ -868,14 +848,6 @@ class MlirCompiler:
                 config.region_written = config.region_accesses(counted_module)
 
             counts.append(("convert-fly-to-rocdl", _count))
-        config.region_atoms_traced = config.region_atoms_expanded = None
-        if config.region_kernels and config.region_atom_ops:
-            config.region_atoms_traced = config.region_atom_ops(module)
-
-            def _expanded(expanded_module):
-                config.region_atoms_expanded = config.region_atom_ops(expanded_module)
-
-            counts.append((_ATOMS_EXPANDED, _expanded))
         config.region_lds_found = None
         if config.region_kernels and config.region_lds_loads:
 
