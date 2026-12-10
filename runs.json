@@ -1,8 +1,83 @@
 {
  "schema": 1,
- "updated": "2026-12-10T03:20:33Z",
+ "updated": "2026-12-10T03:22:33Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48463571790,
+   "pr": 1609,
+   "commit": "9c6c5af105f0cf38f1b44f3239425544f33300c8",
+   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
+   "event": "pull_request",
+   "title": "Bump the github-actions group across 1 directory with 11 updates",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463571790",
+   "created_at": "2026-12-10T03:20:19Z",
+   "updated_at": "2026-12-10T03:20:42Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
+  {
+   "run_id": 48463568660,
+   "pr": 1609,
+   "commit": "9c6c5af105f0cf38f1b44f3239425544f33300c8",
+   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
+   "event": "pull_request",
+   "title": "Bump the github-actions group across 1 directory with 11 updates",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463568660",
+   "created_at": "2026-12-10T03:20:18Z",
+   "updated_at": "2026-12-10T03:20:21Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
+  {
+   "run_id": 48463568422,
+   "pr": 1609,
+   "commit": "9c6c5af105f0cf38f1b44f3239425544f33300c8",
+   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
+   "event": "pull_request",
+   "title": "Bump the github-actions group across 1 directory with 11 updates",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463568422",
+   "created_at": "2026-12-10T03:20:18Z",
+   "updated_at": "2026-12-10T03:20:19Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
+  {
+   "run_id": 48463568357,
+   "pr": 1609,
+   "commit": "9c6c5af105f0cf38f1b44f3239425544f33300c8",
+   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
+   "event": "pull_request",
+   "title": "Bump the github-actions group across 1 directory with 11 updates",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463568357",
+   "created_at": "2026-12-10T03:20:18Z",
+   "updated_at": "2026-12-10T03:20:20Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
+  {
+   "run_id": 48463568271,
+   "pr": 1609,
+   "commit": "9c6c5af105f0cf38f1b44f3239425544f33300c8",
+   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
+   "event": "pull_request",
+   "title": "Bump the github-actions group across 1 directory with 11 updates",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463568271",
+   "created_at": "2026-12-10T03:20:18Z",
+   "updated_at": "2026-12-10T03:20:19Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
   {
    "run_id": 48463099908,
    "pr": null,
@@ -200,7 +275,7 @@
   },
   {
    "run_id": 48219588286,
-   "pr": 1606,
+   "pr": null,
    "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
    "branch": "dependabot/github_actions/github-actions-1321f51b65",
    "event": "pull_request",
@@ -215,7 +290,7 @@
   },
   {
    "run_id": 48219586171,
-   "pr": 1606,
+   "pr": null,
    "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
    "branch": "dependabot/github_actions/github-actions-1321f51b65",
    "event": "pull_request",
@@ -230,7 +305,7 @@
   },
   {
    "run_id": 48219586032,
-   "pr": 1606,
+   "pr": null,
    "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
    "branch": "dependabot/github_actions/github-actions-1321f51b65",
    "event": "pull_request",
@@ -245,7 +320,7 @@
   },
   {
    "run_id": 48219585681,
-   "pr": 1606,
+   "pr": null,
    "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
    "branch": "dependabot/github_actions/github-actions-1321f51b65",
    "event": "pull_request",
@@ -260,7 +335,7 @@
   },
   {
    "run_id": 48219585300,
-   "pr": 1606,
+   "pr": null,
    "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
    "branch": "dependabot/github_actions/github-actions-1321f51b65",
    "event": "pull_request",
@@ -1449,109 +1524,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586676337"
     }
    ]
-  },
-  {
-   "run_id": 47794203663,
-   "pr": null,
-   "commit": "d5d2962d3d378abf09c5d8554c3a3ffd3a594aa3",
-   "branch": "main",
-   "event": "push",
-   "title": "[DSL] Remove the legacy SmemAllocator / SmemPtr module (#1587)",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663",
-   "created_at": "2026-12-07T09:51:20Z",
-   "updated_at": "2026-12-07T11:46:15Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T10:09:36Z",
-     "completed_at": "2026-12-07T10:34:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985203"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-07T10:09:41Z",
-     "completed_at": "2026-12-07T10:11:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985317"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T10:26:15Z",
-     "completed_at": "2026-12-07T11:06:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794203663/job/146553985322"
-    }
-   ]
-  },
-  {
-   "run_id": 47792525083,
-   "pr": 1585,
-   "commit": "6d1ab0f99f432ed50a6f566c960cacebb98de4e7",
-   "branch": "fix/downstream-tests",
-   "event": "pull_request",
-   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792525083",
-   "created_at": "2026-12-07T09:41:24Z",
-   "updated_at": "2026-12-07T09:42:00Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47792429084,
-   "pr": 1589,
-   "commit": "6e0338cc039c7868edc932b5b43db7dc68eac763",
-   "branch": "pr/refactor-ktrace-dialect",
-   "event": "pull_request",
-   "title": "[Dialect][Ktrace] Rename the fly_ktrace dialect to ktrace",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792429084",
-   "created_at": "2026-12-07T09:40:50Z",
-   "updated_at": "2026-12-07T09:41:28Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47792258668,
-   "pr": null,
-   "commit": "5752dfac316938d16cd4a07ae9e65ce15c5cd764",
-   "branch": "main",
-   "event": "push",
-   "title": "[Kernel][Bugfix] Bound the MXFP8 8-wave scale readers to whole 32-row\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792258668",
-   "created_at": "2026-12-07T09:39:52Z",
-   "updated_at": "2026-12-07T09:51:39Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47792168519,
-   "pr": 1581,
-   "commit": "47165ecc1e654d92bf71393c4a6ea748ba7f89c8",
-   "branch": "pr/fa-compiled-handles",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Launch the bf16/f16 flash-attention kernels through compiled handles",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792168519",
-   "created_at": "2026-12-07T09:39:21Z",
-   "updated_at": "2026-12-07T09:39:37Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
