@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-10T04:30:07Z",
+ "updated": "2026-12-10T04:53:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -146,11 +146,11 @@
    "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
    "event": "pull_request",
    "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439",
    "created_at": "2026-12-10T03:14:56Z",
-   "updated_at": "2026-12-10T04:28:22Z",
+   "updated_at": "2026-12-10T04:51:04Z",
    "actor": "dependabot[bot]",
    "jobs": [
     {
@@ -177,10 +177,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-10T04:28:21Z",
-     "completed_at": null,
+     "completed_at": "2026-12-10T04:51:03Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439/job/148879541446"
     }
    ]
