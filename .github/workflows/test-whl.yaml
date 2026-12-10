@@ -29,7 +29,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         env:
           # Keep checkout independent of runner-local git-cache rewrites.
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
@@ -38,7 +38,7 @@ jobs:
           path: flydsl
 
       - name: Download wheel artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: flydsl-wheels
           path: dist

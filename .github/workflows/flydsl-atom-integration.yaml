@@ -61,7 +61,7 @@ jobs:
 
     steps:
       - name: Checkout FlyDSL utility scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         env:
           # Keep checkout independent of runner-local git-cache rewrites.
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
@@ -72,7 +72,7 @@ jobs:
           path: flydsl
 
       - name: Checkout upstream ATOM repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         env:
           # Keep checkout independent of runner-local git-cache rewrites.
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
@@ -83,7 +83,7 @@ jobs:
           path: atom-upstream
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: us-east-1
           role-to-assume: arn:aws:iam::661452401056:role/framework-flydsl-nightlies
@@ -234,7 +234,7 @@ jobs:
 
       - name: Download latest CI wheel artifact
         if: steps.s3-wheel.outcome != 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: flydsl-wheels
           repository: ${{ env.FLYDSL_REPOSITORY }}
@@ -401,7 +401,7 @@ jobs:
 
       - name: Upload logs and accuracy results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flydsl-atom-${{ matrix.model_name }}
           path: |
