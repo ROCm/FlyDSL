@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-10T00:49:58Z",
+ "updated": "2026-12-10T03:20:33Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48463099908,
+   "pr": null,
+   "commit": "fb3664a827d080e073b252e5779abeaec278c30a",
+   "branch": "main",
+   "event": "push",
+   "title": "[CI] Fix skill evals (amd/skillgauge) and the zizmor HIGH findings (#\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463099908",
+   "created_at": "2026-12-10T03:16:38Z",
+   "updated_at": "2026-12-10T03:18:31Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 48463044654,
+   "pr": 1606,
+   "commit": "e856eb84ed9d1980edea9225c7368ba1cb046136",
+   "branch": "dependabot/github_actions/github-actions-1321f51b65",
+   "event": "pull_request",
+   "title": "Bump the github-actions group across 1 directory with 10 updates",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463044654",
+   "created_at": "2026-12-10T03:16:12Z",
+   "updated_at": "2026-12-10T03:18:44Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
+  {
+   "run_id": 48462872439,
+   "pr": 1596,
+   "commit": "fc0dc403424cd98975b2d7a5a4df3eb2ed32786d",
+   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
+   "event": "pull_request",
+   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439",
+   "created_at": "2026-12-10T03:14:56Z",
+   "updated_at": "2026-12-10T03:16:57Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
   {
    "run_id": 48373477618,
    "pr": null,
@@ -112,7 +157,7 @@
   },
   {
    "run_id": 48235984621,
-   "pr": 1607,
+   "pr": null,
    "commit": "f2959e7f0b7744b4998bc7771cd37a4588929d61",
    "branch": "ci/skillgauge-rename",
    "event": "pull_request",
@@ -1507,79 +1552,6 @@
    "updated_at": "2026-12-07T09:39:37Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 47792037388,
-   "pr": 1577,
-   "commit": "f2d1df2d8c22840b42cc3e2fef4c7bc7756984f4",
-   "branch": "jit-cache-unwritable",
-   "event": "pull_request",
-   "title": "[Bugfix] Compile without the disk cache when its directory cannot be written",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47792037388",
-   "created_at": "2026-12-07T09:38:33Z",
-   "updated_at": "2026-12-07T09:38:48Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 47790899478,
-   "pr": 1589,
-   "commit": "6e0338cc039c7868edc932b5b43db7dc68eac763",
-   "branch": "pr/refactor-ktrace-dialect",
-   "event": "pull_request",
-   "title": "[Dialect][Ktrace] Rename the fly_ktrace dialect to ktrace",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47790899478",
-   "created_at": "2026-12-07T09:31:52Z",
-   "updated_at": "2026-12-07T09:41:11Z",
-   "actor": "sjfeng1999",
-   "jobs": []
-  },
-  {
-   "run_id": 47788467836,
-   "pr": null,
-   "commit": "f5eb0da34f1d97fd1effcb6b1b5c01da4e50718f",
-   "branch": "jli/amdgpu-target-tripple",
-   "event": "pull_request",
-   "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agpr in the attributor",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836",
-   "created_at": "2026-12-07T09:17:38Z",
-   "updated_at": "2026-12-07T09:53:32Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T09:36:02Z",
-     "completed_at": "2026-12-07T09:53:26Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734486"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T09:36:59Z",
-     "completed_at": "2026-12-07T09:53:31Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734490"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-07T09:50:54Z",
-     "completed_at": "2026-12-07T09:53:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47788467836/job/146534734713"
-    }
-   ]
   }
  ]
 }
