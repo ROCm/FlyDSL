@@ -1641,6 +1641,11 @@ def copy(
     rest...)``; ``pred``, a ``Boolean`` tensor, masks each atom call. Keyword
     arguments set atom state for this call only (``atom.set_value``).
     """
+    if "m0" in kwargs:
+        from .region import manual_code
+
+        # Outside manual code the compiler orders the load, and may write M0 again before it.
+        manual_code("fx.copy(m0=)", "move the copy into the manual region of its fx.rocdl.write_m0(), or drop m0=")
     return fly.copy(copy_atom.set_value(kwargs) if kwargs else copy_atom, src, dst, pred=pred)
 
 

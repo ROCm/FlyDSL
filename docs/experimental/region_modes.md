@@ -22,8 +22,10 @@ deprecation period.
 | compile hint `region_mode`; `FLYDSL_REGION_MODE` | the same module |
 | the region report, `flydsl.RegionError`, `flydsl.RegionWarning` | `python/flydsl/compiler/region_report.py` |
 | `tools/region_report.py` | prints kept reports as tables |
+| `fx.rocdl.mir`, `fx.rocdl.write_m0`, `fx.copy(..., m0=)` | `python/flydsl/expr/rocdl/mir.py`, `python/flydsl/expr/rocdl/m0.py` |
 | register placement (`reg.register_place`, `reg.register_value`) | [`register_allocation.md`](register_allocation.md) |
 | examples | `examples/experimental/region_modes/` |
+| region forms of three kernels under `kernels/` | `examples/experimental/region_kernels/` |
 
 `tools/region_report.py` exits 0 when every region is ok, 1 on a violation or a report it cannot read (one
 line, no traceback), and 2 only on a usage error.
@@ -358,6 +360,71 @@ Two more keys are at the top level:
   `store.as<address space>`; region 0, where it appears, is the code outside every region. A read or write
   through a buffer resource is not counted, so the list can be empty.
 
+## Machine instructions and M0 in manual code
+
+Three calls let manual-mode code write what no DSL op gives it: one named machine instruction, and the M0
+write of a load into LDS at the place the author chooses. They are experimental: they are not in
+`rocdl.__all__`, and `docs/api_stability.md` does not cover them.
+
+| Call | What it writes |
+| --- | --- |
+| `fx.rocdl.mir(opcode, *operands, type=None, side_effects=None, keep=False, scc=None, vcc=None, alias=None)` | one AMDGPU machine instruction, named as LLVM names it with its form (`"V_CMP_LT_I32_e64"`, `"DS_READ2_B64_gfx9"`); it returns `None`, the result, or the pair of results |
+| `fx.rocdl.write_m0(dst)` | `s_mov_b32` with M0 as its destination and the LDS address of the view `dst` as its source, kept where it is written; it returns an `Int32` for `m0=` |
+| `fx.copy(atom, src, dst, m0=value)` | a load into LDS (`fx.rocdl.BufferCopyLDS32b()` / `BufferCopyLDS128b()`) that reads M0 as `write_m0` left it, instead of the M0 write the compiler puts in front of each such load |
+
+```python
+with fx.region("pick", mode="manual"):
+    lt = fx.rocdl.mir("V_CMP_LT_I32_e64", a, b, type=fx.Boolean)
+    r = fx.rocdl.mir("V_CNDMASK_B32_e64", b, a, lt, type=fx.Int32)
+```
+
+```python
+with fx.region("loads", mode="manual"):
+    m0 = fx.rocdl.write_m0(dst)
+    fx.copy(atom, src, dst, m0=m0, soffset=fx.Int32(0))
+```
+
+**`fx.rocdl.mir`.** LLVM selects the op to the instruction named, with virtual registers and its implicit
+operands, so the instruction is allocated and padded for hazards and waits like one LLVM chose itself; no inline
+asm is involved. The operands are the explicit use operands in the instruction's order. A value is a register
+operand; a Python `bool`, `int` or `float` is an `i1`, `i32` or `f32` constant, and an immediate field (an
+offset, a cache policy) takes only a constant. The name, the operand count and the operand types are checked
+against the instruction on the kernel's target when the kernel is compiled. The keywords:
+
+- `type=`: a DSL type or an `ir.Type`, a pair for two results, `None` for none. One more entry than the
+  instruction defines is the SCC or VCC it writes implicitly, a `Boolean`.
+- `side_effects=True`: keeps the instruction in order with memory accesses and unmerged; required for a load, a
+  store or an instruction with side effects. It is `True` also for an instruction without a result, with `keep`
+  or with `alias=`.
+- `keep=True`: the instruction is emitted as written (encoding, operand order, a constant as its immediate, no
+  merge) or the compile fails. Without it LLVM may still shrink, commute, fold or merge the instruction.
+- `scc=`, `vcc=`: the value an instruction reads implicitly from SCC or VCC.
+- `alias=(scopes, noalias)`: the alias scopes of an instruction that reads or writes LDS. The compiler then adds
+  a wait between it and another LDS access only where their scopes say they may alias; nothing checks the
+  promise.
+
+**`fx.rocdl.write_m0` and `m0=`.** `dst` is the view of LDS memory the copy writes to, of one atom: a copy of
+several atoms is several loads, each at its own address, and M0 holds one. Pass the returned value unchanged as
+`m0=` of each `fx.copy` whose `dst` is the same object. Where something between the write and the load writes
+M0, the compiler writes it again in front of the load. The report lists these loads in one line: `N loads into
+LDS take the address of fx.rocdl.write_m0 (fx.copy(m0=)), ...: the compiler adds no wait for a later LDS read of
+them; that wait is the kernel's to write (s_waitcnt vmcnt)`.
+
+**Where they are accepted.** Only in manual code: a `mode="manual"` region, or a kernel compiled with
+`region_mode="manual"` outside its `"auto"` regions. Elsewhere, in an `"auto"` region or with no region, the call
+is a `ValueError` that names the call and says where it is accepted.
+
+Outside manual code the compiler orders the load and may write M0 again in front of it, so `m0=` is refused
+there too, also for a copy behind the end of the region that holds its `write_m0`. Code written `"manual"` that `FLYDSL_REGION_MODE` compiles `"auto"` passes: `fx.rocdl.mir` still emits its
+instruction and the compiler places it, and `write_m0` writes nothing, so the copy writes M0 itself as without
+`m0=`. These are compile errors that name the fix: `m0=` with a value `write_m0` did not return, on a copy atom
+that does not load into LDS, with another `dst` than the one given to `write_m0`, or on a copy of several atoms
+over `dst`; and `write_m0` of a `dst` that is not a view of LDS memory.
+
+A `write_m0` that no `fx.copy(m0=)` reads is dropped with a `RegionWarning`. The backend passes the LLVM option
+`-amdgpu-fly-machine-op` only for a kernel that holds a machine instruction; an LLVM without the extension that
+registers it cannot compile such a kernel (`ROCDL op not found: ... (needs the fly-machine-op LLVM extension)`).
+
 ## Migrating a kernel off scheduler hints
 
 A kernel that orders its hot loop with scheduler hints (`sched_group_barrier`, `sched_mfma` and the like, or
@@ -413,6 +480,48 @@ per-lane part of the four load addresses do not change across the loop, and in t
 moves them in front of the loop, while in the manual form they run in every iteration. That is the first row
 of the table of section "What the compiler still does in manual-mode code"; the cure is to compute them before
 the loop. On a device both forms then run, and their output is compared with torch.
+
+## Region forms of three kernels
+
+`examples/experimental/region_kernels/` holds three kernels of `kernels/` with their main loop written as manual
+regions instead of scheduler hints. What a form does not change it imports from the original.
+
+| Form | Original | What the manual region covers | Targets |
+| --- | --- | --- | --- |
+| `fp8_gemm_8wave_region.py` | `kernels/gemm/fp8_gemm_8wave.py` | the K pipeline, one region; each load into LDS gets its M0 write (`fx.rocdl.write_m0`) one stage ahead | gfx950 |
+| `preshuffle_gemm_region.py` | `kernels/gemm/preshuffle_gemm.py` | each stage of the K loop, in the order of a schedule table per tile; only with fp8 input on gfx950, `use_async_copy=True` and a tile that has a table; another configuration raises `NotImplementedError` that names the original | gfx950 |
+| `flash_attn_generic_region.py` | `kernels/attention/flash_attn_generic.py` | the body of the KV loop, one region (the N32 tile without DMA, 3-buffer prefetch or paged K/V); on gfx942 K packs 0 and 1 are one `ds_read2_b64` written with `fx.rocdl.mir` | gfx942, gfx950 |
+
+`loaders.py` holds the two helpers of the fp8 GEMM form that differ from those of `kernels/gemm/fp8_gemm_utils.py`.
+With `FLYDSL_REGION_MODE='*=auto'` every form compiles as the compiler orders it, from the same source.
+
+The lines of a form that are not in its original, counted with `git diff -w --no-index --numstat`
+(a line whose indentation alone differs is not counted):
+
+| Form | Lines not in the original | Lines of the form |
+| --- | --- | --- |
+| `fp8_gemm_8wave_region.py` | 20 | 273 |
+| `preshuffle_gemm_region.py` | 196 | 581 |
+| `flash_attn_generic_region.py` | 195 | 541 |
+
+**Compile and check.** `cases.py` names one small and one bench configuration per form (one for flash
+attention, whose batch and sequence length are launch arguments). `compile_all.py` compiles each for a target
+without a device and counts the kernel's assembly: instructions, waits, `s_nop` lines and VGPRs. From the
+repository root:
+
+```bash
+python3 examples/experimental/region_kernels/compile_all.py --arch gfx950 --check
+python3 examples/experimental/region_kernels/compile_all.py --arch gfx942 --check
+```
+
+`--check` fails when a count of instructions, waits or nops is above the one in `numbers.json`, or when the VGPR
+count differs from it; `--update` writes the counts of this compile, and `--case` selects cases.
+`tests/unit/test_region_kernels.py` runs `--check` on the small cases.
+
+**Compile level.** The forms are checked at compile level on gfx950, and the flash attention form also on
+gfx942: every case compiles, the order check of each manual region passes (a compile that did not keep the
+written order is a `RegionError`), and the counts are those of `numbers.json`. The flash attention form was run
+on gfx942 and gives the original's output bit for bit; the forms for gfx950 are checked at compile level only.
 
 ## Environment variables
 
@@ -499,6 +608,11 @@ Before anything is compiled, Python's rule applies: an unknown keyword, or an ar
   not see them (section "What the compiler still does in manual-mode code").
 - Library code inside a manual region (`fx.coop.BlockReduce`, whose scalar LDS reads LLVM merges) fails with
   `removed`: write the wide access yourself, or end the region around the call.
+- Two LDS reads that auto code gets as one `ds_read2_b64` (LLVM's load and store optimizer merges them) stay
+  two in manual code. Write the wide read as one machine instruction
+  ([Machine instructions and M0 in manual code](#machine-instructions-and-m0-in-manual-code)), offsets in
+  8-byte units:
+  `pair = fx.rocdl.mir("DS_READ2_B64_gfx9", addr, 0, 2, False, type=fx.Vector[fx.Int32, 4], side_effects=True)`
 - On gfx1250 the written order costs registers: the VGPR count rises against a build with scheduler hints.
 - A wait the compiler adds for a given load cannot be switched off.
 - The addresses `fx.copy` computes inside itself cannot be placed.

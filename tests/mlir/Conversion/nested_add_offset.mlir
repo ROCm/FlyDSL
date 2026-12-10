@@ -76,18 +76,21 @@ gpu.module @m_swz {
 //
 // Buffer pointers add into the fat-pointer offset field instead of emitting a
 // GEP.  The runtime and the constant must stay two separate adds, so one
-// runtime offset can be shared by several constant tails.
+// runtime offset can be shared by several constant tails.  The field holds
+// bytes for f32, so each step is scaled where it is added.
 // CHECK-LABEL: @buffer_runtime_then_static
 func.func @buffer_runtime_then_static(%ptr: !fly.ptr<f32, #fly_rocdl.buffer_desc>, %x: i32) -> f32 {
   %d = fly.make_int_tuple(%x) : (i32) -> !fly.int_tuple<?>
   %c1 = fly.make_int_tuple() : () -> !fly.int_tuple<64>
   // Runtime offset added on its own...
+  // CHECK: %[[S0:.*]] = arith.muli %arg1, %{{.*}} : i32
   // CHECK: %[[O0:.*]] = llvm.extractvalue %{{.*}}[1]
-  // CHECK: arith.addi %[[O0]], %{{.*}} : i32
+  // CHECK: arith.addi %[[O0]], %[[S0]] : i32
   // ...then the constant added separately, never merged into the runtime add.
   // CHECK: %[[C1:.*]] = arith.constant 64 : i32
+  // CHECK: %[[S1:.*]] = arith.muli %[[C1]], %{{.*}} : i32
   // CHECK: %[[O1:.*]] = llvm.extractvalue %{{.*}}[1]
-  // CHECK: arith.addi %[[O1]], %[[C1]] : i32
+  // CHECK: arith.addi %[[O1]], %[[S1]] : i32
   %p0 = fly.add_offset(%ptr, %d) : (!fly.ptr<f32, #fly_rocdl.buffer_desc>, !fly.int_tuple<?>) -> !fly.ptr<f32, #fly_rocdl.buffer_desc>
   %pa = fly.add_offset(%p0, %c1) : (!fly.ptr<f32, #fly_rocdl.buffer_desc>, !fly.int_tuple<64>) -> !fly.ptr<f32, #fly_rocdl.buffer_desc>
   %a = fly.ptr.load(%pa) : (!fly.ptr<f32, #fly_rocdl.buffer_desc>) -> f32

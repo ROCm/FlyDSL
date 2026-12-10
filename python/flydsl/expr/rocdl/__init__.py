@@ -23,6 +23,8 @@ from . import experimental as experimental
 from . import rdna3 as rdna3
 from . import rdna4 as rdna4
 from .enum import SyncScope as SyncScope
+from .m0 import write_m0 as write_m0
+from .mir import mir as mir
 from .universal import *
 from .utils import require_lds_dma_support
 
@@ -31,6 +33,11 @@ from .utils import require_lds_dma_support
 for _unaccepted_sched in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr"):
     globals().pop(_unaccepted_sched, None)
 del _unaccepted_sched
+
+# The same for the ops of the fly-machine-op extension: fx.rocdl.mir and write_m0 build them.
+for _machine_op in ("fly_mir", "fly_mir_se"):
+    globals().pop(_machine_op, None)
+del _machine_op
 
 __all__ = [
     # Targets

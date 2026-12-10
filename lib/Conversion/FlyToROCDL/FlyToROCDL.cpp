@@ -555,8 +555,9 @@ public:
   }
 };
 
-/// A recast keeps the address. A buffer pointer carries an element offset, so a
-/// recast to another storage width rescales it; other pointers pass through.
+/// A recast keeps the address. A buffer pointer carries its offset in units of
+/// BufferFatPtr::offsetUnitBits, so a recast to other units rescales it; other
+/// pointers pass through.
 class RecastIterOpLowering : public OpConversionPattern<RecastIterOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
@@ -565,10 +566,13 @@ public:
                                 ConversionPatternRewriter &rewriter) const override {
     auto srcTy = cast<fly::PointerType>(op.getSrc().getType());
     auto dstTy = cast<fly::PointerType>(op.getResult().getType());
-    int64_t srcBits = srcTy.getRef().storageElementBitWidth();
-    int64_t dstBits = dstTy.getRef().storageElementBitWidth();
-    if (!isTargetAddressSpace<BufferDescAddressAttr>(srcTy.getAddressSpace()) ||
-        srcBits == dstBits) {
+    if (!isTargetAddressSpace<BufferDescAddressAttr>(srcTy.getAddressSpace())) {
+      rewriter.replaceOp(op, adaptor.getSrc());
+      return success();
+    }
+    int64_t srcBits = BufferFatPtr::offsetUnitBits(srcTy);
+    int64_t dstBits = BufferFatPtr::offsetUnitBits(dstTy);
+    if (srcBits == dstBits) {
       rewriter.replaceOp(op, adaptor.getSrc());
       return success();
     }

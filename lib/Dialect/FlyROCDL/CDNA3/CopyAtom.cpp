@@ -6,6 +6,7 @@
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Matchers.h"
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/Fly/Utils/PointerUtils.h"
@@ -202,6 +203,23 @@ LogicalResult CopyOpCDNA3BufferCopyType::emitAtomCall(OpBuilder &builder, Locati
 
 // --- CopyOpCDNA3BufferCopyLDS ---
 
+/// The M0 field of a state that holds no address. No LDS address has every bit
+/// set.
+static constexpr int64_t kNoM0 = -1;
+
+/// What the state \p atom holds in field \p index, read through the inserts
+/// that built it; null where they cannot be followed (the state is a block
+/// argument, or what defines it is not lowered yet).
+static Value readStateField(Value atom, int64_t index) {
+  while (auto insert = atom.getDefiningOp<LLVM::InsertValueOp>()) {
+    ArrayRef<int64_t> position = insert.getPosition();
+    if (position.size() == 1 && position[0] == index)
+      return insert.getValue();
+    atom = insert.getContainer();
+  }
+  return {};
+}
+
 LogicalResult CopyOpCDNA3BufferCopyLDSType::verify(function_ref<InFlightDiagnostic()> emitError,
                                                    int32_t bitSize) {
   // LDS DMA transfer widths are 1/2/4 bytes, plus 12/16 bytes on gfx950
@@ -222,6 +240,8 @@ std::optional<unsigned> CopyOpCDNA3BufferCopyLDSType::getFieldIndex(AtomStateFie
     return 0;
   case AtomStateField::ImmOffset:
     return 1;
+  case AtomStateField::M0:
+    return 2;
   default:
     return std::nullopt;
   }
@@ -229,7 +249,7 @@ std::optional<unsigned> CopyOpCDNA3BufferCopyLDSType::getFieldIndex(AtomStateFie
 
 Type CopyOpCDNA3BufferCopyLDSType::getConvertedType(MLIRContext *ctx) const {
   auto i32Ty = IntegerType::get(ctx, 32);
-  return LLVM::LLVMStructType::getLiteral(ctx, {i32Ty, i32Ty});
+  return LLVM::LLVMStructType::getLiteral(ctx, {i32Ty, i32Ty, i32Ty});
 }
 
 Value CopyOpCDNA3BufferCopyLDSType::getDefaultState(OpBuilder &builder, Location loc) const {
@@ -240,6 +260,9 @@ Value CopyOpCDNA3BufferCopyLDSType::getDefaultState(OpBuilder &builder, Location
                                       ArrayRef<int64_t>{*getFieldIndex(AtomStateField::Soffset)});
   state = LLVM::InsertValueOp::create(builder, loc, state, zero,
                                       ArrayRef<int64_t>{*getFieldIndex(AtomStateField::ImmOffset)});
+  Value noM0 = arith::ConstantIntOp::create(builder, loc, kNoM0, 32);
+  state = LLVM::InsertValueOp::create(builder, loc, state, noM0,
+                                      ArrayRef<int64_t>{*getFieldIndex(AtomStateField::M0)});
   return state;
 }
 
@@ -329,6 +352,25 @@ LogicalResult CopyOpCDNA3BufferCopyLDSType::emitAtomCall(OpBuilder &builder, Loc
   BufferFatPtr bp(srcMemTy.getPointerType(), src);
   Value srcRsrc = bp.bufferRsrc(builder, loc);
   Value srcOff = bp.swizzleByteOffset(builder, loc);
+
+  // The LDS address an instruction of the kernel wrote to M0 for this load (the
+  // "m0" state): the load takes it as its destination, so that the compiler can
+  // let the load read M0 as that instruction left it. Without one the
+  // destination is the pointer of dst and the compiler writes M0 in front of
+  // the load, as it does for every such load.
+  int64_t m0Index = *getFieldIndex(AtomStateField::M0);
+  APInt m0Const;
+  if (Value m0 = readStateField(atomVal, m0Index)) {
+    if (!matchPattern(m0, m_ConstantInt(&m0Const)) || !m0Const.isAllOnes())
+      dst = LLVM::IntToPtrOp::create(builder, loc, dst.getType(), m0);
+  } else {
+    // Whether one was set is not known here: the state decides when it is.
+    m0 = LLVM::ExtractValueOp::create(builder, loc, atomVal, ArrayRef<int64_t>{m0Index});
+    Value noM0 = arith::ConstantIntOp::create(builder, loc, kNoM0, 32);
+    Value unset = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, m0, noM0);
+    Value written = LLVM::IntToPtrOp::create(builder, loc, dst.getType(), m0);
+    dst = LLVM::SelectOp::create(builder, loc, unset, dst, written);
+  }
 
   ArrayAttr noAttrs;
   auto auxAttr = builder.getI32IntegerAttr(0);

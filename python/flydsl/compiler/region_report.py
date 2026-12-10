@@ -196,9 +196,10 @@ def _units(token: str) -> Optional[Tuple[str, int, int]]:
 
 
 def _is_copy(rec: dict, asm: str) -> Optional[Tuple[tuple, tuple]]:
-    """``(destination, source)`` if the instruction is a copy from one register to another of the same size."""
+    """``(destination, source)`` if the instruction is a copy from one register to another of the same size
+    that the author did not write as a machine instruction (``fx.rocdl.mir``)."""
     m = _COPY.match(asm)
-    if not m:
+    if not m or str(rec.get("ir") or "").startswith(_AUTHOR_MI):
         return None
     dst, src = _units(m.group(1)), _units(m.group(2))
     if not dst or not src or dst[2] - dst[1] != src[2] - src[1]:
@@ -224,6 +225,9 @@ def _emitted(region: dict) -> List[Tuple[Optional[dict], str, Optional[str]]]:
         )
     return [(rec, asm, origin) for _pos, _kind, _seq, rec, asm, origin in sorted(items, key=lambda i: i[:3])]
 
+
+# The IR name of an instruction the author wrote as a machine instruction (fx.rocdl.mir, fx.rocdl.write_m0).
+_AUTHOR_MI = "llvm.amdgcn.fly.mir"
 
 # The M0 copy the compiler puts in front of an LDS load: its IR is the load. A constant it sets there
 # (``s_movk_i32 m0, K``) is the LDS address of the load and no copy.
@@ -501,7 +505,9 @@ def _add_lds_loads(report: dict, found: Optional[Mapping]) -> None:
         )
 
 
-#: Why a load into LDS has no alias scope (``regions[].unscoped_lds_loads[].cause``).
+#: Why a load into LDS has no alias scope (``regions[].unscoped_lds_loads[].cause``). A load that takes its
+#: address from ``fx.rocdl.write_m0`` (cause ``"m0"``) has no cure but its author's wait, and is told without
+#: a warning (:func:`_lds_m0_line`).
 _LDS_LOAD_CAUSES = {"integer": "address made from an integer"}
 
 
@@ -514,6 +520,26 @@ def _lds_load_line(region: dict, item: dict) -> str:
         f"{_label(region)}: {what} no alias scope ({_LDS_LOAD_CAUSES.get(item.get('cause'), 'no scope given')}), "
         f"in a kernel with {item.get('lds_variables', 2)} LDS variables: an LDS read that has a scope, as LLVM "
         f"gives each LDS variable, does not wait for {them}"
+    )
+
+
+def _lds_m0_line(report: dict) -> str:
+    """The loads into LDS of the manual regions that take their address from ``fx.rocdl.write_m0``, or ``""``."""
+    items = [
+        item
+        for region in report["regions"]
+        if region.get("mode") == "manual"
+        for item in region.get("unscoped_lds_loads") or []
+        if item.get("cause") == "m0"
+    ]
+    if not items:
+        return ""
+    n = sum(item.get("loads", 1) for item in items)
+    loads = f"{n} loads into LDS take" if n > 1 else "1 load into LDS takes"
+    return (
+        f"{loads} the address of fx.rocdl.write_m0 (fx.copy(m0=)), in a kernel with "
+        f"{items[0].get('lds_variables', 2)} LDS variables: the compiler adds no wait for a later LDS read of "
+        f"{'them' if n > 1 else 'it'}; that wait is the kernel's to write (s_waitcnt vmcnt)"
     )
 
 
@@ -688,6 +714,9 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
                 out.extend(f"    {_where(item)}" for item in removed)
         if region.get("relocated"):
             out.extend(moved(f"{_label(region)}: arithmetic written here and emitted outside it", region["relocated"]))
+    m0 = _lds_m0_line(report)
+    if m0:
+        dead.append(m0)
     return (["", *dead] if dead else []) + (["", "allowed, no action:", *out] if out else [])
 
 

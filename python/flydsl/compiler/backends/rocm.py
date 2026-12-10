@@ -36,15 +36,18 @@ REGION_MODES_LLVM_SWITCH = "amdgpu-fly-region-modes"
 #: Function attribute of a kernel that has region markers: "manual" when one of
 #: its regions is manual-mode code, else "auto".
 REGIONS_ATTR = "amdgpu-fly-regions"
+#: Switch of ``thirdparty/llvm-extensions/fly-machine-op.patch``: LLVM selects ``rocdl.fly.mir`` and
+#: ``rocdl.fly.mir.se`` (``fx.rocdl.mir``, ``fx.rocdl.write_m0``) only under it.
+MACHINE_OP_LLVM_SWITCH = "amdgpu-fly-machine-op"
 #: The switches of the LLVM extensions that a compile sets from what the kernel holds, and the way a kernel asks
 #: for each; ``RocmBackend.check_llvm_options`` refuses them, and every other ``amdgpu-fly-`` name, in the
 #: compile hint ``llvm_options``.
 FLY_LLVM_PREFIX = "amdgpu-fly-"
 _CHECKED = 'FlyDSL sets it for a kernel with a region or the compile hint region_mode="manual"'
-_FLY_SWITCH_CURES = dict.fromkeys(
-    (REGION_MODES_LLVM_SWITCH, "amdgpu-fly-region-report"),
-    _CHECKED,
-)
+_FLY_SWITCH_CURES = {
+    **dict.fromkeys((REGION_MODES_LLVM_SWITCH, "amdgpu-fly-region-report"), _CHECKED),
+    MACHINE_OP_LLVM_SWITCH: "FlyDSL sets it for a kernel that uses fx.rocdl.mir or fx.rocdl.write_m0",
+}
 _FLY_SWITCH_OTHER = "no compile hint sets it; it is a switch for testing the compiler"
 
 
@@ -525,8 +528,9 @@ class RocmBackend(BaseBackend):
         ``convert-fly-to-rocdl``, where control flow is still structured; ``lds_variables`` is added from
         :meth:`region_lds_variables`. ``cause`` is ``None`` when LLVM can tell which LDS the load writes: the
         author gave it alias scopes, or its LDS address is an offset of an LDS variable, whose scope LLVM
-        gives it. Otherwise it says why it has none: ``"integer"`` (an address made from an integer); a
-        read that has a scope does not wait for such a load (``region_report.check_lds_loads``). Not
+        gives it. Otherwise it says why it has none: ``"integer"`` (an address made from an integer) or
+        ``"m0"`` (the address ``fx.rocdl.write_m0`` wrote); a read that has a scope does not wait for such a
+        load (``region_report.check_lds_loads``). Not
         listed: a load the compiler never waits for (an asynchronous one).
         """
         found = {}
@@ -558,6 +562,8 @@ class RocmBackend(BaseBackend):
             module is not None and self.region_kernels(module, compile_hints=compile_hints)
         ):
             options[REGION_MODES_LLVM_SWITCH] = True
+        if module is not None and _has_machine_op(module):
+            options[MACHINE_OP_LLVM_SWITCH] = True
         return options
 
     def check_llvm_options(self, llvm_options: dict) -> None:
@@ -808,8 +814,39 @@ def _pick_lds_load(op, name, lds: set):
         address = op.operands[_LDS_LOAD_ADDRESS[name]]
         if "alias_scopes" in op.attributes or _is_variable_offset(address, lds):
             return str(op.location), None
-        return str(op.location), "integer"
+        return str(op.location), "m0" if _is_m0_write(address) else "integer"
     return None
+
+
+def _is_m0_write(value) -> bool:
+    """Whether a pointer is ``inttoptr`` of the M0 write of ``fx.rocdl.write_m0`` (``fx.copy(m0=)``)."""
+    from ..._mlir import ir as _ir
+
+    owner = value.owner
+    if isinstance(owner, _ir.Block) or owner.operation.name != "llvm.inttoptr":
+        return False
+    source = owner.operands[0].owner
+    if isinstance(source, _ir.Block) or not source.operation.name.startswith("rocdl.fly.mir"):
+        return False
+    return "props" in source.attributes and "def1=m0" in str(source.attributes["props"])
+
+
+def _has_machine_op(module) -> bool:
+    """Whether an op of ``module``, in any function, is a ``rocdl.fly.mir`` op; the walk stops at the first."""
+    from ..._mlir import ir
+
+    found = False
+
+    def visit(op):
+        nonlocal found
+        if op.name.startswith("rocdl.fly.mir"):
+            found = True
+            return ir.WalkResult.INTERRUPT
+        return ir.WalkResult.ADVANCE
+
+    with module.context:
+        module.operation.walk(visit, ir.WalkOrder.PRE_ORDER)
+    return found
 
 
 def _iter_gpu_kernel_funcs(module):

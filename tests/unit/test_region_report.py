@@ -511,6 +511,16 @@ def test_what_the_checks_allow_is_one_block_by_region_name():
     assert "allowed, no action:" not in rr.format_report(rr.name_report(_report(), {3: rr.RegionInfo("hot")}))
 
 
+def test_a_copy_written_as_a_machine_instruction_is_not_marked():
+    report = _report(listing=[*LISTING[:4], "s_mov_b32 s8, s20", "s_mov_b32 m0, s6", LISTING[4]])
+    report["regions"][0]["listing"][4]["ir"] = "llvm.amdgcn.fly.mir.se.i32"
+    report["regions"][0]["listing"][5]["ir"] = "llvm.amdgcn.fly.mir.se.i32"
+    rr.name_report(report, {3: rr.RegionInfo("mma")})
+    assert report["regions"][0]["added"]["copies"] == 0
+    lines = rr.format_report(report, listing=True).splitlines()
+    assert not [line for line in lines if line.startswith(rr._COPY_MARK + " ")]
+
+
 def test_the_listing_marks_a_copy_the_compiler_added():
     report = _report(listing=[*LISTING[:4], "s_mov_b32 s8, s20", LISTING[4]])
     rr.name_report(report, {3: rr.RegionInfo("mma")})
