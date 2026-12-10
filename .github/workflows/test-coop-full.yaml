@@ -28,7 +28,7 @@ jobs:
       CONTAINER_NAME: flydsl_coop_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.runner }}_${{ matrix.shard }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         env:
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
           GIT_CONFIG_NOSYSTEM: '1'
@@ -41,12 +41,14 @@ jobs:
         run: rm -rf dist
 
       - name: Download release wheel artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: flydsl-wheels
           path: dist
 
       - name: Start GPU test container
+        env:
+          DOCKER_IMAGE: ${{ inputs.docker_image }}
         run: |
           if docker container inspect "${CONTAINER_NAME}" >/dev/null 2>&1; then
             docker rm -f "${CONTAINER_NAME}"
@@ -62,7 +64,7 @@ jobs:
             --ipc=host --group-add video --shm-size 16g \
             --cap-add=SYS_PTRACE --security-opt seccomp=unconfined \
             -w /flydsl --name "${CONTAINER_NAME}" \
-            '${{ inputs.docker_image }}'
+            "${DOCKER_IMAGE}"
 
       - name: Install release wheel and test dependencies
         run: |

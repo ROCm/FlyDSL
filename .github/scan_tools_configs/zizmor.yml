@@ -25,4 +25,20 @@
 #
 # Add rule-specific settings and suppressions under `rules:`.
 
-rules: {}
+rules:
+  # These triggers run the workflow file from the default branch with a write
+  # token or secrets. Each file below only runs code from main and never checks
+  # out or executes the PR head:
+  #   review-pr.yml              label-gated; checks out main, PR is read via the API
+  #   slash-command-rerun-ci.yml github-script only, re-runs runs after a permission check
+  #   ci-dashboard-ingest.yml    parses logs of finished runs with the scripts on main
+  dangerous-triggers:
+    ignore:
+      - review-pr.yml
+      - slash-command-rerun-ci.yml
+      - ci-dashboard-ingest.yml
+  # review-pr.yml writes GITHUB_ENV from gateway.sh and a fixed TMPDIR path,
+  # both from the main checkout; nothing PR-controlled reaches the env file.
+  github-env:
+    ignore:
+      - review-pr.yml

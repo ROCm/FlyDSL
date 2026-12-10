@@ -31,12 +31,12 @@ jobs:
       # source) — otherwise a PR that breaks `make html` would never be caught
       # because we'd be building main instead of the PR.
       - name: Checkout docs source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ (github.event_name == 'push' && github.ref_name == 'ci_dashboard') && 'main' || '' }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           # Match docs/.readthedocs.yaml and the Python version used to
           # generate docs/sphinx/requirements.txt.
