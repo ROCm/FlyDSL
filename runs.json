@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-10T08:54:58Z",
+ "updated": "2026-12-10T09:30:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][Regions] Introduce a framework for low-level tuning in FlyDSL",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48505519864",
    "created_at": "2026-12-10T08:32:10Z",
-   "updated_at": "2026-12-10T08:34:32Z",
+   "updated_at": "2026-12-10T09:14:37Z",
    "actor": "Phil-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-10T09:14:51Z",
+     "completed_at": "2026-12-10T09:26:05Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48505519864/job/149034107512"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-10T09:15:00Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48505519864/job/149034107590"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-10T09:14:37Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48505519864/job/149034107641"
+    }
+   ]
   },
   {
    "run_id": 48490906913,
