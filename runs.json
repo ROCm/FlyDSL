@@ -1,8 +1,69 @@
 {
  "schema": 1,
- "updated": "2026-12-10T06:41:38Z",
+ "updated": "2026-12-10T08:54:58Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48505519864,
+   "pr": 1600,
+   "commit": "3c044ca188ab94fe700a3e5e6eee275a832f03c4",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL][Regions] Introduce a framework for low-level tuning in FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48505519864",
+   "created_at": "2026-12-10T08:32:10Z",
+   "updated_at": "2026-12-10T08:34:32Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 48490906913,
+   "pr": 1610,
+   "commit": "758d5578704eda213c26e362e8413ac44e8f6819",
+   "branch": "experiment-inst",
+   "event": "pull_request",
+   "title": "[ROCDL] Introduce experimental inst module",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48490906913",
+   "created_at": "2026-12-10T06:52:36Z",
+   "updated_at": "2026-12-10T08:52:35Z",
+   "actor": "sjfeng1999",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-10T07:25:02Z",
+     "completed_at": "2026-12-10T08:52:35Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48490906913/job/148976005541"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-10T07:45:31Z",
+     "completed_at": "2026-12-10T07:58:57Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48490906913/job/148976005600"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-10T07:24:30Z",
+     "completed_at": "2026-12-10T08:13:26Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48490906913/job/148976005625",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 48463571790,
    "pr": 1609,
@@ -1523,67 +1584,6 @@
      "machine": "smci350-rck-g03-b17-12",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 47794506414,
-   "pr": null,
-   "commit": "fcdb75f97d1634191924dc64c2cbb43130e25706",
-   "branch": "jli/amdgpu-target-tripple",
-   "event": "pull_request",
-   "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agpr in the attributor",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794506414",
-   "created_at": "2026-12-07T09:53:09Z",
-   "updated_at": "2026-12-07T09:54:30Z",
-   "actor": "jli-melchior",
-   "jobs": []
-  },
-  {
-   "run_id": 47794340600,
-   "pr": 1585,
-   "commit": "9f24b1911cdcbf45235b466b846d66760141d9d4",
-   "branch": "fix/downstream-tests",
-   "event": "pull_request",
-   "title": "[CI] Downstream jobs: count only the failures the CI wheel causes, and stop skipping tests by hand",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600",
-   "created_at": "2026-12-07T09:52:09Z",
-   "updated_at": "2026-12-07T11:13:53Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T10:07:32Z",
-     "completed_at": "2026-12-07T10:32:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586675954",
-     "machine": "gbt350-odcdh2-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T10:07:31Z",
-     "completed_at": "2026-12-07T11:05:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586676033"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T10:07:09Z",
-     "completed_at": "2026-12-07T10:15:45Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47794340600/job/146586676337"
     }
    ]
   }
