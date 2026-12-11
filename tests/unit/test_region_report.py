@@ -37,17 +37,8 @@ LISTING = [
 
 
 def _listing(lines, first=0):
-    """Listing records; an instruction of these tests writes its first operand, unless it is a store or a barrier."""
-    return [
-        {
-            "pos": first + i,
-            "k": first + i,
-            "asm": asm,
-            "defs": [] if asm.startswith(("global_store", "s_barrier")) else [asm.split(None, 1)[1].split(",")[0]],
-            "src": f"gemm.py:{91 + i}",
-        }
-        for i, asm in enumerate(lines)
-    ]
+    """Listing records of the instructions ``lines``."""
+    return [{"pos": first + i, "k": first + i, "asm": asm, "src": f"gemm.py:{91 + i}"} for i, asm in enumerate(lines)]
 
 
 def _report(listing=LISTING, padding=((0, "s_waitcnt lgkmcnt(0)"), (2, "s_nop 1"))):
