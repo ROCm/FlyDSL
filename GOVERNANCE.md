@@ -38,10 +38,12 @@ documentation. Contributors follow [CONTRIBUTING.md](CONTRIBUTING.md) and the
 
 ### Reviewers
 
-Contributors trusted to review changes in one or more modules. A reviewer's
-approval counts toward the merge rules for that module, but at least one module
-maintainer must approve changes that touch public APIs, the dialect, or the
-compiler pipeline (see [Merge rules](#merge-rules)).
+Contributors trusted to review changes in one or more modules. Reviewers are
+expected to review PRs in their modules, and module maintainers rely on their
+reviews, but as in PyTorch a reviewer's approval is advisory: merging still needs
+an approval from a module maintainer (see [Merge rules](#merge-rules)). Reviewers
+are listed in [MAINTAINERS.md](MAINTAINERS.md) but not in
+[`.github/CODEOWNERS`](.github/CODEOWNERS).
 
 ### Module maintainers
 
@@ -157,13 +159,11 @@ ask.
 
 ## Merge rules
 
-* Every PR needs at least one approving review from a reviewer or maintainer of each
+* Every PR needs at least one approving review from a module maintainer of each
   module it touches, other than the author. [`.github/CODEOWNERS`](.github/CODEOWNERS)
-  requests these reviews automatically.
-* PRs that touch the Fly dialect (`include/`, `lib/Dialect/`), the compiler
-  pipeline (`python/flydsl/compiler/`), public `flydsl.expr` APIs, `thirdparty/`
-  (the LLVM pin and patches), or `.github/workflows/` need an approval from a module
-  maintainer of that area, not only a reviewer.
+  lists the module maintainers by path and requests these reviews automatically.
+  Reviews from reviewers and other contributors are welcome and expected, but do
+  not replace the maintainer approval.
 * All required CI checks must pass. A maintainer may merge over a failing check
   only when the failure is shown to be unrelated to the PR (for example, the same
   failure on `main`). The PR must link the evidence, and an issue must track the
@@ -196,8 +196,8 @@ response within five business days. Triage means:
 1. Check that the issue has enough information to act on (FlyDSL and ROCm
    versions, GPU architecture, a minimal reproducer). If not, ask for it and add
    `needs-info`. Issues that stay in `needs-info` for 30 days may be closed.
-2. Add the module label and a type label (`bug`, `performance`, `feature`,
-   `docs`, `question`).
+2. Add a type label (`bug`, `performance`, `enhancement`, `documentation`,
+   `question`) and, where it applies, an area label (`kernels`, `compiler`).
 3. Set the priority: `high-priority` for crashes, wrong results, or regressions on
    supported hardware; leave it unset otherwise.
 4. Label issues that are good entry points with `good first issue` or

@@ -1,6 +1,6 @@
 name: Feature request
 description: A new kernel, DSL feature, or improvement.
-labels: ["feature"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:

@@ -15,8 +15,8 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 ## Core maintainers
 
 * Felix Li (coderfeli)
-* Feng Shijie (sjfeng1999)
 * Phil-amd
+* Feng Shijie (sjfeng1999)
 * Lixun Zhang (zhanglx13)
 
 ## Module maintainers
@@ -25,29 +25,29 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `include/`, `lib/`, `python/mlir_flydsl/`
 
-* Maintainers: coderfeli, Phil-amd, sjfeng1999
-* Reviewers: jli-melchior, xudoyuan
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999
+* Reviewers: coderfeli, xudoyuan
 
 ### Python DSL (`flydsl.expr`)
 
 `python/flydsl/expr/`
 
-* Maintainers: coderfeli, sjfeng1999
-* Reviewers: aoli26, jli-melchior, xudoyuan
+* Maintainers: jli-melchior, sjfeng1999
+* Reviewers: aoli26, coderfeli, xudoyuan
 
 ### Compiler pipeline and JIT
 
 `python/flydsl/compiler/`
 
-* Maintainers: coderfeli, sjfeng1999
-* Reviewers: jli-melchior, Phil-amd, xudoyuan, zhiding512
+* Maintainers: jli-melchior, sjfeng1999
+* Reviewers: coderfeli, Phil-amd, xudoyuan, zhiding512
 
 ### Runtime and autotuning
 
 `python/flydsl/runtime/`, `python/flydsl/autotune.py`
 
-* Maintainers: coderfeli, Phil-amd
-* Reviewers: jhinpan
+* Maintainers: Phil-amd, sjfeng1999 (`autotune.py` also jhinpan)
+* Reviewers: coderfeli, jhinpan
 
 ### LLVM pin and third-party
 
@@ -67,14 +67,14 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `kernels/moe/`, `kernels/mega_moe/`, `kernels/mega_moe_tp/`
 
-* Maintainers: yadaish, binding7012
+* Maintainers: binding7012, yadaish
 * Reviewers: aoli26, GwilliamHu, xudoyuan, Yaowu-Xiong
 
 ### Attention kernels
 
 `kernels/attention/`
 
-* Maintainers: yanguahe, binding7012, fsx950223
+* Maintainers: binding7012, fsx950223, yanguahe
 * Reviewers: coderfeli, JohnQin-llm
 
 ### Normalization and other kernels
@@ -88,8 +88,8 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `kernels/comm/`
 
-* Maintainers: xudoyuan
-* Reviewers: Arist12, GwilliamHu
+* Maintainers: GwilliamHu, yanboshao
+* Reviewers: Arist12, xudoyuan
 
 ### CI, release, and infrastructure
 
@@ -110,6 +110,9 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 `tests/`
 
 Changes to tests are reviewed by the maintainers of the module under test.
+[`.github/CODEOWNERS`](.github/CODEOWNERS) maps kernel tests in `tests/kernels/` to
+the kernel module by file name; other tests go to the Fly dialect and Python DSL
+maintainers (jli-melchior, Phil-amd, sjfeng1999).
 
 ## Emeritus maintainers
 
