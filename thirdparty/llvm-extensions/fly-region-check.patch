@@ -21,10 +21,10 @@ index 4ce5b2f52..677f9c6ec 100644
  #endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 new file mode 100644
-index 000000000..dbeafee6a
+index 000000000..8adaad021
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
-@@ -0,0 +1,1395 @@
+@@ -0,0 +1,1363 @@
 +//===- AMDGPUFlyRegionCheck.cpp - FlyDSL region checker -------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -59,7 +59,6 @@ index 000000000..dbeafee6a
 +
 +#include "AMDGPUFlyRegion.h"
 +#include "GCNSubtarget.h"
-+#include "MCTargetDesc/AMDGPUInstPrinter.h"
 +#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
 +#include "SIInstrInfo.h"
 +#include "SIMachineFunctionInfo.h"
@@ -219,10 +218,6 @@ index 000000000..dbeafee6a
 +  int Pos = -1;
 +  unsigned K = 0;
 +  std::string Asm, By;
-+  /// The registers the instruction writes, as the emitter names them: the
-+  /// reader of the report names the values of a region by them, not by
-+  /// register numbers.
-+  std::vector<std::string> Defs;
 +};
 +
 +struct Pad {
@@ -879,20 +874,6 @@ index 000000000..dbeafee6a
 +    }
 +    return TII.getName(MI.getOpcode()).lower();
 +  }
-+
-+  /// The registers \p MI writes, by the names print() uses.
-+  std::vector<std::string> defs(const MachineInstr &MI) {
-+    std::vector<std::string> Names;
-+    for (const MachineOperand &MO : MI.operands()) {
-+      if (!MO.isReg() || !MO.isDef() || !MO.getReg().isPhysical())
-+        continue;
-+      std::string Name = AMDGPUInstPrinter::getRegisterName(
-+          AMDGPU::getMCReg(MO.getReg().asMCReg(), ST));
-+      if (!is_contained(Names, Name))
-+        Names.push_back(Name);
-+    }
-+    return Names;
-+  }
 +};
 +
 +class AMDGPUFlyRegionCheck : public MachineFunctionPass {
@@ -942,11 +923,6 @@ index 000000000..dbeafee6a
 +        J.attribute("asm", I.Asm);
 +        if (!I.By.empty())
 +          J.attribute("by", I.By);
-+        if (!I.Defs.empty())
-+          J.attributeArray("defs", [&] {
-+            for (const std::string &Reg : I.Defs)
-+              J.value(Reg);
-+          });
 +        StringRef IR = tagDescription(Table, I.K);
 +        if (!IR.empty())
 +          J.attribute("ir", IR);
@@ -1174,7 +1150,7 @@ index 000000000..dbeafee6a
 +        continue;
 +      }
 +      ++Pos;
-+      E.Listing.push_back({Pos, Tag, Text, "", Asm.defs(*MI)});
++      E.Listing.push_back({Pos, Tag, Text, ""});
 +      for (const MachineOperand &MO : MI->operands()) {
 +        if (!MO.isReg() || !MO.getReg().isPhysical())
 +          continue;
@@ -1350,14 +1326,6 @@ index 000000000..dbeafee6a
 +              }
 +              J.attribute("mode", E.Mode);
 +              J.attribute("block", E.Block);
-+              // A block that branches back to itself is a loop of its own: a
-+              // wait or nop in front of a region there is paid on every
-+              // iteration, whatever it is needed for.
-+              unsigned Number = 0;
-+              if (!StringRef(E.Block).drop_front(3).getAsInteger(10, Number) &&
-+                  MF.getBlockNumbered(Number)->isSuccessor(
-+                      MF.getBlockNumbered(Number)))
-+                J.attribute("loop_block", true);
 +              J.attribute("status", E.violated() ? "violation" : "ok");
 +              J.attributeObject("order", [&] {
 +                J.attribute("result", !E.Checked     ? "unchecked"
@@ -2649,10 +2617,10 @@ index 000000000..a5cfe3969
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
 new file mode 100644
-index 000000000..8a4be5429
+index 000000000..6ea0fbf6f
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,213 @@
 +; FlyDSL region modes: a manual region around a whole loop, and around a
 +; branch and a loop whose condition differs per lane. Every block of the
 +; region carries its own markers, so the loop is emitted in the shape it was
@@ -2665,7 +2633,6 @@ index 000000000..8a4be5429
 +; RUN: FileCheck --check-prefixes=BOTTOM %s < %t/for_bottom.json
 +; RUN: FileCheck --check-prefixes=LANE-IF %s < %t/lane_if.json
 +; RUN: FileCheck --check-prefixes=LANE-LOOP %s < %t/lane_loop.json
-+; RUN: not grep loop_block %t/for_top.json
 +
 +; The loop as "for i in range(n)" is lowered, with the test at the top. It
 +; stays there: one compare, and a branch back at the end of the body.
@@ -2760,8 +2727,6 @@ index 000000000..8a4be5429
 +}
 +
 +; Written rotated, a guard and the test at the bottom, it is emitted rotated.
-+; Its body is one block that branches back to itself, which the report says:
-+; padding in front of a region there is paid on every iteration.
 +;
 +; BOTTOM:      "status": "ok"
 +; BOTTOM-NEXT: "violations": []
@@ -2771,7 +2736,6 @@ index 000000000..8a4be5429
 +; BOTTOM-NEXT:   "part": "0.then.0.loop.0"
 +; BOTTOM-NEXT:   "mode": "manual"
 +; BOTTOM-NEXT:   "block": "bb.{{[0-9]+}}"
-+; BOTTOM-NEXT:   "loop_block": true
 +; BOTTOM:        "status": "ok"
 +; BOTTOM:          "asm": "global_load_dword
 +; BOTTOM:          "asm": "global_store_dword
@@ -2919,10 +2883,10 @@ index 000000000..4d5289980
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
 new file mode 100644
-index 000000000..2f0872cbe
+index 000000000..27139d0f5
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,195 @@
 +; FlyDSL region modes: a region that spans several basic blocks, and a region
 +; inside a region. The preparation pass turns such a region into one marked
 +; span per block, a part, named by the control structure it was written in;
@@ -2952,7 +2916,7 @@ index 000000000..2f0872cbe
 +; A manual region around an if / else. Both arms begin with the same load and
 +; end with the same store: each arm keeps its own, in the order written, and
 +; each block of the region is reported under the name of its place in the
-+; source. A listed instruction says which registers it writes.
++; source.
 +;
 +; BRANCH:      "status": "ok"
 +; BRANCH:        "id": 5
@@ -2963,10 +2927,7 @@ index 000000000..2f0872cbe
 +; BRANCH-NEXT:   "part": "0.then.0"
 +; BRANCH:        "status": "ok"
 +; BRANCH:          "result": "ok"
-+; BRANCH:          "asm": "global_load_dword v[[DST:[0-9]+]],
-+; BRANCH-NEXT:     "defs": [
-+; BRANCH-NEXT:       "v[[DST]]"
-+; BRANCH-NEXT:     ],
++; BRANCH:          "asm": "global_load_dword
 +; BRANCH:          "asm": "global_load_dword
 +; BRANCH:          "asm": "v_add_u32_e32
 +; BRANCH:          "asm": "global_store_dword
