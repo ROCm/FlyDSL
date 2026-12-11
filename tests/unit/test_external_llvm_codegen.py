@@ -13,6 +13,7 @@ from flydsl._mlir._mlir_libs._mlirDialectsLLVM import translate_module_to_llvmir
 from flydsl._mlir.passmanager import PassManager
 from flydsl.compiler.backends.rocm import FLY_GPU_BINARY_PASS, HAS_INPROCESS_LLD, RocmBackend
 from flydsl.compiler.external_llvm import (
+    ExternalLLVMError,
     _format_llvm_cli_options,
     external_llvm_fingerprint,
     link_external_assembly,
@@ -336,3 +337,29 @@ def test_jit_links_isa_left_by_a_replaced_external_codegen(tmp_path, monkeypatch
 
     compiled = flyc.compile(_add_one, flyc.from_c_void_p(fx.Float32, 0), compile_only=True)
     assert 'bin = "\\7FELF' in compiled._keepalive.ir
+
+
+def _fake_that_fails(tmp_path, monkeypatch, said):
+    """The fake tool, which writes ``said`` about the function it is given as an error and fails."""
+    llvm_dir = _make_fake_llvm(tmp_path)
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_COMPILE_LLVM_DIR", str(llvm_dir))
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("FLYDSL_REGION_REPORT", "FLYDSL_DUMP_IR"):
+        monkeypatch.delenv(name, raising=False)
+    fake = llvm_dir / "bin" / "mlir-opt"
+    fake.write_text(
+        fake.read_text(encoding="utf-8")
+        + "import re\n"
+        + 'function = re.search(r"llvm\\.func @(\\w+)", input_path.read_text()).group(1)\n'
+        + f'sys.stderr.write(f"{{input_path}}:3:5: error: in function {{function}} void (ptr): " + {said!r} + "\\n")\n'
+        + "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_failure_of_the_external_tool_is_the_error_it_was(tmp_path, monkeypatch):
+    _fake_that_fails(tmp_path, monkeypatch, "cannot select: the instruction selector gave up")
+    with pytest.raises(ExternalLLVMError, match="External LLVM codegen failed.") as failed:
+        flyc.compile(_add_one, flyc.from_c_void_p(fx.Float32, 0), compile_only=True)
+    assert "cannot select: the instruction selector gave up" in str(failed.value)

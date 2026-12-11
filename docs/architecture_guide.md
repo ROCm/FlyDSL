@@ -494,7 +494,7 @@ Transforms Python control flow to MLIR ops at the AST level:
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLYDSL_COMPILE_OPT_LEVEL` | `2` | Optimization level (0–3) |
+| `FLYDSL_COMPILE_OPT_LEVEL` | unset | No effect: no compile step reads it, it is not in the cache key, and a set value warns once |
 | `COMPILE_ONLY` | `0` | If `1`, compile without creating an executor. Returns `None`. |
 
 ### 5.2 Debug options (`FLYDSL_DEBUG_*`)
@@ -584,7 +584,7 @@ dumps/my_func_name/
 ├── 14_reconcile_unrealized_casts.mlir
 ├── 15_gpu_module_to_binary.mlir
 ├── 16_llvm_ir.ll
-└── 17_final_isa.s                    # AMD ISA assembly (best-effort)
+└── 17_final_isa.s                    # AMD ISA assembly: the text the code object was assembled from (a build without in-process LLD generates it again)
 ```
 
 If `FLYDSL_DEBUG_ENABLE_DEBUG_INFO=1`, the debug-info pass adds an extra numbered dump before `gpu_module_to_binary`.

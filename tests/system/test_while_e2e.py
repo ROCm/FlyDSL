@@ -186,3 +186,29 @@ def test_while_constexpr():
     _j_while_constexpr(t_out, 5)
     torch.cuda.synchronize()
     assert out.item() == 5
+
+
+# ── Case 7: assignment expression in the condition (do-while) ───────────────
+
+
+@flyc.kernel
+def _k_while_walrus(Out: fx.Tensor, n: fx.Int32):
+    acc = fx.Int32(1)
+    steps = fx.Int32(0)
+    while (acc := acc * fx.Int32(3)) < n:
+        steps = steps + fx.Int32(1)
+    Out[0] = acc
+    Out[1] = steps
+
+
+@flyc.jit
+def _j_while_walrus(Out: fx.Tensor, n: fx.Int32, stream: fx.Stream = fx.Stream(None)):
+    _k_while_walrus(Out, n).launch(grid=(1, 1, 1), block=(1, 1, 1), stream=stream.value)
+
+
+def test_while_walrus_condition():
+    """acc = 3, 9, ..., 729 pass the test, 2187 ends the loop; the body ran 6 times."""
+    out, t_out = _make_out_tensor(2)
+    _j_while_walrus(t_out, fx.Int32(1000))
+    torch.cuda.synchronize()
+    assert out.tolist() == [2187, 6]

@@ -1330,16 +1330,50 @@ public:
 
     Location loc = op.getLoc();
     Value value = adaptor.getValue();
+    int64_t bitOffset = op.getBitOffsetAttr().getInt();
+    int64_t first = op.getStartIdxAttr().getInt() + bitOffset / 32;
+    auto hint = [&](Value v, int64_t regnum) -> Value {
+      auto attr = rewriter.getI32IntegerAttr(regnum);
+      if (name == "VGPR_32")
+        return ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      if (name == "SGPR_32")
+        return ROCDL::ScheduleSGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      return ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+    };
+
+    // A buffer resource pointer: the resource of the fat pointer is placed and
+    // the offset is carried over, so every load and store through the result
+    // names the placed registers. A resource is a ptr addrspace(8),
+    // which the register hints do not take; its four words are hinted and
+    // made a pointer again.
+    if (auto ptrTy = dyn_cast<fly::PointerType>(op.getValue().getType())) {
+      if (!isTargetAddressSpace<BufferDescAddressAttr>(ptrTy.getAddressSpace()))
+        return op.emitOpError("only a buffer resource pointer can be placed as a value; place "
+                              "register memory with register_place");
+      if (name != "SGPR_32" || bitOffset != 0 || first % 4)
+        return op.emitOpError("a buffer resource takes four SGPRs that start at a multiple of "
+                              "4, such as SGPR_32 36 to 39");
+      BufferFatPtr fatPtr(ptrTy, value);
+      Type i128 = rewriter.getIntegerType(128);
+      Type wordsTy = VectorType::get({4}, rewriter.getI32Type());
+      Value rsrc = fatPtr.bufferRsrc(rewriter, loc);
+      Value words = LLVM::PtrToIntOp::create(rewriter, loc, i128, rsrc);
+      words = hint(LLVM::BitcastOp::create(rewriter, loc, wordsTy, words), first);
+      words = LLVM::BitcastOp::create(rewriter, loc, i128, words);
+      Value placed = LLVM::IntToPtrOp::create(rewriter, loc, rsrc.getType(), words);
+      rewriter.replaceOp(
+          op, BufferFatPtr::pack(rewriter, loc, placed, fatPtr.valOffset(rewriter, loc)));
+      return success();
+    }
+
     Type type = value.getType();
     Type elementType = getElementTypeOrSelf(type);
     int64_t bits = elementType.isIntOrFloat() ? elementType.getIntOrFloatBitWidth() : 0;
     if (auto vectorType = dyn_cast<VectorType>(type))
       bits *= vectorType.getNumElements();
-    int64_t bitOffset = op.getBitOffsetAttr().getInt();
     if (!bits || bits % 32 || bitOffset < 0 || bitOffset % 32)
       return op.emitOpError("explicit register slices must cover whole 32-bit registers");
     int64_t count = bits / 32;
-    int64_t first = op.getStartIdxAttr().getInt() + bitOffset / 32;
     if (first < 0 || first + count > std::numeric_limits<int32_t>::max())
       return op.emitOpError("explicit register index is outside the int32 range");
 
@@ -1349,14 +1383,6 @@ public:
     };
     auto bitcast = [&](Value v, Type to) -> Value {
       return v.getType() == to ? v : LLVM::BitcastOp::create(rewriter, loc, to, v);
-    };
-    auto hint = [&](Value v, int64_t regnum) -> Value {
-      auto attr = rewriter.getI32IntegerAttr(regnum);
-      if (name == "VGPR_32")
-        return ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
-      if (name == "SGPR_32")
-        return ROCDL::ScheduleSGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
-      return ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
     };
 
     Value words = bitcast(value, count == 1 ? i32 : VectorType::get({count}, i32));

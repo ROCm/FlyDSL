@@ -11,10 +11,15 @@ from ...expr.struct import Arena, Storage
 
 __all__ = [
     "RegisterClass",
+    "RegisterRange",
     "RegisterAllocator",
     "register_place",
     "register_value",
 ]
+
+# Width of a resource pointer that register_value places: an AMD buffer
+# resource, the only one lowering accepts, is four 32-bit registers.
+_RESOURCE_BITS = 128
 
 
 @dataclass(frozen=True)
@@ -61,33 +66,67 @@ class RegisterClass:
 
             bias = reg.rocdl.SGPR32[40](bias)  # s40, at most 32 bits
             acc = reg.rocdl.VGPR32[64:68](acc)  # v64-v67, at most 128 bits
+            gA = reg.rocdl.SGPR32[36:40](gA)  # buffer resource of gA in s36-s39
 
         Args:
             registers: A register, or a range of registers with a start and a
                 stop and no step.
 
         Returns:
-            A function that places its value argument and returns the placed
-            value.
+            A ``RegisterRange``: called with a value, it places the value and
+            returns the placed value.
         """
         if not isinstance(registers, slice):
             registers = slice(registers, registers + 1)
         if registers.start is None or registers.stop is None or registers.step is not None:
-            raise ValueError("a register range takes a start and a stop, and no step")
-        start, stop = registers.start, registers.stop
+            raise ValueError(
+                "a register range takes a start and a stop, and no step. fix: write the range as [start:stop]"
+            )
+        return RegisterRange(self, registers.start, registers.stop - registers.start)
 
-        def place(value):
-            from ..._mlir import ir
-            from ...expr.typing import as_ir_value
 
-            ty = as_ir_value(value).type
+@dataclass(frozen=True)
+class RegisterRange:
+    """Registers ``start`` to ``start + count - 1`` of a register class.
+
+    ``register_class[a:b]`` makes one. Calling it with a value places the
+    value there, as ``register_value`` does, after checking that the value
+    fits. Code that takes a range as an argument reads the class and the
+    registers from the attributes.
+
+    Attributes:
+        register_class: The register class.
+        start: Class member index of the first register.
+        count: Number of registers.
+    """
+
+    register_class: RegisterClass
+    start: int
+    count: int
+
+    @property
+    def stop(self) -> int:
+        """Class member index after the last register."""
+        return self.start + self.count
+
+    def __call__(self, value):
+        from ..._mlir import ir
+        from ...expr.typing import as_ir_value
+
+        ty = as_ir_value(value).type
+        if hasattr(ty, "address_space"):
+            bits = _RESOURCE_BITS  # register_value rejects every other pointer
+        else:
             bits = ty.element_type.width * prod(ty.shape) if isinstance(ty, ir.VectorType) else ty.width
-            capacity = (stop - start) * self.register_bits
-            if bits > capacity:
-                raise ValueError(f"{self.name}[{start}:{stop}] holds {capacity} bits, but the value has {bits}")
-            return register_value(value, self, start_idx=start)
-
-        return place
+        capacity = self.count * self.register_class.register_bits
+        if bits > capacity:
+            name = self.register_class.name
+            needed = -(-bits // self.register_class.register_bits)
+            raise ValueError(
+                f"{name}[{self.start}:{self.stop}] holds {capacity} bits, but the value has {bits}. "
+                f"fix: write a range of at least {needed} registers, {name}[{self.start}:{self.start + needed}]"
+            )
+        return register_value(value, self.register_class, start_idx=self.start)
 
 
 class RegisterAllocator(Arena):
@@ -117,7 +156,10 @@ class RegisterAllocator(Arena):
 
         bits = register_class.register_bits
         if bits % 8:
-            raise ValueError("RegisterAllocator requires byte-addressable register class members")
+            raise ValueError(
+                "RegisterAllocator requires byte-addressable register class members. "
+                "fix: use a register class whose registers are a whole number of bytes, such as VGPR32"
+            )
         self.register_class = register_class
         self.start_idx = start_idx
         self._register_bytes = bits // 8
@@ -126,7 +168,10 @@ class RegisterAllocator(Arena):
     @property
     def base_ptr(self):
         """Not available: each allocation has its own pointer."""
-        raise RuntimeError("RegisterAllocator creates an independent pointer for each allocation")
+        raise RuntimeError(
+            "RegisterAllocator creates an independent pointer for each allocation. "
+            "fix: use the storage that allocate() returns for the allocation"
+        )
 
     @dsl_loc_tracing
     def allocate(self, storable_or_int, alignment=None):
@@ -224,7 +269,10 @@ def register_place(
     if not hasattr(value.type, "address_space") or not is_generic_address_space(
         value.type.address_space, fly.AddressSpace.Register
     ):
-        raise ValueError("register_place requires a register-memory pointer or tensor")
+        raise ValueError(
+            "register_place requires a register-memory pointer or tensor. "
+            "fix: pass register memory, such as a fragment or the storage that RegisterAllocator.allocate returns"
+        )
     fly.register_place(value, register_class=register_class.ir_attr(), start_idx=start_idx)
 
 
@@ -243,8 +291,14 @@ def register_value(
     instead of ``value``. The value occupies ``start_idx`` and the registers
     after it. Target support is checked during lowering.
 
+    A buffer resource is placed the same way: pass the buffer-descriptor
+    pointer, or a tensor on one such as the result of
+    ``fx.rocdl.make_buffer_tensor``, and use the returned pointer or tensor
+    for every load and store. The resource takes four 32-bit scalar registers
+    that start at a multiple of 4.
+
     Args:
-        value: The value to place.
+        value: The value, buffer-descriptor pointer or buffer tensor to place.
         register_class: Register class of the placement.
         start_idx: Class member index of the first register.
 
@@ -253,13 +307,27 @@ def register_value(
     """
     from ..._mlir import ir
     from ..._mlir.dialects import fly
-    from ...expr.typing import as_dsl_value, as_ir_value
+    from ...expr.typing import AddressSpace, address_space_from_attr, as_dsl_value, as_ir_value
 
     if isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31:
         raise ValueError("start_idx must be a nonnegative int32 register class index")
 
     ir_value = as_ir_value(value)
-    if hasattr(ir_value.type, "address_space"):
-        raise ValueError("register_value requires an SSA value; place register memory with register_place")
-    result = fly.register_value(ir_value, register_class=register_class.ir_attr(), start_idx=start_idx, bit_offset=0)
+    if not hasattr(ir_value.type, "address_space"):
+        result = fly.register_value(
+            ir_value, register_class=register_class.ir_attr(), start_idx=start_idx, bit_offset=0
+        )
+        return result if isinstance(value, ir.Value) else as_dsl_value(result, value)
+
+    # A target address space is a resource held in registers, such as an AMD
+    # buffer descriptor; the generic ones are memory.
+    if isinstance(address_space_from_attr(ir_value.type.address_space), AddressSpace):
+        raise ValueError(
+            "register_value requires an SSA value or a buffer resource; place register memory with register_place"
+        )
+    is_tensor = isinstance(ir_value.type, fly.MemRefType)
+    pointer = fly.get_iter(ir_value) if is_tensor else ir_value
+    result = fly.register_value(pointer, register_class=register_class.ir_attr(), start_idx=start_idx, bit_offset=0)
+    if is_tensor:
+        result = fly.make_view(result, fly.get_layout(ir_value))
     return result if isinstance(value, ir.Value) else as_dsl_value(result, value)

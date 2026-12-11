@@ -766,6 +766,30 @@ private:
         ArrayRef<int64_t>{1});
   }
 
+  /// The allocations that the op `scope` stores to, also inside its nested
+  /// regions.
+  void collectStoredRoots(Operation *scope, DenseSet<MakePtrOp> &roots) {
+    scope->walk([&](Operation *op) {
+      if (auto storeOp = dyn_cast<PtrStoreOp>(op)) {
+        if (auto slot = getPromotedSlot(storeOp.getPtr()))
+          roots.insert(slot->first);
+      }
+    });
+  }
+
+  /// Sets `state` after a region op to the values it carries out, which start
+  /// at `results[base]` in the order of `touchedRoots`. An allocation the op
+  /// only reads keeps the value it had before the op.
+  void takeCarriedResults(Operation *oldOp, ArrayRef<MakePtrOp> touchedRoots, ValueRange results,
+                          unsigned base, RegMem2VectorSSAMap &state) {
+    DenseSet<MakePtrOp> stored;
+    collectStoredRoots(oldOp, stored);
+    for (auto it : llvm::enumerate(touchedRoots)) {
+      if (stored.contains(it.value()))
+        state[it.value()] = cast<VectorValue>(results[base + it.index()]);
+    }
+  }
+
   LogicalResult rewritePtrStore(PtrStoreOp storeOp, OpBuilder &builder, IRMapping &mapping,
                                 RegMem2VectorSSAMap &state) {
     auto access = getRegAccessInfo(storeOp.getPtr(), storeOp.getValue().getType());
@@ -959,8 +983,7 @@ private:
     }
 
     mapCarried(oldIf.getResults(), newIf.getResults(), dropped, newIf, mapping);
-    for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newIf.getResult(numKept + it.index()));
+    takeCarriedResults(oldIf, touchedRoots, newIf.getResults(), numKept, state);
 
     return success();
   }
@@ -1015,8 +1038,7 @@ private:
     scf::YieldOp::create(yieldBuilder, oldYield.getLoc(), newYieldOperands);
 
     mapCarried(oldFor.getResults(), newFor.getResults(), dropped, newFor, mapping);
-    for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newFor.getResult(numKept + it.index()));
+    takeCarriedResults(oldFor, touchedRoots, newFor.getResults(), numKept, state);
 
     return success();
   }
@@ -1122,8 +1144,7 @@ private:
     }
 
     mapCarried(oldWhile.getResults(), newWhile.getResults(), droppedAfter, newWhile, mapping);
-    for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newWhile.getResult(numKeptAfter + it.index()));
+    takeCarriedResults(oldWhile, touchedRoots, newWhile.getResults(), numKeptAfter, state);
 
     return success();
   }

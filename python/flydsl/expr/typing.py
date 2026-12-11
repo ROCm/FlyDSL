@@ -453,7 +453,15 @@ def address_space_from_attr(address_space):
             return AddressSpace(address_space)
         except ValueError as exc:
             valid = ", ".join(f"{int(candidate)} ({candidate})" for candidate in AddressSpace)
-            raise ValueError(f"unknown Fly address space integer {address_space}; expected one of: {valid}") from exc
+            problem = f"unknown Fly address space integer {address_space}; expected one of: {valid}"
+            if address_space == 8:
+                # Address space 8 is the raw buffer resource of get_buffer_rsrc, which
+                # a register placement cannot take; its descriptor pointer can.
+                raise ValueError(
+                    f"{problem}. fix: place the pointer before taking the resource: "
+                    "`fx.rocdl.get_buffer_rsrc(reg.rocdl.SGPR32[a:a + 4](fx.rocdl.make_buffer_ptr(A)))`."
+                ) from exc
+            raise ValueError(f"{problem}. fix: pass one of these address spaces.") from exc
 
     text = str(address_space)
     for candidate in AddressSpace:

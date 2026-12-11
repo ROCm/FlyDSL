@@ -1,0 +1,2288 @@
+diff --git a/llvm/include/llvm/CodeGen/TargetInstrInfo.h b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+index e1fb7ef33..51468c550 100644
+--- a/llvm/include/llvm/CodeGen/TargetInstrInfo.h
++++ b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+@@ -488,6 +488,13 @@ public:
+     return true;
+   }
+ 
++  /// Return false if MachineCSE's partial redundancy elimination should not
++  /// put a copy of \p MI into a block that dominates it.
++  ///
++  /// The copy stands where no instruction stood before, possibly in front of
++  /// the loop \p MI is in, and the instruction it replaces is removed.
++  virtual bool shouldPRE(const MachineInstr &MI) const { return true; }
++
+   /// Re-issue the specified 'original' instruction at the
+   /// specific location targeting a new destination register.
+   /// The register in Orig->getOperand(0).getReg() will be substituted by
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+index 5c2c2c01f..3ab224335 100644
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -398,6 +398,19 @@ def int_amdgcn_iglp_opt : ClangBuiltin<"__builtin_amdgcn_iglp_opt">,
+   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrConvergent,
+                                 IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+ 
++// FlyDSL region markers: begin(id, flags) ... end(id) enclose the code of a
++// region: straight-line code of one basic block, or code over several blocks
++// and regions inside regions. Nothing is scheduled across a marker.
++//     FLAGS bit 0: the instruction order between the markers is final.
++def int_amdgcn_fly_region_begin :
++  Intrinsic<[], [llvm_i32_ty, llvm_i32_ty],
++  [ImmArg<ArgIndex<0>>, ImmArg<ArgIndex<1>>, IntrNoMem, IntrHasSideEffects, IntrConvergent,
++   IntrWillReturn, IntrNoCallback, IntrNoFree, IntrNoDuplicate]>;
++
++def int_amdgcn_fly_region_end :
++  Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrConvergent,
++                                IntrWillReturn, IntrNoCallback, IntrNoFree, IntrNoDuplicate]>;
++
+ def int_amdgcn_s_waitcnt : ClangBuiltin<"__builtin_amdgcn_s_waitcnt">,
+   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+ 
+diff --git a/llvm/lib/CodeGen/MachineCSE.cpp b/llvm/lib/CodeGen/MachineCSE.cpp
+index 23ddccbda..c2f419580 100644
+--- a/llvm/lib/CodeGen/MachineCSE.cpp
++++ b/llvm/lib/CodeGen/MachineCSE.cpp
+@@ -826,6 +826,11 @@ bool MachineCSEImpl::ProcessBlockPRE(MachineDominatorTree *DT,
+     if (!isPRECandidate(&MI, PhysRefs))
+       continue;
+ 
++    // Asked before MI is entered into the map: an instruction the target
++    // keeps in its block is no partner of a later one either.
++    if (!TII->shouldPRE(MI))
++      continue;
++
+     auto [It, Inserted] = PREMap.try_emplace(&MI, MBB);
+     if (Inserted)
+       continue;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp b/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp
+index 317484c28..ca142bdc7 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUAtomicOptimizer.cpp
+@@ -22,6 +22,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "llvm/Analysis/DomTreeUpdater.h"
+ #include "llvm/Analysis/UniformityAnalysis.h"
+@@ -151,6 +152,22 @@ PreservedAnalyses AMDGPUAtomicOptimizerPass::run(Function &F,
+   return PA;
+ }
+ 
++/// FlyDSL extension: true if \p I stands between the markers of a region.
++/// Every block of a region has markers of its own when this pass runs.
++static bool isInFlyRegion(const Instruction &I) {
++  for (const Instruction *Prev = I.getPrevNode(); Prev;
++       Prev = Prev->getPrevNode()) {
++    const auto *II = dyn_cast<IntrinsicInst>(Prev);
++    if (!II)
++      continue;
++    if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_region_begin)
++      return true;
++    if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_region_end)
++      return false;
++  }
++  return false;
++}
++
+ bool AMDGPUAtomicOptimizerImpl::run() {
+   // Scan option None disables the Pass
+   if (ScanImpl == ScanOptions::None)
+@@ -159,6 +176,15 @@ bool AMDGPUAtomicOptimizerImpl::run() {
+     return false;
+ 
+   visit(F);
++
++  // FlyDSL extension: the rewrite splits the block of the atomic, and a
++  // region is checked block by block against what is written. An atomic
++  // between the markers of a region stays as it is written.
++  if (AMDGPU::flyRegionModesEnabled())
++    erase_if(ToReplace, [](const ReplacementInfo &Info) {
++      return isInFlyRegion(*Info.I);
++    });
++
+   if (ToReplace.empty())
+     return false;
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUCoExecSchedStrategy.cpp b/llvm/lib/Target/AMDGPU/AMDGPUCoExecSchedStrategy.cpp
+index 2cd025b4b..01e8cb643 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUCoExecSchedStrategy.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUCoExecSchedStrategy.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "AMDGPUCoExecSchedStrategy.h"
+ #include "AMDGPUBarrierLatency.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUIGroupLP.h"
+ #include "GCNHazardRecognizer.h"
+ #include "llvm/Support/Debug.h"
+@@ -1344,6 +1345,7 @@ llvm::createGCNCoExecMachineScheduler(MachineSchedContext *C) {
+                     << C->MF->getName() << '\n');
+   ScheduleDAGMILive *DAG = new GCNScheduleDAGMILive(
+       C, std::make_unique<AMDGPUCoExecSchedStrategy>(C));
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createIGroupLPDAGMutation(AMDGPU::SchedulingPhase::Initial));
+   DAG->addMutation(createAMDGPUBarrierLatencyDAGMutation(C->MF));
+   return DAG;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+new file mode 100644
+index 000000000..f0f0b8449
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -0,0 +1,635 @@
++//===- AMDGPUFlyRegion.cpp - FlyDSL region modes --------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++/// \file
++/// FlyDSL region modes: the scope test, the scheduler mutation that keeps the
++/// written order, and the IR pass that marks every block of a region, fences
++/// the loops of manual-mode code and tags its instructions.
++//
++//===----------------------------------------------------------------------===//
++
++#include "AMDGPUFlyRegion.h"
++#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/MapVector.h"
++#include "llvm/ADT/PostOrderIterator.h"
++#include "llvm/ADT/SmallPtrSet.h"
++#include "llvm/Analysis/LoopInfo.h"
++#include "llvm/Analysis/PostDominators.h"
++#include "llvm/CodeGen/MachineBasicBlock.h"
++#include "llvm/CodeGen/MachineFunction.h"
++#include "llvm/CodeGen/MachineInstr.h"
++#include "llvm/CodeGen/ScheduleDAGInstrs.h"
++#include "llvm/IR/CFG.h"
++#include "llvm/IR/Constants.h"
++#include "llvm/IR/DIBuilder.h"
++#include "llvm/IR/DebugInfoMetadata.h"
++#include "llvm/IR/Function.h"
++#include "llvm/IR/IntrinsicInst.h"
++#include "llvm/IR/IntrinsicsAMDGPU.h"
++#include "llvm/IR/Metadata.h"
++#include "llvm/IR/Module.h"
++#include "llvm/InitializePasses.h"
++#include "llvm/Pass.h"
++#include "llvm/Support/CommandLine.h"
++#include "llvm/Support/raw_ostream.h"
++#include <functional>
++
++using namespace llvm;
++
++#define DEBUG_TYPE "amdgpu-fly-region"
++
++static cl::opt<bool> EnableFlyRegionModes(
++    "amdgpu-fly-region-modes", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: honour the \"amdgpu-fly-region-mode\" function "
++             "attribute; code in mode \"manual\" keeps its written "
++             "instruction order"));
++
++// The default is the plain sum of the bits, not ~0u: FlyDSL reads an option
++// back as a signed int before it restores it.
++static cl::opt<unsigned> FlyManualFences(
++    "amdgpu-fly-manual-fences", cl::Hidden, cl::init(AMDGPU::FlyFenceAll),
++    cl::desc("FlyDSL: mask of the fences applied to manual-mode code (for "
++             "testing): 1 chain edges, 2 IGLP, 4 hoist, 8 sink, 16 load/store "
++             "merging, 32 loop metadata, 64 loads put together in selection, "
++             "128 partial redundancy elimination"));
++
++static cl::opt<bool> FlyRegionTags(
++    "amdgpu-fly-region-tags", cl::Hidden, cl::init(true),
++    cl::desc("FlyDSL: tag the instructions of manual-mode code and of regions "
++             "so that the region checker can tell them apart (for testing "
++             "that tags do not change the code)"));
++
++static const char *const ModeAttr = "amdgpu-fly-region-mode";
++static const char *const RegionsAttr = "amdgpu-fly-regions";
++static const char *const TagsMD = "amdgpu.fly.tags";
++// The file of the scope every tag is a location in.
++static const char *const TagsFile = "<fly-region-tags>";
++static const char *const PartsMD = "amdgpu.fly.parts";
++static const char *const FencedMD = "amdgpu.fly.fenced";
++
++bool AMDGPU::flyRegionModesEnabled() { return EnableFlyRegionModes; }
++
++static bool isDefaultManual(const Function &F) {
++  return F.getFnAttribute(ModeAttr).getValueAsString() == "manual";
++}
++
++bool AMDGPU::isFlyManualOrder(const Function &F, FlyFence Fence) {
++  if (!EnableFlyRegionModes || !(FlyManualFences & Fence))
++    return false;
++  return isDefaultManual(F) ||
++         F.getFnAttribute(RegionsAttr).getValueAsString() == "manual";
++}
++
++bool AMDGPU::isFlyManualOrder(const MachineInstr &MI, FlyFence Fence) {
++  if (!EnableFlyRegionModes || !(FlyManualFences & Fence))
++    return false;
++  const Function &F = MI.getMF()->getFunction();
++  bool Default = isDefaultManual(F);
++  if (!F.hasFnAttribute(RegionsAttr))
++    return Default;
++
++  // The nearest marker before MI in its block decides.
++  const MachineBasicBlock *MBB = MI.getParent();
++  for (auto I = std::next(MI.getReverseIterator()), E = MBB->instr_rend();
++       I != E; ++I) {
++    if (I->getOpcode() == AMDGPU::FLY_REGION_BEGIN)
++      return I->getOperand(1).getImm() & FlyRegionManual;
++    if (I->getOpcode() == AMDGPU::FLY_REGION_END)
++      return Default;
++  }
++  return Default;
++}
++
++const MDTuple *AMDGPU::getFlyTagTable(const Function &F) {
++  return dyn_cast_or_null<MDTuple>(F.getMetadata(TagsMD));
++}
++
++bool AMDGPU::isFlyManualTag(const DebugLoc &DL) {
++  if (!EnableFlyRegionModes || !DL || DL.getInlinedAt() || !DL.isImplicitCode())
++    return false;
++  const auto *Scope = dyn_cast<DILexicalBlockFile>(DL.getScope());
++  return Scope && Scope->getFilename() == TagsFile;
++}
++
++bool AMDGPU::isFlyManualTag(const DebugLoc &DL, FlyFence Fence) {
++  return (FlyManualFences & Fence) && isFlyManualTag(DL);
++}
++
++unsigned AMDGPU::getFlyTag(const MachineInstr &MI) {
++  const DebugLoc &DL = MI.getDebugLoc();
++  if (!DL || DL.getInlinedAt())
++    return 0;
++  const MDTuple *Table = getFlyTagTable(MI.getMF()->getFunction());
++  if (!Table || DL.getScope() != Table->getOperand(0).get() ||
++      DL.getLine() >= Table->getNumOperands())
++    return 0;
++  return DL.getLine();
++}
++
++namespace {
++
++class FlyManualOrder : public ScheduleDAGMutation {
++public:
++  void apply(ScheduleDAGInstrs *DAG) override {
++    std::vector<SUnit> &SUnits = DAG->SUnits;
++    if (SUnits.size() < 2 ||
++        !AMDGPU::isFlyManualOrder(*SUnits.front().getInstr(),
++                                  AMDGPU::FlyFenceChain))
++      return;
++
++    // SUnits are in instruction order, so every chain edge points forward and
++    // cannot close a cycle.
++    for (unsigned I = 1, E = SUnits.size(); I != E; ++I) {
++      bool Added =
++          DAG->addEdge(&SUnits[I], SDep(&SUnits[I - 1], SDep::Artificial));
++      assert(Added && "chain edge refused");
++      (void)Added;
++    }
++  }
++};
++
++} // end anonymous namespace
++
++std::unique_ptr<ScheduleDAGMutation>
++llvm::createAMDGPUFlyManualOrderDAGMutation() {
++  return std::make_unique<FlyManualOrder>();
++}
++
++/// The region marker \p I is: +id for a begin, -id for an end, 0 for neither.
++/// \p Flags gets the flags of a begin.
++static int regionMarker(const Instruction &I, unsigned &Flags) {
++  const auto *II = dyn_cast<IntrinsicInst>(&I);
++  if (!II)
++    return 0;
++  if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_region_begin) {
++    Flags = cast<ConstantInt>(II->getArgOperand(1))->getZExtValue();
++    return cast<ConstantInt>(II->getArgOperand(0))->getZExtValue();
++  }
++  if (II->getIntrinsicID() == Intrinsic::amdgcn_fly_region_end)
++    return -int(cast<ConstantInt>(II->getArgOperand(0))->getZExtValue());
++  return 0;
++}
++
++/// Loops that hold manual-mode code lose IR LICM, unrolling and loop
++/// vectorization: all loops of a manual kernel, else every loop around a
++/// manual region. A loop cannot be fenced for a part of its body.
++static bool fenceLoops(Function &F, LoopInfo &LI) {
++  SmallVector<Loop *, 8> Loops;
++  if (isDefaultManual(F)) {
++    Loops = LI.getLoopsInPreorder();
++  } else {
++    SmallPtrSet<Loop *, 8> Seen;
++    for (BasicBlock &BB : F)
++      for (Instruction &I : BB) {
++        unsigned Flags = 0;
++        if (regionMarker(I, Flags) > 0 && (Flags & AMDGPU::FlyRegionManual))
++          for (Loop *L = LI.getLoopFor(&BB); L; L = L->getParentLoop())
++            if (Seen.insert(L).second)
++              Loops.push_back(L);
++      }
++  }
++  if (Loops.empty())
++    return false;
++
++  LLVMContext &Ctx = F.getContext();
++  MDNode *Fences[] = {
++      MDNode::get(Ctx, MDString::get(Ctx, "llvm.licm.disable")),
++      MDNode::get(Ctx, MDString::get(Ctx, "llvm.loop.unroll.disable")),
++      MDNode::get(Ctx, MDString::get(Ctx, "llvm.loop.vectorize.disable"))};
++  SmallVector<Metadata *, 8> Names;
++  for (Loop *L : Loops) {
++    L->setLoopID(makePostTransformationMetadata(
++        Ctx, L->getLoopID(),
++        {"llvm.licm.", "llvm.loop.unroll.", "llvm.loop.vectorize."}, Fences));
++    std::string Name;
++    raw_string_ostream OS(Name);
++    L->getHeader()->printAsOperand(OS, /*PrintType=*/false);
++    Names.push_back(MDString::get(Ctx, Name));
++  }
++  // For the report: the loops that were fenced.
++  F.setMetadata(FencedMD, MDTuple::get(Ctx, Names));
++  return true;
++}
++
++static std::string describe(const Instruction &I) {
++  if (const auto *CB = dyn_cast<CallBase>(&I))
++    if (const Function *Callee = CB->getCalledFunction())
++      return Callee->getName().str();
++  std::string Text = I.getOpcodeName();
++  if (const auto *LI = dyn_cast<LoadInst>(&I))
++    Text += ".as" + std::to_string(LI->getPointerAddressSpace());
++  if (const auto *SI = dyn_cast<StoreInst>(&I))
++    Text += ".as" + std::to_string(SI->getPointerAddressSpace());
++  return Text;
++}
++
++/// Tier 1: an op that is one instruction and that the author wrote as such, a
++/// memory access or a target intrinsic. It has a place. Anything else is
++/// arithmetic: until selection the compiler folds it, merges it and puts it
++/// where it likes.
++static bool isInstructionLevelOp(const Instruction &I) {
++  if (const auto *CB = dyn_cast<CallBase>(&I))
++    if (const Function *Callee = CB->getCalledFunction())
++      if (Callee->isTargetIntrinsic())
++        return true;
++  return I.mayReadOrWriteMemory() || I.mayHaveSideEffects();
++}
++
++/// Give the K-th instruction of manual-mode code, and of every region, the
++/// debug location (line K, column region id) in a scope of its own. Machine
++/// instructions inherit it, which is how the checker knows what an emitted
++/// instruction was. The table keeps what the tag replaced; the checker puts
++/// it back, so emitted line tables are unaffected. It also keeps where the
++/// instruction was written, its region and its innermost loop: a pass that
++/// has no hook to ask may still move it, and the checker reports that.
++/// The tag of an instruction of manual-mode code is marked as implicit code,
++/// a flag of the location that code generation does not read: a place that
++/// has the instruction and no block around it asks the tag
++/// (AMDGPU::isFlyManualTag).
++static void tagInstructions(Function &F, LoopInfo &LI) {
++  Module &M = *F.getParent();
++  LLVMContext &Ctx = F.getContext();
++  DISubprogram *SP = F.getSubprogram();
++  if (!SP) {
++    // A location needs a subprogram. NoDebug: nothing of it is emitted.
++    DIBuilder DIB(M, /*AllowUnresolved=*/false);
++    DIFile *File = DIB.createFile("<fly-region>", ".");
++    DIB.createCompileUnit(dwarf::DW_LANG_C, File, "flydsl", true, "", 0, "",
++                          DICompileUnit::NoDebug);
++    SP = DIB.createFunction(
++        File, F.getName(), F.getName(), File, 0,
++        DIB.createSubroutineType(DIB.getOrCreateTypeArray({})), 0,
++        DINode::FlagZero,
++        DISubprogram::SPFlagDefinition | DISubprogram::SPFlagOptimized);
++    F.setSubprogram(SP);
++    DIB.finalize();
++    if (!M.getModuleFlag("Debug Info Version"))
++      M.addModuleFlag(Module::Warning, "Debug Info Version",
++                      DEBUG_METADATA_VERSION);
++  }
++  DIScope *Scope =
++      DILexicalBlockFile::get(Ctx, SP, DIFile::get(Ctx, TagsFile, "."), 0);
++
++  bool Default = isDefaultManual(F);
++  Type *I32 = Type::getInt32Ty(Ctx);
++  // A loop is named by its position among the loops of the function, from 1.
++  DenseMap<const Loop *, unsigned> LoopIds;
++  unsigned NumLoops = 0;
++  for (const Loop *L : LI.getLoopsInPreorder())
++    LoopIds[L] = ++NumLoops;
++  SmallVector<Metadata *, 64> Table;
++  Table.push_back(Scope);
++  unsigned K = 0;
++  for (BasicBlock &BB : F) {
++    unsigned Region = 0;
++    bool Manual = Default;
++    unsigned LoopId = LoopIds.lookup(LI.getLoopFor(&BB));
++    for (Instruction &I : BB) {
++      unsigned Flags = 0;
++      if (int Marker = regionMarker(I, Flags)) {
++        Region = Marker > 0 ? Marker : 0;
++        Manual = Marker > 0 ? Flags & AMDGPU::FlyRegionManual : Default;
++        continue;
++      }
++      if (isa<PHINode>(I) || (!Default && !Region))
++        continue;
++      ++K;
++      Metadata *Entry[] = {
++          ConstantAsMetadata::get(ConstantInt::get(I32, K)),
++          ConstantAsMetadata::get(ConstantInt::get(I32, Region)),
++          MDString::get(Ctx, describe(I)),
++          I.getDebugLoc() ? I.getDebugLoc().getAsMDNode() : nullptr,
++          ConstantAsMetadata::get(ConstantInt::get(I32, LoopId)),
++          ConstantAsMetadata::get(
++              ConstantInt::get(I32, isInstructionLevelOp(I) ? 1 : 2))};
++      Table.push_back(MDTuple::get(Ctx, Entry));
++      I.setDebugLoc(DILocation::get(Ctx, K, Region & 0xffff, Scope,
++                                    /*InlinedAt=*/nullptr,
++                                    /*ImplicitCode=*/Manual));
++    }
++  }
++  F.setMetadata(TagsMD, MDTuple::get(Ctx, Table));
++}
++
++/// A region that spans several basic blocks, or that holds another region,
++/// becomes one marked span per block: a part. Every part is the stretch of one
++/// block whose innermost region is the same, bracketed by its own begin and
++/// end marker with the id (region | part << 16) and the flags of that region,
++/// so that an inner region overrides the outer one. After this, a region
++/// marker pair is always in one block and never nested, which is all the rest
++/// of the extension knows about. The markers are calls that must not be
++/// duplicated and have side effects: a block that carries them is not copied
++/// (loop rotation, tail duplication), and the same instruction written in two
++/// arms of a branch is not merged into one before or after the branch.
++///
++/// The parts are named by the control structure the author wrote, relative to
++/// the region's entry: "0", "1", ... along a sequence, "<n>.then.<m>" and
++/// "<n>.else.<m>" for the arms of the branch that ends part <n>,
++/// "<n>.loop.<m>" for the blocks of a loop that is element <n> of a sequence,
++/// and "+<k>" for the k-th stretch of a block that a nested region
++/// interrupts. The names and the parent of each part are kept in the function
++/// metadata "amdgpu.fly.parts" as tuples (id, name, parent region).
++///
++/// A region that is not single-entry single-exit is left as it is; the
++/// checker reports its markers.
++static bool spanRegions(Function &F, const LoopInfo &LI) {
++  struct RegionDecl {
++    unsigned Flags = 0;
++    unsigned Parent = 0;
++    BasicBlock *Entry = nullptr;
++    unsigned NumParts = 0;
++  };
++  using Stack = SmallVector<unsigned, 2>;
++  DenseMap<const BasicBlock *, Stack> In, Out;
++  MapVector<unsigned, RegionDecl> Regions;
++  bool Needed = false;
++
++  // The regions open at the entry and the exit of every block.
++  ReversePostOrderTraversal<Function *> RPOT(&F);
++  for (BasicBlock *BB : RPOT) {
++    Stack Open;
++    bool First = true;
++    for (const BasicBlock *Pred : predecessors(BB)) {
++      auto It = Out.find(Pred);
++      if (It == Out.end())
++        continue; // A back edge: compared below.
++      if (First)
++        Open = It->second;
++      else if (Open != It->second)
++        return false;
++      First = false;
++    }
++    In[BB] = Open;
++    for (Instruction &I : *BB) {
++      unsigned Flags = 0;
++      int Marker = regionMarker(I, Flags);
++      if (Marker > 0) {
++        RegionDecl &R = Regions[Marker];
++        if (R.Entry)
++          return false;
++        R.Flags = Flags;
++        R.Parent = Open.empty() ? 0 : Open.back();
++        R.Entry = BB;
++        Needed |= !Open.empty();
++        Open.push_back(Marker);
++      } else if (Marker < 0) {
++        if (Open.empty() || Open.back() != unsigned(-Marker))
++          return false;
++        Needed |= Regions[unsigned(-Marker)].Entry != BB;
++        Open.pop_back();
++      }
++    }
++    Out[BB] = Open;
++  }
++  for (const BasicBlock &BB : F) {
++    auto It = Out.find(&BB);
++    if (It == Out.end())
++      continue;
++    if (succ_empty(&BB) && !It->second.empty())
++      return false;
++    for (const BasicBlock *Succ : successors(&BB))
++      if (In.lookup(Succ) != It->second)
++        return false;
++  }
++  if (!Needed)
++    return false;
++
++  // Names of the blocks of each region, by the structure of its control flow.
++  PostDominatorTree PDT(F);
++  DenseMap<std::pair<unsigned, const BasicBlock *>, std::string> Names;
++  std::function<void(unsigned, BasicBlock *, BasicBlock *, const std::string &,
++                     const Loop *)>
++      NameSequence = [&](unsigned R, BasicBlock *BB, BasicBlock *Stop,
++                         const std::string &Prefix, const Loop *Within) {
++        for (unsigned Idx = 0; BB && BB != Stop; ++Idx) {
++          bool Holds = Regions[R].Entry == BB || is_contained(In[BB], R);
++          if (!Holds || (Within && !Within->contains(BB)))
++            return;
++          // A loop is one element of the sequence; what follows it is next.
++          const Loop *L = LI.getLoopFor(BB);
++          if (L && L != Within && L->getHeader() == BB &&
++              !Names.count({R, BB})) {
++            NameSequence(R, BB, nullptr,
++                         Prefix + std::to_string(Idx) + ".loop.", L);
++            BB = L->getUniqueExitBlock();
++            continue;
++          }
++          if (!Names.try_emplace({R, BB}, Prefix + std::to_string(Idx)).second)
++            return;
++          std::string Name = Names[{R, BB}];
++          const Instruction *Br = BB->getTerminator();
++          if (!(isa<UncondBrInst>(Br) || isa<CondBrInst>(Br)) ||
++              !is_contained(Out[BB], R))
++            return;
++          if (Br->getNumSuccessors() == 1 ||
++              Br->getSuccessor(0) == Br->getSuccessor(1)) {
++            BB = Br->getSuccessor(0);
++            continue;
++          }
++          // The test that leaves the loop is not a branch of the body.
++          bool Stays0 = !Within || Within->contains(Br->getSuccessor(0));
++          bool Stays1 = !Within || Within->contains(Br->getSuccessor(1));
++          if (Stays0 != Stays1) {
++            BB = Br->getSuccessor(Stays0 ? 0 : 1);
++            continue;
++          }
++          DomTreeNode *Node = PDT.getNode(BB);
++          BasicBlock *Join =
++              Node && Node->getIDom() ? Node->getIDom()->getBlock() : nullptr;
++          if (Br->getSuccessor(0) != Join)
++            NameSequence(R, Br->getSuccessor(0), Join, Name + ".then.", Within);
++          if (Br->getSuccessor(1) != Join)
++            NameSequence(R, Br->getSuccessor(1), Join, Name + ".else.", Within);
++          BB = Join;
++        }
++      };
++  for (auto &[Id, R] : Regions)
++    NameSequence(Id, R.Entry, nullptr, "", LI.getLoopFor(R.Entry));
++
++  // One marker pair per stretch.
++  Module &M = *F.getParent();
++  LLVMContext &Ctx = F.getContext();
++  Type *I32 = Type::getInt32Ty(Ctx);
++  Function *Begin =
++      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::amdgcn_fly_region_begin);
++  Function *End =
++      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::amdgcn_fly_region_end);
++  SmallVector<Metadata *, 16> Parts;
++  DenseMap<std::pair<unsigned, const BasicBlock *>, unsigned> Stretches;
++  auto NewPart = [&](unsigned R, const BasicBlock *BB) {
++    RegionDecl &Decl = Regions[R];
++    unsigned Id = R | (Decl.NumParts++ << 16);
++    std::string Name = Names.lookup({R, BB});
++    // A block the written structure has no name for; the checker refuses it.
++    if (Name.empty())
++      Name = "?" + std::to_string(Id >> 16);
++    if (unsigned Nth = Stretches[{R, BB}]++)
++      Name += "+" + std::to_string(Nth);
++    Metadata *Entry[] = {
++        ConstantAsMetadata::get(ConstantInt::get(I32, Id)),
++        MDString::get(Ctx, Name),
++        ConstantAsMetadata::get(ConstantInt::get(I32, Decl.Parent))};
++    Parts.push_back(MDTuple::get(Ctx, Entry));
++    return Id;
++  };
++  SmallPtrSet<const Instruction *, 16> Added;
++  auto Open = [&](unsigned R, const BasicBlock *BB,
++                  BasicBlock::iterator Before) {
++    unsigned Id = NewPart(R, BB);
++    Added.insert(CallInst::Create(
++        Begin,
++        {ConstantInt::get(I32, Id), ConstantInt::get(I32, Regions[R].Flags)},
++        "", Before));
++    return Id;
++  };
++  auto Close = [&](unsigned Id, BasicBlock::iterator Before) {
++    Added.insert(
++        CallInst::Create(End, {ConstantInt::get(I32, Id)}, "", Before));
++  };
++  for (BasicBlock &BB : F) {
++    if (!In.count(&BB))
++      continue;
++    Stack Regs = In[&BB];
++    unsigned Part = 0; // The open part of the innermost region.
++    if (!Regs.empty())
++      Part = Open(Regs.back(), &BB, BB.getFirstInsertionPt());
++    for (Instruction &I : make_early_inc_range(BB)) {
++      if (Added.count(&I))
++        continue;
++      unsigned Flags = 0;
++      int Marker = regionMarker(I, Flags);
++      if (Marker > 0) {
++        if (!Regs.empty())
++          Close(Part, I.getIterator());
++        Regs.push_back(Marker);
++        Part = NewPart(Marker, &BB);
++        cast<CallInst>(I).setArgOperand(0, ConstantInt::get(I32, Part));
++      } else if (Marker < 0) {
++        cast<CallInst>(I).setArgOperand(0, ConstantInt::get(I32, Part));
++        Regs.pop_back();
++        if (!Regs.empty())
++          Part = Open(Regs.back(), &BB, std::next(I.getIterator()));
++      }
++    }
++    if (!Regs.empty())
++      Close(Part, BB.getTerminator()->getIterator());
++  }
++  F.setMetadata(PartsMD, MDTuple::get(Ctx, Parts));
++  return true;
++}
++
++/// A register placement (llvm.amdgcn.sched.vgpr / .sgpr / .agpr) of
++/// manual-mode code is where its value has to be in the register: at the end
++/// of the region that computes it, for the next region to read it there. As a
++/// call without memory effects it is free to move, and when its only reader
++/// is behind a branch, in a later block or in a loop, instruction combining
++/// sinks it to that reader (out of a loop, LICM would): the placement leaves
++/// the region and the checker reports it as moved. A convergent call stays
++/// where it is written relative to control flow, which is what these passes
++/// test before they sink or hoist a call; it does not stop the merging of
++/// two identical placements, nor change the code otherwise.
++static bool anchorPlacements(Function &F) {
++  bool Default = isDefaultManual(F);
++  bool Changed = false;
++  for (BasicBlock &BB : F) {
++    bool Manual = Default;
++    for (Instruction &I : BB) {
++      unsigned Flags = 0;
++      if (int Marker = regionMarker(I, Flags)) {
++        Manual = Marker > 0 ? (Flags & AMDGPU::FlyRegionManual) != 0 : Default;
++        continue;
++      }
++      auto *II = dyn_cast<IntrinsicInst>(&I);
++      if (!Manual || !II || II->isConvergent())
++        continue;
++      switch (II->getIntrinsicID()) {
++      case Intrinsic::amdgcn_sched_vgpr:
++      case Intrinsic::amdgcn_sched_sgpr:
++      case Intrinsic::amdgcn_sched_agpr:
++        II->setConvergent();
++        Changed = true;
++        break;
++      default:
++        break;
++      }
++    }
++  }
++  return Changed;
++}
++
++static bool prepare(Function &F, LoopInfo &LI) {
++  if (!EnableFlyRegionModes ||
++      (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
++    return false;
++  // First: the fences and the tags below see one marker pair per block.
++  bool Changed = spanRegions(F, LI);
++  if (FlyManualFences & AMDGPU::FlyFenceLoops)
++    Changed |= fenceLoops(F, LI);
++  Changed |= anchorPlacements(F);
++  if (FlyRegionTags && !F.hasMetadata(TagsMD)) {
++    tagInstructions(F, LI);
++    Changed = true;
++  }
++  return Changed;
++}
++
++PreservedAnalyses AMDGPUFlyRegionPreparePass::run(Function &F,
++                                                  FunctionAnalysisManager &AM) {
++  if (!EnableFlyRegionModes ||
++      (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
++    return PreservedAnalyses::all();
++  bool HadParts = F.hasMetadata(PartsMD);
++  prepare(F, AM.getResult<LoopAnalysis>(F));
++  if (!HadParts && F.hasMetadata(PartsMD)) {
++    // Marker calls were added; the control flow graph is as it was.
++    PreservedAnalyses PA;
++    PA.preserveSet<CFGAnalyses>();
++    return PA;
++  }
++  // Only metadata changed.
++  return PreservedAnalyses::all();
++}
++
++namespace {
++
++class AMDGPUFlyRegionPrepareLegacy : public FunctionPass {
++public:
++  static char ID;
++
++  AMDGPUFlyRegionPrepareLegacy() : FunctionPass(ID) {}
++
++  bool runOnFunction(Function &F) override {
++    return prepare(F, getAnalysis<LoopInfoWrapperPass>().getLoopInfo());
++  }
++
++  void getAnalysisUsage(AnalysisUsage &AU) const override {
++    AU.addRequired<LoopInfoWrapperPass>();
++    // Metadata, and marker calls for a region that spans blocks: calls
++    // without operands or memory effects, which no analysis depends on.
++    AU.setPreservesAll();
++  }
++
++  StringRef getPassName() const override {
++    return "AMDGPU FlyDSL region preparation";
++  }
++};
++
++} // end anonymous namespace
++
++char AMDGPUFlyRegionPrepareLegacy::ID = 0;
++
++INITIALIZE_PASS_BEGIN(AMDGPUFlyRegionPrepareLegacy, DEBUG_TYPE,
++                      "AMDGPU FlyDSL region preparation", false, false)
++INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
++INITIALIZE_PASS_END(AMDGPUFlyRegionPrepareLegacy, DEBUG_TYPE,
++                    "AMDGPU FlyDSL region preparation", false, false)
++
++FunctionPass *llvm::createAMDGPUFlyRegionPrepareLegacyPass() {
++  return new AMDGPUFlyRegionPrepareLegacy();
++}
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+new file mode 100644
+index 000000000..4ce5b2f52
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+@@ -0,0 +1,120 @@
++//===- AMDGPUFlyRegion.h - FlyDSL region modes ------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++/// \file
++/// FlyDSL region modes. Code in mode "manual" keeps the instruction order its
++/// author wrote: the passes that move an instruction ask isFlyManualOrder()
++/// and leave such code alone. A kernel has a default mode, the function
++/// attribute "amdgpu-fly-region-mode"; a region, the code between
++/// FLY_REGION_BEGIN and FLY_REGION_END in one block, overrides it for that
++/// span. A region written over several blocks, or around other regions, is
++/// turned into one such pair per block before selection. A checker before
++/// emission compares what came out with what was selected and writes a
++/// report; it never fails the compile. Everything here is off unless
++/// -amdgpu-fly-region-modes is set.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
++#define LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
++
++#include "llvm/CodeGen/ScheduleDAGMutation.h"
++#include "llvm/IR/PassManager.h"
++#include <memory>
++
++namespace llvm {
++
++class DebugLoc;
++class Function;
++class FunctionPass;
++class MachineInstr;
++class MDTuple;
++class PassRegistry;
++
++namespace AMDGPU {
++
++/// The mechanisms that keep the written order. -amdgpu-fly-manual-fences is a
++/// mask of these, so a test can drop one and show that it is needed.
++enum FlyFence : unsigned {
++  FlyFenceChain = 1 << 0,    ///< Chain edges in both machine schedulers.
++  FlyFenceIGLP = 1 << 1,     ///< No IGLP or group-barrier pipeline.
++  FlyFenceHoist = 1 << 2,    ///< MachineLICM.
++  FlyFenceSink = 1 << 3,     ///< Machine sinking, rematerialization by sinking.
++  FlyFenceMemMerge = 1 << 4, ///< Load/store merging, IR and machine level.
++  FlyFenceLoops = 1 << 5,    ///< IR LICM, unrolling and loop vectorization.
++  /// Loads on one base put together in instruction selection.
++  FlyFenceLoadCluster = 1 << 6,
++  /// MachineCSE's partial redundancy elimination: a copy of an instruction
++  /// that stands in two blocks, put into the block above them.
++  FlyFencePRE = 1 << 7,
++  FlyFenceAll = (1 << 8) - 1,
++};
++
++/// Flags of a region marker.
++enum FlyRegionFlags : unsigned {
++  FlyRegionManual = 1 << 0, ///< The instruction order is final.
++};
++
++/// True if -amdgpu-fly-region-modes is set. The pipelines add the region
++/// passes only then, so a build without the switch runs the stock pipeline.
++bool flyRegionModesEnabled();
++
++/// True if region modes are enabled, \p Fence is enabled and \p F holds
++/// manual-mode code: its default mode is "manual", or it has a manual region
++/// ("amdgpu-fly-regions"="manual"). For the fences that work per function.
++bool isFlyManualOrder(const Function &F, FlyFence Fence);
++
++/// True if \p MI is manual-mode code and \p Fence is enabled. This is the one
++/// scope test every machine-level fence uses: the nearest region marker before
++/// \p MI in its block decides, and without one the function's default mode.
++bool isFlyManualOrder(const MachineInstr &MI, FlyFence Fence);
++
++/// The table the preparation pass attached to \p F, or null: operand 0 is the
++/// scope of the tags, operand K the entry of tag K, a tuple of the tag, the
++/// region id, a description of the IR instruction, its original location, the
++/// loop it was written in (its position among the function's loops, 0 for
++/// none) and its tier (1: an instruction-level op, a memory access or a target
++/// intrinsic; 2: arithmetic).
++const MDTuple *getFlyTagTable(const Function &F);
++
++/// The tag of the IR instruction \p MI was selected from, 0 if it has none.
++unsigned getFlyTag(const MachineInstr &MI);
++
++/// True if region modes are enabled and \p DL is the tag of an instruction of
++/// manual-mode code. The tag says so itself, for a place that has an
++/// instruction or a selection node and no block to look for a region marker
++/// in: a hook of instruction selection, an IR pass behind the preparation.
++bool isFlyManualTag(const DebugLoc &DL);
++
++/// True if region modes are enabled, \p Fence is enabled and \p DL is the tag
++/// of an instruction of manual-mode code.
++bool isFlyManualTag(const DebugLoc &DL, FlyFence Fence);
++
++} // namespace AMDGPU
++
++/// Makes the current order the only schedule of a manual-mode scheduling
++/// region. Must be the first mutation of a scheduler: edges added by later
++/// mutations that contradict the order are then refused as cycles.
++std::unique_ptr<ScheduleDAGMutation> createAMDGPUFlyManualOrderDAGMutation();
++
++/// Turns a region over several blocks into one marked span per block, marks
++/// the loops that hold manual-mode code so that LICM, unrolling and loop
++/// vectorization leave them alone, and tags the instructions of such code so
++/// that the checker can tell them apart.
++class AMDGPUFlyRegionPreparePass
++    : public RequiredPassInfoMixin<AMDGPUFlyRegionPreparePass> {
++public:
++  PreservedAnalyses run(Function &F, FunctionAnalysisManager &AM);
++};
++
++FunctionPass *createAMDGPUFlyRegionPrepareLegacyPass();
++void initializeAMDGPUFlyRegionPrepareLegacyPass(PassRegistry &);
++
++} // namespace llvm
++
++#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp b/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp
+index 2c316456d..31c2e9665 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp
+@@ -16,6 +16,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPUIGroupLP.h"
++#include "AMDGPUFlyRegion.h"
+ #include "SIInstrInfo.h"
+ #include "SIMachineFunctionInfo.h"
+ #include "llvm/CodeGen/MachineScheduler.h"
+@@ -2708,6 +2709,11 @@ void IGroupLPDAGMutation::apply(ScheduleDAGInstrs *DAGInstrs) {
+   if (!TSchedModel || DAGInstrs->SUnits.empty())
+     return;
+ 
++  // FlyDSL: the order of manual-mode code is the author's; no pipeline here.
++  if (AMDGPU::isFlyManualOrder(*DAGInstrs->SUnits.front().getInstr(),
++                               AMDGPU::FlyFenceIGLP))
++    return;
++
+   LLVM_DEBUG(dbgs() << "Applying IGroupLPDAGMutation...\n");
+   const GCNSubtarget &ST = DAGInstrs->MF.getSubtarget<GCNSubtarget>();
+   TII = ST.getInstrInfo();
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
+index e8c42bd05..65196cadb 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
+@@ -12,6 +12,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
+ #include "llvm/IR/DiagnosticInfo.h"
+@@ -201,6 +202,13 @@ bool AMDGPULowerIntrinsicsImpl::visitBarrier(IntrinsicInst &I) {
+     IsWorkgroupScope = true;
+   }
+ 
++  // FlyDSL extension: a barrier written in manual-mode code is emitted, as
++  // every instruction written there is.
++  if (IsWorkgroupScope && IsSingleWaveWG &&
++      I.getIntrinsicID() == Intrinsic::amdgcn_s_barrier &&
++      AMDGPU::isFlyManualTag(I.getDebugLoc()))
++    IsSingleWaveWG = false;
++
+   if (IsWorkgroupScope && IsSingleWaveWG) {
+     // Down-grade waits, remove split signals.
+     if (I.getIntrinsicID() == Intrinsic::amdgcn_s_barrier ||
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+index 1758db77d..dd42d5250 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+@@ -411,6 +411,19 @@ void AMDGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
+       return;
+     }
+ 
++    if (MI->getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
++        MI->getOpcode() == AMDGPU::FLY_REGION_END) {
++      if (isVerbose()) {
++        bool Begin = MI->getOpcode() == AMDGPU::FLY_REGION_BEGIN;
++        OutStreamer->emitRawComment(
++            Twine(Begin ? " fly_region_begin id(" : " fly_region_end id(") +
++            Twine(MI->getOperand(0).getImm()) +
++            (Begin ? ") flags(" + Twine(MI->getOperand(1).getImm()) + ")"
++                   : Twine(")")));
++      }
++      return;
++    }
++
+     if (MI->getOpcode() == AMDGPU::IGLP_OPT) {
+       if (isVerbose()) {
+         std::string HexString;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUPassRegistry.def b/llvm/lib/Target/AMDGPU/AMDGPUPassRegistry.def
+index 350002a4b..7a60bbac1 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUPassRegistry.def
++++ b/llvm/lib/Target/AMDGPU/AMDGPUPassRegistry.def
+@@ -57,6 +57,7 @@ CGSCC_PASS("amdgpu-attributor-cgscc", AMDGPUAttributorCGSCCPass(*this))
+ #endif
+ FUNCTION_PASS("amdgpu-annotate-uniform", AMDGPUAnnotateUniformValuesPass())
+ FUNCTION_PASS("amdgpu-codegenprepare", AMDGPUCodeGenPreparePass(*this))
++FUNCTION_PASS("amdgpu-fly-region-prepare", AMDGPUFlyRegionPreparePass())
+ FUNCTION_PASS("amdgpu-image-intrinsic-opt",
+               AMDGPUImageIntrinsicOptimizerPass(*this))
+ FUNCTION_PASS("amdgpu-late-codegenprepare",
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+index 439c844a2..1866383f7 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
+@@ -24,6 +24,7 @@
+ #include "AMDGPUCtorDtorLowering.h"
+ #include "AMDGPUExportClustering.h"
+ #include "AMDGPUExportKernelRuntimeHandles.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUHazardLatency.h"
+ #include "AMDGPUIGroupLP.h"
+ #include "AMDGPUISelDAGToDAG.h"
+@@ -730,6 +731,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeAMDGPUTarget() {
+   initializeAMDGPUPromoteAllocaPass(*PR);
+   initializeAMDGPUCodeGenPreparePass(*PR);
+   initializeAMDGPULateCodeGenPrepareLegacyPass(*PR);
++  initializeAMDGPUFlyRegionPrepareLegacyPass(*PR);
+   initializeAMDGPURemoveIncompatibleFunctionsLegacyPass(*PR);
+   initializeAMDGPULowerModuleLDSLegacyPass(*PR);
+   initializeAMDGPULowerBufferFatPointersPass(*PR);
+@@ -785,6 +787,7 @@ createGCNMaxOccupancyMachineScheduler(MachineSchedContext *C) {
+   const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
+   ScheduleDAGMILive *DAG =
+     new GCNScheduleDAGMILive(C, std::make_unique<GCNMaxOccupancySchedStrategy>(C));
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createLoadClusterDAGMutation(DAG->TII));
+   if (ST.shouldClusterStores())
+     DAG->addMutation(createStoreClusterDAGMutation(DAG->TII));
+@@ -800,6 +803,7 @@ static ScheduleDAGInstrs *
+ createGCNMaxILPMachineScheduler(MachineSchedContext *C) {
+   ScheduleDAGMILive *DAG =
+       new GCNScheduleDAGMILive(C, std::make_unique<GCNMaxILPSchedStrategy>(C));
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createIGroupLPDAGMutation(AMDGPU::SchedulingPhase::Initial));
+   return DAG;
+ }
+@@ -809,6 +813,7 @@ createGCNMaxMemoryClauseMachineScheduler(MachineSchedContext *C) {
+   const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
+   ScheduleDAGMILive *DAG = new GCNScheduleDAGMILive(
+       C, std::make_unique<GCNMaxMemoryClauseSchedStrategy>(C));
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createLoadClusterDAGMutation(DAG->TII));
+   if (ST.shouldClusterStores())
+     DAG->addMutation(createStoreClusterDAGMutation(DAG->TII));
+@@ -823,6 +828,7 @@ createIterativeGCNMaxOccupancyMachineScheduler(MachineSchedContext *C) {
+   const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
+   auto *DAG = new GCNIterativeScheduler(
+       C, GCNIterativeScheduler::SCHEDULE_LEGACYMAXOCCUPANCY);
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createLoadClusterDAGMutation(DAG->TII));
+   if (ST.shouldClusterStores())
+     DAG->addMutation(createStoreClusterDAGMutation(DAG->TII));
+@@ -833,6 +839,7 @@ createIterativeGCNMaxOccupancyMachineScheduler(MachineSchedContext *C) {
+ static ScheduleDAGInstrs *createMinRegScheduler(MachineSchedContext *C) {
+   auto *DAG = new GCNIterativeScheduler(
+       C, GCNIterativeScheduler::SCHEDULE_MINREGFORCED);
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createIGroupLPDAGMutation(AMDGPU::SchedulingPhase::Initial));
+   return DAG;
+ }
+@@ -841,6 +848,7 @@ static ScheduleDAGInstrs *
+ createIterativeILPMachineScheduler(MachineSchedContext *C) {
+   const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
+   auto *DAG = new GCNIterativeScheduler(C, GCNIterativeScheduler::SCHEDULE_ILP);
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createLoadClusterDAGMutation(DAG->TII));
+   if (ST.shouldClusterStores())
+     DAG->addMutation(createStoreClusterDAGMutation(DAG->TII));
+@@ -1035,6 +1043,14 @@ void AMDGPUTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
+         return false;
+       });
+ 
++  // FlyDSL: fence the loops of manual-mode functions before any pass sees them.
++  if (AMDGPU::flyRegionModesEnabled())
++    PB.registerPipelineStartEPCallback(
++        [](ModulePassManager &PM, OptimizationLevel Level) {
++          PM.addPass(
++              createModuleToFunctionPassAdaptor(AMDGPUFlyRegionPreparePass()));
++        });
++
+   PB.registerScalarOptimizerLateEPCallback(
+       [](FunctionPassManager &FPM, OptimizationLevel Level) {
+         if (Level == OptimizationLevel::O0)
+@@ -1474,6 +1490,7 @@ GCNTargetMachine::createPostMachineScheduler(MachineSchedContext *C) const {
+       new GCNPostScheduleDAGMILive(C, std::make_unique<PostGenericScheduler>(C),
+                                    /*RemoveKillFlags=*/true);
+   const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
++  DAG->addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG->addMutation(createLoadClusterDAGMutation(DAG->TII));
+   if (ST.shouldClusterStores())
+     DAG->addMutation(createStoreClusterDAGMutation(DAG->TII));
+@@ -1580,6 +1597,10 @@ void AMDGPUPassConfig::addStraightLineScalarOptimizationPasses() {
+ void AMDGPUPassConfig::addIRPasses() {
+   const AMDGPUTargetMachine &TM = getAMDGPUTargetMachine();
+ 
++  // FlyDSL: for IR that did not go through the optimization pipeline.
++  if (AMDGPU::flyRegionModesEnabled() && TM.getTargetTriple().isAMDGCN())
++    addPass(createAMDGPUFlyRegionPrepareLegacyPass());
++
+   if (RemoveIncompatibleFunctions && TM.getTargetTriple().isAMDGCN())
+     addPass(createAMDGPURemoveIncompatibleFunctionsPass(&TM));
+ 
+@@ -2380,6 +2401,10 @@ AMDGPUCodeGenPassBuilder::AMDGPUCodeGenPassBuilder(
+ }
+ 
+ void AMDGPUCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
++  // FlyDSL: for IR that did not go through the optimization pipeline.
++  if (AMDGPU::flyRegionModesEnabled() && TM.getTargetTriple().isAMDGCN())
++    addFunctionPass(AMDGPUFlyRegionPreparePass(), PMW);
++
+   if (RemoveIncompatibleFunctions && TM.getTargetTriple().isAMDGCN()) {
+     flushFPMsToMPM(PMW);
+     addModulePass(AMDGPURemoveIncompatibleFunctionsPass(TM), PMW);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+index 13c62bb07..5929d1aa7 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+@@ -15,6 +15,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPUTargetTransformInfo.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUSubtarget.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+@@ -289,7 +290,8 @@ GCNTTIImpl::GCNTTIImpl(const AMDGPUTargetMachine *TM, const Function &F)
+     : BaseT(TM, F.getDataLayout()),
+       ST(static_cast<const GCNSubtarget *>(TM->getSubtargetImpl(F))),
+       TLI(ST->getTargetLowering()), CommonTTI(TM, F),
+-      IsGraphics(AMDGPU::isGraphics(F.getCallingConv())) {
++      IsGraphics(AMDGPU::isGraphics(F.getCallingConv())),
++      FlyManualMemOrder(AMDGPU::isFlyManualOrder(F, AMDGPU::FlyFenceMemMerge)) {
+   SIModeRegisterDefaults Mode(F, *ST);
+   HasFP32Denormals = Mode.FP32Denormals != DenormalMode::getPreserveSign();
+ }
+@@ -393,6 +395,10 @@ unsigned GCNTTIImpl::getLoadStoreVecRegBitWidth(unsigned AddrSpace) const {
+ bool GCNTTIImpl::isLegalToVectorizeMemChain(unsigned ChainSizeInBytes,
+                                             Align Alignment,
+                                             unsigned AddrSpace) const {
++  // FlyDSL: the load/store vectorizer would merge written memory instructions.
++  if (FlyManualMemOrder)
++    return false;
++
+   // We allow vectorization of flat stores, even though we may need to decompose
+   // them later if they may access private memory. We don't have enough context
+   // here, and legalization can handle it.
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h
+index 593aa5ebc..242cecd91 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h
+@@ -71,6 +71,9 @@ class GCNTTIImpl final : public BasicTTIImplBase<GCNTTIImpl> {
+   AMDGPUTTIImpl CommonTTI;
+   bool IsGraphics;
+   bool HasFP32Denormals;
++  /// FlyDSL: the function is manual-mode code, where a load or store stays
++  /// the one instruction that was written.
++  bool FlyManualMemOrder;
+   static constexpr bool InlinerVectorBonusPercent = 0;
+ 
+   static const FeatureBitset InlineFeatureIgnoreList;
+diff --git a/llvm/lib/Target/AMDGPU/CMakeLists.txt b/llvm/lib/Target/AMDGPU/CMakeLists.txt
+index 5d2931f56..98ed0d780 100644
+--- a/llvm/lib/Target/AMDGPU/CMakeLists.txt
++++ b/llvm/lib/Target/AMDGPU/CMakeLists.txt
+@@ -56,6 +56,7 @@ add_llvm_target(AMDGPUCodeGen
+   AMDGPUCtorDtorLowering.cpp
+   AMDGPUExportClustering.cpp
+   AMDGPUExportKernelRuntimeHandles.cpp
++  AMDGPUFlyRegion.cpp
+   AMDGPUFrameLowering.cpp
+   AMDGPUGlobalISelDivergenceLowering.cpp
+   AMDGPUGlobalISelUtils.cpp
+diff --git a/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp b/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
+index 0179a6422..639213ac9 100644
+--- a/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNCreateVOPD.cpp
+@@ -25,6 +25,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "GCNVOPDUtils.h"
+ #include "SIInstrInfo.h"
+@@ -313,6 +314,10 @@ public:
+ 
+     const SIInstrInfo *SII = ST->getInstrInfo();
+     bool Changed = false;
++    // FlyDSL region modes: what the author wrote as two instructions stays
++    // two, in the order written.
++    bool HasManualCode =
++        AMDGPU::isFlyManualOrder(MF.getFunction(), AMDGPU::FlyFenceAll);
+ 
+     for (MachineBasicBlock &MBB : MF) {
+       SmallVector<VOPDCandidate, 8> Candidates;
+@@ -325,6 +330,10 @@ public:
+         if (FirstMI->isDebugInstr())
+           continue;
+         MachineInstr *SecondMI = &*MII;
++        if (HasManualCode &&
++            (AMDGPU::isFlyManualOrder(*FirstMI, AMDGPU::FlyFenceAll) ||
++             AMDGPU::isFlyManualOrder(*SecondMI, AMDGPU::FlyFenceAll)))
++          continue;
+ 
+         if (std::optional<VOPDMatchInfo> Match =
+                 tryMatchVOPDPair(*SII, *FirstMI, *SecondMI))
+diff --git a/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp b/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp
+index eec604eae..1e3ce62a2 100644
+--- a/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp
+@@ -12,6 +12,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "GCNIterativeScheduler.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUIGroupLP.h"
+ #include "GCNSchedStrategy.h"
+ #include "SIMachineFunctionInfo.h"
+@@ -136,6 +137,9 @@ void GCNIterativeScheduler::swapIGLPMutations(const Region &R, bool IsReentry) {
+     auto SchedPhase = IsReentry ? AMDGPU::SchedulingPhase::PreRAReentry
+                                 : AMDGPU::SchedulingPhase::Initial;
+ 
++    // FlyDSL: the mutations were just dropped; manual-mode code must still
++    // keep its order.
++    addMutation(createAMDGPUFlyManualOrderDAGMutation());
+     addMutation(createIGroupLPDAGMutation(SchedPhase));
+   }
+ }
+diff --git a/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp b/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
+index 4e48f72b4..40172ad63 100644
+--- a/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
+@@ -24,6 +24,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "GCNSchedStrategy.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUIGroupLP.h"
+ #include "GCNHazardRecognizer.h"
+ #include "GCNRegPressure.h"
+@@ -1421,6 +1422,9 @@ bool UnclusteredHighRPStage::initGCNSchedStage() {
+     return false;
+ 
+   SavedMutations.swap(DAG.Mutations);
++  // FlyDSL: this stage drops the scheduler's mutations; manual-mode code must
++  // still keep its order.
++  DAG.addMutation(createAMDGPUFlyManualOrderDAGMutation());
+   DAG.addMutation(
+       createIGroupLPDAGMutation(AMDGPU::SchedulingPhase::PreRAReentry));
+ 
+@@ -1556,6 +1560,14 @@ bool PreRARematStage::initGCNSchedStage() {
+                [](const MachineInstr *DefMI) { return DefMI->isConvergent(); }))
+       continue;
+ 
++    // FlyDSL: the same move would take an instruction out of manual-mode code,
++    // or put one into it.
++    auto IsManualOrder = [](const MachineInstr *MI) {
++      return AMDGPU::isFlyManualOrder(*MI, AMDGPU::FlyFenceSink);
++    };
++    if (any_of(CandReg.Defs, IsManualOrder) || any_of(Users, IsManualOrder))
++      continue;
++
+     // We further filter the registers that we can rematerialize based on our
+     // current tracking capabilities in the stage. Users cannot themselves be
+     // marked rematerializable, and no register operand of the defining MI can
+@@ -1877,6 +1889,8 @@ bool GCNSchedStage::initGCNRegion() {
+     SavedMutations.swap(DAG.Mutations);
+     bool IsInitialStage = StageID == GCNSchedStageID::OccInitialSchedule ||
+                           StageID == GCNSchedStageID::ILPInitialSchedule;
++    // FlyDSL: as above, the mutations were just dropped.
++    DAG.addMutation(createAMDGPUFlyManualOrderDAGMutation());
+     DAG.addMutation(createIGroupLPDAGMutation(
+         IsInitialStage ? AMDGPU::SchedulingPhase::Initial
+                        : AMDGPU::SchedulingPhase::PreRAReentry));
+@@ -3367,6 +3381,8 @@ void GCNPostScheduleDAGMILive::schedule() {
+   if (HasIGLPInstrs) {
+     SavedMutations.clear();
+     SavedMutations.swap(Mutations);
++    // FlyDSL: as in the pre-RA stages, the mutations were just dropped.
++    addMutation(createAMDGPUFlyManualOrderDAGMutation());
+     addMutation(createIGroupLPDAGMutation(AMDGPU::SchedulingPhase::PostRA));
+   }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index 0a30ac396..ad91412e0 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "SIInstrInfo.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
+ #include "GCNHazardRecognizer.h"
+@@ -30,6 +31,7 @@
+ #include "llvm/CodeGen/RegisterScavenging.h"
+ #include "llvm/CodeGen/ScheduleDAG.h"
+ #include "llvm/IR/DiagnosticInfo.h"
++#include "llvm/IR/IntrinsicInst.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/MC/MCContext.h"
+ #include "llvm/Support/CommandLine.h"
+@@ -373,12 +375,34 @@ bool SIInstrInfo::isSafeToSink(MachineInstr &MI,
+   return true;
+ }
+ 
++/// FlyDSL extension: whether \p Load is a load written in manual-mode code. A
++/// load of a kernel argument carries the tag of the code it is placed in front
++/// of, and it is the compiler's.
++static bool isFlyWrittenLoad(const SDNode *Load) {
++  if (!AMDGPU::isFlyManualTag(Load->getDebugLoc(), AMDGPU::FlyFenceLoadCluster))
++    return false;
++  for (const MachineMemOperand *MMO :
++       cast<MachineSDNode>(Load)->memoperands()) {
++    const Value *V = MMO->getValue();
++    const auto *II =
++        V ? dyn_cast<IntrinsicInst>(getUnderlyingObject(V)) : nullptr;
++    if (II && II->getIntrinsicID() == Intrinsic::amdgcn_kernarg_segment_ptr)
++      return false;
++  }
++  return true;
++}
++
+ bool SIInstrInfo::areLoadsFromSameBasePtr(SDNode *Load0, SDNode *Load1,
+                                           int64_t &Offset0,
+                                           int64_t &Offset1) const {
+   if (!Load0->isMachineOpcode() || !Load1->isMachineOpcode())
+     return false;
+ 
++  // FlyDSL extension: a load of manual-mode code is emitted where it is
++  // written, so selection does not put it beside another load of its base.
++  if (isFlyWrittenLoad(Load0) || isFlyWrittenLoad(Load1))
++    return false;
++
+   unsigned Opc0 = Load0->getMachineOpcode();
+   unsigned Opc1 = Load1->getMachineOpcode();
+ 
+@@ -4740,6 +4764,11 @@ bool SIInstrInfo::isSchedulingBoundary(const MachineInstr &MI,
+   if (MI.getOpcode() == AMDGPU::SCHED_BARRIER && MI.getOperand(0).getImm() == 0)
+     return true;
+ 
++  // FlyDSL: nothing crosses the edge of a region.
++  if (MI.getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
++      MI.getOpcode() == AMDGPU::FLY_REGION_END)
++    return true;
++
+   // Target-independent instructions do not have an implicit-use of EXEC, even
+   // when they operate on VGPRs. Treating EXEC modifications as scheduling
+   // boundaries prevents incorrect movements of such instructions.
+@@ -4751,6 +4780,27 @@ bool SIInstrInfo::isSchedulingBoundary(const MachineInstr &MI,
+          changesVGPRIndexingMode(MI);
+ }
+ 
++// FlyDSL: manual-mode code stays where its author wrote it.
++bool SIInstrInfo::shouldSink(const MachineInstr &MI) const {
++  return !AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFenceSink);
++}
++
++bool SIInstrInfo::shouldPostRASink(const MachineInstr &MI) const {
++  return !AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFenceSink);
++}
++
++bool SIInstrInfo::shouldHoist(const MachineInstr &MI,
++                              const MachineLoop *FromLoop) const {
++  return !AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFenceHoist);
++}
++
++// The copy that partial redundancy elimination makes has no tag, so nothing
++// keeps it in the loop afterwards: the instruction would leave both its block
++// and its loop without the author's word.
++bool SIInstrInfo::shouldPRE(const MachineInstr &MI) const {
++  return !AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFencePRE);
++}
++
+ bool SIInstrInfo::isAlwaysGDS(uint32_t Opcode) const {
+   return Opcode == AMDGPU::DS_ORDERED_COUNT ||
+          Opcode == AMDGPU::DS_ADD_GS_REG_RTN ||
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+index 145772122..fcb5b60fe 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -491,6 +491,12 @@ public:
+                             const MachineBasicBlock *MBB,
+                             const MachineFunction &MF) const override;
+ 
++  bool shouldSink(const MachineInstr &MI) const override;
++  bool shouldPostRASink(const MachineInstr &MI) const override;
++  bool shouldHoist(const MachineInstr &MI,
++                   const MachineLoop *FromLoop) const override;
++  bool shouldPRE(const MachineInstr &MI) const override;
++
+   static bool isSALU(const MachineInstr &MI) {
+     return SIInstrFlags::isSALU(MI);
+   }
+diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
+index 517fc653d..0097b7cce 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -648,6 +648,36 @@ def IGLP_OPT : SPseudoInstSI<(outs), (ins i32imm:$mask),
+   let isMeta = 1;
+ }
+ 
++// FlyDSL region markers: scheduling boundaries that emit no code.
++def FLY_REGION_BEGIN : SPseudoInstSI<(outs), (ins i32imm:$id, i32imm:$flags),
++  [(int_amdgcn_fly_region_begin (i32 timm:$id), (i32 timm:$flags))]> {
++  let SchedRW = [];
++  let hasNoSchedulingInfo = 1;
++  let hasSideEffects = 1;
++  // A block of a region is emitted once: tail duplication does not copy it.
++  let isNotDuplicable = 1;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let isConvergent = 1;
++  let FixedSize = 1;
++  let Size = 0;
++  let isMeta = 1;
++}
++
++def FLY_REGION_END : SPseudoInstSI<(outs), (ins i32imm:$id),
++  [(int_amdgcn_fly_region_end (i32 timm:$id))]> {
++  let SchedRW = [];
++  let hasNoSchedulingInfo = 1;
++  let hasSideEffects = 1;
++  let isNotDuplicable = 1;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let isConvergent = 1;
++  let FixedSize = 1;
++  let Size = 0;
++  let isMeta = 1;
++}
++
+ // SI pseudo instructions. These are used by the CFG structurizer pass
+ // and should be lowered to ISA instructions prior to codegen.
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp b/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp
+index 466402cd7..69313829f 100644
+--- a/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp
++++ b/llvm/lib/Target/AMDGPU/SILoadStoreOptimizer.cpp
+@@ -59,6 +59,7 @@
+ 
+ #include "SILoadStoreOptimizer.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "SIDefines.h"
+ #include "llvm/Analysis/AliasAnalysis.h"
+@@ -2663,6 +2664,10 @@ SILoadStoreOptimizer::collectMergeableInsts(
+     if (InstClass == UNKNOWN)
+       continue;
+ 
++    // FlyDSL: a memory instruction of manual-mode code stays one instruction.
++    if (AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFenceMemMerge))
++      continue;
++
+     // Do not merge VMEM buffer instructions with "swizzled" bit set.
+     int Swizzled =
+         AMDGPU::getNamedOperandIdx(MI.getOpcode(), AMDGPU::OpName::swz);
+diff --git a/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp b/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp
+index 33eafd2e6..583e2f1d9 100644
+--- a/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp
++++ b/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp
+@@ -188,7 +188,9 @@ bool SIPostRABundler::run(MachineFunction &MF) {
+             Defs.insert(I->defs().begin()->getReg());
+           ++ClauseLength;
+         } else if (!I->isMetaInstruction() ||
+-                   I->getOpcode() == AMDGPU::SCHED_BARRIER) {
++                   I->getOpcode() == AMDGPU::SCHED_BARRIER ||
++                   I->getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
++                   I->getOpcode() == AMDGPU::FLY_REGION_END) {
+           // SCHED_BARRIER is not bundled to be honored by scheduler later.
+           // Allow other meta instructions in between bundle candidates, but do
+           // not start or end a bundle on one.
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-high-rp.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-high-rp.ll
+new file mode 100644
+index 000000000..df7b25c93
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-high-rp.ll
+@@ -0,0 +1,79 @@
++; REQUIRES: asserts
++;
++; FlyDSL region modes: the pre-RA scheduler's "unclustered high register
++; pressure" stage throws the scheduler's mutations away and schedules again.
++; Manual-mode code must keep its chain edges there as well. The function holds
++; 72 VGPRs at once while 8 waves per EU allow 64, which starts that stage.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -debug-only=machine-scheduler -o /dev/null < %s 2>&1 | FileCheck --check-prefixes=CHAIN %s
++; With the chain fence dropped (mask 62) the stage has no such edge.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=62 -debug-only=machine-scheduler -o /dev/null < %s 2>&1 | FileCheck --check-prefixes=NOCHAIN %s
++
++; CHAIN:       Retrying function scheduling without clustering
++; CHAIN:       SU(0): Ord Latency=0 Artificial
++; CHAIN:       Ending scheduling stage: Unclustered High Register Pressure Reschedule
++
++; NOCHAIN:     Retrying function scheduling without clustering
++; NOCHAIN-NOT: Artificial
++; NOCHAIN:     Ending scheduling stage: Unclustered High Register Pressure Reschedule
++
++define amdgpu_kernel void @manual_high_rp(ptr addrspace(1) %p, <4 x i32> %b) #0 {
++entry:
++  %x0 = add <4 x i32> %b, splat (i32 1)
++  %x1 = add <4 x i32> %b, splat (i32 2)
++  %x2 = add <4 x i32> %b, splat (i32 3)
++  %x3 = add <4 x i32> %b, splat (i32 4)
++  %x4 = add <4 x i32> %b, splat (i32 5)
++  %x5 = add <4 x i32> %b, splat (i32 6)
++  %x6 = add <4 x i32> %b, splat (i32 7)
++  %x7 = add <4 x i32> %b, splat (i32 8)
++  %x8 = add <4 x i32> %b, splat (i32 9)
++  %x9 = add <4 x i32> %b, splat (i32 10)
++  %x10 = add <4 x i32> %b, splat (i32 11)
++  %x11 = add <4 x i32> %b, splat (i32 12)
++  %x12 = add <4 x i32> %b, splat (i32 13)
++  %x13 = add <4 x i32> %b, splat (i32 14)
++  %x14 = add <4 x i32> %b, splat (i32 15)
++  %x15 = add <4 x i32> %b, splat (i32 16)
++  %x16 = add <4 x i32> %b, splat (i32 17)
++  %x17 = add <4 x i32> %b, splat (i32 18)
++  %g0 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 0
++  store volatile <4 x i32> %x0, ptr addrspace(1) %g0
++  %g1 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 1
++  store volatile <4 x i32> %x1, ptr addrspace(1) %g1
++  %g2 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 2
++  store volatile <4 x i32> %x2, ptr addrspace(1) %g2
++  %g3 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 3
++  store volatile <4 x i32> %x3, ptr addrspace(1) %g3
++  %g4 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 4
++  store volatile <4 x i32> %x4, ptr addrspace(1) %g4
++  %g5 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 5
++  store volatile <4 x i32> %x5, ptr addrspace(1) %g5
++  %g6 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 6
++  store volatile <4 x i32> %x6, ptr addrspace(1) %g6
++  %g7 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 7
++  store volatile <4 x i32> %x7, ptr addrspace(1) %g7
++  %g8 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 8
++  store volatile <4 x i32> %x8, ptr addrspace(1) %g8
++  %g9 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 9
++  store volatile <4 x i32> %x9, ptr addrspace(1) %g9
++  %g10 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 10
++  store volatile <4 x i32> %x10, ptr addrspace(1) %g10
++  %g11 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 11
++  store volatile <4 x i32> %x11, ptr addrspace(1) %g11
++  %g12 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 12
++  store volatile <4 x i32> %x12, ptr addrspace(1) %g12
++  %g13 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 13
++  store volatile <4 x i32> %x13, ptr addrspace(1) %g13
++  %g14 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 14
++  store volatile <4 x i32> %x14, ptr addrspace(1) %g14
++  %g15 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 15
++  store volatile <4 x i32> %x15, ptr addrspace(1) %g15
++  %g16 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 16
++  store volatile <4 x i32> %x16, ptr addrspace(1) %g16
++  %g17 = getelementptr <4 x i32>, ptr addrspace(1) %p, i32 17
++  store volatile <4 x i32> %x17, ptr addrspace(1) %g17
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-waves-per-eu"="8,8" "amdgpu-fly-region-mode"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-iglp.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-iglp.ll
+new file mode 100644
+index 000000000..a6aaae805
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-iglp.ll
+@@ -0,0 +1,79 @@
++; FlyDSL region modes: no IGLP pipeline in manual-mode code. The function asks
++; for an interleaved "one LDS read, one MFMA" pipeline with group barriers but
++; is written as four reads followed by four MFMAs.
++;
++; Switch off: the reads are merged in pairs and the pipeline is applied.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=CHECK,OFF %s
++;
++; Switch on: the written order. A scheduling region with group barriers makes
++; the schedulers replace their mutation list, so this also covers the chain
++; edges being put back there.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=CHECK,WRITTEN %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-sched-strategy=iterative-ilp < %s | FileCheck --check-prefixes=CHECK,WRITTEN %s
++;
++; The IGLP fence on its own: without the chain edges (mask 62) the scheduler
++; picks its own order, which is not the pipeline; without the IGLP fence as
++; well (mask 60) the pipeline is applied.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=62 < %s | FileCheck --check-prefixes=CHECK,NOCHAIN %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=60 < %s | FileCheck --check-prefixes=CHECK,PIPE %s
++
++define amdgpu_kernel void @manual_iglp(ptr addrspace(3) %p, ptr addrspace(1) %out) #0 {
++; CHECK-LABEL: manual_iglp:
++;
++; WRITTEN:       ds_read_b64
++; WRITTEN-NEXT:  ds_read_b64
++; WRITTEN-NEXT:  ds_read_b64
++; WRITTEN-NEXT:  ds_read_b64
++; WRITTEN:       v_mfma_f32_16x16x16_f16
++; WRITTEN:       v_mfma_f32_16x16x16_f16
++; WRITTEN:       v_mfma_f32_16x16x16_f16
++; WRITTEN:       v_mfma_f32_16x16x16_f16
++;
++; OFF:           ds_read2_b64
++; OFF:           v_mfma_f32_16x16x16_f16
++; OFF:           ds_read2_b64
++; OFF:           v_mfma_f32_16x16x16_f16
++;
++; NOCHAIN:       ds_read_b64
++; NOCHAIN-NEXT:  ds_read_b64
++; NOCHAIN:       v_mfma_f32_16x16x16_f16
++; NOCHAIN:       v_mfma_f32_16x16x16_f16
++; NOCHAIN:       ds_read_b64
++; NOCHAIN:       v_mfma_f32_16x16x16_f16
++; NOCHAIN:       ds_read_b64
++; NOCHAIN:       v_mfma_f32_16x16x16_f16
++;
++; PIPE:          ds_read_b64
++; PIPE:          v_mfma_f32_16x16x16_f16
++; PIPE:          ds_read_b64
++; PIPE:          v_mfma_f32_16x16x16_f16
++; PIPE:          ds_read_b64
++; PIPE:          v_mfma_f32_16x16x16_f16
++; PIPE:          ds_read_b64
++; PIPE:          v_mfma_f32_16x16x16_f16
++entry:
++  %a0 = load <4 x half>, ptr addrspace(3) %p
++  %p1 = getelementptr <4 x half>, ptr addrspace(3) %p, i32 1
++  %a1 = load <4 x half>, ptr addrspace(3) %p1
++  %p2 = getelementptr <4 x half>, ptr addrspace(3) %p, i32 2
++  %a2 = load <4 x half>, ptr addrspace(3) %p2
++  %p3 = getelementptr <4 x half>, ptr addrspace(3) %p, i32 3
++  %a3 = load <4 x half>, ptr addrspace(3) %p3
++  %r0 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a0, <4 x half> %a0, <4 x float> zeroinitializer, i32 0, i32 0, i32 0)
++  %r1 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a1, <4 x half> %a1, <4 x float> %r0, i32 0, i32 0, i32 0)
++  %r2 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a2, <4 x half> %a2, <4 x float> %r1, i32 0, i32 0, i32 0)
++  %r3 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16f16(<4 x half> %a3, <4 x half> %a3, <4 x float> %r2, i32 0, i32 0, i32 0)
++  ; 256: LDS read, 8: MFMA
++  call void @llvm.amdgcn.sched.group.barrier(i32 256, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 256, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 256, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 256, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 1, i32 0)
++  store <4 x float> %r3, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll
+new file mode 100644
+index 000000000..5f8de451d
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll
+@@ -0,0 +1,142 @@
++; FlyDSL region modes: nothing leaves a loop of a manual-mode function, and
++; the loop is neither unrolled nor vectorized.
++;
++; The preparation pass marks every loop, nested ones included, and only in
++; manual-mode functions, and only with the switch. (The same pass tags the
++; instructions; that is switched off here to keep the output to the loops.)
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -amdgpu-fly-region-modes -amdgpu-fly-region-tags=0 -S < %s | FileCheck --check-prefixes=MD %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -S < %s | FileCheck --check-prefixes=NOMD %s
++;
++; It runs at the start of the optimization pipeline: the invariant multiply
++; stays in the loop and the four-iteration loop stays a loop.
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes -amdgpu-fly-region-tags=0 -S < %s | FileCheck --check-prefixes=O2ON %s
++; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -S < %s | FileCheck --check-prefixes=O2OFF %s
++;
++; In codegen, the loop metadata stops IR LICM and the hoist hook stops
++; MachineLICM: with either fence dropped (31: loop metadata, 59: hoist hook)
++; the multiply is computed before the loop.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=ASM,INLOOP %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -enable-new-pm < %s | FileCheck --check-prefixes=ASM,INLOOP %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=31 < %s | FileCheck --check-prefixes=ASM,HOISTED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=59 < %s | FileCheck --check-prefixes=ASM,HOISTED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=ASM,HOISTED %s
++
++define amdgpu_kernel void @manual(ptr addrspace(1) %p, i32 %n) #0 {
++; MD-LABEL: define amdgpu_kernel void @manual(
++; MD:         br i1 %c, label %loop, label %exit, !llvm.loop [[LOOP:![0-9]+]]
++;
++; NOMD-LABEL: define amdgpu_kernel void @manual(
++; NOMD:       br i1 %c, label %loop, label %exit{{$}}
++;
++; ASM-LABEL: manual:
++; INLOOP:      .LBB0_1:
++; INLOOP:      v_mul_u32_u24_e32
++; INLOOP:      s_cbranch_scc1 .LBB0_1
++; HOISTED:     v_mul_u32_u24_e32
++; HOISTED:     .LBB0_1:
++; HOISTED-NOT: v_mul
++; HOISTED:     s_cbranch_scc1 .LBB0_1
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %inv = mul i32 %tid, 7
++  %v = xor i32 %inv, %i
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %v, ptr addrspace(1) %g
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++define amdgpu_kernel void @manual_nest(ptr addrspace(1) %p, i32 %n) #0 {
++; MD-LABEL: define amdgpu_kernel void @manual_nest(
++; MD:         br i1 %ci, label %inner, label %latch, !llvm.loop [[INNER:![0-9]+]]
++; MD:         br i1 %co, label %outer, label %exit, !llvm.loop [[OUTER:![0-9]+]]
++entry:
++  br label %outer
++
++outer:
++  %o = phi i32 [ 0, %entry ], [ %o.next, %latch ]
++  br label %inner
++
++inner:
++  %i = phi i32 [ 0, %outer ], [ %i.next, %inner ]
++  %s = add i32 %o, %i
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %s
++  store volatile i32 %s, ptr addrspace(1) %g
++  %i.next = add i32 %i, 1
++  %ci = icmp ult i32 %i.next, %n
++  br i1 %ci, label %inner, label %latch
++
++latch:
++  %o.next = add i32 %o, 1
++  %co = icmp ult i32 %o.next, %n
++  br i1 %co, label %outer, label %exit
++
++exit:
++  ret void
++}
++
++; Four iterations: unrolled by default, kept as a loop in manual mode, with
++; the invariant multiply inside.
++define amdgpu_kernel void @manual_const_trip(ptr addrspace(1) %p, i32 %x) #0 {
++; O2ON-LABEL: define amdgpu_kernel void @manual_const_trip(
++; O2ON:       loop:
++; O2ON:         %inv = mul i32 %x, 7
++; O2ON:         br i1 {{.*}}, label %exit, label %loop, !llvm.loop
++;
++; O2OFF-LABEL: define amdgpu_kernel void @manual_const_trip(
++; O2OFF-NOT:   br i1
++; O2OFF:       ret void
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %inv = mul i32 %x, 7
++  %v = add i32 %inv, %i
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %v, ptr addrspace(1) %g
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, 4
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++; No attribute: untouched even with the switch.
++define amdgpu_kernel void @auto(ptr addrspace(1) %p, i32 %n) #1 {
++; MD-LABEL: define amdgpu_kernel void @auto(
++; MD:         br i1 %c, label %loop, label %exit{{$}}
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
++  store volatile i32 %i, ptr addrspace(1) %g
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  ret void
++}
++
++; MD-DAG: [[LOOP]] = distinct !{[[LOOP]], [[LICM:![0-9]+]], [[UNROLL:![0-9]+]], [[VEC:![0-9]+]]}
++; MD-DAG: [[LICM]] = !{!"llvm.licm.disable"}
++; MD-DAG: [[UNROLL]] = !{!"llvm.loop.unroll.disable"}
++; MD-DAG: [[VEC]] = !{!"llvm.loop.vectorize.disable"}
++; MD-DAG: [[INNER]] = distinct !{[[INNER]], [[LICM]], [[UNROLL]], [[VEC]]}
++; MD-DAG: [[OUTER]] = distinct !{[[OUTER]], [[LICM]], [[UNROLL]], [[VEC]]}
++; NOMD-NOT: llvm.licm.disable
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-mem-merge.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-mem-merge.ll
+new file mode 100644
+index 000000000..0834aeecc
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-mem-merge.ll
+@@ -0,0 +1,60 @@
++; FlyDSL region modes: a load or store written in manual-mode code stays one
++; instruction. Two passes merge memory instructions: the IR load/store
++; vectorizer (adjacent accesses) and SILoadStoreOptimizer (two LDS accesses off
++; one base).
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=CHECK,MERGED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=CHECK,KEPT %s
++; Mask 47 drops only the merge fence.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=47 < %s | FileCheck --check-prefixes=CHECK,MERGED %s
++
++; Adjacent LDS loads and stores: the IR vectorizer makes one 64-bit access of
++; each pair.
++define amdgpu_kernel void @adjacent(ptr addrspace(3) %p, ptr addrspace(3) %q) #0 {
++; CHECK-LABEL: adjacent:
++; MERGED:       ds_read_b64
++; MERGED-NOT:   ds_read
++; MERGED:       ds_write_b64
++; MERGED-NOT:   ds_write
++; KEPT:         ds_read_b32
++; KEPT:         ds_read_b32
++; KEPT:         ds_write_b32
++; KEPT:         ds_write_b32
++; CHECK:        s_endpgm
++entry:
++  %a = load i32, ptr addrspace(3) %p, align 8
++  %p1 = getelementptr i32, ptr addrspace(3) %p, i32 1
++  %b = load i32, ptr addrspace(3) %p1
++  %x = add i32 %a, 1
++  %y = add i32 %b, 2
++  store i32 %x, ptr addrspace(3) %q, align 8
++  %q1 = getelementptr i32, ptr addrspace(3) %q, i32 1
++  store i32 %y, ptr addrspace(3) %q1
++  ret void
++}
++
++; LDS reads and writes that are not adjacent: SILoadStoreOptimizer pairs them.
++define amdgpu_kernel void @lds_pairs(ptr addrspace(3) %p, ptr addrspace(3) %q) #0 {
++; CHECK-LABEL: lds_pairs:
++; MERGED:       ds_read2_b32
++; MERGED-NOT:   ds_read
++; MERGED:       ds_write2_b32
++; MERGED-NOT:   ds_write
++; KEPT:         ds_read_b32
++; KEPT:         ds_read_b32
++; KEPT:         ds_write_b32
++; KEPT:         ds_write_b32
++; CHECK:        s_endpgm
++entry:
++  %a = load i32, ptr addrspace(3) %p
++  %p4 = getelementptr i32, ptr addrspace(3) %p, i32 4
++  %b = load i32, ptr addrspace(3) %p4
++  %x = add i32 %a, 1
++  %y = add i32 %b, 2
++  store i32 %x, ptr addrspace(3) %q
++  %q4 = getelementptr i32, ptr addrspace(3) %q, i32 4
++  store i32 %y, ptr addrspace(3) %q4
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-order.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-order.ll
+new file mode 100644
+index 000000000..f8bd9c379
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-order.ll
+@@ -0,0 +1,113 @@
++; FlyDSL region modes, kernel level: a function with "amdgpu-fly-region-mode"="manual"
++; keeps the instruction order of each block when -amdgpu-fly-region-modes is set.
++;
++; Without the switch the attribute is inert and the default order comes out.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=CHECK,OFF %s
++;
++; With the switch, the written order, whatever the scheduling strategy.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=CHECK,ON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-sched-strategy=max-ilp < %s | FileCheck --check-prefixes=CHECK,ON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-sched-strategy=max-memory-clause < %s | FileCheck --check-prefixes=CHECK,ON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-sched-strategy=iterative-ilp < %s | FileCheck --check-prefixes=CHECK,ON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-sched-strategy=iterative-minreg < %s | FileCheck --check-prefixes=CHECK,ON %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-sched-strategy=iterative-maxocc < %s | FileCheck --check-prefixes=CHECK,ON %s
++;
++; Each scheduler needs the chain edges: with that fence dropped (mask 62) the
++; pre-RA scheduler alone reorders, and so does the post-RA scheduler alone.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=62 -enable-post-misched=false < %s | FileCheck --check-prefixes=CHECK,PRE %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=62 -enable-misched=false < %s | FileCheck --check-prefixes=CHECK,POST %s
++
++; Written order of the loop: load a, load b, MFMA, shift, store, loop counter.
++define amdgpu_kernel void @manual(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #0 {
++; CHECK-LABEL: manual:
++; CHECK:       .LBB0_1:
++;
++; ON:          global_load_dwordx2
++; ON:          global_load_dwordx2
++; ON:          v_mfma_f32_32x32x8_f16
++; ON:          v_lshlrev_b32_e32
++; ON:          global_store_dword
++; ON:          s_add_i32
++; ON-NEXT:     s_cmp_lt_u32
++; ON-NEXT:     s_cbranch_scc1 .LBB0_1
++;
++; OFF:         global_load_dwordx2
++; OFF:         global_load_dwordx2
++; OFF:         s_add_i32
++; OFF:         global_store_dword
++; OFF:         v_mfma_f32_32x32x8_f16
++; OFF-NEXT:    s_cbranch_scc1 .LBB0_1
++;
++; PRE:         v_mfma_f32_32x32x8_f16
++; PRE:         s_add_i32
++; PRE:         global_store_dword
++; PRE:         s_cbranch_scc1 .LBB0_1
++;
++; POST:        global_store_dword
++; POST:        v_mfma_f32_32x32x8_f16
++; POST-NEXT:   s_cbranch_scc1 .LBB0_1
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %acc = phi <16 x float> [ zeroinitializer, %entry ], [ %acc.next, %loop ]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b = load <4 x half>, ptr addrspace(1) %gb
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %z = shl i32 %y, 3
++  %gz = getelementptr i32, ptr addrspace(1) %pc, i32 %tid
++  store volatile i32 %z, ptr addrspace(1) %gz
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++; The mode is per function: the same body without the attribute is scheduled
++; as usual even when the switch is on.
++define amdgpu_kernel void @auto(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc, i32 %n) #1 {
++; CHECK-LABEL: auto:
++; CHECK:       .LBB1_1:
++; ON:          global_store_dword
++; ON:          v_mfma_f32_32x32x8_f16
++; ON-NEXT:     s_cbranch_scc1 .LBB1_1
++; OFF:         global_store_dword
++; OFF:         v_mfma_f32_32x32x8_f16
++; OFF-NEXT:    s_cbranch_scc1 .LBB1_1
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
++  %acc = phi <16 x float> [ zeroinitializer, %entry ], [ %acc.next, %loop ]
++  %o = add i32 %i, %tid
++  %ga = getelementptr <4 x half>, ptr addrspace(1) %pa, i32 %o
++  %a = load <4 x half>, ptr addrspace(1) %ga
++  %y = xor i32 %o, 5
++  %gb = getelementptr <4 x half>, ptr addrspace(1) %pb, i32 %y
++  %b = load <4 x half>, ptr addrspace(1) %gb
++  %acc.next = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %acc, i32 0, i32 0, i32 0)
++  %z = shl i32 %y, 3
++  %gz = getelementptr i32, ptr addrspace(1) %pc, i32 %tid
++  store volatile i32 %z, ptr addrspace(1) %gz
++  %i.next = add i32 %i, 1
++  %c = icmp ult i32 %i.next, %n
++  br i1 %c, label %loop, label %exit
++
++exit:
++  store <16 x float> %acc.next, ptr addrspace(1) %pc
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-postra-sink.mir b/llvm/test/CodeGen/AMDGPU/fly-region-modes-postra-sink.mir
+new file mode 100644
+index 000000000..a1cf692c2
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-postra-sink.mir
+@@ -0,0 +1,41 @@
++# FlyDSL region modes: sinking of copies after register allocation leaves
++# manual-mode code where it was written. The copy is used only in bb.1.
++#
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink -amdgpu-fly-region-modes %s -o - | FileCheck --check-prefixes=CHECK,KEPT %s
++# Switch off, or the sink fence dropped (mask 55): sunk as in any function.
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=55 %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++
++--- |
++  define void @manual_postra_sink() "amdgpu-fly-region-mode"="manual" {
++    ret void
++  }
++---
++name:            manual_postra_sink
++tracksRegLiveness: true
++body:             |
++  ; CHECK-LABEL: name: manual_postra_sink
++  ; CHECK:       bb.0:
++  ; KEPT:          $vgpr1 = COPY $vgpr0
++  ; SUNK-NOT:      COPY
++  ; CHECK:       bb.1:
++  ; KEPT-NOT:      COPY
++  ; SUNK:          $vgpr1 = COPY $vgpr0
++  ; CHECK:       bb.2:
++  bb.0:
++    successors: %bb.1, %bb.2
++    liveins: $vgpr0, $sgpr0
++
++    renamable $vgpr1 = COPY $vgpr0
++    S_CMP_EQ_U32 $sgpr0, 0, implicit-def $scc
++    S_CBRANCH_SCC1 %bb.2, implicit $scc
++
++  bb.1:
++    successors: %bb.2
++    liveins: $vgpr1
++
++    S_NOP 0, implicit $vgpr1
++
++  bb.2:
++    S_ENDPGM 0
++...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-remat.mir b/llvm/test/CodeGen/AMDGPU/fly-region-modes-remat.mir
+new file mode 100644
+index 000000000..a62d72cff
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-remat.mir
+@@ -0,0 +1,102 @@
++# FlyDSL region modes: the pre-RA scheduler's rematerialization stage moves a
++# defining instruction into the block of its use. It must not do that to
++# manual-mode code. Both functions are limited to 14 VGPRs, so the stage
++# wants to sink the three rematerializable definitions (the ones that do not
++# define $m0) from bb.0 into bb.1.
++#
++# RUN: llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule -amdgpu-fly-region-modes %s -o - | FileCheck --check-prefixes=CHECK,KEPT %s
++# Switch off, or the sink fence dropped (mask 55): the manual function is treated like the other one.
++# RUN: llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++# RUN: llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=55 %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++
++--- |
++  define void @auto() "amdgpu-num-vgpr"="14" {
++    ret void
++  }
++  define void @manual() "amdgpu-num-vgpr"="14" "amdgpu-fly-region-mode"="manual" {
++    ret void
++  }
++---
++name:            auto
++tracksRegLiveness: true
++machineFunctionInfo:
++  isEntryFunction: true
++body:             |
++  ; CHECK-LABEL: name: auto
++  ; CHECK:       bb.0:
++  ; CHECK-NOT:     V_CVT_I32_F64_e32 13,
++  ; CHECK:       bb.1:
++  ; CHECK:         V_CVT_I32_F64_e32 13,
++  ; CHECK:         S_ENDPGM 0
++  bb.0:
++    successors: %bb.1
++
++    %0:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 0, implicit $exec, implicit $mode, implicit-def $m0
++    %1:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 1, implicit $exec, implicit $mode, implicit-def $m0
++    %2:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 2, implicit $exec, implicit $mode, implicit-def $m0
++    %3:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 3, implicit $exec, implicit $mode, implicit-def $m0
++    %4:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 4, implicit $exec, implicit $mode, implicit-def $m0
++    %5:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 5, implicit $exec, implicit $mode, implicit-def $m0
++    %6:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 6, implicit $exec, implicit $mode, implicit-def $m0
++    %7:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 7, implicit $exec, implicit $mode, implicit-def $m0
++    %8:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 8, implicit $exec, implicit $mode, implicit-def $m0
++    %9:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 9, implicit $exec, implicit $mode, implicit-def $m0
++    %10:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 10, implicit $exec, implicit $mode, implicit-def $m0
++    %11:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 11, implicit $exec, implicit $mode, implicit-def $m0
++    %12:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 12, implicit $exec, implicit $mode, implicit-def $m0
++    %13:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 13, implicit $exec, implicit $mode
++    %14:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 14, implicit $exec, implicit $mode
++    %15:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 15, implicit $exec, implicit $mode
++
++  bb.1:
++
++    S_NOP 0, implicit %0,   implicit %1,   implicit %2,   implicit %3,   implicit %4
++    S_NOP 0, implicit %5,   implicit %6,   implicit %7,   implicit %8,   implicit %9
++    S_NOP 0, implicit %10,  implicit %11,  implicit %12,  implicit %13,  implicit %14
++    S_NOP 0, implicit %15
++    S_ENDPGM 0
++...
++---
++name:            manual
++tracksRegLiveness: true
++machineFunctionInfo:
++  isEntryFunction: true
++body:             |
++  ; CHECK-LABEL: name: manual
++  ; CHECK:       bb.0:
++  ; KEPT:          V_CVT_I32_F64_e32 13,
++  ; KEPT-NEXT:     V_CVT_I32_F64_e32 14,
++  ; KEPT-NEXT:     V_CVT_I32_F64_e32 15,
++  ; SUNK-NOT:      V_CVT_I32_F64_e32 13,
++  ; CHECK:       bb.1:
++  ; KEPT-NOT:      V_CVT_I32_F64_e32
++  ; SUNK:          V_CVT_I32_F64_e32 13,
++  ; CHECK:         S_ENDPGM 0
++  bb.0:
++    successors: %bb.1
++
++    %0:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 0, implicit $exec, implicit $mode, implicit-def $m0
++    %1:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 1, implicit $exec, implicit $mode, implicit-def $m0
++    %2:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 2, implicit $exec, implicit $mode, implicit-def $m0
++    %3:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 3, implicit $exec, implicit $mode, implicit-def $m0
++    %4:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 4, implicit $exec, implicit $mode, implicit-def $m0
++    %5:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 5, implicit $exec, implicit $mode, implicit-def $m0
++    %6:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 6, implicit $exec, implicit $mode, implicit-def $m0
++    %7:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 7, implicit $exec, implicit $mode, implicit-def $m0
++    %8:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 8, implicit $exec, implicit $mode, implicit-def $m0
++    %9:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 9, implicit $exec, implicit $mode, implicit-def $m0
++    %10:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 10, implicit $exec, implicit $mode, implicit-def $m0
++    %11:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 11, implicit $exec, implicit $mode, implicit-def $m0
++    %12:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 12, implicit $exec, implicit $mode, implicit-def $m0
++    %13:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 13, implicit $exec, implicit $mode
++    %14:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 14, implicit $exec, implicit $mode
++    %15:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 15, implicit $exec, implicit $mode
++
++  bb.1:
++
++    S_NOP 0, implicit %0,   implicit %1,   implicit %2,   implicit %3,   implicit %4
++    S_NOP 0, implicit %5,   implicit %6,   implicit %7,   implicit %8,   implicit %9
++    S_NOP 0, implicit %10,  implicit %11,  implicit %12,  implicit %13,  implicit %14
++    S_NOP 0, implicit %15
++    S_ENDPGM 0
++...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-sink.mir b/llvm/test/CodeGen/AMDGPU/fly-region-modes-sink.mir
+new file mode 100644
+index 000000000..ff91baf11
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-sink.mir
+@@ -0,0 +1,43 @@
++# FlyDSL region modes: machine sinking leaves manual-mode code where it was
++# written. The add is used only in bb.1.
++#
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=machine-sink -amdgpu-fly-region-modes %s -o - | FileCheck --check-prefixes=CHECK,KEPT %s
++# Switch off, or the sink fence dropped (mask 55): sunk as in any function.
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=machine-sink %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=machine-sink -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=55 %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++
++--- |
++  define void @manual_sink() "amdgpu-fly-region-mode"="manual" {
++    ret void
++  }
++---
++name:            manual_sink
++tracksRegLiveness: true
++body:             |
++  ; CHECK-LABEL: name: manual_sink
++  ; CHECK:       bb.0:
++  ; KEPT:          V_ADD_U32_e64
++  ; SUNK-NOT:      V_ADD_U32_e64
++  ; CHECK:       bb.1:
++  ; KEPT-NOT:      V_ADD_U32_e64
++  ; SUNK:          V_ADD_U32_e64
++  ; CHECK:       bb.2:
++  bb.0:
++    successors: %bb.1, %bb.2
++    liveins: $vgpr0, $sgpr0
++
++    %0:vgpr_32 = COPY $vgpr0
++    %1:sreg_32 = COPY $sgpr0
++    %2:vgpr_32 = V_ADD_U32_e64 %0, %0, 0, implicit $exec
++    S_CMP_EQ_U32 %1, 0, implicit-def $scc
++    S_CBRANCH_SCC1 %bb.2, implicit $scc
++    S_BRANCH %bb.1
++
++  bb.1:
++    successors: %bb.2
++
++    S_NOP 0, implicit %2
++
++  bb.2:
++    S_ENDPGM 0
++...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll b/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll
+new file mode 100644
+index 000000000..c8ce8398e
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll
+@@ -0,0 +1,77 @@
++; FlyDSL region modes: in manual-mode code two instructions are not fused into
++; one dual-issue instruction. What the author wrote as four instructions stays
++; four, in the order written; the same code outside a region is still paired.
++;
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=FENCED %s
++;
++; Without region modes the markers are comments and the pairs are formed
++; between them too.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 < %s | FileCheck --check-prefixes=PAIRED %s
++
++; FENCED-LABEL: manual:
++; FENCED:       ; fly_region_begin id(1) flags(1)
++; FENCED-NOT:   v_dual_
++; FENCED:       v_add_nc_u32
++; FENCED-NOT:   v_dual_
++; FENCED:       v_lshlrev_b32
++; FENCED-NOT:   v_dual_
++; FENCED:       v_and_b32
++; FENCED-NOT:   v_dual_
++; FENCED:       v_add_nc_u32
++; FENCED-NOT:   v_dual_
++; FENCED:       ; fly_region_end id(1)
++;
++; PAIRED-LABEL: manual:
++; PAIRED:       ; fly_region_begin id(1) flags(1)
++; PAIRED:       v_dual_
++; PAIRED:       ; fly_region_end id(1)
++define amdgpu_kernel void @manual(ptr addrspace(1) %p, ptr addrspace(1) %q) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gp = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %a = load i32, ptr addrspace(1) %gp
++  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %b = load i32, ptr addrspace(1) %gq
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %w = add i32 %a, 7
++  %x = shl i32 %b, 3
++  %y = and i32 %a, 255
++  %z = add i32 %b, 9
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %g1 = getelementptr i32, ptr addrspace(1) %gp, i32 1024
++  store i32 %w, ptr addrspace(1) %g1
++  %g2 = getelementptr i32, ptr addrspace(1) %gp, i32 2048
++  store i32 %x, ptr addrspace(1) %g2
++  %g3 = getelementptr i32, ptr addrspace(1) %gp, i32 3072
++  store i32 %y, ptr addrspace(1) %g3
++  %g4 = getelementptr i32, ptr addrspace(1) %gp, i32 4096
++  store i32 %z, ptr addrspace(1) %g4
++  ret void
++}
++
++; FENCED-LABEL: auto:
++; FENCED:       v_dual_
++define amdgpu_kernel void @auto(ptr addrspace(1) %p, ptr addrspace(1) %q) #1 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gp = getelementptr i32, ptr addrspace(1) %p, i32 %tid
++  %a = load i32, ptr addrspace(1) %gp
++  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
++  %b = load i32, ptr addrspace(1) %gq
++  %w = add i32 %a, 7
++  %x = shl i32 %b, 3
++  %y = and i32 %a, 255
++  %z = add i32 %b, 9
++  %g1 = getelementptr i32, ptr addrspace(1) %gp, i32 1024
++  store i32 %w, ptr addrspace(1) %g1
++  %g2 = getelementptr i32, ptr addrspace(1) %gp, i32 2048
++  store i32 %x, ptr addrspace(1) %g2
++  %g3 = getelementptr i32, ptr addrspace(1) %gp, i32 3072
++  store i32 %y, ptr addrspace(1) %g3
++  %g4 = getelementptr i32, ptr addrspace(1) %gp, i32 4096
++  store i32 %z, ptr addrspace(1) %g4
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
++attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+index c6e68996b..f3b79bf9f 100644
+--- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+@@ -813,6 +813,37 @@ def ROCDL_IglpOpt : ROCDL_ConcreteNonMemIntrOp<"iglp.opt", [], 0, [0], ["variant
+   }];
+ }
+ 
++def ROCDL_FlyRegionBegin
++  : ROCDL_ConcreteNonMemIntrOp<"fly.region.begin", [], 0, [0, 1], ["id", "flags"]>,
++    Arguments<(ins I32Attr:$id, I32Attr:$flags)> {
++  let assemblyFormat = "$id `,` $flags attr-dict";
++  let description = [{
++    Begin of a FlyDSL region: the code up to the `rocdl.fly.region.end` with
++    the same id, in one basic block or over several blocks and around other
++    regions. Bit 0 of the flags makes the instruction order between the
++    markers final.
++
++    Example:
++    ```mlir
++    rocdl.fly.region.begin 3, 1
++    ```
++  }];
++}
++
++def ROCDL_FlyRegionEnd
++  : ROCDL_ConcreteNonMemIntrOp<"fly.region.end", [], 0, [0], ["id"]>,
++    Arguments<(ins I32Attr:$id)> {
++  let assemblyFormat = "$id attr-dict";
++  let description = [{
++    End of the FlyDSL region with this id.
++
++    Example:
++    ```mlir
++    rocdl.fly.region.end 3
++    ```
++  }];
++}
++
+ def ROCDL_ScheduleBankOp : ROCDL_IntrOp<"sched.bank", [], [0],
+     [AllTypesMatch<["res", "value"]>], 1, 0, 0, 0, [], []>,
+   Arguments<(ins LLVM_Type:$value, I32Attr:$bank,
