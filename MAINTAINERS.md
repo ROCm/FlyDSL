@@ -15,7 +15,6 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 ## Core maintainers
 
 * Felix Li (coderfeli)
-* Phil-amd
 * Feng Shijie (sjfeng1999)
 * Lixun Zhang (zhanglx13)
 
