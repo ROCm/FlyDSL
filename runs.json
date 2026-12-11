@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-11T07:52:00Z",
+ "updated": "2026-12-11T09:23:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -41,12 +41,24 @@
    "event": "pull_request",
    "title": "[ROCDL] Move cvt_pk_bf16_f32 from inline_asm.py to universal.py",
    "status": "completed",
-   "conclusion": "failure",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227",
    "created_at": "2026-12-11T05:38:03Z",
-   "updated_at": "2026-12-11T07:48:44Z",
+   "updated_at": "2026-12-11T09:21:18Z",
    "actor": "jhinpan",
    "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-11T08:45:41Z",
+     "completed_at": "2026-12-11T09:21:17Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227/job/149854920229",
+     "machine": "gbt350-odcdh2-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
@@ -54,7 +66,7 @@
      "conclusion": "success",
      "started_at": "2026-12-11T06:25:13Z",
      "completed_at": "2026-12-11T07:42:08Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227/job/149778766200"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227/job/149854922297"
     },
     {
      "runner": "linux-flydsl-navi-2",
@@ -63,16 +75,7 @@
      "conclusion": "success",
      "started_at": "2026-12-11T06:11:58Z",
      "completed_at": "2026-12-11T06:27:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227/job/149778766205"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-11T07:38:42Z",
-     "completed_at": "2026-12-11T07:48:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227/job/149778766211"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48722133227/job/149854922615"
     }
    ]
   },
