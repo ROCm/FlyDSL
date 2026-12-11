@@ -6,14 +6,14 @@
 *                                   @coderfeli @sjfeng1999 @zhanglx13
 
 # Fly dialect and C++ core
-/include/                           @sjfeng1999 @Phil-amd @jli-melchior
-/lib/                               @sjfeng1999 @Phil-amd @jli-melchior
-/python/mlir_flydsl/                @sjfeng1999 @Phil-amd @jli-melchior
-/tools/                             @sjfeng1999 @Phil-amd @jli-melchior
-/CMakeLists.txt                     @sjfeng1999 @Phil-amd @jli-melchior
+/include/                           @sjfeng1999 @xudoyuan
+/lib/                               @sjfeng1999 @xudoyuan
+/python/mlir_flydsl/                @sjfeng1999 @xudoyuan
+/tools/                             @sjfeng1999 @xudoyuan
+/CMakeLists.txt                     @sjfeng1999 @xudoyuan
 
 # Python DSL, compiler pipeline, runtime
-/python/flydsl/expr/                @sjfeng1999 @jli-melchior
+/python/flydsl/expr/                @coderfeli @sjfeng1999
 /python/flydsl/compiler/            @sjfeng1999 @jli-melchior
 /python/flydsl/runtime/             @Phil-amd @sjfeng1999
 /python/flydsl/autotune.py          @Phil-amd @jhinpan @sjfeng1999
@@ -36,7 +36,7 @@
 
 # Tests: reviewed by the owners of the code under test. Kernel tests are matched by
 # file name; MoE comes after GEMM and topk_gating after softmax, so MoE tests go to the MoE owners.
-/tests/                             @sjfeng1999 @Phil-amd @jli-melchior
+/tests/                             @coderfeli @sjfeng1999 @xudoyuan
 /tests/kernels/*gemm*               @coderfeli @solinzby1
 /tests/kernels/*moe*                @yadaish @binding7012
 /tests/kernels/*attn*               @yanguahe @binding7012 @fsx950223

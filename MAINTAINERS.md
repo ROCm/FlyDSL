@@ -24,15 +24,15 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `include/`, `lib/`, `python/mlir_flydsl/`, `tools/`, `CMakeLists.txt`
 
-* Maintainers: jli-melchior, Phil-amd, sjfeng1999
-* Reviewers: coderfeli, xudoyuan
+* Maintainers: sjfeng1999, xudoyuan
+* Reviewers: coderfeli, jli-melchior, Phil-amd
 
 ### Python DSL (`flydsl.expr`)
 
 `python/flydsl/expr/`
 
-* Maintainers: jli-melchior, sjfeng1999
-* Reviewers: aoli26, coderfeli, xudoyuan
+* Maintainers: coderfeli, sjfeng1999
+* Reviewers: aoli26, jli-melchior, xudoyuan
 
 ### Compiler pipeline and JIT
 
@@ -111,7 +111,7 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 Changes to tests are reviewed by the maintainers of the module under test.
 [`.github/CODEOWNERS`](.github/CODEOWNERS) maps kernel tests in `tests/kernels/` to
 the kernel module by file name; other tests go to the Fly dialect and Python DSL
-maintainers (jli-melchior, Phil-amd, sjfeng1999).
+maintainers (coderfeli, sjfeng1999, xudoyuan).
 
 ### Everything else
 
