@@ -67,15 +67,15 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `kernels/moe/`, `kernels/mega_moe/`, `kernels/mega_moe_tp/`
 
-* Maintainers: coderfeli, Phil-amd
+* Maintainers: yadaish, binding7012
 * Reviewers: aoli26, GwilliamHu, xudoyuan, Yaowu-Xiong
 
 ### Attention kernels
 
 `kernels/attention/`
 
-* Maintainers: Phil-amd, fsx950223
-* Reviewers: binding7012, coderfeli, JohnQin-llm
+* Maintainers: yanguahe, binding7012, fsx950223
+* Reviewers: coderfeli, JohnQin-llm
 
 ### Normalization and other kernels
 

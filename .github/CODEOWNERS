@@ -22,10 +22,10 @@
 
 # Kernels
 /kernels/gemm/                      @coderfeli @solinzby1
-/kernels/moe/                       @coderfeli @Phil-amd
-/kernels/mega_moe/                  @coderfeli @Phil-amd
-/kernels/mega_moe_tp/               @coderfeli @Phil-amd
-/kernels/attention/                 @Phil-amd @fsx950223
+/kernels/moe/                       @yadaish @binding7012
+/kernels/mega_moe/                  @yadaish @binding7012
+/kernels/mega_moe_tp/               @yadaish @binding7012
+/kernels/attention/                 @yanguahe @binding7012 @fsx950223
 /kernels/norm/                      @jhinpan @Phil-amd
 /kernels/conv/                      @jhinpan @Phil-amd
 /kernels/common/                    @jhinpan @Phil-amd
