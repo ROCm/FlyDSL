@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-11T09:29:23Z",
+ "updated": "2026-12-11T12:31:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48782806282,
+   "pr": 1612,
+   "commit": "f63e9bfc41d2cb1d410dabf792d50f8acdaf4390",
+   "branch": "jruan/fx-setprio-inc-wg",
+   "event": "pull_request",
+   "title": "[ROCDL] Add fx.rocdl.s_setprio_inc_wg",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48782806282",
+   "created_at": "2026-12-11T12:29:15Z",
+   "updated_at": "2026-12-11T12:29:36Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 48739486866,
    "pr": 1612,
@@ -1540,52 +1555,6 @@
    "updated_at": "2026-12-07T21:20:18Z",
    "actor": "dependabot[bot]",
    "jobs": []
-  },
-  {
-   "run_id": 47921516334,
-   "pr": null,
-   "commit": "a7669fe0ae3fc4ce12f97e506765feeb8c3d1f72",
-   "branch": "main",
-   "event": "push",
-   "title": "chore: add security scanning workflows (#1192)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334",
-   "created_at": "2026-12-07T21:19:11Z",
-   "updated_at": "2026-12-07T22:58:37Z",
-   "actor": "haribabug",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T21:36:12Z",
-     "completed_at": "2026-12-07T22:11:12Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334/job/146996617690",
-     "machine": "gbt350-odcdh2-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T21:36:05Z",
-     "completed_at": "2026-12-07T22:58:36Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334/job/146996617873"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T21:45:50Z",
-     "completed_at": "2026-12-07T21:53:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921516334/job/146996617900"
-    }
-   ]
   }
  ]
 }
