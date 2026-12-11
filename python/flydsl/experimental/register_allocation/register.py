@@ -313,20 +313,16 @@ def register_value(
         raise ValueError("start_idx must be a nonnegative int32 register class index")
 
     ir_value = as_ir_value(value)
-    if not hasattr(ir_value.type, "address_space"):
-        result = fly.register_value(
-            ir_value, register_class=register_class.ir_attr(), start_idx=start_idx, bit_offset=0
-        )
-        return result if isinstance(value, ir.Value) else as_dsl_value(result, value)
-
-    # A target address space is a resource held in registers, such as an AMD
-    # buffer descriptor; the generic ones are memory.
-    if isinstance(address_space_from_attr(ir_value.type.address_space), AddressSpace):
-        raise ValueError(
-            "register_value requires an SSA value or a buffer resource; place register memory with register_place"
-        )
-    is_tensor = isinstance(ir_value.type, fly.MemRefType)
-    pointer = fly.get_iter(ir_value) if is_tensor else ir_value
+    pointer, is_tensor = ir_value, False
+    if hasattr(ir_value.type, "address_space"):
+        # A target address space is a resource held in registers, such as an AMD
+        # buffer descriptor; the generic ones are memory.
+        if isinstance(address_space_from_attr(ir_value.type.address_space), AddressSpace):
+            raise ValueError(
+                "register_value requires an SSA value or a buffer resource; place register memory with register_place"
+            )
+        is_tensor = isinstance(ir_value.type, fly.MemRefType)
+        pointer = fly.get_iter(ir_value) if is_tensor else ir_value
     result = fly.register_value(pointer, register_class=register_class.ir_attr(), start_idx=start_idx, bit_offset=0)
     if is_tensor:
         result = fly.make_view(result, fly.get_layout(ir_value))

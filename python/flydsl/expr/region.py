@@ -25,7 +25,7 @@ from typing import Literal
 
 from .._mlir import ir
 from ..utils import env
-from .meta import _frame_position, _is_framework_file, capture_user_location
+from .meta import _frame_position, _is_framework_file
 
 __all__ = ["region"]
 
@@ -124,18 +124,6 @@ def check_switch_names(compile_hints: dict, bases) -> None:
         warnings.warn(RegionWarning(text), stacklevel=2)
 
 
-def _mode_from(switches: list, base: str, written) -> str:
-    """The mode under ``switches`` (as :func:`_switches` gives them) of the region written as ``base``."""
-    modes = {}
-    for _source, named in switches:
-        modes.update(named)
-    if base in modes:
-        return modes[base]
-    if modes.get("*") == "auto" or not written:
-        return modes.get("*", "auto")
-    return written
-
-
 def kernel_mode(compile_hints: dict) -> str:
     """A kernel's default mode: ``"auto"`` or ``"manual"``."""
     return resolve_modes(compile_hints).get("*", "auto")
@@ -192,13 +180,6 @@ def kernel_regions(func_op) -> list:
     return json.loads(ir.StringAttr(func_op.attributes[REGIONS_ATTR]).value)
 
 
-def _user_places() -> list:
-    """Where the statement being traced is written: ``[(file, line, column), ...]``, innermost first."""
-    from ..compiler.diagnostics import location_chain
-
-    return [(frame.filename, frame.line, frame.col) for frame in location_chain(capture_user_location())]
-
-
 def _enclosing_kernel():
     op = ir.InsertionPoint.current.block.owner.operation
     while op is not None:
@@ -246,9 +227,12 @@ class region:
     def __enter__(self):
         from ..compiler.kernel_function import CompilationContext
 
-        hints = CompilationContext.get_compile_hints()
-        default = kernel_mode(hints)
-        self.mode = _mode_from(_switches(hints), self.base_name, self.declared)
+        modes = resolve_modes(CompilationContext.get_compile_hints())
+        default = modes.get("*", "auto")
+        if self.base_name in modes:
+            self.mode = modes[self.base_name]
+        else:
+            self.mode = default if modes.get("*") == "auto" or not self.declared else self.declared
         stack = _open_regions()
         outer = stack[-1] if stack else None
         if self.mode == "auto" and (outer.mode if outer is not None else default) == "manual":

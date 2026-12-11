@@ -421,12 +421,6 @@ def _cured(lines: Sequence[str], seen: set) -> List[str]:
     return out
 
 
-def _relocated_lines(texts: Sequence[str]) -> Tuple[int, List[str]]:
-    """``(number of addresses, one line per text)``: an address is named as one, where it was emitted is the text's."""
-    lines = [f"  address: {text}" if _ADDRESS.search(text) else f"  {text}" for text in texts]
-    return sum(1 for text in texts if _ADDRESS.search(text)), lines
-
-
 def _violation_lines(items: Sequence[object]) -> List[str]:
     out = []
     for item in items:
@@ -558,10 +552,9 @@ def check_written(report: dict, written: Optional[Mapping[int, Mapping[str, int]
     """
     if not written or "accesses" not in report:
         return
-    reached: Dict[Tuple[int, str], int] = {}
+    reached: Counter = Counter()
     for item in report["accesses"]:
-        key = (item["region"], item["kind"])
-        reached[key] = reached.get(key, 0) + item["count"]
+        reached[(item["region"], item["kind"])] += item["count"]
     parts = region_parts(report)
     lines = []
     for rid in sorted(written):
@@ -664,9 +657,11 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         )
 
     def moved(head, texts):
-        addresses, rows = _relocated_lines([named(text) for text in texts])
+        texts = [named(text) for text in texts]
+        addresses = sum(1 for text in texts if _ADDRESS.search(text))
         tail = f"; {addresses} of the {len(texts)} form an address:" if addresses else ":"
-        return [f"  {head}{tail}", *(f"  {row}" for row in rows)]
+        rows = (f"    address: {text}" if _ADDRESS.search(text) else f"    {text}" for text in texts)
+        return [f"  {head}{tail}", *rows]
 
     out, dead = [], []
     unplaced = [text for text in report.get("relocated") or [] if not _RELOCATED.search(text)]
@@ -679,9 +674,7 @@ def _allowed_lines(report: dict, listing: bool) -> List[str]:
         unscoped = region.get("unscoped_lds_loads") or []
         dead.extend(_lds_load_line(region, item) for item in unscoped if item.get("cause") in _LDS_LOAD_CAUSES)
         if removed:
-            kinds: Dict[str, int] = {}
-            for item in removed:
-                kinds[item.get("ir") or "?"] = kinds.get(item.get("ir") or "?", 0) + 1
+            kinds = Counter(item.get("ir") or "?" for item in removed)
             text = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
             out.append(f"  {_label(region)}: {len(removed)} instructions folded or merged away: {text}")
             if listing:
@@ -779,8 +772,7 @@ def enforce(
     check_complete(report, regions or {}, kernel_mode)
     # One error with everything that is wrong, so that one compile tells the author all of it.
     problems = []
-    checks = (check_report, lambda rep: check_written(rep, written))
-    for check in checks:
+    for check in (check_report, lambda rep: check_written(rep, written)):
         try:
             check(report)
         except RegionError as exc:

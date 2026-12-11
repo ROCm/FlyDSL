@@ -538,14 +538,13 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
     llvm_opts = compile_hints.get("llvm_options")
     if llvm_opts:
         backend.check_llvm_options(llvm_opts)
-    internal = current_internal_llvm_options()
-    if internal:
-        llvm_opts = {**(llvm_opts or {}), **internal}
     required = backend.required_llvm_options(module, compile_hints=compile_hints)
-    if required:
-        # A switch the compile needs overrides the same key set by internal_llvm_options.
-        llvm_opts = {**(llvm_opts or {}), **required}
+    # A switch the compile needs overrides the same key set by internal_llvm_options.
+    added = {**current_internal_llvm_options(), **required}
+    if added:
+        llvm_opts = {**(llvm_opts or {}), **added}
     regions = dict(
+        required_llvm_opts=tuple(required),
         region_kernels=backend.region_kernels(module, compile_hints=compile_hints) if module is not None else None,
         region_report_opt=backend.region_report_llvm_option,
         region_accesses=getattr(backend, "region_accesses", None),
@@ -566,7 +565,6 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
             binary_fragment=binary_fragment,
             llvm_opts=llvm_opts,
             external=True,
-            required_llvm_opts=tuple(required),
             **regions,
         )
 
@@ -577,7 +575,6 @@ def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, module=None) -
         binary_fragment=fragments[-1],
         llvm_opts=llvm_opts,
         external=False,
-        required_llvm_opts=tuple(required),
         **regions,
     )
 
@@ -834,20 +831,17 @@ class MlirCompiler:
         # The loads and stores written in each region are counted behind the conversion to ROCDL,
         # before the passes that merge identical loads and delete unused ones.
         counts = []
-        if config.region_kernels and config.region_accesses:
-
-            def _count(counted_module):
-                config.region_written = config.region_accesses(counted_module)
-
-            counts.append(("convert-fly-to-rocdl", _count))
         config.region_lds_found = None
-        if config.region_kernels and config.region_lds_loads:
+        if config.region_kernels and (config.region_accesses or config.region_lds_loads):
 
-            def _lds(rocdl_module):
-                config.region_lds_found = config.region_lds_loads(rocdl_module)
+            def _rocdl(rocdl_module):
+                if config.region_accesses:
+                    config.region_written = config.region_accesses(rocdl_module)
+                if config.region_lds_loads:
+                    config.region_lds_found = config.region_lds_loads(rocdl_module)
 
-            counts.append(("convert-fly-to-rocdl", _lds))
-            if config.region_lds_variables:
+            counts.append(("convert-fly-to-rocdl", _rocdl))
+            if config.region_lds_loads and config.region_lds_variables:
 
                 def _variables(handed_module):
                     # The variables LLVM gets: one whose address is taken but not used is deleted by then.

@@ -766,24 +766,16 @@ private:
         ArrayRef<int64_t>{1});
   }
 
-  /// The allocations that the op `scope` stores to, also inside its nested
-  /// regions.
-  void collectStoredRoots(Operation *scope, DenseSet<MakePtrOp> &roots) {
-    scope->walk([&](Operation *op) {
-      if (auto storeOp = dyn_cast<PtrStoreOp>(op)) {
-        if (auto slot = getPromotedSlot(storeOp.getPtr()))
-          roots.insert(slot->first);
-      }
-    });
-  }
-
   /// Sets `state` after a region op to the values it carries out, which start
   /// at `results[base]` in the order of `touchedRoots`. An allocation the op
   /// only reads keeps the value it had before the op.
   void takeCarriedResults(Operation *oldOp, ArrayRef<MakePtrOp> touchedRoots, ValueRange results,
                           unsigned base, RegMem2VectorSSAMap &state) {
     DenseSet<MakePtrOp> stored;
-    collectStoredRoots(oldOp, stored);
+    oldOp->walk([&](PtrStoreOp storeOp) {
+      if (auto slot = getPromotedSlot(storeOp.getPtr()))
+        stored.insert(slot->first);
+    });
     for (auto it : llvm::enumerate(touchedRoots)) {
       if (stored.contains(it.value()))
         state[it.value()] = cast<VectorValue>(results[base + it.index()]);

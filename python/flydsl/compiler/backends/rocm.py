@@ -475,20 +475,14 @@ class RocmBackend(BaseBackend):
         A kernel is in it when its default mode is ``"manual"`` or it declares
         a region.
         """
-        from ..._mlir import ir as _ir
         from ...expr.region import kernel_regions
 
         mode = kernel_region_mode(compile_hints)
         kernels = {}
-        with module.context:
-            for func_op in _iter_gpu_kernel_funcs(module):
-                regions = kernel_regions(func_op)
-                if mode != "manual" and not regions:
-                    continue
-                kernels[_ir.StringAttr(func_op.attributes["sym_name"]).value] = {
-                    "mode": mode,
-                    "regions": regions,
-                }
+        for symbol, func_op, _lds in _kernel_funcs(module):
+            regions = kernel_regions(func_op)
+            if mode == "manual" or regions:
+                kernels[symbol] = {"mode": mode, "regions": regions}
         return kernels
 
     def region_accesses(self, module) -> dict:
@@ -504,18 +498,15 @@ class RocmBackend(BaseBackend):
         reads before the code generator sees either, so its report cannot name
         them: ``region_report.check_written`` compares these counts with it.
         """
-        from ..._mlir import ir as _ir
-
         counts = {}
-        with module.context:
-            for func_op in _iter_gpu_kernel_funcs(module):
-                found: list = []
-                _collect_ops(func_op.regions, [], _pick_access, found)
-                per_region: dict = {}
-                for region_id, kind in found:
-                    kinds = per_region.setdefault(region_id, {})
-                    kinds[kind] = kinds.get(kind, 0) + 1
-                counts[_ir.StringAttr(func_op.attributes["sym_name"]).value] = per_region
+        for symbol, func_op, _lds in _kernel_funcs(module):
+            found: list = []
+            _collect_ops(func_op.regions, [], _pick_access, found)
+            per_region: dict = {}
+            for region_id, kind in found:
+                kinds = per_region.setdefault(region_id, {})
+                kinds[kind] = kinds.get(kind, 0) + 1
+            counts[symbol] = per_region
         return counts
 
     def region_lds_loads(self, module) -> dict:
@@ -767,17 +758,12 @@ def _lds_variables_used(func_op, lds: set) -> int:
     """How many LDS variables the function takes the address of."""
     from ..._mlir import ir as _ir
 
-    used = set()
+    def pick(op, name):
+        return (_ir.FlatSymbolRefAttr(op.attributes["global_name"]).value,) if name == "llvm.mlir.addressof" else None
 
-    def visit(op):
-        if op.name == "llvm.mlir.addressof":
-            name = _ir.FlatSymbolRefAttr(op.attributes["global_name"]).value
-            if name in lds:
-                used.add(name)
-        return _ir.WalkResult.ADVANCE
-
-    func_op.operation.walk(visit, _ir.WalkOrder.PRE_ORDER)
-    return len(used)
+    found: list = []
+    _collect_ops(func_op.regions, [], pick, found)
+    return len({symbol for _rid, symbol in found if symbol in lds})
 
 
 def _is_variable_offset(value, lds: set) -> bool:

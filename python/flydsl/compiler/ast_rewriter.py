@@ -1297,13 +1297,14 @@ class InsertEmptyYieldForSCFFor(Transformer):
         dropped there without a sign. A count of 1 asks for no unrolling, which
         is what the loop gets, so it is not warned about.
         """
-        from ..expr.region import _user_places, current_mode
+        from ..expr.region import current_mode
+        from .diagnostics import location_chain
         from .region_report import RegionWarning
 
         if current_mode() != "manual":
             return
-        places = _user_places()
-        file, line = (places[0][0], places[0][1]) if places else ("<unknown>", 0)
+        frames = location_chain(capture_user_location())
+        file, line = (frames[0].filename, frames[0].line) if frames else ("<unknown>", 0)
         warnings.warn_explicit(
             RegionWarning(InsertEmptyYieldForSCFFor._UNROLL_IN_MANUAL.format(given=given)), RegionWarning, file, line
         )
