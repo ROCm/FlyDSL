@@ -1,0 +1,68 @@
+# Code owners for FlyDSL. GitHub requests a review from these maintainers when a PR touches
+# the matching paths. The later rule wins, so specific paths come after general ones.
+# Keep in sync with MAINTAINERS.md; roles and merge rules are in GOVERNANCE.md.
+
+# Fallback: core maintainers
+*                                   @coderfeli @sjfeng1999 @zhanglx13
+
+# Fly dialect and C++ core
+/include/                           @sjfeng1999 @xudoyuan
+/lib/                               @sjfeng1999 @xudoyuan
+/python/mlir_flydsl/                @sjfeng1999 @xudoyuan
+/tools/                             @sjfeng1999 @xudoyuan
+/CMakeLists.txt                     @sjfeng1999 @xudoyuan
+
+# Python DSL, compiler pipeline, runtime
+/python/flydsl/expr/                @coderfeli @sjfeng1999
+/python/flydsl/compiler/            @sjfeng1999 @jli-melchior
+/python/flydsl/runtime/             @Phil-amd @sjfeng1999
+/python/flydsl/autotune.py          @Phil-amd @jhinpan @sjfeng1999
+
+# LLVM pin and third-party
+/thirdparty/                        @jli-melchior @Phil-amd
+/cmake/                             @jli-melchior @Phil-amd
+
+# Kernels
+/kernels/gemm/                      @coderfeli @solinzby1
+/kernels/moe/                       @yadaish @binding7012
+/kernels/mega_moe/                  @yadaish @binding7012
+/kernels/mega_moe_tp/               @yadaish @binding7012
+/kernels/attention/                 @yanguahe @binding7012 @fsx950223
+/kernels/norm/                      @jhinpan @Phil-amd
+/kernels/conv/                      @jhinpan @Phil-amd
+/kernels/common/                    @jhinpan @Phil-amd
+/kernels/monokernel/                @jhinpan @Phil-amd
+/kernels/comm/                      @yanboshao @GwilliamHu
+
+# Tests: reviewed by the owners of the code under test. Kernel tests are matched by
+# file name; MoE comes after GEMM and topk_gating after softmax, so MoE tests go to the MoE owners.
+/tests/                             @coderfeli @sjfeng1999 @xudoyuan
+/tests/kernels/*gemm*               @coderfeli @solinzby1
+/tests/kernels/*moe*                @yadaish @binding7012
+/tests/kernels/*attn*               @yanguahe @binding7012 @fsx950223
+/tests/kernels/*mla*                @yanguahe @binding7012 @fsx950223
+/tests/kernels/*swa*                @yanguahe @binding7012 @fsx950223
+/tests/kernels/test_pa.py           @yanguahe @binding7012 @fsx950223
+/tests/kernels/*norm*               @jhinpan @Phil-amd
+/tests/kernels/*softmax*            @jhinpan @Phil-amd
+/tests/kernels/*topk_gating*        @yadaish @binding7012
+/tests/kernels/*conv*               @jhinpan @Phil-amd
+/tests/kernels/*monokernel*         @jhinpan @Phil-amd
+/tests/kernels/*allreduce*          @yanboshao @GwilliamHu
+/tests/kernels/*shmem*              @yanboshao @GwilliamHu
+/tests/kernels/*dispatch_combine*   @yanboshao @GwilliamHu
+/tests/kernels/*peer_buffer*        @yanboshao @GwilliamHu
+
+# CI, release, infrastructure
+/.github/                           @coderfeli @jhinpan
+/scripts/                           @coderfeli @jhinpan
+/setup.py                           @coderfeli @jhinpan
+/pyproject.toml                     @coderfeli @jhinpan
+
+# Documentation and governance
+/docs/                              @coderfeli @sjfeng1999
+/README.md                          @coderfeli @sjfeng1999
+/CONTRIBUTING.md                    @coderfeli @sjfeng1999
+/GOVERNANCE.md                      @coderfeli @sjfeng1999 @zhanglx13
+/MAINTAINERS.md                     @coderfeli @sjfeng1999 @zhanglx13
+/.github/CODEOWNERS                 @coderfeli @sjfeng1999 @zhanglx13

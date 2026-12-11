@@ -498,34 +498,10 @@ Examples:
 
 ### PR Description Template
 
-```markdown
-## Summary
-Brief description of changes.
-
-## Motivation
-Why is this change needed?
-
-## Changes
-- Detailed list of changes
-- Impact on existing code
-
-## Performance (if applicable)
-| Configuration | Before | After | Improvement |
-|---------------|--------|-------|-------------|
-| ...           | ...    | ...   | ...         |
-
-## Testing
-- [ ] Unit tests added/updated
-- [ ] Performance benchmarks run
-- [ ] Tested on MI300X
-
-## Dependencies
-- [ ] No new third-party dependencies added
-- [ ] If new dependencies added, justification provided
-
-## Breaking Changes
-List any breaking changes and migration guide.
-```
+GitHub fills in the PR description from
+[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Keep its
+sections (summary, motivation, changes, testing, performance, compatibility) and
+fill in the ones that apply.
 
 ### Commit Message Guidelines
 
@@ -543,12 +519,13 @@ In particular:
 
 ### Code Review Process
 
-1. **Initial Review**: A maintainer will review within 3–5 business days
-2. **Feedback**: Address comments and push updates
-3. **Approval**: After approval, CI will run the full test suite
-4. **Merge**: Once CI passes, a maintainer will merge
+1. **Reviewers**: `.github/CODEOWNERS` requests reviews from the maintainers of the modules your PR touches (see [MAINTAINERS.md](MAINTAINERS.md))
+2. **Initial Review**: Maintainers aim to review within 3–5 business days
+3. **Feedback**: Address comments and push updates
+4. **Approval**: Each touched module needs an approval from one of its module maintainers; reviews from reviewers and other contributors are welcome but do not replace it
+5. **Merge**: Once the required CI checks pass, a maintainer will squash-merge
 
-If your PR is urgent or hasn't been reviewed, ping maintainers on the issue or PR.
+The full merge, revert, and RFC rules are in [GOVERNANCE.md](GOVERNANCE.md). If your PR is urgent or hasn't been reviewed, ping maintainers on the issue or PR.
 
 ### CI Pipeline
 
@@ -635,8 +612,10 @@ git push --force-with-lease
 ## Community
 
 * **Issues**: [GitHub Issues](https://github.com/ROCm/FlyDSL/issues)
+* **Governance**: roles, decision making, RFCs, and merge rules are in [GOVERNANCE.md](GOVERNANCE.md); the maintainers of each module are in [MAINTAINERS.md](MAINTAINERS.md)
+* **Security**: report vulnerabilities privately as described in [SECURITY.md](SECURITY.md)
 
-We follow the [Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/). Please be respectful and constructive in all interactions.
+We follow the [Code of Conduct](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1). Please be respectful and constructive in all interactions.
 
 ---
 
