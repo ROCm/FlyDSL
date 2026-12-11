@@ -66,12 +66,13 @@ Core maintainers are responsible for the project as a whole. They:
 * add and remove module maintainers and update [MAINTAINERS.md](MAINTAINERS.md);
 * own the release process, the CI policy, and this document.
 
-### Lead core maintainer
+### Lead core maintainers
 
-One core maintainer acts as the lead. The lead breaks ties among the core
-maintainers when they cannot reach consensus, and appoints or removes core
-maintainers after consulting the others. The lead is expected to use this power
-rarely, and to explain the decision publicly when they do.
+Up to two core maintainers act as leads. The leads break ties among the core
+maintainers when they cannot reach consensus, and appoint or remove core
+maintainers after consulting the others. When there are two leads, they decide
+together. The leads are expected to use this power rarely, and to explain the
+decision publicly when they do.
 
 ## Becoming a reviewer or maintainer
 
@@ -120,7 +121,7 @@ maintainers.
    maintainers.
 3. **Cross-module or user-visible changes** go through an [RFC](#rfcs).
 4. **Escalation:** the core maintainers decide by consensus; if there is none, the
-   lead core maintainer decides. The outcome and the reason are recorded in the
+   lead core maintainers decide. The outcome and the reason are recorded in the
    issue, RFC, or PR.
 
 A maintainer with a conflict of interest (for example, reviewing a change that
@@ -220,4 +221,4 @@ and [API stability](docs/api_stability.md)). Within that, maintainers aim to:
 ## Changes to this document
 
 Changes to this document follow the RFC process and need approval from a majority
-of the core maintainers, including the lead core maintainer.
+of the core maintainers, including the lead core maintainers.

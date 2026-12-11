@@ -3,7 +3,7 @@
 # Keep in sync with MAINTAINERS.md; roles and merge rules are in GOVERNANCE.md.
 
 # Fallback: core maintainers
-*                                   @coderfeli @sjfeng1999 @Phil-amd
+*                                   @coderfeli @sjfeng1999 @Phil-amd @zhanglx13
 
 # Fly dialect and C++ core
 /include/                           @coderfeli @Phil-amd @sjfeng1999
@@ -42,6 +42,6 @@
 /docs/                              @coderfeli @sjfeng1999
 /README.md                          @coderfeli @sjfeng1999
 /CONTRIBUTING.md                    @coderfeli @sjfeng1999
-/GOVERNANCE.md                      @coderfeli @sjfeng1999 @Phil-amd
-/MAINTAINERS.md                     @coderfeli @sjfeng1999 @Phil-amd
-/.github/CODEOWNERS                 @coderfeli @sjfeng1999 @Phil-amd
+/GOVERNANCE.md                      @coderfeli @sjfeng1999 @Phil-amd @zhanglx13
+/MAINTAINERS.md                     @coderfeli @sjfeng1999 @Phil-amd @zhanglx13
+/.github/CODEOWNERS                 @coderfeli @sjfeng1999 @Phil-amd @zhanglx13

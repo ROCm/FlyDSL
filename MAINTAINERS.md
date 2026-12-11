@@ -7,15 +7,17 @@ that GitHub requests the right reviewers; keep the two files in sync.
 
 Names are listed by GitHub handle, in alphabetical order within each group.
 
-## Lead core maintainer
+## Lead core maintainers
 
 * Felix Li (coderfeli)
+* Lixun Zhang (zhanglx13)
 
 ## Core maintainers
 
 * Felix Li (coderfeli)
 * Feng Shijie (sjfeng1999)
 * Phil-amd
+* Lixun Zhang (zhanglx13)
 
 ## Module maintainers
 
