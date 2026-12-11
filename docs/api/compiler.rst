@@ -108,10 +108,10 @@ The header exposes two calling styles:
   does not unload automatically, so asynchronous launches remain safe.
 
 The packed entry returns 0 once all its launches are submitted. Otherwise it
-returns the first error: a HIP error code, -1 if the module is not
-initialized, or -2 if it is not loaded on the current device. A call stops at
-its first failed launch and skips the remaining ones; launches it already
-submitted still run.
+returns the first error: a backend runtime error code (for example a HIP error
+code), -1 if the module is not initialized, or -2 if it is not loaded on the
+current device. A call stops at its first failed launch and skips the remaining
+ones; launches it already submitted still run.
 
 The current exporter targets 64-bit little-endian Linux ELF hosts and uses
 GNU-compatible relocatable linking and ``objcopy`` tools. The ROCm adapter
@@ -258,7 +258,7 @@ takes the launcher's arguments positionally, ignores ``Constexpr`` arguments
 from the launcher's defaults, which the export records with each parameter's
 name, kind, and annotation. Tensors are passed as framework tensors or DLPack
 objects, pointers as integers or pointer wrappers, and streams as stream
-objects or ``None``. A launch uses the current HIP device. A failed call
+objects or ``None``. A launch uses the current device. A failed call
 raises ``RuntimeError`` with the error code; as with the packed entry, its
 remaining launches are skipped.
 

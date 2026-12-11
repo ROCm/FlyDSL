@@ -327,6 +327,105 @@ pre-commit run clang-format --all-files
 CI runs `clang-format-18 --dry-run --Werror` on changed files, reporting format
 violations without modifying them.
 
+### Docstrings
+
+These conventions cover the public names of `flydsl.expr` and its backend
+namespaces: the names in a module's `__all__`, the public members of exported
+classes, and their constructors.
+
+Every part is optional: a name without a docstring is still listed, with an
+empty summary, and only a marker keeps it out. The template below, based on
+`python/flydsl/expr/gpu.py` with the function bodies left out, shows every part;
+its comments state the rules.
+
+```python
+# Module: the first paragraph summarizes the module in one sentence.
+"""Thread and block indices, workgroup synchronization, cross-lane shuffles and the shared memory allocator.
+
+Usage::
+
+    tid = fx.thread_idx.x
+"""
+
+from __future__ import annotations  # annotations stay unevaluated; annotation-only imports go under TYPE_CHECKING
+
+
+# signature: annotate every parameter and the return type, returning the concrete class (`-> Int32`, `-> None`).
+#            A DSL type such as `Int32` also takes the covariant Python values;
+#            `int` alone means a compile-time Python int. The `numeric` and `primitive` module docstrings
+#            give the rules.
+# summary:   the first paragraph: one sentence of about 120 characters or fewer, ending with a period.
+#            Say what it does and returns in terms of the parameter names; the signature and the summary
+#            alone should be enough to write a correct call. In a property, constant or class attribute,
+#            the first line has no `name: text` colon outside code: Sphinx (napoleon) reads it as
+#            `type: description`. Use a semicolon or a comma instead.
+# body:      details for readers.
+# sections:  Google style; list only the parameters that need a word, and keep types in the annotations.
+# markers:   last, after a blank line (see the table below).
+def shuffle(
+    value: NumericT,
+    offset: Int32,
+    width: Int32,
+    mode: Literal["xor", "up", "down", "idx"] = "xor",
+) -> NumericT:
+    """Give lane ``k`` the ``value`` of lane ``k ^ offset``, ``k - offset``, ``k + offset`` or ``offset`` by ``mode``.
+
+    ``width`` must be uniform across the subgroup.
+
+    Args:
+        offset: The xor mask, lane distance or source lane, by ``mode``.
+        width: The number of participating lanes.
+
+    Returns:
+        The ``value`` held by the source lane.
+
+    Example:
+        Add the value of the neighboring lane::
+
+            pair_sum = x + fx.gpu.shuffle(x, 1, fx.gpu.num_warp_threads())
+    """
+
+
+# Constant or class attribute: the string on the next line documents it.
+thread_idx: Tuple3D = Tuple3D(gpu.thread_id)
+"""Index of the calling thread within its workgroup; ``thread_idx.x``, ``.y``, ``.z`` are ``Int32``."""
+
+
+# Class: the class docstring says what the object is; `__init__` says what the constructor takes.
+class SharedAllocator(Arena):
+    """Allocator that places storage in the workgroup's shared memory; create at most one per kernel."""
+
+    def __init__(self, base_alignment: int = Arena.DEFAULT_BASE_ALIGNMENT, *, static: bool = True) -> None:
+        """Create the allocator; ``static=False`` places all allocations at offsets in one dynamic shared memory block.
+
+        With the default ``static=True``, each allocation is a separate static shared memory object.
+        """
+
+    # A property is documented on its getter.
+    @property
+    def base_ptr(self) -> Pointer:
+        """The dynamic shared memory base that allocations offset from; raises ``RuntimeError`` when static."""
+
+
+# Markers (table below). A name hidden by a marker needs no summary.
+# `:prefer:` takes a short free-text reason: what to use instead, and why.
+def thread_id(*args, **kwargs):
+    """:prefer: ``fx.thread_idx``; this returns a raw ``index``; ``thread_idx.x`` gives an ``Int32``"""
+```
+
+| Marker           | Use it for                                                                                                                                                                                                                    | Sphinx                      | Agent digest |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------ |
+| `:prefer:`       | A form that another public API covers: a deprecated or misleading name, an alias of the common name, a fixed-parameter variant of a parameterized function, a free function that duplicates a member, a raw `ir.Value` result | Shown with a "Prefer" field | Hidden       |
+| `:meta private:` | Internal plumbing, or a low-level interface with no replacement, that cannot take a leading underscore without breaking imports                                                                                               | Hidden                      | Hidden       |
+
+- Write the `:prefer:` reason for human readers: Sphinx shows it as "Prefer: …",
+  so it names the replacement and says why that one is better.
+- For a deprecated API, add Sphinx's `.. deprecated::` directive to the body and
+  `:prefer:` naming the replacement; `docs/api_stability.md` section 3 sets the
+  deprecation window.
+- A name that nothing outside its module imports takes a leading underscore
+  instead of a marker.
+
 ### General Style Guidelines
 
 * Prefer clear, descriptive naming for functions and variables.

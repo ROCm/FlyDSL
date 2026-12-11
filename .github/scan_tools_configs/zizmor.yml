@@ -1,0 +1,44 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# zizmor configuration
+# Reference: https://docs.zizmor.sh/configuration/
+# Local scan: zizmor --config .github/scan_tools_configs/zizmor.yml .
+#
+# Zizmor configuration for this repository's security scans.
+#
+# This file defines the complete scanner policy;
+# Keep repository-specific suppressions and tuning here.
+#
+# Zizmor has no ignore file. Suppress a finding with:
+#
+#   1. An inline comment naming the rule:
+#          run: | # zizmor: ignore[template-injection] input is validated
+#
+#   2. `rules.<rule-id>.ignore` with `<file>[:<line>[:<col>]]`:
+#          rules:
+#            template-injection:
+#              ignore:
+#                - safe.yml
+#
+#   3. `rules.<rule-id>.disable: true` to disable a rule repository-wide.
+#
+# Add rule-specific settings and suppressions under `rules:`.
+
+rules:
+  # These triggers run the workflow file from the default branch with a write
+  # token or secrets. Each file below only runs code from main and never checks
+  # out or executes the PR head:
+  #   review-pr.yml              label-gated; checks out main, PR is read via the API
+  #   slash-command-rerun-ci.yml github-script only, re-runs runs after a permission check
+  #   ci-dashboard-ingest.yml    parses logs of finished runs with the scripts on main
+  dangerous-triggers:
+    ignore:
+      - review-pr.yml
+      - slash-command-rerun-ci.yml
+      - ci-dashboard-ingest.yml
+  # review-pr.yml writes GITHUB_ENV from gateway.sh and a fixed TMPDIR path,
+  # both from the main checkout; nothing PR-controlled reaches the env file.
+  github-env:
+    ignore:
+      - review-pr.yml
