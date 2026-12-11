@@ -129,10 +129,10 @@ index 2cd025b4b..01e8cb643 100644
    return DAG;
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
 new file mode 100644
-index 000000000..f0f0b8449
+index 000000000..fa1ed52c7
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,631 @@
 +//===- AMDGPUFlyRegion.cpp - FlyDSL region modes --------------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -383,10 +383,6 @@ index 000000000..f0f0b8449
 +/// it back, so emitted line tables are unaffected. It also keeps where the
 +/// instruction was written, its region and its innermost loop: a pass that
 +/// has no hook to ask may still move it, and the checker reports that.
-+/// The tag of an instruction of manual-mode code is marked as implicit code,
-+/// a flag of the location that code generation does not read: a place that
-+/// has the instruction and no block around it asks the tag
-+/// (AMDGPU::isFlyManualTag).
 +static void tagInstructions(Function &F, LoopInfo &LI) {
 +  Module &M = *F.getParent();
 +  LLVMContext &Ctx = F.getContext();
@@ -770,10 +766,10 @@ index 000000000..f0f0b8449
 +}
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 new file mode 100644
-index 000000000..4ce5b2f52
+index 000000000..d15ef22e1
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,113 @@
 +//===- AMDGPUFlyRegion.h - FlyDSL region modes ------------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -785,14 +781,7 @@ index 000000000..4ce5b2f52
 +/// \file
 +/// FlyDSL region modes. Code in mode "manual" keeps the instruction order its
 +/// author wrote: the passes that move an instruction ask isFlyManualOrder()
-+/// and leave such code alone. A kernel has a default mode, the function
-+/// attribute "amdgpu-fly-region-mode"; a region, the code between
-+/// FLY_REGION_BEGIN and FLY_REGION_END in one block, overrides it for that
-+/// span. A region written over several blocks, or around other regions, is
-+/// turned into one such pair per block before selection. A checker before
-+/// emission compares what came out with what was selected and writes a
-+/// report; it never fails the compile. Everything here is off unless
-+/// -amdgpu-fly-region-modes is set.
++/// and leave such code alone.
 +//
 +//===----------------------------------------------------------------------===//
 +

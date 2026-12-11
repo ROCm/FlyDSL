@@ -1,8 +1,8 @@
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-index 4ce5b2f52..677f9c6ec 100644
+index d15ef22e1..5153fbe7c 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-@@ -115,6 +115,16 @@ public:
+@@ -108,6 +108,16 @@ public:
  FunctionPass *createAMDGPUFlyRegionPrepareLegacyPass();
  void initializeAMDGPUFlyRegionPrepareLegacyPass(PassRegistry &);
  
