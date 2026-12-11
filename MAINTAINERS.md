@@ -23,7 +23,7 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 ### Fly dialect and C++ core
 
-`include/`, `lib/`, `python/mlir_flydsl/`
+`include/`, `lib/`, `python/mlir_flydsl/`, `tools/`, `CMakeLists.txt`
 
 * Maintainers: jli-melchior, Phil-amd, sjfeng1999
 * Reviewers: coderfeli, xudoyuan

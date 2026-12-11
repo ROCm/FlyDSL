@@ -9,6 +9,8 @@
 /include/                           @sjfeng1999 @Phil-amd @jli-melchior
 /lib/                               @sjfeng1999 @Phil-amd @jli-melchior
 /python/mlir_flydsl/                @sjfeng1999 @Phil-amd @jli-melchior
+/tools/                             @sjfeng1999 @Phil-amd @jli-melchior
+/CMakeLists.txt                     @sjfeng1999 @Phil-amd @jli-melchior
 
 # Python DSL, compiler pipeline, runtime
 /python/flydsl/expr/                @sjfeng1999 @jli-melchior

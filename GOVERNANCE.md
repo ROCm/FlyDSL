@@ -26,7 +26,8 @@ does not cover.
   kernel faster but less correct, or a compiler change that silently regresses
   tuned kernels, is not accepted.
 * **Credit is earned by contribution, not by employer.** External contributors can
-  become reviewers and module maintainers on the same terms as AMD engineers.
+  become reviewers and module maintainers on the same terms as AMD engineers,
+  subject to AMD's policy for granting repository access.
 
 ## Roles
 
@@ -73,7 +74,8 @@ Core maintainers are responsible for the project as a whole. They:
 Up to two core maintainers act as leads. The leads break ties among the core
 maintainers when they cannot reach consensus, and appoint or remove core
 maintainers after consulting the others. When there are two leads, they decide
-together. The leads are expected to use this power rarely, and to explain the
+together; if they cannot agree, AMD engineering management for FlyDSL decides. The
+leads are expected to use this power rarely, and to explain the
 decision publicly when they do.
 
 ## Becoming a reviewer or maintainer
@@ -104,10 +106,12 @@ Process:
 Maintainers can step down at any time by opening a PR that moves them to the
 emeritus list in [MAINTAINERS.md](MAINTAINERS.md).
 
-A maintainer who has not reviewed or contributed in a module for six months is
-contacted by a core maintainer. If they do not want to stay active, they become
-emeritus. Emeritus maintainers keep their credit, and can return through a normal
-nomination with a shortened review.
+A maintainer (module or core) who has not reviewed or contributed for six months is
+contacted by a core maintainer. If they do not want to stay active, or do not reply
+within four weeks, they become emeritus. Moving to emeritus removes them from
+[`.github/CODEOWNERS`](.github/CODEOWNERS) and from the maintainer role's repository
+permissions. Emeritus maintainers keep their credit, and can return through a
+normal nomination with a shortened review.
 
 A core maintainer may remove a maintainer for violating the Code of Conduct or for
 repeated actions against these rules, after discussing it with the other core
@@ -190,8 +194,8 @@ author can reland the change once the problem is fixed, with a link to the rever
 
 ## Issue triage
 
-Module maintainers share triage for their area. A new issue should get a first
-response within five business days. Triage means:
+Module maintainers share triage for their area, and aim to give a new issue a
+first response within five business days. Triage means:
 
 1. Check that the issue has enough information to act on (FlyDSL and ROCm
    versions, GPU architecture, a minimal reproducer). If not, ask for it and add
