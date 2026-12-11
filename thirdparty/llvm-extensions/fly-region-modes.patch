@@ -981,7 +981,7 @@ index 350002a4b..7a60bbac1 100644
                AMDGPUImageIntrinsicOptimizerPass(*this))
  FUNCTION_PASS("amdgpu-late-codegenprepare",
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
-index 439c844a2..1866383f7 100644
+index 439c844a2..d458f73a1 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 @@ -24,6 +24,7 @@
@@ -1082,17 +1082,6 @@ index 439c844a2..1866383f7 100644
    if (RemoveIncompatibleFunctions && TM.getTargetTriple().isAMDGCN())
      addPass(createAMDGPURemoveIncompatibleFunctionsPass(&TM));
  
-@@ -2380,6 +2401,10 @@ AMDGPUCodeGenPassBuilder::AMDGPUCodeGenPassBuilder(
- }
- 
- void AMDGPUCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
-+  // FlyDSL: for IR that did not go through the optimization pipeline.
-+  if (AMDGPU::flyRegionModesEnabled() && TM.getTargetTriple().isAMDGCN())
-+    addFunctionPass(AMDGPUFlyRegionPreparePass(), PMW);
-+
-   if (RemoveIncompatibleFunctions && TM.getTargetTriple().isAMDGCN()) {
-     flushFPMsToMPM(PMW);
-     addModulePass(AMDGPURemoveIncompatibleFunctionsPass(TM), PMW);
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
 index 13c62bb07..5929d1aa7 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
@@ -1626,10 +1615,10 @@ index 000000000..a6aaae805
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll
 new file mode 100644
-index 000000000..5f8de451d
+index 000000000..cee61e0bd
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,141 @@
 +; FlyDSL region modes: nothing leaves a loop of a manual-mode function, and
 +; the loop is neither unrolled nor vectorized.
 +;
@@ -1648,7 +1637,6 @@ index 000000000..5f8de451d
 +; MachineLICM: with either fence dropped (31: loop metadata, 59: hoist hook)
 +; the multiply is computed before the loop.
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=ASM,INLOOP %s
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -enable-new-pm < %s | FileCheck --check-prefixes=ASM,INLOOP %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=31 < %s | FileCheck --check-prefixes=ASM,HOISTED %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=59 < %s | FileCheck --check-prefixes=ASM,HOISTED %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=ASM,HOISTED %s
