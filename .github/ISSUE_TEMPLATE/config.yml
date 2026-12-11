@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://www.amd.com/en/resources/product-security.html
+    about: Report security issues to AMD PSIRT privately, not as a public issue.
+  - name: Documentation
+    url: https://rocm.github.io/FlyDSL
+    about: Guides for kernel authoring, layouts, tuning, and testing.

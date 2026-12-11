@@ -1,0 +1,47 @@
+# Code owners for FlyDSL. GitHub requests a review from these maintainers when a PR touches
+# the matching paths. The later rule wins, so specific paths come after general ones.
+# Keep in sync with MAINTAINERS.md; roles and merge rules are in GOVERNANCE.md.
+
+# Fallback: core maintainers
+*                                   @coderfeli @sjfeng1999 @Phil-amd
+
+# Fly dialect and C++ core
+/include/                           @coderfeli @Phil-amd @sjfeng1999
+/lib/                               @coderfeli @Phil-amd @sjfeng1999
+/python/mlir_flydsl/                @coderfeli @Phil-amd @sjfeng1999
+
+# Python DSL, compiler pipeline, runtime
+/python/flydsl/expr/                @coderfeli @sjfeng1999
+/python/flydsl/compiler/            @coderfeli @sjfeng1999
+/python/flydsl/runtime/             @coderfeli @Phil-amd
+/python/flydsl/autotune.py          @coderfeli @Phil-amd @jhinpan
+
+# LLVM pin and third-party
+/thirdparty/                        @jli-melchior @Phil-amd
+/cmake/                             @jli-melchior @Phil-amd
+
+# Kernels
+/kernels/gemm/                      @coderfeli @solinzby1
+/kernels/moe/                       @coderfeli @Phil-amd
+/kernels/mega_moe/                  @coderfeli @Phil-amd
+/kernels/mega_moe_tp/               @coderfeli @Phil-amd
+/kernels/attention/                 @Phil-amd @fsx950223
+/kernels/norm/                      @jhinpan @Phil-amd
+/kernels/conv/                      @jhinpan @Phil-amd
+/kernels/common/                    @jhinpan @Phil-amd
+/kernels/monokernel/                @jhinpan @Phil-amd
+/kernels/comm/                      @xudoyuan
+
+# CI, release, infrastructure
+/.github/                           @coderfeli @jhinpan
+/scripts/                           @coderfeli @jhinpan
+/setup.py                           @coderfeli @jhinpan
+/pyproject.toml                     @coderfeli @jhinpan
+
+# Documentation and governance
+/docs/                              @coderfeli @sjfeng1999
+/README.md                          @coderfeli @sjfeng1999
+/CONTRIBUTING.md                    @coderfeli @sjfeng1999
+/GOVERNANCE.md                      @coderfeli @sjfeng1999 @Phil-amd
+/MAINTAINERS.md                     @coderfeli @sjfeng1999 @Phil-amd
+/.github/CODEOWNERS                 @coderfeli @sjfeng1999 @Phil-amd

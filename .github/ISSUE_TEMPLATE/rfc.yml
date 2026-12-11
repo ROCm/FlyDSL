@@ -1,0 +1,40 @@
+name: RFC
+description: A design proposal for a change to public APIs, the Fly dialect, the compiler pipeline, or project policy.
+title: "[RFC] "
+labels: ["rfc"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        See the RFC section of GOVERNANCE.md. Discussion stays open for at least five
+        business days; tag the maintainers of the affected modules (MAINTAINERS.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed design
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Effect on existing users and downstream projects, performance, compatibility, and migration.
+    validations:
+      required: true
+  - type: textarea
+    id: rollout
+    attributes:
+      label: Rollout plan
+      description: How the change lands (PR split, flags, deprecation period).
