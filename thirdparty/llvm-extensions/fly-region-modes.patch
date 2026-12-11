@@ -129,10 +129,10 @@ index 2cd025b4b..01e8cb643 100644
    return DAG;
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
 new file mode 100644
-index 000000000..fa1ed52c7
+index 000000000..be43a0281
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,634 @@
 +//===- AMDGPUFlyRegion.cpp - FlyDSL region modes --------------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -210,14 +210,19 @@ index 000000000..fa1ed52c7
 +
 +bool AMDGPU::flyRegionModesEnabled() { return EnableFlyRegionModes; }
 +
-+static bool isDefaultManual(const Function &F) {
++bool AMDGPU::isFlyDefaultManual(const Function &F) {
 +  return F.getFnAttribute(ModeAttr).getValueAsString() == "manual";
++}
++
++bool AMDGPU::hasFlyRegionCode(const Function &F) {
++  return EnableFlyRegionModes &&
++         (isFlyDefaultManual(F) || F.hasFnAttribute(RegionsAttr));
 +}
 +
 +bool AMDGPU::isFlyManualOrder(const Function &F, FlyFence Fence) {
 +  if (!EnableFlyRegionModes || !(FlyManualFences & Fence))
 +    return false;
-+  return isDefaultManual(F) ||
++  return isFlyDefaultManual(F) ||
 +         F.getFnAttribute(RegionsAttr).getValueAsString() == "manual";
 +}
 +
@@ -225,7 +230,7 @@ index 000000000..fa1ed52c7
 +  if (!EnableFlyRegionModes || !(FlyManualFences & Fence))
 +    return false;
 +  const Function &F = MI.getMF()->getFunction();
-+  bool Default = isDefaultManual(F);
++  bool Default = isFlyDefaultManual(F);
 +  if (!F.hasFnAttribute(RegionsAttr))
 +    return Default;
 +
@@ -316,7 +321,7 @@ index 000000000..fa1ed52c7
 +/// manual region. A loop cannot be fenced for a part of its body.
 +static bool fenceLoops(Function &F, LoopInfo &LI) {
 +  SmallVector<Loop *, 8> Loops;
-+  if (isDefaultManual(F)) {
++  if (AMDGPU::isFlyDefaultManual(F)) {
 +    Loops = LI.getLoopsInPreorder();
 +  } else {
 +    SmallPtrSet<Loop *, 8> Seen;
@@ -407,7 +412,7 @@ index 000000000..fa1ed52c7
 +  DIScope *Scope =
 +      DILexicalBlockFile::get(Ctx, SP, DIFile::get(Ctx, TagsFile, "."), 0);
 +
-+  bool Default = isDefaultManual(F);
++  bool Default = AMDGPU::isFlyDefaultManual(F);
 +  Type *I32 = Type::getInt32Ty(Ctx);
 +  // A loop is named by its position among the loops of the function, from 1.
 +  DenseMap<const Loop *, unsigned> LoopIds;
@@ -666,7 +671,7 @@ index 000000000..fa1ed52c7
 +/// test before they sink or hoist a call; it does not stop the merging of
 +/// two identical placements, nor change the code otherwise.
 +static bool anchorPlacements(Function &F) {
-+  bool Default = isDefaultManual(F);
++  bool Default = AMDGPU::isFlyDefaultManual(F);
 +  bool Changed = false;
 +  for (BasicBlock &BB : F) {
 +    bool Manual = Default;
@@ -695,8 +700,7 @@ index 000000000..fa1ed52c7
 +}
 +
 +static bool prepare(Function &F, LoopInfo &LI) {
-+  if (!EnableFlyRegionModes ||
-+      (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
++  if (!AMDGPU::hasFlyRegionCode(F))
 +    return false;
 +  // First: the fences and the tags below see one marker pair per block.
 +  bool Changed = spanRegions(F, LI);
@@ -712,8 +716,7 @@ index 000000000..fa1ed52c7
 +
 +PreservedAnalyses AMDGPUFlyRegionPreparePass::run(Function &F,
 +                                                  FunctionAnalysisManager &AM) {
-+  if (!EnableFlyRegionModes ||
-+      (!isDefaultManual(F) && !F.hasFnAttribute(RegionsAttr)))
++  if (!AMDGPU::hasFlyRegionCode(F))
 +    return PreservedAnalyses::all();
 +  bool HadParts = F.hasMetadata(PartsMD);
 +  prepare(F, AM.getResult<LoopAnalysis>(F));
@@ -766,10 +769,10 @@ index 000000000..fa1ed52c7
 +}
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 new file mode 100644
-index 000000000..d15ef22e1
+index 000000000..2cd567af1
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,119 @@
 +//===- AMDGPUFlyRegion.h - FlyDSL region modes ------------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -828,6 +831,12 @@ index 000000000..d15ef22e1
 +/// True if -amdgpu-fly-region-modes is set. The pipelines add the region
 +/// passes only then, so a build without the switch runs the stock pipeline.
 +bool flyRegionModesEnabled();
++
++/// True if the default mode of \p F ("amdgpu-fly-region-mode") is "manual".
++bool isFlyDefaultManual(const Function &F);
++
++/// True if region modes are enabled and \p F has manual-mode code or regions.
++bool hasFlyRegionCode(const Function &F);
 +
 +/// True if region modes are enabled, \p Fence is enabled and \p F holds
 +/// manual-mode code: its default mode is "manual", or it has a manual region

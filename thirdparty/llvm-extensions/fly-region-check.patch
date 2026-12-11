@@ -1,8 +1,8 @@
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-index d15ef22e1..5153fbe7c 100644
+index 2cd567af1..67b4a946d 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-@@ -108,6 +108,16 @@ public:
+@@ -114,6 +114,16 @@ public:
  FunctionPass *createAMDGPUFlyRegionPrepareLegacyPass();
  void initializeAMDGPUFlyRegionPrepareLegacyPass(PassRegistry &);
  
@@ -21,10 +21,10 @@ index d15ef22e1..5153fbe7c 100644
  #endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 new file mode 100644
-index 000000000..8adaad021
+index 000000000..46db417d0
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
-@@ -0,0 +1,1363 @@
+@@ -0,0 +1,1352 @@
 +//===- AMDGPUFlyRegionCheck.cpp - FlyDSL region checker -------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -163,6 +163,32 @@ index 000000000..8adaad021
 +  return S ? S->getString() : "";
 +}
 +
++/// The debug location tag \p K had before it was tagged.
++const DILocation *tagOriginal(const MDTuple *Table, unsigned K) {
++  return dyn_cast_or_null<DILocation>(tagField(Table, K, 3));
++}
++
++/// Where tag \p K was written, "file:line"; empty if that is not known.
++std::string tagSource(const MDTuple *Table, unsigned K) {
++  const DILocation *Loc = tagOriginal(Table, K);
++  return Loc ? (Loc->getFilename() + ":" + Twine(Loc->getLine())).str() : "";
++}
++
++/// Tag \p K as a message names it: "'load.as1' (kernel.py:12)".
++std::string tagText(const MDTuple *Table, unsigned K) {
++  std::string Src = tagSource(Table, K);
++  return "'" + tagDescription(Table, K).str() + "'" +
++         (Src.empty() ? "" : " (" + Src + ")");
++}
++
++/// True if what was written in region \p Region, 0 for outside regions, is
++/// manual-mode code. \p RegionFlags: region id -> the flags of its marker.
++bool writtenManual(const DenseMap<unsigned, unsigned> &RegionFlags,
++                   unsigned Region, bool Default) {
++  return Region ? RegionFlags.lookup(Region) & AMDGPU::FlyRegionManual
++                : Default;
++}
++
 +/// A region that spans blocks, or holds another region, is marked as parts:
 +/// the id of a marker is (region | part << 16). The name of part \p Id, by
 +/// the control structure it was written in, and the region around its region
@@ -255,15 +281,6 @@ index 000000000..8adaad021
 +  return Map;
 +}
 +
-+bool isDefaultManual(const Function &F) {
-+  return F.getFnAttribute("amdgpu-fly-region-mode").getValueAsString() ==
-+         "manual";
-+}
-+
-+bool hasRegionCode(const Function &F) {
-+  return isDefaultManual(F) || F.hasFnAttribute("amdgpu-fly-regions");
-+}
-+
 +bool isSchedHint(const MachineInstr &MI) {
 +  switch (MI.getOpcode()) {
 +  case AMDGPU::SCHED_GROUP_BARRIER:
@@ -349,6 +366,7 @@ index 000000000..8adaad021
 +/// rotated loop tests its condition before the loop too. So a tag is reported
 +/// only if none of its instructions is where it was written.
 +void findDisplaced(const MachineFunction &MF, const std::vector<Span> &Spans,
++                   const DenseMap<unsigned, unsigned> &RegionFlags,
 +                   const MachineLoopInfo &MLI, bool Default, Snapshot &Snap) {
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(MF.getFunction());
 +  // An instruction that steers control flow has no place of its own: loop
@@ -361,16 +379,12 @@ index 000000000..8adaad021
 +
 +  // A machine loop is the loop most of its code was written in.
 +  DenseMap<const MachineLoop *, DenseMap<unsigned, unsigned>> Votes;
-+  DenseMap<unsigned, unsigned> RegionFlags;
-+  for (const Span &S : Spans) {
-+    if (S.Region)
-+      RegionFlags[S.Region] = S.Flags;
++  for (const Span &S : Spans)
 +    if (const MachineLoop *L = MLI.getLoopFor(S.MBB))
 +      for (const MachineInstr *MI : S.Insts)
 +        if (unsigned Tag = AMDGPU::getFlyTag(*MI))
 +          if (HasPlace(*MI, Tag))
 +            ++Votes[L][tagLoop(Table, Tag)];
-+  }
 +  DenseMap<const MachineLoop *, unsigned> WrittenLoop;
 +  DenseSet<unsigned> LiveLoops;
 +  for (auto &[L, Counts] : Votes) {
@@ -434,8 +448,6 @@ index 000000000..8adaad021
 +      Snap.Displaced.emplace_back(Tag, State[Tag]);
 +}
 +
-+const DILocation *tagOriginal(const MDTuple *Table, unsigned K);
-+
 +/// True for an op that cannot be merged with an identical one, or dropped,
 +/// without changing what the kernel does or what the author wrote as an
 +/// instruction: a memory access that is not of a stack variable; a target
@@ -483,18 +495,14 @@ index 000000000..8adaad021
 +/// for: the nearest access of its kind, in its part, that was written before
 +/// it (a load) or behind it (a store) and that no instruction carries. The
 +/// order check then sees the access where it is, not where its user is.
-+/// \p Rebuilt gets every instruction that was given a tag.
-+void retagAccesses(MachineFunction &MF,
++/// \p Selected, the tags on an instruction, gets every tag that was given;
++/// \p Rebuilt every instruction that was given a tag.
++void retagAccesses(MachineFunction &MF, DenseSet<unsigned> &Selected,
 +                   std::vector<const MachineInstr *> &Rebuilt) {
 +  const Function &F = MF.getFunction();
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
 +  if (!Table)
 +    return;
-+  DenseSet<unsigned> Selected;
-+  for (const MachineBasicBlock &MBB : MF)
-+    for (const MachineInstr &MI : MBB)
-+      if (unsigned K = AMDGPU::getFlyTag(MI))
-+        Selected.insert(K);
 +  // (Part, kind) -> the accesses without an instruction, in written order.
 +  std::map<std::pair<unsigned, std::string>, std::vector<unsigned>> Missing;
 +  for (unsigned K = 1, E = Table->getNumOperands(); K != E; ++K) {
@@ -531,6 +539,7 @@ index 000000000..8adaad021
 +      MI.setDebugLoc(DILocation::get(F.getContext(), *Pos,
 +                                     tagRegion(Table, *Pos) & 0xffff,
 +                                     MI.getDebugLoc().getScope()));
++      Selected.insert(*Pos);
 +      Tags.erase(Pos);
 +      Rebuilt.push_back(&MI);
 +    }
@@ -540,23 +549,16 @@ index 000000000..8adaad021
 +/// manual-mode code that is a move if an instruction-level op that was
 +/// written behind the access is now in front of it: the order of selection
 +/// is the order every later check holds on to, so nothing else would see it.
-+void findRebuilt(const MachineFunction &MF, const std::vector<Span> &Spans,
-+                 const std::vector<const MachineInstr *> &Rebuilt,
-+                 bool Default, Snapshot &Snap) {
-+  const Function &F = MF.getFunction();
-+  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
++void findRebuilt(const MachineFunction &MF,
++                 const DenseMap<unsigned, unsigned> &RegionFlags,
++                 const std::vector<const MachineInstr *> &Rebuilt, bool Default,
++                 Snapshot &Snap) {
++  const MDTuple *Table = AMDGPU::getFlyTagTable(MF.getFunction());
 +  const SIInstrInfo &TII = *MF.getSubtarget<GCNSubtarget>().getInstrInfo();
-+  DenseMap<unsigned, unsigned> RegionFlags;
-+  for (const Span &S : Spans)
-+    if (S.Region)
-+      RegionFlags[S.Region] = S.Flags;
 +  for (const MachineInstr *MI : Rebuilt) {
 +    unsigned K = AMDGPU::getFlyTag(*MI);
 +    unsigned Region = tagRegion(Table, K);
-+    auto Flags = RegionFlags.find(Region);
-+    if (Region ? Flags == RegionFlags.end() ||
-+                     !(Flags->second & AMDGPU::FlyRegionManual)
-+               : !Default)
++    if (!writtenManual(RegionFlags, Region, Default))
 +      continue;
 +    const MachineInstr *Passed = nullptr;
 +    for (const MachineInstr &Other : *MI->getParent()) {
@@ -578,10 +580,7 @@ index 000000000..8adaad021
 +    if (!Passed)
 +      continue;
 +    unsigned K2 = AMDGPU::getFlyTag(*Passed);
-+    std::string What = "'" + tagDescription(Table, K).str() + "'";
-+    if (const DILocation *Loc = tagOriginal(Table, K))
-+      What +=
-+          (" (" + Loc->getFilename() + ":" + Twine(Loc->getLine()) + ")").str();
++    std::string What = tagText(Table, K);
 +    Problem P = {
 +        "moved",
 +        (What + " was written in front of '" + tagDescription(Table, K2) +
@@ -639,10 +638,7 @@ index 000000000..8adaad021
 +      if (Reported)
 +        continue;
 +      Reported = true;
-+      std::string What = "'" + tagDescription(Table, LastK).str() + "'";
-+      if (const DILocation *Loc = tagOriginal(Table, LastK))
-+        What += (" (" + Loc->getFilename() + ":" + Twine(Loc->getLine()) + ")")
-+                    .str();
++      std::string What = tagText(Table, LastK);
 +      bool Loads = Last->mayLoad() && MI->mayLoad() && !Last->mayStore() &&
 +                   !MI->mayStore();
 +      // The two endings: loads that selection put together, and the rest.
@@ -671,16 +667,14 @@ index 000000000..8adaad021
 +/// way. What the author wrote as an instruction is to be emitted, once;
 +/// arithmetic is the compiler's to fold, and a stack variable is not an
 +/// instruction the author wrote.
-+void findLost(const MachineFunction &MF, const std::vector<Span> &Spans,
-+              bool Default, Snapshot &Snap) {
++void findLost(const MachineFunction &MF,
++              const DenseMap<unsigned, unsigned> &RegionFlags,
++              const DenseSet<unsigned> &Selected, bool Default,
++              Snapshot &Snap) {
 +  const Function &F = MF.getFunction();
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
 +  if (!Table)
 +    return;
-+  DenseMap<unsigned, unsigned> RegionFlags;
-+  for (const Span &S : Spans)
-+    if (S.Region)
-+      RegionFlags[S.Region] = S.Flags;
 +  DenseSet<unsigned> Present;
 +  for (const BasicBlock &BB : F)
 +    for (const Instruction &I : BB) {
@@ -693,11 +687,6 @@ index 000000000..8adaad021
 +  // merges two identical loads and drops a load nothing reads just as an IR
 +  // pass does, and one that was rebuilt under another tag has its own tag
 +  // again (retagAccesses) and is not lost.
-+  DenseSet<unsigned> Selected;
-+  for (const MachineBasicBlock &MBB : MF)
-+    for (const MachineInstr &MI : MBB)
-+      if (unsigned K = AMDGPU::getFlyTag(MI))
-+        Selected.insert(K);
 +  for (unsigned K = 1, E = Table->getNumOperands(); K != E; ++K) {
 +    if (!tagIsInstructionLevel(Table, K))
 +      continue;
@@ -707,18 +696,11 @@ index 000000000..8adaad021
 +    if (isAccessTag(Desc) ? Selected.count(K) : Present.count(K))
 +      continue;
 +    unsigned Region = tagRegion(Table, K);
-+    auto Flags = RegionFlags.find(Region);
-+    if (Region ? Flags == RegionFlags.end() ||
-+                     !(Flags->second & AMDGPU::FlyRegionManual)
-+               : !Default)
++    if (!writtenManual(RegionFlags, Region, Default))
 +      continue;
-+    std::string What = "'" + Desc.str() + "'";
-+    if (const DILocation *Loc = tagOriginal(Table, K))
-+      What +=
-+          (" (" + Loc->getFilename() + ":" + Twine(Loc->getLine()) + ")").str();
 +    Problem P = {
 +        "removed",
-+        What + " was written in " +
++        tagText(Table, K) + " was written in " +
 +            (Region ? regionText(F, Region) : std::string("manual-mode code")) +
 +            " and is in no emitted instruction: a pass merged it "
 +            "with an identical one, removed it, or moved it out of "
@@ -738,14 +720,24 @@ index 000000000..8adaad021
 +  AMDGPUFlyRegionSnapshot() : MachineFunctionPass(ID) {}
 +
 +  bool runOnMachineFunction(MachineFunction &MF) override {
-+    if (!AMDGPU::flyRegionModesEnabled() || !hasRegionCode(MF.getFunction()))
++    if (!AMDGPU::hasFlyRegionCode(MF.getFunction()))
 +      return false;
-+    bool Default = isDefaultManual(MF.getFunction());
++    bool Default = AMDGPU::isFlyDefaultManual(MF.getFunction());
++    // The tags that are on an instruction after selection.
++    DenseSet<unsigned> Selected;
++    for (const MachineBasicBlock &MBB : MF)
++      for (const MachineInstr &MI : MBB)
++        if (unsigned K = AMDGPU::getFlyTag(MI))
++          Selected.insert(K);
 +    std::vector<const MachineInstr *> Rebuilt;
-+    retagAccesses(MF, Rebuilt);
++    retagAccesses(MF, Selected, Rebuilt);
 +    std::vector<Span> Spans;
 +    std::vector<Problem> Problems;
 +    collectSpans(MF, Spans, Problems);
++    DenseMap<unsigned, unsigned> RegionFlags; // Region id -> marker flags.
++    for (const Span &S : Spans)
++      if (S.Region)
++        RegionFlags[S.Region] = S.Flags;
 +
 +    Snapshot Snap;
 +    const MachineBasicBlock *LastMBB = nullptr;
@@ -772,9 +764,9 @@ index 000000000..8adaad021
 +
 +    const MachineLoopInfo &MLI =
 +        getAnalysis<MachineLoopInfoWrapperPass>().getLI();
-+    findDisplaced(MF, Spans, MLI, Default, Snap);
-+    findLost(MF, Spans, Default, Snap);
-+    findRebuilt(MF, Spans, Rebuilt, Default, Snap);
++    findDisplaced(MF, Spans, RegionFlags, MLI, Default, Snap);
++    findLost(MF, RegionFlags, Selected, Default, Snap);
++    findRebuilt(MF, RegionFlags, Rebuilt, Default, Snap);
 +    findSelectedEarly(MF, Spans, Rebuilt, Default, Snap);
 +
 +    // A pass that drops the tag of what it moves is not seen by that. IR LICM
@@ -899,10 +891,6 @@ index 000000000..8adaad021
 +         MI.getOpcode() == AMDGPU::S_NOP;
 +}
 +
-+const DILocation *tagOriginal(const MDTuple *Table, unsigned K) {
-+  return dyn_cast_or_null<DILocation>(tagField(Table, K, 3));
-+}
-+
 +/// Index of the first element equal to \p Tag after position \p Last.
 +int findAfter(const Runs &R, unsigned Tag, int Last) {
 +  for (int I = Last + 1, E = R.size(); I < E; ++I)
@@ -926,9 +914,9 @@ index 000000000..8adaad021
 +        StringRef IR = tagDescription(Table, I.K);
 +        if (!IR.empty())
 +          J.attribute("ir", IR);
-+        if (const DILocation *Loc = tagOriginal(Table, I.K))
-+          J.attribute("src",
-+                      (Loc->getFilename() + ":" + Twine(Loc->getLine())).str());
++        std::string Src = tagSource(Table, I.K);
++        if (!Src.empty())
++          J.attribute("src", Src);
 +      });
 +  });
 +}
@@ -958,13 +946,13 @@ index 000000000..8adaad021
 +      HaveSnap = true;
 +    }
 +  }
-+  if (!AMDGPU::flyRegionModesEnabled() || !hasRegionCode(F))
++  if (!AMDGPU::hasFlyRegionCode(F))
 +    return false;
 +
 +  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
 +  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
-+  bool Default = isDefaultManual(F);
++  bool Default = AMDGPU::isFlyDefaultManual(F);
 +  AsmText Asm(MF);
 +
 +  std::vector<Span> Spans;
@@ -994,8 +982,9 @@ index 000000000..8adaad021
 +      break;
 +    }
 +    What += " (" + tagDescription(Table, Tag).str();
-+    if (const DILocation *Loc = tagOriginal(Table, Tag))
-+      What += (", " + Loc->getFilename() + ":" + Twine(Loc->getLine())).str();
++    std::string Src = tagSource(Table, Tag);
++    if (!Src.empty())
++      What += ", " + Src;
 +    if (!tagIsInstructionLevel(Table, Tag)) {
 +      MovedArithmetic.push_back(What + ") " + How);
 +      continue;
