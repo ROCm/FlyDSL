@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-11T02:24:23Z",
+ "updated": "2026-12-11T03:32:05Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48704355325,
+   "pr": 1596,
+   "commit": "d0c9237eab98eeece0de931d26961218d0830335",
+   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
+   "event": "pull_request",
+   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48704355325",
+   "created_at": "2026-12-11T03:15:02Z",
+   "updated_at": "2026-12-11T03:17:32Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
   {
    "run_id": 48697612272,
    "pr": 1611,
@@ -10,13 +25,44 @@
    "branch": "jruan/fx-fake-use",
    "event": "pull_request",
    "title": "[DSL] Add fx.fake_use to keep values live through llvm.fake.use",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272",
    "created_at": "2026-12-11T02:22:32Z",
-   "updated_at": "2026-12-11T02:22:55Z",
+   "updated_at": "2026-12-11T02:42:52Z",
    "actor": "ruanjm",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-11T02:43:26Z",
+     "completed_at": "2026-12-11T03:17:29Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272/job/149697826760",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-11T02:56:54Z",
+     "completed_at": "2026-12-11T03:09:58Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272/job/149697826767"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-11T02:42:52Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272/job/149697826768"
+    }
+   ]
   },
   {
    "run_id": 48697609346,
@@ -1540,21 +1586,6 @@
      "bench_skipped": "host MI350 != MI355"
     }
    ]
-  },
-  {
-   "run_id": 47850078139,
-   "pr": null,
-   "commit": "ce786c02b2bdc24672774fe4d14ef3f6fba7b09a",
-   "branch": "main",
-   "event": "push",
-   "title": "[Fix] Use GPU subarch in the AMDGPU target triple and count sched.agp\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47850078139",
-   "created_at": "2026-12-07T15:07:11Z",
-   "updated_at": "2026-12-07T15:08:00Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
