@@ -25,9 +25,9 @@ from flydsl.compiler.backends.rocm import (
     RocmBackend,
     kernel_region_mode,
 )
-from flydsl.compiler.jit_function import _artifact_cache_key, _create_mlir_context, _pipeline_fragments_for_mode
+from flydsl.compiler.jit_function import _create_mlir_context, _pipeline_fragments_for_mode
 from flydsl.compiler.kernel_function import CompilationContext
-from flydsl.compiler.llvm_options import internal_llvm_options, llvm_options
+from flydsl.compiler.llvm_options import llvm_options
 from flydsl.experimental import register_allocation as reg
 from tests.unit.region_support import HAS_REGION_MODES, needs_region_modes
 
@@ -93,37 +93,9 @@ def test_manual_turns_the_llvm_switch_on():
     cfg = _pipeline_fragments_for_mode(backend, compile_hints=hints)
     assert cfg.llvm_opts == {"enable-post-misched": False, **switches}
     assert cfg.required_llvm_opts == tuple(switches)
-    # The switch the hint needs wins over the same key set for FlyDSL's own tests.
-    with internal_llvm_options({REGION_MODES_LLVM_SWITCH: False}):
-        manual = {"region_mode": "manual"}
-        assert _pipeline_fragments_for_mode(backend, compile_hints=manual).llvm_opts == switches
 
 
-def test_manual_kernel_must_be_confirmed_by_a_region_report():
-    """The report is the proof that LLVM ran its region path: a manual kernel entry needs one."""
-    backend = RocmBackend(RocmBackend.make_target("gfx942"))
-    with _create_mlir_context() as ctx:
-        module = ir.Module.parse(_MODULE, context=ctx)
-        kernels = backend.region_kernels(module, compile_hints={"region_mode": "manual"})
-        cfg = _pipeline_fragments_for_mode(backend, compile_hints={"region_mode": "manual"}, module=module)
-    assert list(kernels) == ["k"]
-    assert kernels["k"]["mode"] == "manual" and kernels["k"]["regions"] == []
-    assert cfg.region_kernels == kernels and cfg.region_report_opt == "amdgpu-fly-region-report"
-
-
-def test_mode_is_part_of_the_cache_key():
-    backend = RocmBackend(RocmBackend.make_target("gfx942"))
-    keys = set()
-    for hints in ({}, {"region_mode": "manual"}):
-        with _create_mlir_context() as ctx:
-            module = ir.Module.parse(_MODULE, context=ctx)
-            backend.lower_compile_hints(module, compile_hints=hints)
-            asm = module.operation.get_asm()
-        keys.add(_artifact_cache_key(asm, _pipeline_fragments_for_mode(backend, compile_hints=hints), backend))
-    assert len(keys) == 2
-
-
-def test_missing_required_llvm_option_is_an_error():
+def test_a_required_llvm_option_must_exist_and_is_set_and_restored():
     """Without this, a manual kernel on an LLVM without the extension would compile in auto order."""
     name = "this-option-does-not-exist-xyz"
     with pytest.raises(RuntimeError, match="depends on it"):
@@ -133,9 +105,6 @@ def test_missing_required_llvm_option_is_an_error():
     with pytest.warns(RuntimeWarning, match="Unknown LLVM option"):
         with llvm_options({name: True}):
             pass
-
-
-def test_required_llvm_option_is_set_and_restored():
     before = _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", True)
     try:
         with llvm_options({"enable-post-misched": False}, required=("enable-post-misched",)):

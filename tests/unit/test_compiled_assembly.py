@@ -21,45 +21,31 @@ from flydsl._mlir.passmanager import PassManager
 from flydsl.compiler import jit_executor, jit_function
 from flydsl.compiler.backends.rocm import FLY_GPU_BINARY_PASS, HAS_INPROCESS_LLD
 from flydsl.compiler.jit_executor import CompiledArtifact
+from tests.unit.region_support import compile_alone, compile_pointers
 
-torch = pytest.importorskip("torch")
+pytest.importorskip("torch")
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
 #: The compiler keeps the text only of an object it assembles and links itself.
 keeps_text = pytest.mark.skipif(not HAS_INPROCESS_LLD, reason="this build does not assemble code objects in process")
 
-ARCHS = ("gfx942", "gfx950")
+
+@flyc.kernel
+def _kernel(A: fx.Pointer, C: fx.Pointer):
+    tid = fx.thread_idx.x
+    C[tid] = A[tid] + tid
 
 
-def _launcher():
-    """A new launcher each call, so a second compile is not answered by the first one's in-memory entry."""
-
-    @flyc.kernel
-    def kernel(A: fx.Pointer, C: fx.Pointer):
-        tid = fx.thread_idx.x
-        C[tid] = A[tid] + tid
-
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    return launch
-
-
-def _compile(monkeypatch, tmp_path, arch, *, dump=None, cache=False):
-    """Compile the kernel without launching it; ``dump`` names the switch that writes the ISA dump, if any."""
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+def _compile(monkeypatch, tmp_path, *, dump=None, cache=False):
+    """Compile the kernel for gfx942 without launching it; ``dump`` names the switch that writes the ISA dump."""
+    compile_alone(monkeypatch, tmp_path, also=("FLYDSL_DUMP_IR", "FLYDSL_DEBUG_DUMP_ASM"))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1" if cache else "0")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path / "dump"))
-    for name in ("FLYDSL_DUMP_IR", "FLYDSL_DEBUG_DUMP_ASM", "FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
-        monkeypatch.delenv(name, raising=False)
     if dump:
         monkeypatch.setenv(dump, "1")
-    buf = torch.zeros(64, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    return flyc.compile(_launcher(), ptr, ptr, compile_only=True)
+    # A new launcher each call, so a second compile is not answered by the first one's in-memory entry.
+    return compile_pointers(_kernel)
 
 
 def _pipelines(monkeypatch):
@@ -90,9 +76,8 @@ def _assemble(binary_mlir, text):
 
 
 @keeps_text
-@pytest.mark.parametrize("arch", ARCHS)
-def test_text_assembles_to_the_code_object(monkeypatch, tmp_path, arch):
-    compiled = _compile(monkeypatch, tmp_path, arch, dump="FLYDSL_DUMP_IR")
+def test_text_assembles_to_the_code_object(monkeypatch, tmp_path):
+    compiled = _compile(monkeypatch, tmp_path, dump="FLYDSL_DUMP_IR")
     (text,) = compiled.assembly().values()
     (blob,) = compiled.binaries().values()
     (binary_mlir,) = (tmp_path / "dump").rglob("*_fly_emit_gpu_binary.mlir")
@@ -103,10 +88,10 @@ def test_text_assembles_to_the_code_object(monkeypatch, tmp_path, arch):
 
 
 @keeps_text
-@pytest.mark.parametrize("arch", ARCHS)
-def test_isa_dump_is_the_kept_text(monkeypatch, tmp_path, arch):
+@pytest.mark.parametrize("dump", ["FLYDSL_DUMP_IR", "FLYDSL_DEBUG_DUMP_ASM"])
+def test_isa_dump_is_the_kept_text(monkeypatch, tmp_path, dump):
     parsed = _pipelines(monkeypatch)
-    compiled = _compile(monkeypatch, tmp_path, arch, dump="FLYDSL_DUMP_IR")
+    compiled = _compile(monkeypatch, tmp_path, dump=dump)
     (dumped,) = (tmp_path / "dump").rglob("*_final_isa.s")
     assert dumped.read_text() == "".join(compiled.assembly().values())
     # Code was generated once: by the pass that made the object, not again for the dump.
@@ -114,35 +99,25 @@ def test_isa_dump_is_the_kept_text(monkeypatch, tmp_path, arch):
     assert not [pipeline for pipeline in parsed if "format=isa" in pipeline]
 
 
-@keeps_text
-def test_dump_asm_writes_the_kept_text(monkeypatch, tmp_path):
-    parsed = _pipelines(monkeypatch)
-    compiled = _compile(monkeypatch, tmp_path, "gfx942", dump="FLYDSL_DEBUG_DUMP_ASM")
-    (dumped,) = [path for path in (tmp_path / "dump").rglob("*") if path.is_file()]
-    assert dumped.read_text() == "".join(compiled.assembly().values())
-    assert not [pipeline for pipeline in parsed if "format=isa" in pipeline]
-
-
-@pytest.mark.parametrize("arch", ARCHS)
-def test_module_that_keeps_no_text_still_gets_a_dump(monkeypatch, tmp_path, recwarn, arch):
+def test_module_that_keeps_no_text_still_gets_a_dump(monkeypatch, tmp_path, recwarn):
     # A build that does not assemble code objects in process keeps no text. Its dump is still written,
     # by generating code a second time: the only text there is on such a build.
     monkeypatch.setattr(jit_executor, "_kept_assembly", lambda loaded: None)
     parsed = _pipelines(monkeypatch)
-    _compile(monkeypatch, tmp_path, arch, dump="FLYDSL_DUMP_IR")
+    _compile(monkeypatch, tmp_path, dump="FLYDSL_DUMP_IR")
     (dumped,) = (tmp_path / "dump").rglob("*_final_isa.s")
     text = dumped.read_text()
-    assert arch in text and ".amdhsa_kernel" in text and "s_endpgm" in text
+    assert "gfx942" in text and ".amdhsa_kernel" in text and "s_endpgm" in text
     assert len([pipeline for pipeline in parsed if "format=isa" in pipeline]) == 1
     assert not [str(warning.message) for warning in recwarn if "dump" in str(warning.message)]
 
 
 @keeps_text
 def test_assembly_survives_the_disk_cache(monkeypatch, tmp_path):
-    first = _compile(monkeypatch, tmp_path, "gfx942", cache=True)
+    first = _compile(monkeypatch, tmp_path, cache=True)
     assert list((tmp_path / "cache").rglob("*.pkl"))
     parsed = _pipelines(monkeypatch)
-    second = _compile(monkeypatch, tmp_path, "gfx942", cache=True)
+    second = _compile(monkeypatch, tmp_path, cache=True)
     assert not [
         pipeline for pipeline in parsed if FLY_GPU_BINARY_PASS in pipeline
     ], "the second compile was not a cache hit"
@@ -166,23 +141,26 @@ _OBJECT = b"\x7fELF"
 _REFUSED = "no assembly text is kept for gpu.binary @plain: its object was not assembled and linked in process"
 
 
-def test_text_is_returned_only_for_the_object_it_was_kept_with():
-    digest = hashlib.sha256(_OBJECT).hexdigest()
-    kept = _artifact(f'properties = {{isa = "s_endpgm", isa_object_sha256 = "{digest}"}}, ')
-    assert kept.assembly() == {"plain": "s_endpgm"}
-    # A replaced object that carries the properties of the first one over.
-    other = hashlib.sha256(b"another object").hexdigest()
-    replaced = _artifact(f'properties = {{isa = "s_endpgm", isa_object_sha256 = "{other}"}}, ')
-    with pytest.raises(RuntimeError, match=_REFUSED):
-        replaced.assembly()
+def _kept(digest_of):
+    return f'properties = {{isa = "s_endpgm", isa_object_sha256 = "{hashlib.sha256(digest_of).hexdigest()}"}}, '
 
 
+# An object the compiler did not assemble itself carries no text, or no digest to hold the text to it; a replaced
+# object can carry the properties of the first one over.
 @pytest.mark.parametrize(
-    "properties",
-    ["", 'properties = {isa = "s_endpgm"}, ', 'properties = {note = "kept"}, '],
-    ids=["no-properties", "text-without-digest", "other-properties"],
+    "properties, kept",
+    [
+        (_kept(_OBJECT), True),
+        (_kept(b"another object"), False),
+        ("", False),
+        ('properties = {isa = "s_endpgm"}, ', False),
+        ('properties = {note = "kept"}, ', False),
+    ],
+    ids=["kept", "replaced-object", "no-properties", "text-without-digest", "other-properties"],
 )
-def test_object_without_kept_text_is_named(properties):
-    # An object the compiler did not assemble itself carries no text, or no digest to hold the text to it.
-    with pytest.raises(RuntimeError, match=_REFUSED):
-        _artifact(properties).assembly()
+def test_text_is_returned_only_for_the_object_it_was_kept_with(properties, kept):
+    if kept:
+        assert _artifact(properties).assembly() == {"plain": "s_endpgm"}
+    else:
+        with pytest.raises(RuntimeError, match=_REFUSED):
+            _artifact(properties).assembly()

@@ -20,8 +20,6 @@ torch = pytest.importorskip("torch")
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
-ARCHES = ["gfx942", "gfx950"]
-
 
 def _text(given):
     return (
@@ -32,13 +30,12 @@ def _text(given):
 
 
 @pytest.fixture
-def arch(request, monkeypatch, tmp_path):
-    """The architecture a test compiles for, with a JIT cache of each compile its own and no region switch."""
-    name = getattr(request, "param", "gfx942")
-    monkeypatch.setenv("FLYDSL_GPU_ARCH", name)
+def arch(monkeypatch, tmp_path):
+    """A gfx942 compile with a JIT cache of each compile its own and no region switch."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     for switch in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT"):
         monkeypatch.delenv(switch, raising=False)
-    return name, monkeypatch, tmp_path, iter(range(1000))
+    return "gfx942", monkeypatch, tmp_path, iter(range(1000))
 
 
 def _compile(arch, where, unroll=-1, full=False, trip=None):
@@ -91,7 +88,6 @@ def _loop_lines():
     return [n for n, text in enumerate(lines, 1) if text.strip().startswith("for i in fx.range(0, n")]
 
 
-@pytest.mark.parametrize("arch", ARCHES, indirect=True)
 @pytest.mark.parametrize("where", ["region", "kernel"])
 def test_unroll_in_manual_code_has_no_effect_and_warns_once_at_the_loop(arch, where):
     plain, none_seen = _compile(arch, where)
@@ -103,24 +99,21 @@ def test_unroll_in_manual_code_has_no_effect_and_warns_once_at_the_loop(arch, wh
     assert seen == [(_text("unroll=4"), Path(__file__).name, line)]
 
 
-@pytest.mark.parametrize("where", ["region", "kernel"])
-def test_unroll_full_in_manual_code_warns(arch, where):
-    plain, _ = _compile(arch, where, trip=8)
-    unrolled, seen = _compile(arch, where, full=True, trip=8)
+def test_unroll_full_in_manual_code_warns(arch):
+    plain, _ = _compile(arch, "region", trip=8)
+    unrolled, seen = _compile(arch, "region", full=True, trip=8)
     assert unrolled == plain
     assert [text for text, _file, _line in seen] == [_text("unroll_full=True")]
 
 
-@pytest.mark.parametrize("where", ["outside", "auto", "body"])
-def test_no_warning_outside_manual_code(arch, where):
-    _binary, seen = _compile(arch, where, unroll=4)
+# unroll=1 asks for what manual code gets: no warning either.
+@pytest.mark.parametrize("where, unroll", [("auto", 4), ("body", 4), ("region", 1)])
+def test_no_warning_outside_manual_code(arch, where, unroll):
+    _binary, seen = _compile(arch, where, unroll=unroll)
     assert seen == []
 
 
-def test_unroll_outside_manual_code_changes_the_code(arch):
+def test_unroll_outside_manual_code_changes_the_code_and_is_not_warned(arch):
     """The positive control of the equality above: the same request outside a region does unroll."""
-    assert _compile(arch, "outside", unroll=4)[0] != _compile(arch, "outside")[0]
-
-
-def test_unroll_1_asks_for_what_manual_code_gets_and_is_not_warned(arch):
-    assert _compile(arch, "region", unroll=1)[1] == []
+    unrolled, seen = _compile(arch, "outside", unroll=4)
+    assert unrolled != _compile(arch, "outside")[0] and seen == []

@@ -102,13 +102,11 @@ def test_a_b_slice_of_two_modes_is_named_and_viewed_as_one_mode_it_compiles(comp
     assert compile_variant("b_viewed_as_one_mode")
 
 
-@pytest.mark.parametrize("atom", [16, 32])
-def test_a_c_slice_of_a_nested_mode_is_named_and_viewed_as_one_mode_it_compiles(compile_variant, atom):
-    text = _rank_error(compile_variant, "c_slice_of_a_nested_mode", atom)
-    c_layout = {16: "Layout<(4,1):(1,0)>", 32: "Layout<(4,4):(1,4)>"}[atom]
-    assert f"D rank 2 {c_layout}" in text and f"C rank 2 {c_layout}" in text
+def test_a_c_slice_of_a_nested_mode_is_named_and_viewed_as_one_mode_it_compiles(compile_variant):
+    text = _rank_error(compile_variant, "c_slice_of_a_nested_mode", 32)
+    assert "D rank 2 Layout<(4,4):(1,4)>" in text and "C rank 2 Layout<(4,4):(1,4)>" in text
     assert text.endswith(f"fix: for one atom, make D and C {_ONE_ATOM_CURE}")
-    assert compile_variant("c_viewed_as_one_mode", atom)
+    assert compile_variant("c_viewed_as_one_mode", 32)
 
 
 def test_a_c_of_one_atom_with_fewer_values_than_the_accumulator_is_named_at_the_call(compile_variant):

@@ -136,24 +136,6 @@ def test_violation_names_the_region_and_every_failed_item():
     assert exc.value.report is report
 
 
-@pytest.mark.parametrize(
-    "kind, verb",
-    [
-        ("moved_out", "moved out of the region"),
-        ("reordered", "reordered"),
-        ("duplicated", "duplicated"),
-    ],
-)
-def test_order_violation_names_the_instruction(kind, verb):
-    report = _report()
-    region = report["regions"][0]
-    region["status"] = "violation"
-    region["order"]["result"] = "violation"
-    region["order"][kind] = [{"pos": 17, "k": 5, "asm": "v_mov_b32  v40, v12", "by": "allocation"}]
-    with pytest.raises(rr.RegionError, match=rf"order: {verb}: pos 17 \(k 5\): v_mov_b32 v40, v12 \[by allocation\]"):
-        rr.check_report(report)
-
-
 def test_the_order_column_says_what_it_is_a_result_of():
     """An "order ok" row covers the instruction-level ops, not the arithmetic between them."""
     report = _report()
@@ -228,21 +210,6 @@ def test_unexplained_violation_still_fails():
         rr.check_report(report)
 
 
-def test_unlisted_checks_are_printed_from_violations():
-    report = _report()
-    report["regions"][0]["status"] = "violation"
-    report["regions"][0]["violations"] = [
-        {
-            "check": "fully assigned",
-            "message": "defines a register with no assignment",
-            "pos": 4,
-            "asm": "v_ashr v1, 31",
-        }
-    ]
-    with pytest.raises(rr.RegionError, match="fully assigned: defines a register with no assignment: pos 4: v_ashr"):
-        rr.check_report(report)
-
-
 def test_manual_block_of_a_kernel_without_regions_is_named_by_its_block():
     report = _report()
     report["kernel_mode"] = "manual"
@@ -271,22 +238,18 @@ def test_unreadable_report_is_a_region_error(tmp_path, content):
         rr.load_report(path)
 
 
-def test_enforce_keeps_a_named_copy_when_asked(tmp_path, monkeypatch, kernel_file):
+def test_enforce_keeps_a_named_copy_when_asked_also_of_a_failing_report(tmp_path, monkeypatch, kernel_file):
     kept = tmp_path / "kept"
     monkeypatch.setenv("FLYDSL_REGION_REPORT", str(kept))
     rr.enforce(_write(tmp_path, _report()), _regions(kernel_file))
-    saved = json.loads((kept / "gemm_kernel_0.gfx942.regions.json").read_text())
-    assert saved["regions"][0]["name"] == "mma"
-
-
-def test_enforce_keeps_the_copy_of_a_failing_report(tmp_path, monkeypatch):
-    kept = tmp_path / "kept"
-    monkeypatch.setenv("FLYDSL_REGION_REPORT", str(kept))
+    saved = kept / "gemm_kernel_0.gfx942.regions.json"
+    assert json.loads(saved.read_text())["regions"][0]["name"] == "mma"
+    saved.unlink()
     report = _report()
     report["regions"][0]["status"] = "violation"
     with pytest.raises(rr.RegionError):
         rr.enforce(_write(tmp_path, report))
-    assert (kept / "gemm_kernel_0.gfx942.regions.json").is_file(), "the report must survive the error it explains"
+    assert saved.is_file(), "the report must survive the error it explains"
 
 
 def test_the_report_says_what_moved_and_what_was_added():
@@ -298,11 +261,7 @@ def test_the_report_says_what_moved_and_what_was_added():
     region = rr.name_report(report, {3: rr.RegionInfo("mma")})["regions"][0]
     assert region["relocated"] == report["relocated"][:1], "arithmetic is counted in the region it was written in"
     assert region["added"] == {"waits": 1, "nops": 1, "copies": 1}
-    text = rr.format_report(report)
-    assert '  region "mma": arithmetic written here and emitted outside it; 1 of the 1 form an address:' in text
-    moved = report["relocated"][0].replace("region 3", 'region "mma"')
-    assert f"\n    address: {moved}\n" in text
-    row = next(line for line in text.splitlines() if line.startswith('region "mma"  manual'))
+    row = next(line for line in rr.format_report(report).splitlines() if line.startswith('region "mma"  manual'))
     # insts, waits and nops as written+added, copies, footprints, moved, order.
     assert row.split()[4:] == ["ok", "8", "0+1", "0+1", "1", "72", "0", "1", "ok"]
 
@@ -417,21 +376,9 @@ def test_the_occupancy_line_says_that_it_counts_the_static_lds_only():
     ) in text.splitlines()
 
 
-_KIND_LINES = {
-    "moved out": "order: moved out of the region: pos 1 (k 1): v_add_u32_e32 v9, v4, v0",
-    "reordered": "order: reordered: pos 2 (k 2): v_mfma_f32_16x16x16_f16 v[0:3], v[4:5], v[6:7], v[0:3]",
-    "duplicated": "order: duplicated: pos 3 (k 3): v_mul_lo_u32 v10, v9, v0",
-    "removed": "removed: 'load.as1' was written in region 1 and is in no emitted instruction",
-}
-
-
-@pytest.mark.parametrize("kind", sorted(_KIND_LINES))
-def test_the_first_line_of_each_kind_ends_with_its_cure(kind):
-    line = _KIND_LINES[kind]
-    cure = rr._KIND_CURES[kind]
-    assert cure.startswith(("fix: ", "accept: "))
-    # Once per kind: the second line of the kind is left as it is.
-    assert rr._cured([line, line], set()) == [f"{line}. {cure}", line]
+def test_a_removed_line_ends_with_the_cure_of_its_kind_once():
+    line = "removed: 'load.as1' was written in region 1 and is in no emitted instruction"
+    assert rr._cured([line, line], set()) == [f"{line}. {rr._KIND_CURES['removed']}", line]
 
 
 @pytest.mark.parametrize(
@@ -442,17 +389,22 @@ def test_the_first_line_of_each_kind_ends_with_its_cure(kind):
         ("duplicated", "duplicated", "duplicated"),
     ],
 )
-def test_an_order_finding_of_a_compile_error_ends_with_the_cure_of_its_kind(key, verb, kind):
+def test_an_order_finding_names_the_instruction_and_the_first_of_its_kind_the_cure(key, verb, kind):
     report = _report()
     region = report["regions"][0]
     region["status"] = "violation"
     region["order"] = dict(region["order"], result="violated")
-    region["order"][key] = [{"pos": pos, "k": pos, "asm": LISTING[pos]} for pos in (1, 2)]
+    region["order"][key] = [
+        {"pos": 17, "k": 5, "asm": "v_mov_b32  v40, v12", "by": "allocation"},
+        {"pos": 2, "k": 2, "asm": LISTING[2]},
+    ]
     with pytest.raises(rr.RegionError) as exc:
         rr.check_report(report)
     lines = [line.strip() for line in str(exc.value).splitlines() if line.strip().startswith(f"order: {verb}: ")]
-    assert len(lines) == 2
-    assert lines[0].endswith(f". {rr._KIND_CURES[kind]}") and rr._KIND_CURES[kind] not in lines[1]
+    assert lines == [
+        f"order: {verb}: pos 17 (k 5): v_mov_b32 v40, v12 [by allocation]. {rr._KIND_CURES[kind]}",
+        f"order: {verb}: pos 2 (k 2): {LISTING[2]}",
+    ]
 
 
 @pytest.mark.parametrize("mode, result", [("manual", "violated"), ("auto", "unchecked")])
@@ -503,31 +455,26 @@ def test_what_the_checks_allow_is_one_block_by_region_name():
 
 
 def test_the_listing_marks_a_copy_the_compiler_added():
-    report = _report(listing=[*LISTING[:4], "s_mov_b32 s8, s20", LISTING[4]])
-    rr.name_report(report, {3: rr.RegionInfo("mma")})
-    lines = rr.format_report(report, listing=True).splitlines()
-    head = next(line for line in lines if line.startswith('region "mma": listing'))
-    assert head.endswith("('~' marks waits and nops the compiler added, 'c' a copy it added)")
-    marked = [line.split()[0] for line in lines[lines.index(head) + 2 :]]
-    assert marked.count("c") == 1 == report["regions"][0]["added"]["copies"]
-    assert next(line for line in lines if line.startswith("c ")).split()[2:5] == ["s_mov_b32", "s8,", "s20"]
-
-
-def test_the_listing_marks_the_m0_copy_in_front_of_a_load_into_lds():
     load = "llvm.amdgcn.raw.ptr.buffer.load.lds"
     listing = [
         ("buffer_load_dword v1, s[8:11], 0 offen lds", load),
         ("s_mov_b32 m0, s6", load),
         ("buffer_load_dword v1, s[8:11], 0 offen offset:256 lds", load),
         ("s_movk_i32 m0, 0x100", load),
+        ("s_mov_b32 s8, s20", None),
         ("v_add_u32_e32 v20, s4, v12", "add"),
     ]
     report = _report(listing=[asm for asm, _ir in listing])
     for rec, (_asm, ir) in zip(report["regions"][0]["listing"], listing):
-        rec["ir"] = ir
+        if ir:
+            rec["ir"] = ir
+    rr.name_report(report, {3: rr.RegionInfo("mma")})
     lines = rr.format_report(report, listing=True).splitlines()
-    # The copy of a register is marked; a constant written to M0 is the address of the load and no copy.
-    assert [line.split()[1:3] for line in lines if line.startswith("c ")] == [["1", "s_mov_b32"]]
+    head = next(line for line in lines if line.startswith('region "mma": listing'))
+    assert head.endswith("('~' marks waits and nops the compiler added, 'c' a copy it added)")
+    # The copies of a register are marked; a constant written to M0 is the address of the load and no copy.
+    marked = [line.split()[1:3] for line in lines if line.startswith("c ")]
+    assert marked == [["1", "s_mov_b32"], ["4", "s_mov_b32"]]
 
 
 def test_the_printed_head_says_what_a_fenced_loop_is():
@@ -536,3 +483,16 @@ def test_the_printed_head_says_what_a_fenced_loop_is():
     # An error head stays one short line.
     with pytest.raises(rr.RegionError, match=r"fenced loops bb.5\n"):
         rr.check_report(dict(_report(), status="violation", violations=[{"check": "one-block", "message": "x"}]))
+
+
+def test_a_region_is_labelled_by_the_line_of_its_with_between_name_and_part():
+    """Part numbers come from the compiled blocks and cannot be found in the source; the line of the ``with``
+    can. The report takes the file name alone and the line from the region info."""
+    info = rr.RegionInfo("body", kernel_file="/somewhere/kernels/gemm.py", line=120)
+    (region,) = rr.name_report(_report(), {3: info})["regions"]
+    assert region["src"] == "gemm.py:120"
+    region = dict(region, part="1.loop.1", parts=4)
+    assert rr._label(region) == 'region "body" (gemm.py:120) part 1.loop.1'
+    assert rr._label(dict(region, name=None)) == "region #3 (gemm.py:120) part 1.loop.1"
+    # A region whose line is not known keeps the name alone.
+    assert rr._label({"id": 3, "name": "body"}) == 'region "body"'

@@ -14,7 +14,7 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.expr.typing import T
-from tests.unit.region_support import compile_alone, needs_region_modes
+from tests.unit.region_support import compile_alone, compile_pointers, mnemonics, needs_region_modes, only_report
 
 torch = pytest.importorskip("torch")
 
@@ -31,8 +31,7 @@ def arch(request, monkeypatch, tmp_path):
 
 
 def _only_region(compiled) -> dict:
-    (report,) = compiled.region_reports().values()
-    (region,) = report["regions"]
+    (region,) = only_report(compiled)["regions"]
     return region
 
 
@@ -102,12 +101,7 @@ def _compile_fence(ordering):
             y = y * tid
         C[tid] = y
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    _buf, ptr = _host_pointer()
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
+    return compile_pointers(kernel)
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"], indirect=True)
@@ -129,16 +123,7 @@ def _compile_barrier(mode, threads):
             fx.rocdl.s_barrier()
             C[tid + 64] = x
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(threads, 1, 1), stream=stream)
-
-    _buf, ptr = _host_pointer()
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
-
-
-def _mnemonics(region: dict) -> list:
-    return [rec["asm"].split()[0] for rec in region["listing"]]
+    return compile_pointers(kernel, threads)
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"], indirect=True)
@@ -147,12 +132,12 @@ def test_a_barrier_written_in_manual_code_is_emitted_in_a_work_group_of_one_wave
     written in manual-mode code is emitted all the same, between the instructions it is written between."""
     region = _only_region(_compile_barrier("manual", 64))
     assert region["status"] == "ok"
-    assert _mnemonics(region)[-3:] == ["global_load_dword", "s_barrier", "global_store_dword"]
+    assert mnemonics(region)[-3:] == ["global_load_dword", "s_barrier", "global_store_dword"]
 
     # An auto region is the compiler's: the barrier of one wave is dropped, the one of four waves is not.
-    assert "s_barrier" not in _mnemonics(_only_region(_compile_barrier("auto", 64)))
+    assert "s_barrier" not in mnemonics(_only_region(_compile_barrier("auto", 64)))
     for mode in ("auto", "manual"):
-        assert _mnemonics(_only_region(_compile_barrier(mode, 256))).count("s_barrier") == 1
+        assert mnemonics(_only_region(_compile_barrier(mode, 256))).count("s_barrier") == 1
 
 
 def _compile_atomic(mode):
@@ -166,12 +151,7 @@ def _compile_atomic(mode):
             old = fx.atomic_add(word, fx.Int32(1), syncscope="workgroup")
             C[tid + 64] = old
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    _buf, ptr = _host_pointer()
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
+    return compile_pointers(kernel)
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"], indirect=True)
@@ -180,4 +160,4 @@ def test_an_atomic_in_a_region_is_emitted_as_written(arch):
     branch. In a region it stays one instruction in the block of the region, in an auto region as well."""
     for mode in ("auto", "manual"):
         region = _only_region(_compile_atomic(mode))
-        assert region["status"] == "ok" and _mnemonics(region).count("ds_add_rtn_u32") == 1
+        assert region["status"] == "ok" and mnemonics(region).count("ds_add_rtn_u32") == 1

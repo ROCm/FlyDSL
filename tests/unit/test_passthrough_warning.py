@@ -29,26 +29,18 @@ def _attach(value_attrs):
             return [str(w.message) for w in caught], {str(name): True for name in op.attributes}
 
 
-def test_a_bare_passthrough_warns_and_names_the_working_attribute():
-    messages, _ = _attach({"passthrough": ENTRIES})
+def test_a_bare_passthrough_warns_names_the_working_attribute_and_is_still_attached():
+    messages, attrs = _attach({"passthrough": ENTRIES})
     assert len(messages) == 1
     assert "'passthrough' has no effect" in messages[0]
     assert "llvm.passthrough" in messages[0]
     assert "fix:" in messages[0]
-
-
-def test_the_attribute_is_still_attached():
-    _, attrs = _attach({"passthrough": ENTRIES})
     assert "passthrough" in attrs
 
 
-def test_the_prefixed_attribute_is_quiet():
-    messages, attrs = _attach({"llvm.passthrough": ENTRIES})
+# The attention kernels write the entry only for some configurations; None attaches nothing.
+@pytest.mark.parametrize("name, entries", [("llvm.passthrough", ENTRIES), ("passthrough", None)])
+def test_the_prefixed_attribute_and_a_bare_one_that_is_none_are_quiet(name, entries):
+    messages, attrs = _attach({name: entries})
     assert messages == []
-    assert "llvm.passthrough" in attrs
-
-
-def test_a_bare_passthrough_that_is_none_is_quiet():
-    # The attention kernels write the entry only for some configurations; None attaches nothing.
-    messages, _ = _attach({"passthrough": None})
-    assert messages == []
+    assert (name in attrs) == (entries is not None)

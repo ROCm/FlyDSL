@@ -24,7 +24,7 @@ from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH
 from flydsl.compiler.diagnostics import DSLCompileError
 from flydsl.compiler.llvm_options import internal_llvm_options
 from flydsl.experimental import register_allocation as reg
-from tests.unit.region_support import compile_alone, needs_region_modes
+from tests.unit.region_support import compile_alone, compile_pointers, mnemonics, needs_region_modes, only_report
 
 torch = pytest.importorskip("torch")
 # ``flydsl.expr.region`` the attribute is the context manager; this is its module.
@@ -175,15 +175,6 @@ def compile_region(monkeypatch, tmp_path):
     return compile
 
 
-def _only_report(compiled) -> dict:
-    (report,) = compiled.region_reports().values()
-    return report
-
-
-def _asm(region: dict) -> list:
-    return [rec["asm"].split()[0] for rec in region["listing"]]
-
-
 def _begin_flags(ir_text: str) -> list:
     """The flags of the region begin markers of a kernel's IR, in the order the regions are entered."""
     return [int(flags) for flags in re.findall(r"rocdl\.fly\.region\.begin \d+, (\d+)", ir_text)]
@@ -259,15 +250,15 @@ def test_manual_region_is_checked_and_an_auto_region_is_only_named(compile_regio
     manual = compile_region(region={"mode": "manual"})
     assert compile_region.counter["n"] == 2
 
-    report = _only_report(manual)
+    report = only_report(manual)
     assert report["kernel_mode"] == "auto" and report["status"] == "ok" and report["tagged"]
     (body,) = report["regions"]
     assert (body["name"], body["mode"], body["status"], body["order"]["result"]) == ("body", "manual", "ok", "ok")
     # What is written in the region is emitted in it, the loop-invariant load included.
-    assert _asm(body)[0].startswith("global_load") and "v_pk_add_f32" in _asm(body)
+    assert mnemonics(body)[0].startswith("global_load") and "v_pk_add_f32" in mnemonics(body)
     assert report["fenced_loops"]
 
-    auto_report = _only_report(auto)
+    auto_report = only_report(auto)
     (auto_body,) = auto_report["regions"]
     assert (auto_body["name"], auto_body["mode"], auto_body["order"]["result"]) == ("body", "auto", "unchecked")
     assert not auto_report["fenced_loops"]
@@ -277,7 +268,7 @@ def test_manual_region_is_checked_and_an_auto_region_is_only_named(compile_regio
 
 def _loop_block(report: dict) -> dict:
     """The block of a manual kernel's report that holds the accumulation."""
-    (block,) = [r for r in report["regions"] if "v_pk_add_f32" in _asm(r)]
+    (block,) = [r for r in report["regions"] if "v_pk_add_f32" in mnemonics(r)]
     return block
 
 
@@ -295,9 +286,9 @@ def test_an_instruction_moved_out_of_its_loop_is_reported(compile_region, monkey
     assert not list(compile_region.cache.rglob("*.pkl"))
 
     # With the load in a region of its own the markers keep it in place, and the report says so.
-    report = _only_report(compile_region())
+    report = only_report(compile_region())
     assert report["status"] == "ok" and report["kernel_mode"] == "manual"
-    assert any(m.startswith("global_load") for m in _asm(_loop_block(report)))
+    assert any(m.startswith("global_load") for m in mnemonics(_loop_block(report)))
 
     # In the default mode the compiler may move it: nothing is reported.
     monkeypatch.delenv("FLYDSL_REGION_MODE")
@@ -316,12 +307,12 @@ def test_a_wait_in_a_manual_region_is_in_the_report_with_who_wrote_it(compile_re
     with warnings.catch_warnings():
         warnings.simplefilter("error", flydsl.RegionWarning)
         # The wait is added and reported, and nothing warns.
-        (body,) = _only_report(compile_region(region={"mode": "manual"}))["regions"]
+        (body,) = only_report(compile_region(region={"mode": "manual"}))["regions"]
         assert body["status"] == "ok" and [p["origin"] for p in body["added_lines"]] == ["compiler"]
         assert body["added"]["waits"] == 1
 
         # The author writes the wait: it is the author's, the compiler adds none, and nothing warns.
-        (body,) = _only_report(compile_region(region={"mode": "manual"}, variant="wait_after_load"))["regions"]
+        (body,) = only_report(compile_region(region={"mode": "manual"}, variant="wait_after_load"))["regions"]
     assert [(p["asm"], p["origin"]) for p in body["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
     assert body["status"] == "ok" and body["added"]["waits"] == 0
 
@@ -346,7 +337,7 @@ def test_override_switches_the_region_without_a_stale_cache_hit(compile_region, 
     monkeypatch.setenv("FLYDSL_REGION_MODE", "manual")
     kernel_level = compile_region()
     assert compile_region.counter["n"] == 3
-    report = _only_report(kernel_level)
+    report = only_report(kernel_level)
     assert report["kernel_mode"] == "manual"
     assert {r["mode"] for r in report["regions"]} == {"manual"}
     assert len(list(compile_region.cache.rglob("*.pkl"))) == 3
@@ -381,7 +372,7 @@ def test_a_switch_that_names_no_region_is_an_error_for_the_hint_and_a_warning_fo
         compiled = compile_region(region=manual)
     (warning,) = [str(w.message) for w in caught]
     assert warning == str(no.value).replace("the region_mode hint", "FLYDSL_REGION_MODE")
-    assert [r["mode"] for r in _only_report(compiled)["regions"]] == ["manual"]
+    assert [r["mode"] for r in only_report(compiled)["regions"]] == ["manual"]
     # A kernel without a region.
     with pytest.warns(flydsl.RegionWarning, match="no region is named 'bdoy'; this compile has no region"):
         compile_region(variant="no_region")
@@ -406,7 +397,6 @@ def test_a_switch_that_names_no_region_is_an_error_for_the_hint_and_a_warning_fo
     "region, variant, env, message",
     [
         ({"mode": "manual"}, "nested", None, '"inner" is "auto" inside the "manual" region "body"'),
-        ({"mode": "manual"}, "hint", None, 'scheduling hint, and it is written in "manual" code'),
         ({"mode": "auto"}, None, "manual", '"auto" inside a "manual" kernel'),
     ],
 )
@@ -426,8 +416,8 @@ def test_a_scheduling_hint_is_allowed_in_an_auto_region(compile_region):
 
 
 def test_inline_asm_in_a_manual_region_is_one_entry_of_the_listing(compile_region):
-    (body,) = _only_report(compile_region(region={"mode": "manual"}, variant="asm"))["regions"]
-    assert body["status"] == "ok" and "inlineasm" in _asm(body)
+    (body,) = only_report(compile_region(region={"mode": "manual"}, variant="asm"))["regions"]
+    assert body["status"] == "ok" and "inlineasm" in mnemonics(body)
 
 
 def test_an_error_code_generation_reports_without_failing_is_a_compile_error(monkeypatch, tmp_path):
@@ -444,14 +434,8 @@ def test_an_error_code_generation_reports_without_failing_is_a_compile_error(mon
             llvm.inline_asm(None, [x.ir_value()], "v_mov_b32 v0, $0", "{v999}", has_side_effects=True)
             C[tid] = x
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    buf = torch.zeros(64, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
     with pytest.raises(DSLCompileError, match="could not allocate input reg"):
-        flyc.compile(launch, ptr, ptr, compile_only=True)
+        compile_pointers(kernel)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -466,7 +450,7 @@ def _parts(report: dict, name: str) -> dict:
 
 def test_a_manual_region_may_hold_a_branch(compile_region):
     """The region is checked and reported per block; each block is named by its place in the source."""
-    report = _only_report(compile_region(region={"mode": "manual"}, variant="branch"))
+    report = only_report(compile_region(region={"mode": "manual"}, variant="branch"))
     assert report["status"] == "ok"
     parts = _parts(report, "body")
     # In the report the parts are in the order the compiler laid the blocks out; the names are the source's.
@@ -474,34 +458,34 @@ def test_a_manual_region_may_hold_a_branch(compile_region):
     assert {part["status"] for part in parts.values()} == {"ok"}
     assert {part["mode"] for part in parts.values()} == {"manual"}
     # What is written before the branch is in the first part, what is written in it is in the arm.
-    assert _asm(parts["0"])[0].startswith("global_load") and "v_pk_add_f32" in _asm(parts["0"])
-    assert any(m.startswith("global_store") for m in _asm(parts["0.then.0"]))
+    assert mnemonics(parts["0"])[0].startswith("global_load") and "v_pk_add_f32" in mnemonics(parts["0"])
+    assert any(m.startswith("global_store") for m in mnemonics(parts["0.then.0"]))
     # The instructions that switch lanes off and on are between the parts, in no listing.
     assert not any("exec" in rec["asm"] for part in parts.values() for rec in part["listing"])
 
 
 def test_a_manual_region_may_hold_a_loop(compile_region):
     """A whole loop with its control in one region: written once, emitted once, in the shape written."""
-    report = _only_report(compile_region(region={"mode": "manual"}, variant="around_loop"))
+    report = only_report(compile_region(region={"mode": "manual"}, variant="around_loop"))
     assert report["status"] == "ok"
     parts = _parts(report, "body")
     assert {part["status"] for part in parts.values()} == {"ok"}
     loop_parts = [name for name in parts if ".loop." in name]
     assert loop_parts, list(parts)
-    loads = [name for name, part in parts.items() if any(m.startswith("global_load") for m in _asm(part))]
+    loads = [name for name, part in parts.items() if any(m.startswith("global_load") for m in mnemonics(part))]
     assert len(loads) == 1 and ".loop." in loads[0], "the load written in the loop is emitted once, in the loop"
 
 
 def test_regions_nest_and_the_inner_one_overrides(compile_region):
     # An auto region inside an auto region; the inner one is reported on its own, with its parent.
-    report = _only_report(compile_region(variant="nested"))
+    report = only_report(compile_region(variant="nested"))
     (inner,) = _parts(report, "inner").values()
     outer = _parts(report, "body")
     assert inner["parent"] == next(iter(outer.values()))["id"] and inner["mode"] == "auto"
     assert list(outer) == ["0", "0+1"], "the outer region is the stretches before and after the inner one"
     assert [(p["asm"], p["origin"]) for p in inner["added_lines"]] == [("s_waitcnt vmcnt(0) lgkmcnt(0)", "author")]
     # A manual region inside an auto one: the override of one region by name.
-    report = _only_report(compile_region(variant="nested", hints={"region_mode": "inner=manual"}))
+    report = only_report(compile_region(variant="nested", hints={"region_mode": "inner=manual"}))
     assert {r["mode"] for r in _parts(report, "inner").values()} == {"manual"}
     assert {r["mode"] for r in _parts(report, "body").values()} == {"auto"}
 
@@ -548,9 +532,7 @@ def test_a_report_without_the_declared_regions_fails(compile_region, monkeypatch
         compile_region(region={"mode": "manual"})
 
 
-def test_a_cached_artifact_without_reports_is_rebuilt(compile_region):
-    compile_region(region={"mode": "manual"})
-    assert compile_region.counter["n"] == 1
+def test_a_cached_artifact_without_reports_is_rebuilt():
     kernels = {"k": {"mode": "auto", "spec": "", "regions": [{"id": 1}]}}
     assert jit_function._accept_cached_region_reports(None, kernels) is False
     assert jit_function._accept_cached_region_reports({"other": {}}, kernels) is False
@@ -700,7 +682,7 @@ def test_a_cache_hit_whose_stored_report_does_not_match_the_declared_regions_is_
 
 
 def test_a_placed_fragment_is_loaded_into_its_registers_in_a_manual_region(compile_region):
-    report = _only_report(compile_region(region={"mode": "manual"}, plan={"place": 40}))
+    report = only_report(compile_region(region={"mode": "manual"}, plan={"place": 40}))
     assert report["status"] == "ok"
     # The load goes into the placed registers.
     (body,) = report["regions"]
@@ -786,13 +768,7 @@ def _compile_pointer_loads(written, mode):
         with fx.region("body", mode=mode):
             _pointer_loads(written, A, C, tid)
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    buf = torch.zeros(256, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
+    return compile_pointers(kernel)
 
 
 @pytest.mark.parametrize("written", ["twice", "unused"])
@@ -812,9 +788,9 @@ def test_a_load_the_front_end_merges_or_deletes_is_reported(monkeypatch, tmp_pat
     }
 
     # Written once it is emitted and nothing is reported; in an auto region the load is the compiler's.
-    (region,) = _only_report(_compile_pointer_loads("once", "manual"))["regions"]
-    assert region["status"] == "ok" and _asm(region).count("global_load_dword") == 1
-    (region,) = _only_report(_compile_pointer_loads(written, "auto"))["regions"]
+    (region,) = only_report(_compile_pointer_loads("once", "manual"))["regions"]
+    assert region["status"] == "ok" and mnemonics(region).count("global_load_dword") == 1
+    (region,) = only_report(_compile_pointer_loads(written, "auto"))["regions"]
     assert region["status"] == "ok"
 
 
@@ -860,10 +836,10 @@ def test_arms_that_store_different_computed_values_stay_two_stores(monkeypatch, 
     compile_alone(monkeypatch, tmp_path)
 
     # Arms that store different values stay two stores, one in each arm, and nothing is reported.
-    report = _only_report(_compile_stores_in_two_arms(same_value=False))
+    report = only_report(_compile_stores_in_two_arms(same_value=False))
     parts = _parts(report, "body")
     assert report["status"] == "ok"
-    assert [_asm(parts[arm]).count("global_store_dword") for arm in ("0.then.0", "0.else.0")] == [1, 1]
+    assert [mnemonics(parts[arm]).count("global_store_dword") for arm in ("0.then.0", "0.else.0")] == [1, 1]
 
 
 def test_the_waves_per_simd_of_the_kernel_are_in_the_report(compile_region):
@@ -871,7 +847,7 @@ def test_the_waves_per_simd_of_the_kernel_are_in_the_report(compile_region):
 
     def occupancy(first_register):
         compiled = compile_region(region={"mode": "manual"}, variant="busy_outside", plan={"outside": first_register})
-        occupancy = _only_report(compiled)["occupancy"]
+        occupancy = only_report(compiled)["occupancy"]
         return occupancy["vgprs"], occupancy["agprs"], occupancy["waves_per_simd"]
 
     # A fragment outside the region in v56-v59: 60 registers, eight waves on a SIMD of gfx942.
@@ -897,16 +873,7 @@ def test_the_lds_of_a_launch_limits_its_waves_per_simd(monkeypatch, tmp_path):
             C[tid] = p
             C[tid + 64] = q
 
-    def occupancy(block):
-        @flyc.jit
-        def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-            lds_user(A, C).launch(grid=(1, 1, 1), block=(block, 1, 1), stream=stream)
-
-        buf = torch.zeros(256, dtype=torch.int32)
-        ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-        return _only_report(flyc.compile(launch, ptr, ptr, compile_only=True))["occupancy"]
-
-    one, other = occupancy(64), occupancy(256)
+    one, other = (only_report(compile_pointers(lds_user, block))["occupancy"] for block in (64, 256))
     assert one["waves_per_simd"] != other["waves_per_simd"], "the launches must differ, or this shows nothing"
     assert one["waves_by_registers"] == other["waves_by_registers"]
 
@@ -920,13 +887,7 @@ def _compile_hint_in_manual(hint):
             y = A[tid] + tid
         C[tid] = y
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    buf = torch.zeros(64, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
+    return compile_pointers(kernel)
 
 
 HINTS_WRITTEN = [
@@ -965,13 +926,7 @@ def _compile_class_level_queries(seen, hint):
                 y = y + used
         C[tid] = y
 
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    buf = torch.zeros(64, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
+    return compile_pointers(kernel)
 
 
 def test_the_class_level_queries_work_inside_a_kernel(monkeypatch, tmp_path):

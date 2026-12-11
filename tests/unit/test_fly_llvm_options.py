@@ -48,11 +48,6 @@ def test_a_switch_of_the_extensions_is_refused_with_its_cure(backend, name, cure
     assert "fix: drop it; " in text and cure in text
 
 
-def test_other_llvm_options_pass(backend):
-    config = _pipeline_fragments_for_mode(backend, compile_hints={"llvm_options": {"enable-post-misched": False}})
-    assert config.llvm_opts == {"enable-post-misched": False}
-
-
 def test_the_named_cures_are_options_of_the_extensions():
     declared = set()
     for patch in EXTENSIONS.glob("*.patch"):

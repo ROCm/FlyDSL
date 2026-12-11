@@ -14,23 +14,11 @@ import flydsl.expr as fx
 from flydsl.compiler import region_report as rr
 from flydsl.experimental import register_allocation as reg
 from flydsl.expr.typing import T
-from tests.unit.region_support import needs_region_modes
+from tests.unit.region_support import compile_pointers, needs_region_modes
 
-torch = pytest.importorskip("torch")
+pytest.importorskip("torch")
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower, needs_region_modes]
-
-
-def _compile(kernel):
-    """Compiles ``kernel(A, C)`` on one block of 64 threads, without a device."""
-
-    @flyc.jit
-    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
-        kernel(A, C).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
-
-    buf = torch.zeros(256, dtype=torch.int32)
-    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
 def _carry(traced):
@@ -54,8 +42,8 @@ def _carry(traced):
 def test_a_traced_loop_that_changes_a_carried_value_names_range_constexpr():
     cure = r"\. fix: to run the loop while the kernel is traced, write `for i in fx\.range_constexpr\(n\):`"
     with pytest.raises(TypeError, match=cure):
-        _compile(_carry(False))
-    _compile(_carry(True))
+        compile_pointers(_carry(False))
+    compile_pointers(_carry(True))
 
 
 def test_placing_a_raw_buffer_resource_names_the_pointer_to_place():
@@ -75,8 +63,8 @@ def test_placing_a_raw_buffer_resource_names_the_pointer_to_place():
         return k
 
     with pytest.raises(ValueError, match=r"integer 8; .*\. fix: place the pointer before taking the resource: "):
-        _compile(kernel(False))
-    _compile(kernel(True))
+        compile_pointers(kernel(False))
+    compile_pointers(kernel(True))
 
 
 def test_a_compiled_kernel_prints_its_region_report():
@@ -88,7 +76,7 @@ def test_a_compiled_kernel_prints_its_region_report():
             b = a + a
         C[tid] = b
 
-    compiled = _compile(kernel)
+    compiled = compile_pointers(kernel)
     (report,) = compiled.region_reports().values()
     assert compiled.region_report_text() == rr.format_report(report)
     text = compiled.region_report_text(listing=True)

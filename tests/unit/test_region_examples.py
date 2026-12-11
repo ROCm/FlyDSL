@@ -5,9 +5,11 @@
 
 Every script under ``examples/experimental/region_modes/`` asserts what it shows in ``compile_demo()``, which
 compiles on host tensors and needs no device. ``scripts/run_tests.sh`` runs the same scripts on the device; this
-file keeps them honest where there is none, and for the target the machine does not have.
+file keeps them honest where there is none, and for the target the machine does not have. A reader runs them
+against an installed package, so they import nothing that only a checkout provides.
 """
 
+import ast
 import importlib.util
 import re
 from pathlib import Path
@@ -34,7 +36,8 @@ def _load(path: Path, tag: str):
 
 
 def test_examples_are_found():
-    assert len(SCRIPTS) >= 3, [p.name for p in SCRIPTS]
+    names = {p.name for p in SCRIPTS}
+    assert {"01-written_order.py", "02-gemm_hot_loop.py", "03-hints_to_manual.py"} <= names, names
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
@@ -68,3 +71,37 @@ def test_example_is_registered_for_the_example_run(script):
     assert EXAMPLE_ARCHITECTURES.get(key) == ("gfx942",), key
     loop = (REPO_ROOT / "scripts" / "run_tests.sh").read_text()
     assert '"${REPO_ROOT}"/examples/experimental/region_modes/*.py' in loop
+
+
+# Top-level names of the repository that an installed package does not provide.
+REPOSITORY_ONLY = {p.name.removesuffix(".py") for p in REPO_ROOT.iterdir() if p.name != "python"}
+
+
+def repository_imports(source: str, own_folder: set):
+    """Top-level names ``source`` imports that only a checkout provides; the example's own folder is allowed."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        else:
+            continue
+        found.update(n.split(".")[0] for n in names)
+    return sorted(n for n in found & REPOSITORY_ONLY if n not in own_folder)
+
+
+def test_the_scan_sees_an_import_of_the_tests_of_the_repository():
+    assert "tests" in REPOSITORY_ONLY
+    assert repository_imports("from tests.utils import shuffle_weight\n", set()) == ["tests"]
+    assert repository_imports("import tests.utils\n", set()) == ["tests"]
+    assert repository_imports("import os\nimport flydsl.expr as fx\nfrom . import sibling\n", set()) == []
+
+
+@pytest.mark.parametrize("script", sorted(EXAMPLES.glob("*.py")), ids=lambda p: p.stem)
+def test_an_example_imports_nothing_that_only_a_checkout_provides(script):
+    own = {p.stem for p in EXAMPLES.glob("*.py")}
+    assert repository_imports(script.read_text(), own) == [], (
+        f"{script.name} imports a module of the repository: it fails against an installed package. "
+        "fix: copy the few lines it needs into the example"
+    )

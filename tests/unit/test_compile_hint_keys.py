@@ -27,15 +27,13 @@ def test_unknown_key_raises_with_the_known_keys_and_a_cure():
     assert "fix:" in text
 
 
-def test_the_context_manager_refuses_an_unknown_key_when_entered():
+def test_the_context_manager_and_a_function_hint_dict_refuse_an_unknown_key():
+    import flydsl.compiler as flyc
+
     with pytest.raises(ValueError, match="'bogus'"):
         with CompilationContext.compile_hints({"bogus": 1}):
             pass
     assert CompilationContext.get_compile_hints() == {}
-
-
-def test_a_function_whose_hint_dict_holds_an_unknown_key_refuses_to_compile():
-    import flydsl.compiler as flyc
 
     @flyc.jit
     def launch():
@@ -46,15 +44,12 @@ def test_a_function_whose_hint_dict_holds_an_unknown_key_refuses_to_compile():
         launch._effective_compile_hints()
 
 
-def test_every_known_key_and_the_internal_ones_are_accepted():
+def test_every_known_key_the_internal_ones_and_the_autotune_options_are_accepted():
+    from flydsl.autotune import Config
+
     merged = merge_compile_hints({key: 1 for key in KNOWN_COMPILE_HINTS})
     assert set(merged) == set(KNOWN_COMPILE_HINTS)
     assert {"ktrace", "ktrace_blocks"} <= set(merged)
-
-
-def test_autotune_options_are_known_keys():
-    from flydsl.autotune import Config
-
     merge_compile_hints(Config(waves_per_eu=2).compiler_opts())
 
 
@@ -83,11 +78,9 @@ def _literal_reads(source: str) -> set:
     return found
 
 
-def test_the_scan_finds_a_key_read_from_a_hint_dict():
-    assert _literal_reads('compile_hints.get("x")\nhints["y"]\n"z" in hints\nother.get("w")\n') == {"x", "y", "z"}
-
-
 def test_keys_the_compiler_reads_as_literals_are_all_known():
+    # The scan finds a key read from a hint dict.
+    assert _literal_reads('compile_hints.get("x")\nhints["y"]\n"z" in hints\nother.get("w")\n') == {"x", "y", "z"}
     reads = set()
     for path in (ROOT / "python" / "flydsl").rglob("*.py"):
         reads |= _literal_reads(path.read_text(encoding="utf-8"))
@@ -123,12 +116,10 @@ def _passed_keys(source: str) -> set:
     return found
 
 
-def test_the_pass_scan_finds_a_bad_key():
+def test_every_key_the_repository_passes_is_known():
+    # The scan finds a bad key.
     source = 'H = {"bad": 1}\nwith CompilationContext.compile_hints(H):\n    pass\nf.compile_hints["worse"] = 2\n'
     assert _passed_keys(source) == {"bad", "worse"}
-
-
-def test_every_key_the_repository_passes_is_known():
     passed = {}
     for top in ("kernels", "examples", "python"):
         for path in (ROOT / top).rglob("*.py"):

@@ -32,3 +32,30 @@ def compile_alone(monkeypatch, tmp_path, arch="gfx942", also=()):
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     for name in ("FLYDSL_REGION_MODE", "FLYDSL_REGION_REPORT", *also):
         monkeypatch.delenv(name, raising=False)
+
+
+def compile_pointers(kernel, threads=64):
+    """Compile ``kernel(A, C)`` on two pointers in one work-group of ``threads`` lanes, without a device."""
+    import torch
+
+    import flydsl.compiler as flyc
+    import flydsl.expr as fx
+
+    @flyc.jit
+    def launch(A: fx.Pointer, C: fx.Pointer, stream: fx.Stream = fx.Stream(None)):
+        kernel(A, C).launch(grid=(1, 1, 1), block=(threads, 1, 1), stream=stream)
+
+    buf = torch.zeros(512, dtype=torch.int32)
+    ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
+    return flyc.compile(launch, ptr, ptr, compile_only=True)
+
+
+def only_report(compiled) -> dict:
+    """The region report of the one kernel of ``compiled``."""
+    (report,) = compiled.region_reports().values()
+    return report
+
+
+def mnemonics(region: dict) -> list:
+    """The mnemonic of each instruction of a region's listing."""
+    return [rec["asm"].split()[0] for rec in region["listing"]]

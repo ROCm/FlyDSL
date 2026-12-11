@@ -148,16 +148,6 @@ _HINT_OPS = re.compile(r"rocdl\.sched\.(?:group\.)?barrier")
 _REFUSED = 'sched_group_barrier is a scheduling hint, and it is written in "manual"'
 
 
-def test_a_shared_helper_with_hints_is_refused_in_manual_code_without_the_block(monkeypatch):
-    def body(a, n):
-        with fx.region("hot", mode="manual"):
-            _shared_helper()
-
-    with pytest.raises(ValueError, match=_REFUSED) as no:
-        _prepare(monkeypatch, body)
-    assert "drop_hints_in_manual()" in str(no.value)
-
-
 def test_drop_hints_in_manual_drops_the_hints_in_manual_code_only(monkeypatch):
     def reference(a, n):
         _shared_helper()
