@@ -114,6 +114,11 @@ Changes to tests are reviewed by the maintainers of the module under test.
 the kernel module by file name; other tests go to the Fly dialect and Python DSL
 maintainers (jli-melchior, Phil-amd, sjfeng1999).
 
+### Everything else
+
+Paths not listed above, and `GOVERNANCE.md`, `MAINTAINERS.md`, and
+`.github/CODEOWNERS`, are owned by the core maintainers.
+
 ## Emeritus maintainers
 
 None yet.

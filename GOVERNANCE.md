@@ -74,9 +74,9 @@ Core maintainers are responsible for the project as a whole. They:
 Up to two core maintainers act as leads. The leads break ties among the core
 maintainers when they cannot reach consensus, and appoint or remove core
 maintainers after consulting the others. When there are two leads, they decide
-together; if they cannot agree, AMD engineering management for FlyDSL decides. The
-leads are expected to use this power rarely, and to explain the
-decision publicly when they do.
+together; if they cannot agree, AMD engineering management for FlyDSL decides.
+The leads are expected to use this power rarely, and to explain the decision
+publicly when they do.
 
 ## Becoming a reviewer or maintainer
 

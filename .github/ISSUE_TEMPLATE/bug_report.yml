@@ -32,7 +32,7 @@ body:
     id: flydsl
     attributes:
       label: FlyDSL version or commit
-      placeholder: e.g. 0.5.5 or fb3664a
+      placeholder: e.g. 0.6.0 or fb3664a
     validations:
       required: true
   - type: input

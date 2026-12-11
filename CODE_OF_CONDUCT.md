@@ -10,8 +10,9 @@ code rather than people, and do not harass anyone.
 
 ## Reporting
 
-If you experience or see behavior that breaks this code of conduct, contact the core
-maintainers listed in [MAINTAINERS.md](MAINTAINERS.md) privately. If the report
+If you experience or see behavior that breaks this code of conduct, contact any of
+the core maintainers listed in [MAINTAINERS.md](MAINTAINERS.md) privately, for
+example at the email address on their GitHub profile or commits. If the report
 concerns a core maintainer, contact the other core maintainers. Reports are handled
 confidentially.
 
