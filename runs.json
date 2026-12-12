@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-12T15:24:32Z",
+ "updated": "2026-12-12T18:29:35Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49009829885,
+   "pr": null,
+   "commit": "c9220c476479b87b2cfcd5fac37878896a23be17",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49009829885",
+   "created_at": "2026-12-12T18:25:26Z",
+   "updated_at": "2026-12-12T18:26:03Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 48987044677,
    "pr": null,
@@ -20,10 +35,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-12T15:00:44Z",
-     "completed_at": null,
+     "completed_at": "2026-12-12T15:29:40Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48987044677/job/150678105801"
     },
     {
@@ -1656,21 +1671,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921951059",
    "created_at": "2026-12-07T21:21:27Z",
    "updated_at": "2026-12-07T21:21:46Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
-  },
-  {
-   "run_id": 47921949385,
-   "pr": 1597,
-   "commit": "eeff37bda1c43bd59184030d2c673af8452cd9d0",
-   "branch": "dependabot/github_actions/github-actions-7ccd46e2eb",
-   "event": "pull_request",
-   "title": "Bump the github-actions group with 9 updates",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921949385",
-   "created_at": "2026-12-07T21:21:27Z",
-   "updated_at": "2026-12-07T21:21:30Z",
    "actor": "dependabot[bot]",
    "jobs": []
   }
