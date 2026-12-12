@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 FlyDSL Project Contributors
 
-#ifndef FLYKTRACE_TYPEDEFS
-#define FLYKTRACE_TYPEDEFS
+#ifndef KTRACE_TYPEDEFS
+#define KTRACE_TYPEDEFS
 
 include "mlir/IR/AttrTypeBase.td"
 
-include "flydsl/Dialect/FlyKtrace/IR/Dialect.td"
+include "flydsl/Dialect/Ktrace/IR/Dialect.td"
 
-class FlyKtrace_TypeDef<string name, string mnemonic_, list<Trait> traits = []>
-    : TypeDef<FlyKtrace_Dialect, name, traits> {
+class Ktrace_TypeDef<string name, string mnemonic_, list<Trait> traits = []>
+    : TypeDef<Ktrace_Dialect, name, traits> {
   let mnemonic = mnemonic_;
 }
 
-def FlyKtrace_TokenType : FlyKtrace_TypeDef<"Token", "token"> {
+def Ktrace_TokenType : Ktrace_TypeDef<"Token", "token"> {
   let summary = "Buffer slot of a range's START record, for its END to pair on.";
   let description = [{
     Produced by `range_start`, consumed by `range_stop`. It stands for the absolute

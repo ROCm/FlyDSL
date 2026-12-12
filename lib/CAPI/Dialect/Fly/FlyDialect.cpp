@@ -6,7 +6,7 @@
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/Fly/IR/FlyLLVMTranslation.h"
 #include "flydsl/Dialect/Fly/Transforms/Passes.h"
-#include "flydsl/Dialect/FlyKtrace/IR/Dialect.h"
+#include "flydsl/Dialect/Ktrace/IR/Dialect.h"
 #include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Registration.h"
 
@@ -15,7 +15,7 @@ MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(Fly, fly, mlir::fly::FlyDialect)
 void mlirRegisterFlyPasses(void) { mlir::fly::registerFlyPasses(); }
 
 void flydsl_register_ktrace_dialect(MlirDialectRegistry registry) {
-  unwrap(registry)->insert<mlir::fly_ktrace::FlyKtraceDialect>();
+  unwrap(registry)->insert<mlir::ktrace::KtraceDialect>();
 }
 
 void mlirRegisterFlyExplicitModuleOffloadingLLVMTranslation(MlirContext context) {

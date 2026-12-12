@@ -1332,11 +1332,9 @@ def _attach_ktrace_config(module, traced: bool, known_names=None) -> None:
 def _ktrace_names_from_module(module) -> dict | None:
     try:
         attrs = module.operation.attributes
-        if "fly_ktrace.event_names" not in attrs:
+        if "ktrace.event_names" not in attrs:
             return None
-        return {
-            str(named.name): int(str(named.attr).split(":")[0].strip()) for named in attrs["fly_ktrace.event_names"]
-        }
+        return {str(named.name): int(str(named.attr).split(":")[0].strip()) for named in attrs["ktrace.event_names"]}
     except Exception as exc:  # noqa: BLE001
         log().warning(f"ktrace: could not read the event-name table from the module: {exc}")
         return None

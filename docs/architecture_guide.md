@@ -121,7 +121,7 @@ FlyDSL/
 │
 ├── tests/
 │   ├── core/                         # Core layout algebra unit tests (C++, gtest)
-│   ├── mlir/                         # MLIR-level tests (Conversion, Dialect, FlyKtrace, Transforms)
+│   ├── mlir/                         # MLIR-level tests (Conversion, Dialect, Ktrace, Transforms)
 │   ├── kernels/                      # GPU kernel tests + benchmarks
 │   ├── python/                       # Python integration tests and examples
 │   ├── unit/                         # Unit tests (streams, async, etc.)

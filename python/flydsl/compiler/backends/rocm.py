@@ -347,7 +347,7 @@ class RocmBackend(BaseBackend):
 
         ktrace_fragments = []
         if _ktrace_tracing_enabled(compile_hints):
-            ktrace_fragments = ["convert-fly-ktrace-to-rocdl"]
+            ktrace_fragments = ["convert-ktrace-to-rocdl"]
 
         resource_check_fragments = []
         if compile_hints.get("check_resource_limits"):

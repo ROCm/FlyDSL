@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 FlyDSL Project Contributors
 
-// RUN: %fly-opt %s --convert-fly-ktrace-to-rocdl --reconcile-unrealized-casts | FileCheck %s
+// RUN: %fly-opt %s --convert-ktrace-to-rocdl --reconcile-unrealized-casts | FileCheck %s
 
 module attributes {gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
@@ -11,14 +11,14 @@ module attributes {gpu.container_module} {
       %c1 = arith.constant 1 : index
       %c4 = arith.constant 4 : index
 
-      // CHECK-NOT: fly_ktrace.token
+      // CHECK-NOT: ktrace.token
       // CHECK-NOT: unrealized_conversion_cast
 
       // CHECK: %[[COUNT:.*]] = llvm.alloca
       // An inactive token is 0, which no slot takes.
       // CHECK: arith.constant 4 : index
       // CHECK-NEXT: %[[SEED:.*]] = llvm.mlir.constant(0 : i32)
-      %init = fly_ktrace.inactive_token -> !fly_ktrace.token
+      %init = ktrace.inactive_token -> !ktrace.token
 
       // Each iteration advances the wave's count, so its records take fresh slots. The first
       // iteration's stop sees the seed, which takes no slot and stores out of bounds. Lanes that
@@ -38,12 +38,12 @@ module attributes {gpu.container_module} {
       // CHECK-NOT: scf.if
       // CHECK: scf.yield %{{.*}} : i32
       %out = scf.for %i = %c0 to %c4 step %c1
-             iter_args(%tok = %init) -> (!fly_ktrace.token) {
-        fly_ktrace.range_stop %tok, "phase" : !fly_ktrace.token
-        %next = fly_ktrace.range_start "phase" -> !fly_ktrace.token
-        scf.yield %next : !fly_ktrace.token
+             iter_args(%tok = %init) -> (!ktrace.token) {
+        ktrace.range_stop %tok, "phase" : !ktrace.token
+        %next = ktrace.range_start "phase" -> !ktrace.token
+        scf.yield %next : !ktrace.token
       }
-      fly_ktrace.range_stop %out, "phase" : !fly_ktrace.token
+      ktrace.range_stop %out, "phase" : !ktrace.token
       gpu.return
     }
   }

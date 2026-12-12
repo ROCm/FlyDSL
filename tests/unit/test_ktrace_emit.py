@@ -61,9 +61,7 @@ def _expanded(launch_fn):
     text = _ir(launch_fn)
     with ir.Context():
         module = ir.Module.parse(text)
-        PassManager.parse("builtin.module(convert-fly-ktrace-to-rocdl,reconcile-unrealized-casts)").run(
-            module.operation
-        )
+        PassManager.parse("builtin.module(convert-ktrace-to-rocdl,reconcile-unrealized-casts)").run(module.operation)
         return str(module)
 
 
@@ -127,7 +125,7 @@ def test_disabled_build_is_identical_to_uninstrumented(monkeypatch):
         plain().launch(grid=(1, 1, 1), block=(64, 1, 1))
 
     annotated_ir = _ir(launch_annotated)
-    for artifact in ("s.memrealtime", "s_memrealtime", "atomicrmw", "__ktrace", "fly_ktrace"):
+    for artifact in ("s.memrealtime", "s_memrealtime", "atomicrmw", "__ktrace", "ktrace."):
         assert artifact not in annotated_ir, f"{artifact} leaked into a disabled build"
 
     assert _normalize(_canonicalized(annotated_ir)) == _normalize(_canonicalized(_ir(launch_plain)))
@@ -898,7 +896,7 @@ def test_events_per_wave_matches_the_pass_constant():
     import pathlib
     import re
 
-    src = pathlib.Path(__file__).resolve().parents[2] / "lib/Conversion/FlyKtraceToROCDL/FlyKtraceToROCDL.cpp"
+    src = pathlib.Path(__file__).resolve().parents[2] / "lib/Conversion/FlyToROCDL/KtraceToROCDL.cpp"
     if not src.exists():
         pytest.skip("C++ pass not present in this checkout")
     m = re.search(r"kEventsPerWave\s*=\s*(\d+)", src.read_text())
@@ -1002,9 +1000,7 @@ def test_pass_assigned_names_reach_the_decoder(monkeypatch):
 
     artifact = _Artifact()
     with ir.Context():
-        module = ir.Module.parse(
-            "module attributes {fly_ktrace.event_names = {mainloop = 1 : i32, epilogue = 2 : i32}} {}"
-        )
+        module = ir.Module.parse("module attributes {ktrace.event_names = {mainloop = 1 : i32, epilogue = 2 : i32}} {}")
         jit_function._capture_ktrace_names(artifact, True, module)
 
     expected = {"mainloop": 1, "epilogue": 2}
@@ -1017,7 +1013,7 @@ def test_tracing_a_non_cdna_target_fails_with_a_ktrace_diagnostic():
     module attributes {gpu.container_module} {
       gpu.module @kernels [#rocdl.target<chip = "gfx1201">] {
         gpu.func @probe(%buf: !fly.ptr<i8, global>) kernel {
-          fly_ktrace.mark "x"
+          ktrace.mark "x"
           gpu.return
         }
       }
@@ -1026,7 +1022,7 @@ def test_tracing_a_non_cdna_target_fails_with_a_ktrace_diagnostic():
     with ir.Context():
         module = ir.Module.parse(source)
         with pytest.raises(Exception) as excinfo:
-            PassManager.parse("builtin.module(convert-fly-ktrace-to-rocdl)").run(module.operation)
+            PassManager.parse("builtin.module(convert-ktrace-to-rocdl)").run(module.operation)
     message = str(excinfo.value)
     assert "ktrace" in message, f"the diagnostic does not mention ktrace: {message[:200]}"
     assert "gfx1201" in message, f"the diagnostic does not name the target: {message[:200]}"
@@ -1041,18 +1037,18 @@ def test_event_ids_stay_unique_across_modules(monkeypatch):
             module = ir.Module.parse(source)
             if known:
                 i32 = ir.IntegerType.get_signless(32)
-                module.operation.attributes["fly_ktrace.known_event_names"] = ir.DictAttr.get(
+                module.operation.attributes["ktrace.known_event_names"] = ir.DictAttr.get(
                     {n: ir.IntegerAttr.get(i32, i) for n, i in known.items()}
                 )
-            PassManager.parse("builtin.module(convert-fly-ktrace-to-rocdl)").run(module.operation)
+            PassManager.parse("builtin.module(convert-ktrace-to-rocdl)").run(module.operation)
             return jit_function._ktrace_names_from_module(module)
 
     body = """
     module attributes {gpu.container_module} {
       gpu.module @kernels [#rocdl.target<chip = "gfx950">] {
         gpu.func @probe(%buf: !fly.ptr<i8, global>) kernel {
-          fly_ktrace.mark "%A%"
-          fly_ktrace.mark "%B%"
+          ktrace.mark "%A%"
+          ktrace.mark "%B%"
           gpu.return
         }
       }
@@ -1080,7 +1076,7 @@ def test_compiled_capacity_tracks_the_allocated_buffer(monkeypatch):
     with ir.Context():
         module = ir.Module.parse("module {}")
         jit_function._attach_ktrace_config(module, True)
-        baked = int(str(module.operation.attributes["fly_ktrace.capacity_slots"]).split(":")[0])
+        baked = int(str(module.operation.attributes["ktrace.capacity_slots"]).split(":")[0])
 
     assert baked == 511, f"compiled bound {baked} does not match the allocation (511)"
 
@@ -1351,7 +1347,7 @@ def test_layout_partitions_grow_with_the_buffer():
 def test_pass_layout_matches_the_decoder():
     import pathlib
 
-    src = pathlib.Path(__file__).resolve().parents[2] / "lib/Conversion/FlyKtraceToROCDL/FlyKtraceToROCDL.cpp"
+    src = pathlib.Path(__file__).resolve().parents[2] / "lib/Conversion/FlyToROCDL/KtraceToROCDL.cpp"
     if not src.exists():
         pytest.skip("C++ pass not present in this checkout")
     text = src.read_text()
@@ -1365,11 +1361,11 @@ def test_pass_layout_matches_the_decoder():
     capacity = (64 << 20) // ktrace_format.RECORD_BYTES - 1
     layout = ktrace_format.layout(capacity)
     source = f"""
-    module attributes {{gpu.container_module, fly_ktrace.capacity_slots = {capacity} : i32,
-                        fly_ktrace.partitions = {layout.partitions} : i32}} {{
+    module attributes {{gpu.container_module, ktrace.capacity_slots = {capacity} : i32,
+                        ktrace.partitions = {layout.partitions} : i32}} {{
       gpu.module @kernels [#rocdl.target<chip = "gfx950">] {{
         gpu.func @probe(%buf: !fly.ptr<i8, global>) kernel {{
-          fly_ktrace.mark "x"
+          ktrace.mark "x"
           gpu.return
         }}
       }}
@@ -1377,7 +1373,7 @@ def test_pass_layout_matches_the_decoder():
     """
     with ir.Context():
         module = ir.Module.parse(source)
-        PassManager.parse("builtin.module(convert-fly-ktrace-to-rocdl)").run(module.operation)
+        PassManager.parse("builtin.module(convert-ktrace-to-rocdl)").run(module.operation)
         expanded = str(module)
     for value in (layout.header_slots, layout.wave_slots, layout.regions, layout.partitions):
         assert f"llvm.mlir.constant({value} : i32)" in expanded, f"the pass does not use the decoder's {value}"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 FlyDSL Project Contributors
 
-// RUN: %fly-opt %s --convert-fly-ktrace-to-rocdl --split-input-file | FileCheck %s
+// RUN: %fly-opt %s --convert-ktrace-to-rocdl --split-input-file | FileCheck %s
 
 // Without a filter every wave claims and owns its whole region.
 // CHECK-LABEL: gpu.func @no_attr
@@ -17,7 +17,7 @@
 module attributes {gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
     gpu.func @no_attr(%buf: !fly.ptr<i8, global>) kernel {
-      fly_ktrace.mark "tick"
+      ktrace.mark "tick"
       gpu.return
     }
   }
@@ -34,10 +34,10 @@ module attributes {gpu.container_module} {
 // CHECK-NOT: arith.select
 // CHECK: %[[UNIFORM:.*]] = rocdl.readfirstlane %[[BYTES]] : i32
 // CHECK: llvm.insertelement %[[UNIFORM]], %{{.*}} : vector<4xi32>
-module attributes {fly_ktrace.blocks = "all", gpu.container_module} {
+module attributes {ktrace.blocks = "all", gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
     gpu.func @all(%buf: !fly.ptr<i8, global>) kernel {
-      fly_ktrace.mark "tick"
+      ktrace.mark "tick"
       gpu.return
     }
   }
@@ -60,10 +60,10 @@ module attributes {fly_ktrace.blocks = "all", gpu.container_module} {
 // CHECK: %[[UNIFORM:.*]] = rocdl.readfirstlane %[[BYTES]] : i32
 // CHECK: %[[RECORDS:.*]] = llvm.mlir.constant(2 : i32)
 // CHECK-NEXT: llvm.insertelement %[[UNIFORM]], %{{.*}}[%[[RECORDS]] : i32] : vector<4xi32>
-module attributes {fly_ktrace.blocks = "xcc:3", gpu.container_module} {
+module attributes {ktrace.blocks = "xcc:3", gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
     gpu.func @xcc(%buf: !fly.ptr<i8, global>) kernel {
-      fly_ktrace.mark "tick"
+      ktrace.mark "tick"
       gpu.return
     }
   }
@@ -87,10 +87,10 @@ module attributes {fly_ktrace.blocks = "xcc:3", gpu.container_module} {
 // CHECK: %[[BYTES:.*]] = arith.select %[[REC]], %{{.*}}, %{{.*}} : i32
 // CHECK: %[[UNIFORM:.*]] = rocdl.readfirstlane %[[BYTES]] : i32
 // CHECK: llvm.insertelement %[[UNIFORM]], %{{.*}} : vector<4xi32>
-module attributes {fly_ktrace.blocks = "1,2,3", gpu.container_module} {
+module attributes {ktrace.blocks = "1,2,3", gpu.container_module} {
   gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
     gpu.func @xyz(%buf: !fly.ptr<i8, global>) kernel {
-      fly_ktrace.mark "tick"
+      ktrace.mark "tick"
       gpu.return
     }
   }
