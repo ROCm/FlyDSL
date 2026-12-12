@@ -201,7 +201,9 @@ def compile_fp8_gemm(
         klane = lane // 16
 
         # === L2 cache swizzle ===
-        effective_group_m = min(group_m, grid_m)
+        # Largest group width <= group_m that divides grid_m, so the last group is
+        # full and every (bid_m, bid_n) stays inside the grid (as in rdna3_f16_gemm).
+        effective_group_m = max(d for d in range(1, min(group_m, grid_m) + 1) if grid_m % d == 0)
         num_pid_in_group = effective_group_m * grid_n
         group_id = pid // num_pid_in_group
         first_pid_m = group_id * effective_group_m
