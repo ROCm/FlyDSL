@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-12T12:32:28Z",
+ "updated": "2026-12-12T14:45:52Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 48987044677,
+   "pr": null,
+   "commit": "c9220c476479b87b2cfcd5fac37878896a23be17",
+   "branch": "main",
+   "event": "push",
+   "title": "[Dialect][Ktrace] Rename the fly_ktrace dialect to ktrace (#1589)",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48987044677",
+   "created_at": "2026-12-12T14:43:11Z",
+   "updated_at": "2026-12-12T14:43:36Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 48972185208,
    "pr": null,
@@ -10,38 +25,38 @@
    "branch": "main",
    "event": "push",
    "title": "[ROCDL] Add fx.rocdl.s_setprio_inc_wg (#1612)",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208",
    "created_at": "2026-12-12T12:06:08Z",
-   "updated_at": "2026-12-12T12:19:46Z",
+   "updated_at": "2026-12-12T14:43:36Z",
    "actor": "coderfeli",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-12T12:20:18Z",
-     "completed_at": null,
+     "completed_at": "2026-12-12T14:43:35Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208/job/150629253639"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-12T12:19:46Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-12T12:54:42Z",
+     "completed_at": "2026-12-12T13:11:34Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208/job/150629253671"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-12T12:20:09Z",
-     "completed_at": null,
+     "completed_at": "2026-12-12T12:46:42Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208/job/150629253705"
     }
    ]
@@ -1628,21 +1643,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921949385",
    "created_at": "2026-12-07T21:21:27Z",
    "updated_at": "2026-12-07T21:21:30Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
-  },
-  {
-   "run_id": 47921948206,
-   "pr": 1597,
-   "commit": "eeff37bda1c43bd59184030d2c673af8452cd9d0",
-   "branch": "dependabot/github_actions/github-actions-7ccd46e2eb",
-   "event": "pull_request",
-   "title": "Bump the github-actions group with 9 updates",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921948206",
-   "created_at": "2026-12-07T21:21:26Z",
-   "updated_at": "2026-12-07T21:21:28Z",
    "actor": "dependabot[bot]",
    "jobs": []
   }
