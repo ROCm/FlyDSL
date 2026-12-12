@@ -58,17 +58,6 @@ def _is_fp8(dtype: torch.dtype) -> bool:
 _compiled_decode = {}
 
 
-def _arg_signatures(args):
-    from flydsl.compiler import JitArgumentRegistry
-    from flydsl.compiler.protocol import cache_signature
-
-    signatures = []
-    for value in args:
-        adapter, _ = JitArgumentRegistry.get(type(value))
-        signatures.append(cache_signature(adapter(value) if adapter else value))
-    return tuple(signatures)
-
-
 def flydsl_mla_fwd_decode(
     query: torch.Tensor,  # [num_seqs, num_heads, head_size]
     kv_buffer: torch.Tensor,  # [num_page, page_size, num_kv_heads, head_size]
@@ -177,6 +166,8 @@ def flydsl_mla_fwd_decode(
             lds_size,
             torch.cuda.current_stream(),
         )
+        from kernels.common.tensor_shim import _arg_signatures
+
         # A direct @flyc.jit call retraces the launcher; reuse one compiled handle.
         key = (num_cus, lds_size, _arg_signatures(args))
         compiled = _compiled_decode.get(key)
