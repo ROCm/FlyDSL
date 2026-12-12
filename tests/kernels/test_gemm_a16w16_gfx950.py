@@ -35,7 +35,7 @@ if _ARCH != "gfx950" and not (_IS_CLI and _ARCH == "gfx942"):
 
 from torch.profiler import ProfilerActivity, profile  # noqa: E402
 
-from kernels.gemm.gemm_a16w16_gfx950 import gemm_a16w16  # noqa: E402
+from kernels.gemm.gemm_a16w16_gfx950 import gemm_a16w16, select_default_launch  # noqa: E402
 from kernels.gemm.gemm_a16w16_gfx950_utils import GFX950_DMA_BYTES  # noqa: E402
 
 DEFAULT_BENCH_ITERS = 50
@@ -816,9 +816,8 @@ def test_gemm_a16w16_fp32_slice_k_without_bias(split_k: int):
     check_acc(args)
 
 
-def test_gemm_a16w16_allocates_output_with_default_policy():
-    m = n = 64
-    k = 256
+@pytest.mark.parametrize(("m", "n", "k"), [(64, 64, 256), (1, 36864, 192), (4096, 4096, 192)])
+def test_gemm_a16w16_allocates_output_with_default_policy(m: int, n: int, k: int):
     dtype = torch.bfloat16
     a = torch.randn((m, k), dtype=dtype, device="cuda")
     b = empty_layout_matrix(k, n, dtype, is_t=True)
@@ -831,6 +830,21 @@ def test_gemm_a16w16_allocates_output_with_default_policy():
     assert out.dtype == dtype
     assert out.device == a.device
     torch.testing.assert_close(out, ref, atol=3e-2, rtol=2e-1)
+
+
+@pytest.mark.parametrize(
+    ("m", "n", "k", "num_cu", "arch", "tile"),
+    [
+        (16384, 64, 7168, 256, "gfx950", (64, 64)),
+        (448, 3584, 7168, 256, "gfx950", (64, 128)),
+        (448, 3584, 7168, 128, "gfx950", (128, 128)),
+        (4096, 7168, 768, 256, "gfx950", (None, None)),
+        (448, 3584, 7168, 256, "gfx942", (None, None)),
+    ],
+)
+def test_gemm_a16w16_default_launch(m: int, n: int, k: int, num_cu: int, arch: str, tile):
+    launch = select_default_launch(m, n, k, num_cu, arch)
+    assert (launch.get("block_m"), launch.get("block_n")) == tile
 
 
 @pytest.mark.parametrize(
