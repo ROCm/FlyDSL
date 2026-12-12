@@ -105,7 +105,8 @@ original weight dtype.
    and the sum of squares is accumulated in the same pass. A scalar tail covers
    the `N % VEC_WIDTH` leftover elements.
 2. **Pass 2**: Normalize, multiply by gamma, and store, reusing the registers
-   from pass 1. `Gamma` is preloaded during pass 1 on the gfx942 BF16 fast path.
+   from pass 1. `Gamma` is preloaded during pass 1 on the gfx942 BF16 fast path,
+   and on gfx1250 for every row width.
 
 LDS holds only the cross-wave reduction slots, sized by the wave count rather
 than by `N`; the row itself never passes through shared memory. The quantized
