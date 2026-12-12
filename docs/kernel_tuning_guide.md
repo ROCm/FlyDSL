@@ -260,10 +260,11 @@ with:    |load0|compute0+load1|compute1+load2|compute2|
 
 ### Loop-carried prefetch with `range(..., init=...)`
 
-A Python `for i in range(N)` is unrolled during tracing, so a `data = next_data`
-swap becomes invisible to MLIR (both alias one SSA value, and LLVM hoists the
-load as loop-invariant). Use FlyDSL's **runtime** loop with loop-carried values
-to create genuine SSA phi nodes:
+Write the loop as a runtime `range(..., init=...)` so the prefetched values are
+real loop-carried block arguments (phi nodes). In an unrolled `range_constexpr`
+loop the `data = next_data` swap is only Python name aliasing: it creates no
+loop-carried value, and nothing keeps a load away from its use. A `for` over
+`range` is always a runtime `scf.for`, also with Python-int bounds:
 
 ```python
 from flydsl.expr.typing import T
@@ -272,7 +273,7 @@ from flydsl.expr.typing import T
 next_a = buffer_ops.buffer_load(rsrc_a, offsets_0, vec_width=4)
 init_state = [_unwrap(v) for v in [next_a, acc]]
 
-# Runtime loop — bounds MUST be a typed DSL integer (fx.Int64), not Python ints (see pitfalls)
+# Runtime loop with loop-carried values
 for iv, state in range(fx.Int64(0), fx.Int64(N - 1), fx.Int64(1), init=init_state):
     a, acc = state[0], state[1]
     next_a = buffer_ops.buffer_load(rsrc_a, compute_offsets(iv + 1), vec_width=4)  # async
@@ -286,8 +287,11 @@ acc = rocdl.mfma_f32_16x16x16f16(T.f32, [transform(a), b, acc])
 
 Three pitfalls (all covered in `/prefetch-data-load`):
 
-1. **Bounds must be a typed DSL integer (`fx.Int64(...)`).** Constant Python-int
-   bounds make the rewriter unroll the loop and silently ignore `init=`.
+1. **Every `range(...)` is a runtime `scf.for`, Python-int bounds included; only
+   `range_constexpr` unrolls.** With `init=`, the bounds become `index` values and
+   `init` is always kept. Without `init=`, the rewriter infers the carried state
+   itself. Use `range_constexpr` when the body needs a Python int, e.g. to index a
+   Python list.
 2. **Unwrap init values at hard boundaries only.** Most carried values stay
    `fx.Int32`/`fx.Float32`/`Vector`; unwrap to raw `ir.Value` only where a
    low-level helper demands it.

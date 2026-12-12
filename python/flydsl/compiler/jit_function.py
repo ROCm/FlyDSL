@@ -1505,9 +1505,25 @@ def _unwrap_jit_function(func):
 
 
 def _compile_impl(func, *args, compile_only=False, **kwargs) -> Optional[CompiledFunction]:
-    """Pre-compile a ``@flyc.jit`` function, returning a fast callable.
+    """``flyc.compile(func, *args, ...)``; the contract is the docstring of :class:`CompileCallable`."""
+    jf, bound_self = _unwrap_jit_function(func)
+    if jf is None:
+        raise TypeError(f"flyc.compile() expects a @flyc.jit function, got {type(func).__name__}")
+    if bound_self is not None:
+        args = (bound_self, *args)
+
+    return jf._compile_or_execute(args, kwargs, execute=not compile_only, return_compiled=True)
+
+
+class CompileCallable:
+    """Subscriptable compile callable: pre-compile a ``@flyc.jit`` function, returning a fast callable.
 
     Usage::
+
+        flyc.compile(launch, *args)                          # no hints
+        flyc.compile[{"fast_fp_math": True}](launch, *args)  # with hints
+        flyc.compile[hints](launch)                          # deferred
+        flyc.compile(launch, *args, compile_only=True)       # never launches
 
         compiled_fn = flyc.compile(launch_gemm, c, a, b, sa, sb, M, N, stream)
 
@@ -1532,25 +1548,6 @@ def _compile_impl(func, *args, compile_only=False, **kwargs) -> Optional[Compile
     :class:`CompiledFunction` is returned even when ``COMPILE_ONLY`` is enabled.
     Calling it executes the kernel. ``compile_only`` is reserved and never
     forwarded to ``func``.
-    """
-    jf, bound_self = _unwrap_jit_function(func)
-    if jf is None:
-        raise TypeError(f"flyc.compile() expects a @flyc.jit function, got {type(func).__name__}")
-    if bound_self is not None:
-        args = (bound_self, *args)
-
-    return jf._compile_or_execute(args, kwargs, execute=not compile_only, return_compiled=True)
-
-
-class CompileCallable:
-    """Subscriptable compile callable.
-
-    Usage::
-
-        flyc.compile(launch, *args)                          # no hints
-        flyc.compile[{"fast_fp_math": True}](launch, *args)  # with hints
-        flyc.compile[hints](launch)                          # deferred
-        flyc.compile(launch, *args, compile_only=True)       # never launches
     """
 
     def __init__(self, compile_hints: Optional[dict] = None):
