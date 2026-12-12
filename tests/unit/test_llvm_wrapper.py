@@ -86,6 +86,19 @@ class TestLlvmWrapperIR:
         assert "-> i32" in text
         assert "-> vector<4xi32>" in text
 
+    def test_fake_use_one_per_value(self):
+        def build(ptr):
+            scalar = fx.generic_load(ptr, dtype=fx.Int32)
+            vector = fx.generic_load(ptr, dtype=fx.Int32, count=4)
+            fx.fake_use(scalar, vector, ptr)
+
+        text = _build_pointer_module(build, dtype=fx.Int32)
+        uses = [line for line in text.splitlines() if "llvm.intr.fake.use" in line]
+        assert len(uses) == 3, uses
+        assert uses[0].endswith(": i32")
+        assert uses[1].endswith(": vector<4xi32>")
+        assert uses[2].endswith(": !llvm.ptr<1>")
+
     @pytest.mark.parametrize(
         "address_space",
         [fx.AddressSpace.Generic, fx.AddressSpace.Global, fx.AddressSpace.Shared],
@@ -233,6 +246,37 @@ def bare_atomic_fminmax(
         block=(block_dim, 1, 1),
         stream=stream,
     )
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.rocm_lower
+def test_fake_use_keeps_values_alive(monkeypatch, tmp_path):
+    """Loads whose only use is ``fake_use`` are still issued."""
+
+    @flyc.kernel
+    def fake_use_kernel(src: fx.Pointer, dst: fx.Pointer):
+        tid = fx.thread_idx.x
+        fx.fake_use((src + tid).load(), (src + tid * 4).load(fx.Float32x4), src)
+        # Not the last thing in the kernel: code before s_endpgm that stores nothing is deleted.
+        (dst + tid).store(fx.Float32(1.0))
+
+    @flyc.jit
+    def launch(src: fx.Pointer, dst: fx.Pointer):
+        fake_use_kernel(src, dst).launch(grid=(1, 1, 1), block=(64, 1, 1))
+
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+    null = flyc.from_c_void_p(fx.Float32, 0)
+    flyc.compile(launch, null, null, compile_only=True)
+    (llvm_ir,) = tmp_path.rglob("*_llvm_ir.ll")
+    calls = [line.strip() for line in llvm_ir.read_text().splitlines() if "call void (...) @llvm.fake.use(" in line]
+    assert len(calls) == 3, calls
+    assert "float" in calls[0] and "<4 x float>" in calls[1] and "ptr addrspace(1)" in calls[2], calls
+    (isa,) = tmp_path.rglob("*_final_isa.s")
+    loads = [line.split()[0] for line in isa.read_text().splitlines() if line.strip().startswith("global_load")]
+    assert sorted(loads) == ["global_load_dword", "global_load_dwordx4"], loads
 
 
 if _HAS_DEVICE:
