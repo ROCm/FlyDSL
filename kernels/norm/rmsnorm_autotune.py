@@ -3,7 +3,11 @@
 
 """Two-track RMSNorm autotuning through the normal direct JIT path."""
 
-from flydsl.autotune import Config, autotune
+import os
+
+import flydsl.compiler as flyc
+from flydsl.autotune import Config, _env_fingerprint, autotune
+from flydsl.compiler.kernel_function import CompilationContext
 from kernels.norm.rmsnorm_common import resolve_rmsnorm_weight_dtype
 from kernels.norm.rmsnorm_kernel import SMALL_N_THRESHOLD, default_block_threads, rmsnorm_direct
 
@@ -46,6 +50,19 @@ _rmsnorm_tuner = autotune(
     artifact_name="rmsnorm",
 )(rmsnorm_direct)
 
+# Compiled launchers keyed by everything that the compiled code fixes. A plain
+# call of rmsnorm_direct traces it again on each launch.
+_rmsnorm_compiled = {}
+# A plain JIT call reads these on each call: they select the target or stop the
+# launch (COMPILE_ONLY), so a cached launcher must not ignore a change.
+_LAUNCH_ENV_VARS = ("COMPILE_ONLY", "FLYDSL_GPU_ARCH", "HSA_OVERRIDE_GFX_VERSION", "FLYDSL_RUNTIME_KIND")
+
+
+def _tensor_key(t):
+    # A torch tensor goes in with a dynamic layout: the compiled code fixes only
+    # the type, the dtype, the rank and the first axis with unit stride.
+    return (type(t), t.dtype, t.dim(), next((i for i, s in enumerate(t.stride()) if s == 1), -1))
+
 
 def rmsnorm_autotuned(
     input_t,
@@ -70,15 +87,49 @@ def rmsnorm_autotuned(
         raise ValueError(f"weight_dtype_str={weight_dtype_str!r} does not match gamma dtype {gamma_dtype_str!r}")
     weight_dtype_str = resolve_rmsnorm_weight_dtype(dtype_str, gamma_dtype_str)
 
+    N = int(input_t.shape[-1])
     with torch.cuda.device(input_t.device):
         launch_stream = torch.cuda.current_stream() if stream is None else stream
-        return _rmsnorm_tuner(
+        config = _rmsnorm_tuner.resolve_config(
             input_t,
             gamma,
             output,
             m_in,
-            N=int(input_t.shape[-1]),
+            N=N,
             dtype_str=dtype_str,
             weight_dtype_str=weight_dtype_str,
             stream=launch_stream,
         )
+        args = (
+            input_t,
+            gamma,
+            output,
+            m_in,
+            N,
+            dtype_str,
+            config.kwargs["BLOCK_THREADS"],
+            launch_stream,
+            weight_dtype_str,
+        )
+        key = (
+            input_t.device,
+            type(launch_stream),
+            _tensor_key(input_t),
+            _tensor_key(gamma),
+            _tensor_key(output),
+            N,
+            dtype_str,
+            weight_dtype_str,
+            tuple(sorted(config.to_dict().items())),
+            # The JIT compiles again when these change, so the cached handle must too.
+            _env_fingerprint(),
+            tuple(os.environ.get(name, "") for name in _LAUNCH_ENV_VARS),
+            repr(sorted(rmsnorm_direct._effective_compile_hints().items())),
+        )
+        compiled = _rmsnorm_compiled.get(key)
+        if compiled is not None:
+            return compiled(*args)
+        # flyc.compile also launches the kernel.
+        with CompilationContext.compile_hints(config.compiler_opts()):
+            _rmsnorm_compiled[key] = flyc.compile(rmsnorm_direct, *args)
+        return None
