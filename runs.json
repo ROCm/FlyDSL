@@ -1,8 +1,68 @@
 {
  "schema": 1,
- "updated": "2026-12-13T06:37:30Z",
+ "updated": "2026-12-13T09:26:48Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49088167360,
+   "pr": 1385,
+   "commit": "613a4f7c73d585c0d527f05b5b93ddbd5102b1ba",
+   "branch": "ext-hadamard-fwht",
+   "event": "pull_request",
+   "title": "[Feature][DSL] Add Fast Walsh-Hadamard Transform (fx.hadamard)",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49088167360",
+   "created_at": "2026-12-13T08:38:36Z",
+   "updated_at": "2026-12-13T08:38:36Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
+  {
+   "run_id": 49088075092,
+   "pr": null,
+   "commit": "757b189e9ac921e67342b09605b3abbb98613d0f",
+   "branch": "ext-hadamard-fwht",
+   "event": "pull_request",
+   "title": "[Feature][DSL] Add Fast Walsh-Hadamard Transform (fx.hadamard)",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49088075092",
+   "created_at": "2026-12-13T08:37:33Z",
+   "updated_at": "2026-12-13T08:37:33Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
+  {
+   "run_id": 49083571704,
+   "pr": 1377,
+   "commit": "c2728d9490788a31cf3bf36382372f2107acc27c",
+   "branch": "pr2-gfx120x-swmmac",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add GFX120X SWMMAC 2:4 sparse MMA dialect atom",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49083571704",
+   "created_at": "2026-12-13T07:46:50Z",
+   "updated_at": "2026-12-13T07:46:50Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
+  {
+   "run_id": 49079963597,
+   "pr": null,
+   "commit": "efafb60088231ab15e9d634e12446292012915b1",
+   "branch": "pr2-gfx120x-swmmac",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add GFX120X SWMMAC 2:4 sparse MMA dialect atom",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49079963597",
+   "created_at": "2026-12-13T07:05:13Z",
+   "updated_at": "2026-12-13T07:05:13Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
   {
    "run_id": 49009829885,
    "pr": null,
@@ -1531,147 +1591,6 @@
    "created_at": "2026-12-08T02:46:58Z",
    "updated_at": "2026-12-08T02:48:15Z",
    "actor": "jli-melchior",
-   "jobs": []
-  },
-  {
-   "run_id": 47952492035,
-   "pr": 1540,
-   "commit": "208bf8c52389c924e1aac164ce5d70d6d4a39ab1",
-   "branch": "a16w16-gfx950-launch-from-tile-count",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Pick the gfx950 A16W16 GEMM launch from the tile count",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47952492035",
-   "created_at": "2026-12-08T00:18:14Z",
-   "updated_at": "2026-12-08T01:44:32Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T00:35:01Z",
-     "completed_at": "2026-12-08T01:15:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47952492035/job/147102423456",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T00:35:50Z",
-     "completed_at": "2026-12-08T01:26:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47952492035/job/147102423483"
-    }
-   ]
-  },
-  {
-   "run_id": 47937755346,
-   "pr": 1227,
-   "commit": "a40c5916601b5c4c0e4a9f95a98e5ba7cc02d378",
-   "branch": "perf/gfx1250-rmsnorm-vector-tail",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Tune RMSNorm for gfx1250: BF16 hardware conversion, early loads, small-N kernel choice",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346",
-   "created_at": "2026-12-07T22:47:22Z",
-   "updated_at": "2026-12-07T23:39:56Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T23:05:37Z",
-     "completed_at": "2026-12-07T23:37:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346/job/147053037772"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T23:04:39Z",
-     "completed_at": "2026-12-07T23:13:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346/job/147053037789"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-07T23:04:59Z",
-     "completed_at": "2026-12-07T23:06:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937755346/job/147053037857"
-    }
-   ]
-  },
-  {
-   "run_id": 47937679144,
-   "pr": 1574,
-   "commit": "a5e556cc077c57fcd85229c87ff0f7e7bd2487a0",
-   "branch": "doc/range-loops-and-compile-only",
-   "event": "pull_request",
-   "title": "[Doc] Say that every range() loop is a runtime scf.for; document range_constexpr and compile_only",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144",
-   "created_at": "2026-12-07T22:46:56Z",
-   "updated_at": "2026-12-08T00:56:13Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T23:12:39Z",
-     "completed_at": "2026-12-07T23:46:11Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057453986",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T23:24:26Z",
-     "completed_at": "2026-12-07T23:33:58Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057454002"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-07T23:12:25Z",
-     "completed_at": "2026-12-08T00:56:13Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/47937679144/job/147057454174"
-    }
-   ]
-  },
-  {
-   "run_id": 47921951059,
-   "pr": 1597,
-   "commit": "eeff37bda1c43bd59184030d2c673af8452cd9d0",
-   "branch": "dependabot/github_actions/github-actions-7ccd46e2eb",
-   "event": "pull_request",
-   "title": "Bump the github-actions group with 9 updates",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/47921951059",
-   "created_at": "2026-12-07T21:21:27Z",
-   "updated_at": "2026-12-07T21:21:46Z",
-   "actor": "dependabot[bot]",
    "jobs": []
   }
  ]
