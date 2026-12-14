@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-14T03:34:51Z",
+ "updated": "2026-12-14T04:11:29Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "dependabot/github_actions/github-actions-253aa65b8e",
    "event": "pull_request",
    "title": "Bump the github-actions group across 1 directory with 11 updates",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204960183",
    "created_at": "2026-12-14T03:23:08Z",
-   "updated_at": "2026-12-14T03:24:49Z",
+   "updated_at": "2026-12-14T03:44:20Z",
    "actor": "dependabot[bot]",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-14T03:44:45Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204960183/job/151378854873"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-14T03:44:45Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204960183/job/151378854886"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-14T03:44:20Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204960183/job/151378854889"
+    }
+   ]
   },
   {
    "run_id": 49204794292,
@@ -25,13 +53,44 @@
    "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
    "event": "pull_request",
    "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204794292",
    "created_at": "2026-12-14T03:21:44Z",
-   "updated_at": "2026-12-14T03:23:23Z",
+   "updated_at": "2026-12-14T04:09:39Z",
    "actor": "dependabot[bot]",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-14T03:37:02Z",
+     "completed_at": "2026-12-14T04:09:38Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204794292/job/151376075470"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-14T03:36:59Z",
+     "completed_at": "2026-12-14T04:04:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204794292/job/151376075481",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-14T03:49:43Z",
+     "completed_at": "2026-12-14T04:03:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204794292/job/151376075499"
+    }
+   ]
   },
   {
    "run_id": 49184564471,
