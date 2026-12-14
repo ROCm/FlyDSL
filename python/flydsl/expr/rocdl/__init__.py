@@ -626,18 +626,12 @@ def s_setprio_inc_wg(amount: int) -> None:
 
 @dsl_loc_tracing
 def s_barrier_join(barrier) -> None:
-    """``s_barrier_join`` (gfx1250): make the calling wave a member of the named barrier ``barrier``.
-
-    ``barrier`` is the ``!gpu.named_barrier`` handle ``gpu.initialize_named_barrier``
-    returns, or its ``!llvm.ptr<15>`` form. LLVM assigns the barrier its id, so
-    the id is never spelled out at the join; SelectionDAG passes it in ``M0``
-    (``s_mov_b32 m0, <id>`` then ``s_barrier_join m0``). A wave is a member of
-    one named barrier at a time: ``s_barrier_wait`` on a named barrier waits on
-    the last one it joined.
-    """
+    """``s_barrier_join`` (gfx1250): make the calling wave a member of the named barrier ``barrier``."""
     from ..._mlir import ir as _ir
     from ..._mlir.dialects import builtin as _builtin
 
+    # ``barrier`` is the ``!gpu.named_barrier`` handle ``gpu.initialize_named_barrier``
+    # returns, or its ``!llvm.ptr<15>`` form; cast the handle to the pointer the ODS op takes.
     barrier_ptr = _ir.Type.parse("!llvm.ptr<15>")
     if barrier.type != barrier_ptr:
         barrier = _builtin.UnrealizedConversionCastOp([barrier_ptr], [barrier]).result
