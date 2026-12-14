@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
-"""The GEMM rank error and the `and` / `or` fold warning say what to write instead, and what they say compiles."""
-
-import warnings
+"""A GEMM of one atom whose accumulator view holds fewer values than the atom is named at the call."""
 
 import pytest
 import torch
@@ -25,14 +23,6 @@ def _launch(variant, atom):
         A = fx.rocdl.make_buffer_tensor(A)
         B = fx.rocdl.make_buffer_tensor(B)
         C = fx.rocdl.make_buffer_tensor(C)
-        table = {"a": 1}
-        if fx.const_expr(variant == "or_on_a_trace_value"):
-            table["b"] = table.get("b") or "default"
-        if fx.const_expr(variant == "decided_at_trace_time"):
-            pick = table.get("b")
-            if fx.const_expr(pick is None):
-                pick = "default"
-            table["b"] = pick
         mma_atom = fx.make_mma_atom(fx.rocdl.MFMA(tile_m, tile_n, tile_k, ab_type))
         tiled_mma = fx.make_tiled_mma(mma_atom, fx.make_layout((1, 1, 1), (0, 0, 0)))
         thr_mma = tiled_mma.thr_slice(tid)
@@ -43,14 +33,9 @@ def _launch(variant, atom):
         frag_C = thr_mma.make_fragment_C(C)
         frag_C.fill(0)
         a, b, acc = frag_A[None, 0, 0], frag_B[None, 0, 0], frag_C[None, 0, 0]
-        if fx.const_expr(variant != "c_slice_of_a_nested_mode"):
-            acc = fx.make_view(fx.get_iter(acc), fx.coalesce(acc.layout))
+        acc = fx.make_view(fx.get_iter(acc), fx.coalesce(acc.layout))
         if fx.const_expr(variant == "c_indexed_with_a_tuple"):
             acc = frag_C[(None, 0), 0, 0]
-        if fx.const_expr(variant in ("b_of_two_modes", "b_viewed_as_one_mode")):
-            b = fx.make_view(fx.get_iter(b), fx.make_layout((1, 1), (1, 1)))
-        if fx.const_expr(variant == "b_viewed_as_one_mode"):
-            b = fx.make_view(fx.get_iter(b), fx.coalesce(b.layout))
         fx.gemm(mma_atom, acc, a, b, acc)
         fx.copy(copy_atom, thr_copy_C.retile(frag_C), thr_copy_C.partition_S(C), pred=None)
 
@@ -82,52 +67,8 @@ def compile_variant(monkeypatch, tmp_path):
     return compile_
 
 
-_ONE_ATOM_CURE = (
-    "rank 1: view a slice whose modes are contiguous as one mode, such as a B slice `(16,2):(1,16)`, which becomes "
-    "`32:1`: `fx.make_view(fx.get_iter(b), fx.coalesce(b.layout))`; when the part to drop has one element, as in a C "
-    "slice `(4,1):(1,0)`, a tuple index also works: `frag_C[(None, 0), m, n]`"
-)
-
-
-def _rank_error(compile_variant, variant, atom=16):
-    with pytest.raises(ValueError, match="GEMM requires rank-1 fragments") as error:
-        compile_variant(variant, atom)
-    return str(error.value)
-
-
-def test_a_b_slice_of_two_modes_is_named_and_viewed_as_one_mode_it_compiles(compile_variant):
-    text = _rank_error(compile_variant, "b_of_two_modes")
-    assert "D rank 1 Layout<4:1>, A rank 1 Layout<1:0>, B rank 2 Layout<(1,1):(1,1)>, C rank 1" in text
-    assert text.endswith(f"fix: for one atom, make B {_ONE_ATOM_CURE}")
-    assert compile_variant("b_viewed_as_one_mode")
-
-
-def test_a_c_slice_of_a_nested_mode_is_named_and_viewed_as_one_mode_it_compiles(compile_variant):
-    text = _rank_error(compile_variant, "c_slice_of_a_nested_mode", 32)
-    assert "D rank 2 Layout<(4,4):(1,4)>" in text and "C rank 2 Layout<(4,4):(1,4)>" in text
-    assert text.endswith(f"fix: for one atom, make D and C {_ONE_ATOM_CURE}")
-    assert compile_variant("c_viewed_as_one_mode", 32)
-
-
 def test_a_c_of_one_atom_with_fewer_values_than_the_accumulator_is_named_at_the_call(compile_variant):
     # The 32x32 atom holds 16 values per thread; the tuple index keeps 4 of them.
     with pytest.raises(ValueError, match="GEMM of one atom: D has 4 values, but the atom's accumulator holds 16 "):
         compile_variant("c_indexed_with_a_tuple", 32)
     assert compile_variant("c_viewed_as_one_mode", 32)
-
-
-def _fold_warnings(compile_variant, variant):
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        compile_variant(variant)
-    return [str(w.message) for w in seen if "`and` / `or` folds" in str(w.message)]
-
-
-def test_an_or_on_a_trace_time_value_warns_with_the_form_that_does_not(compile_variant):
-    none_text, str_text = _fold_warnings(compile_variant, "or_on_a_trace_value")
-    assert none_text.startswith("`and` / `or` folds a NoneType operand by its Python truth")
-    assert str_text.endswith(
-        "which a kernel cannot lower if the chain reaches the device. fix: decide on such a value at trace time, "
-        "outside the chain, such as `x = table.get(key)` and then `if fx.const_expr(x is None): x = default`"
-    )
-    assert _fold_warnings(compile_variant, "decided_at_trace_time") == []

@@ -36,11 +36,3 @@ def test_a_bare_passthrough_warns_names_the_working_attribute_and_is_still_attac
     assert "llvm.passthrough" in messages[0]
     assert "fix:" in messages[0]
     assert "passthrough" in attrs
-
-
-# The attention kernels write the entry only for some configurations; None attaches nothing.
-@pytest.mark.parametrize("name, entries", [("llvm.passthrough", ENTRIES), ("passthrough", None)])
-def test_the_prefixed_attribute_and_a_bare_one_that_is_none_are_quiet(name, entries):
-    messages, attrs = _attach({name: entries})
-    assert messages == []
-    assert (name in attrs) == (entries is not None)

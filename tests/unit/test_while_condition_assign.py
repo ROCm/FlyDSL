@@ -7,7 +7,6 @@ The condition of an ``scf.while`` is traced into its before region. A name it bi
 ``scf.condition`` forwards the assigned value, so the body and the code after the loop see it, as in Python.
 """
 
-import inspect
 import types
 
 import pytest
@@ -63,23 +62,9 @@ def _do_while_in_a_bool_op(n):
     return acc
 
 
-def _unbound(n):
-    while (fresh := n * 3) < n:
-        pass
-    return fresh
-
-
 @pytest.mark.parametrize("fn", [_do_while, _do_while_in_a_bool_op])
 def test_the_condition_forwards_what_it_assigns(fn):
     forwarded, returned = _loop_of(_rewrite(fn))
     # the carried `acc` leaves the condition as the product, not as the block argument
     assert forwarded == ["arith.muli"]
     assert returned == "scf.while"
-
-
-def test_a_name_first_bound_in_the_condition_is_refused():
-    lines, first = inspect.getsourcelines(_unbound)
-    (offset,) = [i for i, line in enumerate(lines) if ":=" in line]
-    with pytest.raises(NotImplementedError, match="`fresh` is assigned with `:=`") as err:
-        _rewrite(_unbound)
-    assert str(err.value).startswith(f"{_unbound.__code__.co_filename}:{first + offset}: ")

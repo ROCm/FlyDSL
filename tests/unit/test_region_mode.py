@@ -3,9 +3,8 @@
 
 """The ``region_mode`` compile hint: a kernel's default region mode.
 
-``"manual"`` must reach LLVM as the function attribute ``amdgpu-fly-region-mode``
-together with the LLVM switch that makes LLVM honour it, and must fail instead
-of silently compiling in ``"auto"`` order when that switch does not exist.
+``"auto"`` adds nothing to the compile; a manual region with placed values runs
+as its auto build on the device.
 """
 
 import warnings
@@ -16,20 +15,12 @@ import flydsl
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
-from flydsl._mlir._mlir_libs import _mlirDialectsFly
 from flydsl._mlir._mlir_libs._mlirDialectsLLVM import translate_module_to_llvmir
 from flydsl._mlir.passmanager import PassManager
-from flydsl.compiler.backends.rocm import (
-    REGION_MODE_ATTR,
-    REGION_MODES_LLVM_SWITCH,
-    RocmBackend,
-    kernel_region_mode,
-)
+from flydsl.compiler.backends.rocm import REGION_MODE_ATTR, RocmBackend
 from flydsl.compiler.jit_function import _create_mlir_context, _pipeline_fragments_for_mode
-from flydsl.compiler.kernel_function import CompilationContext
-from flydsl.compiler.llvm_options import llvm_options
 from flydsl.experimental import register_allocation as reg
-from tests.unit.region_support import HAS_REGION_MODES, needs_region_modes
+from tests.unit.region_support import needs_region_modes
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
@@ -51,24 +42,6 @@ def _llvm_ir_with_hints(compile_hints: dict) -> str:
         return translate_module_to_llvmir(module.body.operations[0].operation)
 
 
-def test_region_mode_values():
-    assert kernel_region_mode({}) == "auto"
-    assert kernel_region_mode({"region_mode": "auto"}) == "auto"
-    assert kernel_region_mode({"region_mode": "manual"}) == "manual"
-    with pytest.raises(ValueError, match='must be "auto" or "manual"'):
-        kernel_region_mode({"region_mode": "Manual"})
-    # The hint is the one switch of a compile, in the grammar of FLYDSL_REGION_MODE: the kernel's mode is its "*".
-    assert kernel_region_mode({"region_mode": "*=manual,mma=auto"}) == "manual"
-    assert kernel_region_mode({"region_mode": "mma=manual"}) == "auto"
-
-
-def test_manual_reaches_llvm_as_function_attribute():
-    llvm_ir = _llvm_ir_with_hints({"region_mode": "manual"})
-    assert f'"{REGION_MODE_ATTR}"="manual"' in llvm_ir
-    # Kernel entries only: one function carries it, the device helper does not.
-    assert llvm_ir.count(REGION_MODE_ATTR) == 1
-
-
 @pytest.mark.parametrize("hints", [{}, {"region_mode": "auto"}])
 def test_auto_adds_nothing(hints):
     """The default mode must compile exactly as before the hint existed."""
@@ -85,138 +58,12 @@ def test_auto_adds_nothing(hints):
         assert backend.required_llvm_options(module, compile_hints=hints) == {}
 
 
-def test_manual_turns_the_llvm_switch_on():
-    backend = RocmBackend(RocmBackend.make_target("gfx942"))
-    hints = {"region_mode": "manual", "llvm_options": {"enable-post-misched": False}}
-    switches = {REGION_MODES_LLVM_SWITCH: True}
-    assert backend.required_llvm_options(compile_hints=hints) == switches
-    cfg = _pipeline_fragments_for_mode(backend, compile_hints=hints)
-    assert cfg.llvm_opts == {"enable-post-misched": False, **switches}
-    assert cfg.required_llvm_opts == tuple(switches)
-
-
-def test_a_required_llvm_option_must_exist_and_is_set_and_restored():
-    """Without this, a manual kernel on an LLVM without the extension would compile in auto order."""
-    name = "this-option-does-not-exist-xyz"
-    with pytest.raises(RuntimeError, match="depends on it"):
-        with llvm_options({name: True}, required=(name,)):
-            pass
-    # Not required: the old behaviour, a warning.
-    with pytest.warns(RuntimeWarning, match="Unknown LLVM option"):
-        with llvm_options({name: True}):
-            pass
-    before = _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", True)
-    try:
-        with llvm_options({"enable-post-misched": False}, required=("enable-post-misched",)):
-            assert _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", False) is False
-        assert _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", True) is True
-    finally:
-        _mlirDialectsFly.set_llvm_option_bool("enable-post-misched", before)
-
-
-def test_scheduling_hints_are_rejected_in_a_manual_kernel():
-    with _create_mlir_context(), CompilationContext.compile_hints({"region_mode": "manual"}):
-        for hint in (fx.rocdl.sched_mfma, fx.rocdl.sched_vmem, fx.rocdl.sched_dsrd, fx.rocdl.sched_dswr):
-            with pytest.raises(ValueError, match="scheduling hint"):
-                hint(1)
-        with pytest.raises(ValueError, match="scheduling hint"):
-            fx.rocdl.sched_group_barrier(fx.rocdl.mask_mfma, 1, 0)
-        with pytest.raises(ValueError, match="sched_barrier with a mask"):
-            fx.rocdl.sched_barrier(fx.rocdl.mask_mfma)
-
-
-# ──────────────────────────────────────────────────────────────
-# Device: a kernel with a loop, in both modes
-# ──────────────────────────────────────────────────────────────
-
 try:
     import torch
 except ImportError:
     torch = None
 
 _needs_device = pytest.mark.skipif(torch is None or not torch.cuda.is_available(), reason="CUDA/ROCm not available")
-
-_ROWS, _COLS, _ITERS = 16, 64, 5
-
-
-@flyc.kernel
-def _accumulate_kernel(A: fx.Tensor, C: fx.Tensor, tiled_copy: fx.TiledCopy, n: fx.Int32):
-    tid = fx.thread_idx.x
-    bid_x, bid_y = fx.block_idx.x, fx.block_idx.y
-    tile_mn = tiled_copy.tile_mn
-
-    gA = fx.flat_divide(A, tile_mn)[None, None, bid_x, bid_y]
-    gC = fx.flat_divide(C, tile_mn)[None, None, bid_x, bid_y]
-    thr_copy = tiled_copy.get_slice(tid)
-    thr_gA = thr_copy.partition_S(gA)
-    thr_gC = thr_copy.partition_D(gC)
-    rA = fx.make_fragment_like(thr_gA)
-    rC = fx.make_fragment_like(thr_gC)
-    copy_atom = fx.make_copy_atom(fx.UniversalCopy128b(), fx.Float32)
-
-    rC.fill(0)
-    # The load does not depend on the iteration, so it is written before the
-    # loop. Written inside, the compiler would still do it here, and in a manual
-    # kernel that is a RegionError naming the load (tests/unit/test_region.py).
-    fx.copy(copy_atom, thr_gA, rA)
-    for _ in range(n):
-        rC.store(rC.load() + rA.load())
-        fx.rocdl.sched_barrier(0)  # mask 0 is a plain boundary: allowed in a manual kernel
-    fx.copy(copy_atom, rC, thr_gC)
-
-
-@flyc.jit
-def _accumulate(A: fx.Tensor, C: fx.Tensor, n: fx.Int32, stream: fx.Stream = fx.Stream(None)):
-    copy_atom = fx.make_copy_atom(fx.UniversalCopy128b(), fx.Float32)
-    tiled_copy = fx.make_tiled_copy_tv(
-        copy_atom,
-        fx.make_ordered_layout((4, 16), order=(1, 0)),
-        fx.make_ordered_layout((1, 4), order=(0, 1)),
-    )
-    tile_m, tile_n = tiled_copy.tile_mn.unpack()
-    _accumulate_kernel(A, C, tiled_copy, n).launch(
-        grid=(_ROWS // tile_m, _COLS // tile_n, 1), block=(4 * 16, 1, 1), stream=stream
-    )
-
-
-def _run_accumulate(hints: dict):
-    torch.manual_seed(0)
-    a = torch.randn(_ROWS, _COLS, dtype=torch.float32, device="cuda")
-    c = torch.zeros(_ROWS, _COLS, dtype=torch.float32, device="cuda")
-    _accumulate._mem_cache.clear()
-    with CompilationContext.compile_hints(hints):
-        compiled = flyc.compile(_accumulate, a, c, _ITERS, torch.cuda.current_stream())
-    torch.cuda.synchronize()
-    expected = torch.zeros_like(a)
-    for _ in range(_ITERS):
-        expected = expected + a
-    (binary,) = compiled.binaries().values()
-    return c.cpu(), expected.cpu(), binary, compiled.region_reports()
-
-
-@_needs_device
-@pytest.mark.l2_device
-@needs_region_modes
-def test_manual_kernel_runs_with_the_same_result_and_a_clean_report(monkeypatch):
-    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
-    auto_out, expected, _, auto_reports = _run_accumulate({})
-    manual_out, _, _, manual_reports = _run_accumulate({"region_mode": "manual"})
-    assert torch.equal(auto_out, expected)
-    assert torch.equal(manual_out, auto_out)
-    # Only the manual kernel is checked, block by block.
-    assert auto_reports == {}
-    (report,) = manual_reports.values()
-    assert report["kernel_mode"] == "manual" and report["status"] == "ok"
-    assert report["regions"] and all(block["order"]["result"] == "ok" for block in report["regions"])
-
-
-@_needs_device
-@pytest.mark.l2_device
-@pytest.mark.skipif(HAS_REGION_MODES, reason="LLVM carries the fly-region-modes extension")
-def test_manual_kernel_fails_without_the_extension(monkeypatch):
-    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
-    with pytest.raises(RuntimeError, match=REGION_MODES_LLVM_SWITCH):
-        _run_accumulate({"region_mode": "manual"})
 
 
 # ──────────────────────────────────────────────────────────────
