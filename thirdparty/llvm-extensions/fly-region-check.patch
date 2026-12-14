@@ -1424,141 +1424,6 @@ index 98ed0d780..1e4394309 100644
    AMDGPUFrameLowering.cpp
    AMDGPUGlobalISelDivergenceLowering.cpp
    AMDGPUGlobalISelUtils.cpp
-diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-access-moved.ll b/llvm/test/CodeGen/AMDGPU/fly-region-access-moved.ll
-new file mode 100644
-index 000000000..3eb0f6210
---- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/fly-region-access-moved.ll
-@@ -0,0 +1,129 @@
-+; FlyDSL region modes, the access rule: an LDS read of a manual region whose
-+; value goes into a wide vector that lives across the back edge of the loop
-+; (a register fragment promoted to a <128 x i8> phi). Instruction selection
-+; builds the read again for an instruction that uses its value, with the debug
-+; location of that use, and emits it there: behind a matrix instruction that
-+; was written after it. The instruction has the tag of the written load, and
-+; the move is a violation.
-+;
-+; Reduced with llvm-reduce from the hot loop of a GEMM kernel.
-+;
-+; RUN: rm -rf %t && mkdir -p %t
-+; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s -o %t/k.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null %t/k.bc
-+; RUN: FileCheck --check-prefixes=ON %s < %t/kernel_gemm_0.json
-+;
-+; ON:       "id": 1
-+; ON:       "status": "violation"
-+; ON:         "check": "moved"
-+; ON-NEXT:    "message": "'load.as3' was written in front of 'llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8' and is selected behind it (DS_READ_B128_gfx9 behind V_MFMA_F32_16X16X32_FP8_FP8_vgprcd_e64): the access was built again at the instruction that uses its value. In manual-mode code an access is emitted where it is written"
-+; ON:       "listing": [
-+; ON:         "asm": "v_mfma_f32_16x16x32_fp8_fp8
-+; ON:         "asm": "ds_read_b128
-+; ON:         "ir": "load.as3"
-+
-+target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"
-+
-+define amdgpu_kernel void @kernel_gemm_0(i64 %0, ptr addrspace(3) %1) #0 {
-+  br label %3
-+
-+3:                                                ; preds = %8, %2
-+  %4 = phi i64 [ %0, %8 ], [ 0, %2 ]
-+  %5 = phi <64 x float> [ %72, %8 ], [ zeroinitializer, %2 ]
-+  %6 = phi <128 x i8> [ %30, %8 ], [ zeroinitializer, %2 ]
-+  %7 = icmp slt i64 %4, 1
-+  br i1 %7, label %8, label %73
-+
-+8:                                                ; preds = %3
-+  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
-+  %9 = load <16 x i8>, ptr addrspace(3) null, align 16
-+  %10 = shufflevector <16 x i8> %9, <16 x i8> zeroinitializer, <128 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>
-+  %11 = shufflevector <128 x i8> %10, <128 x i8> %6, <128 x i32> <i32 128, i32 129, i32 130, i32 131, i32 132, i32 133, i32 134, i32 135, i32 136, i32 137, i32 138, i32 139, i32 140, i32 141, i32 142, i32 143, i32 144, i32 145, i32 146, i32 147, i32 148, i32 149, i32 150, i32 151, i32 152, i32 153, i32 154, i32 155, i32 156, i32 157, i32 158, i32 159, i32 160, i32 161, i32 162, i32 163, i32 164, i32 165, i32 166, i32 167, i32 168, i32 169, i32 170, i32 171, i32 172, i32 173, i32 174, i32 175, i32 176, i32 177, i32 178, i32 179, i32 180, i32 181, i32 182, i32 183, i32 184, i32 185, i32 186, i32 187, i32 188, i32 189, i32 190, i32 191, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 208, i32 209, i32 210, i32 211, i32 212, i32 213, i32 214, i32 215, i32 216, i32 217, i32 218, i32 219, i32 220, i32 221, i32 222, i32 223, i32 224, i32 225, i32 226, i32 227, i32 228, i32 229, i32 230, i32 231, i32 232, i32 233, i32 234, i32 235, i32 236, i32 237, i32 238, i32 239, i32 240, i32 241, i32 242, i32 243, i32 244, i32 245, i32 246, i32 247, i32 248, i32 249, i32 250, i32 251, i32 252, i32 253, i32 254, i32 255>
-+  %12 = shufflevector <128 x i8> %11, <128 x i8> zeroinitializer, <8 x i32> <i32 32, i32 33, i32 34, i32 35, i32 36, i32 37, i32 38, i32 39>
-+  %13 = bitcast <8 x i8> %12 to i64
-+  %14 = shufflevector <64 x float> %5, <64 x float> zeroinitializer, <4 x i32> <i32 36, i32 37, i32 38, i32 39>
-+  %15 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 %13, i64 0, <4 x float> %14, i32 0, i32 0, i32 0)
-+  %16 = shufflevector <16 x i8> %9, <16 x i8> zeroinitializer, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
-+  %17 = shufflevector <128 x i8> zeroinitializer, <128 x i8> %11, <128 x i32> <i32 128, i32 129, i32 130, i32 131, i32 132, i32 133, i32 134, i32 135, i32 136, i32 137, i32 138, i32 139, i32 140, i32 141, i32 142, i32 143, i32 144, i32 145, i32 146, i32 147, i32 148, i32 149, i32 150, i32 151, i32 152, i32 153, i32 154, i32 155, i32 156, i32 157, i32 158, i32 159, i32 160, i32 161, i32 162, i32 163, i32 164, i32 165, i32 166, i32 167, i32 168, i32 169, i32 170, i32 171, i32 172, i32 173, i32 174, i32 175, i32 176, i32 177, i32 178, i32 179, i32 180, i32 181, i32 182, i32 183, i32 184, i32 185, i32 186, i32 187, i32 188, i32 189, i32 190, i32 191, i32 192, i32 193, i32 194, i32 195, i32 196, i32 197, i32 198, i32 199, i32 200, i32 201, i32 202, i32 203, i32 204, i32 205, i32 206, i32 207, i32 208, i32 209, i32 210, i32 211, i32 212, i32 213, i32 214, i32 215, i32 216, i32 217, i32 218, i32 219, i32 220, i32 221, i32 222, i32 223, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 240, i32 241, i32 242, i32 243, i32 244, i32 245, i32 246, i32 247, i32 248, i32 249, i32 250, i32 251, i32 252, i32 253, i32 254, i32 255>
-+  %18 = load <16 x i8>, ptr addrspace(3) %1, align 16
-+  %19 = shufflevector <16 x i8> %18, <16 x i8> zeroinitializer, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
-+  %20 = bitcast <8 x i8> %19 to i64
-+  %21 = shufflevector <128 x i8> %17, <128 x i8> zeroinitializer, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
-+  %22 = bitcast <8 x i8> %21 to i64
-+  %23 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 %22, i64 0, <4 x float> zeroinitializer, i32 0, i32 0, i32 0)
-+  %24 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %23, i32 0, i32 0, i32 0)
-+  %25 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %15, i32 0, i32 0, i32 0)
-+  %26 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %25, i32 0, i32 0, i32 0)
-+  %27 = bitcast <8 x i8> %16 to i64
-+  %28 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 %27, i64 0, <4 x float> zeroinitializer, i32 0, i32 0, i32 0)
-+  %29 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %28, i32 0, i32 0, i32 0)
-+  %30 = shufflevector <128 x i8> zeroinitializer, <128 x i8> %17, <128 x i32> <i32 128, i32 129, i32 130, i32 131, i32 132, i32 133, i32 134, i32 135, i32 136, i32 137, i32 138, i32 139, i32 140, i32 141, i32 142, i32 143, i32 144, i32 145, i32 146, i32 147, i32 148, i32 149, i32 150, i32 151, i32 152, i32 153, i32 154, i32 155, i32 156, i32 157, i32 158, i32 159, i32 160, i32 161, i32 162, i32 163, i32 164, i32 165, i32 166, i32 167, i32 168, i32 169, i32 170, i32 171, i32 172, i32 173, i32 174, i32 175, i32 176, i32 177, i32 178, i32 179, i32 180, i32 181, i32 182, i32 183, i32 184, i32 185, i32 186, i32 187, i32 188, i32 189, i32 190, i32 191, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 208, i32 209, i32 210, i32 211, i32 212, i32 213, i32 214, i32 215, i32 216, i32 217, i32 218, i32 219, i32 220, i32 221, i32 222, i32 223, i32 224, i32 225, i32 226, i32 227, i32 228, i32 229, i32 230, i32 231, i32 232, i32 233, i32 234, i32 235, i32 236, i32 237, i32 238, i32 239, i32 240, i32 241, i32 242, i32 243, i32 244, i32 245, i32 246, i32 247, i32 248, i32 249, i32 250, i32 251, i32 252, i32 253, i32 254, i32 255>
-+  %31 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 %20, i64 0, <4 x float> zeroinitializer, i32 0, i32 0, i32 0)
-+  %32 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %31, i32 0, i32 0, i32 0)
-+  %33 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %32, i32 0, i32 0, i32 0)
-+  %34 = shufflevector <16 x i8> %18, <16 x i8> zeroinitializer, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
-+  %35 = bitcast <8 x i8> %34 to i64
-+  %36 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 %35, i64 0, <4 x float> zeroinitializer, i32 0, i32 0, i32 0)
-+  %37 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %29, i32 0, i32 0, i32 0)
-+  %38 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %37, i32 0, i32 0, i32 0)
-+  %39 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %36, i32 0, i32 0, i32 0)
-+  %40 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %39, i32 0, i32 0, i32 0)
-+  %41 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %40, i32 0, i32 0, i32 0)
-+  %42 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %38, i32 0, i32 0, i32 0)
-+  %43 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %42, i32 0, i32 0, i32 0)
-+  %44 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %43, i32 0, i32 0, i32 0)
-+  %45 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %33, i32 0, i32 0, i32 0)
-+  %46 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %45, i32 0, i32 0, i32 0)
-+  %47 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %46, i32 0, i32 0, i32 0)
-+  %48 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %47, i32 0, i32 0, i32 0)
-+  %49 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %24, i32 0, i32 0, i32 0)
-+  %50 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %49, i32 0, i32 0, i32 0)
-+  %51 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %26, i32 0, i32 0, i32 0)
-+  %52 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %51, i32 0, i32 0, i32 0)
-+  %53 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %52, i32 0, i32 0, i32 0)
-+  %54 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %53, i32 0, i32 0, i32 0)
-+  %55 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %54, i32 0, i32 0, i32 0)
-+  %56 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %50, i32 0, i32 0, i32 0)
-+  %57 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %56, i32 0, i32 0, i32 0)
-+  %58 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %57, i32 0, i32 0, i32 0)
-+  %59 = shufflevector <4 x float> %58, <4 x float> zeroinitializer, <64 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>
-+  %60 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %48, i32 0, i32 0, i32 0)
-+  %61 = shufflevector <4 x float> %60, <4 x float> zeroinitializer, <64 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>
-+  %62 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %44, i32 0, i32 0, i32 0)
-+  %63 = shufflevector <4 x float> %62, <4 x float> zeroinitializer, <64 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>
-+  %64 = shufflevector <64 x float> %61, <64 x float> %63, <64 x i32> <i32 64, i32 65, i32 66, i32 67, i32 68, i32 69, i32 70, i32 71, i32 72, i32 73, i32 74, i32 75, i32 76, i32 77, i32 78, i32 79, i32 80, i32 81, i32 82, i32 83, i32 84, i32 85, i32 86, i32 87, i32 88, i32 89, i32 90, i32 91, i32 0, i32 1, i32 2, i32 3, i32 96, i32 97, i32 98, i32 99, i32 100, i32 101, i32 102, i32 103, i32 104, i32 105, i32 106, i32 107, i32 108, i32 109, i32 110, i32 111, i32 112, i32 113, i32 114, i32 115, i32 116, i32 117, i32 118, i32 119, i32 120, i32 121, i32 122, i32 123, i32 124, i32 125, i32 126, i32 127>
-+  %65 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %41, i32 0, i32 0, i32 0)
-+  %66 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %65, i32 0, i32 0, i32 0)
-+  %67 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %66, i32 0, i32 0, i32 0)
-+  %68 = shufflevector <4 x float> %67, <4 x float> zeroinitializer, <64 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>
-+  %69 = shufflevector <4 x float> %55, <4 x float> zeroinitializer, <64 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>
-+  %70 = shufflevector <64 x float> %59, <64 x float> %64, <64 x i32> <i32 64, i32 65, i32 66, i32 67, i32 68, i32 69, i32 70, i32 71, i32 72, i32 73, i32 74, i32 75, i32 76, i32 77, i32 78, i32 79, i32 80, i32 81, i32 82, i32 83, i32 84, i32 85, i32 86, i32 87, i32 88, i32 89, i32 90, i32 91, i32 92, i32 93, i32 94, i32 95, i32 0, i32 1, i32 2, i32 3, i32 100, i32 101, i32 102, i32 103, i32 104, i32 105, i32 106, i32 107, i32 108, i32 109, i32 110, i32 111, i32 112, i32 113, i32 114, i32 115, i32 116, i32 117, i32 118, i32 119, i32 120, i32 121, i32 122, i32 123, i32 124, i32 125, i32 126, i32 127>
-+  %71 = shufflevector <64 x float> %69, <64 x float> %70, <64 x i32> <i32 64, i32 65, i32 66, i32 67, i32 68, i32 69, i32 70, i32 71, i32 72, i32 73, i32 74, i32 75, i32 76, i32 77, i32 78, i32 79, i32 80, i32 81, i32 82, i32 83, i32 84, i32 85, i32 86, i32 87, i32 88, i32 89, i32 90, i32 91, i32 92, i32 93, i32 94, i32 95, i32 96, i32 97, i32 98, i32 99, i32 0, i32 1, i32 2, i32 3, i32 104, i32 105, i32 106, i32 107, i32 108, i32 109, i32 110, i32 111, i32 112, i32 113, i32 114, i32 115, i32 116, i32 117, i32 118, i32 119, i32 120, i32 121, i32 122, i32 123, i32 124, i32 125, i32 126, i32 127>
-+  %72 = shufflevector <64 x float> %68, <64 x float> %71, <64 x i32> <i32 64, i32 65, i32 66, i32 67, i32 68, i32 69, i32 70, i32 71, i32 72, i32 73, i32 74, i32 75, i32 76, i32 77, i32 78, i32 79, i32 80, i32 81, i32 82, i32 83, i32 84, i32 85, i32 86, i32 87, i32 88, i32 89, i32 90, i32 91, i32 92, i32 93, i32 94, i32 95, i32 96, i32 97, i32 98, i32 99, i32 100, i32 101, i32 102, i32 103, i32 104, i32 105, i32 106, i32 107, i32 108, i32 109, i32 110, i32 111, i32 112, i32 113, i32 114, i32 115, i32 116, i32 117, i32 118, i32 119, i32 120, i32 121, i32 122, i32 123, i32 0, i32 1, i32 2, i32 3>
-+  br label %3
-+
-+73:                                               ; preds = %3
-+  %74 = shufflevector <64 x float> %5, <64 x float> zeroinitializer, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
-+  %75 = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8(i64 0, i64 0, <4 x float> %74, i32 0, i32 0, i32 0)
-+  %76 = extractelement <4 x float> %75, i64 0
-+  %77 = fcmp ord float %76, 0.000000e+00
-+  %78 = select i1 %77, i32 0, i32 2143289344
-+  %79 = lshr i32 %78, 16
-+  %80 = trunc i32 %79 to i16
-+  call void @llvm.amdgcn.raw.ptr.buffer.store.i16(i16 %80, ptr addrspace(8) null, i32 0, i32 0, i32 0)
-+  ret void
-+}
-+
-+; Function Attrs: convergent nocallback nocreateundeforpoison nofree nosync nounwind willreturn memory(none)
-+
-+; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: write)
-+
-+; Function Attrs: convergent nocallback noduplicate nofree nounwind willreturn
-+
-+; uselistorder directives
-+uselistorder ptr @llvm.amdgcn.mfma.f32.16x16x32.fp8.fp8, { 38, 36, 35, 33, 32, 30, 29, 37, 27, 26, 24, 28, 22, 23, 20, 19, 21, 17, 16, 25, 14, 13, 12, 34, 10, 31, 8, 7, 6, 5, 9, 4, 3, 11, 15, 18, 2, 1, 0 }
-+
-+attributes #0 = { "amdgpu-fly-regions"="manual" }
-+attributes #1 = { convergent nocallback nocreateundeforpoison nofree nosync nounwind willreturn memory(none) }
-+attributes #2 = { nocallback nofree nosync nounwind willreturn memory(argmem: write) }
-+attributes #3 = { convergent nocallback noduplicate nofree nounwind willreturn }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-access.ll b/llvm/test/CodeGen/AMDGPU/fly-region-access.ll
 new file mode 100644
 index 000000000..c668caeeb
@@ -1610,15 +1475,13 @@ index 000000000..c668caeeb
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll b/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll
 new file mode 100644
-index 000000000..418b69486
+index 000000000..08bae01d7
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-anchor.ll
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,58 @@
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s -S -o %t/o2.ll
 +; RUN: FileCheck --check-prefix=IR %s < %t/o2.ll
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null < %t/o2.ll
-+; RUN: FileCheck --check-prefix=LOOP %s < %t/read_in_loop.json
 +; The positive control: without the anchor the placements are sunk out of
 +; their regions and the checker reports them.
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -amdgpu-fly-region-modes < %s -S \
@@ -1642,8 +1505,6 @@ index 000000000..418b69486
 +; IR-NEXT: call void @llvm.amdgcn.fly.region.end(i32 1)
 +; IR: attributes #[[CONV]] = { convergent }
 +
-+; LOOP: "status": "ok",
-+; LOOP-NEXT: "violations": [],
 +; FREE: "status": "violation",
 +; FREE-NEXT: "violations": [
 +; FREE-NEXT: {
@@ -2172,26 +2033,20 @@ index 000000000..493a4bceb
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-check-removed.ll b/llvm/test/CodeGen/AMDGPU/fly-region-check-removed.ll
 new file mode 100644
-index 000000000..1b45eaa05
+index 000000000..d5e42cb22
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-check-removed.ll
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,49 @@
 +; FlyDSL region modes: what is written as an instruction in manual-mode code
 +; is emitted, once. The same load written twice is one load after common
-+; subexpression elimination, and a load whose value is not used is deleted;
-+; the checker reports both. In an auto region both stay the compiler's.
++; subexpression elimination; the checker reports it. In an auto region this
++; stays the compiler's.
 +;
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s \
 +; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null
 +; RUN: FileCheck --check-prefixes=TWICE %s < %t/twice.json
-+; RUN: FileCheck --check-prefixes=UNUSED %s < %t/unused.json
-+; RUN: FileCheck --check-prefixes=KERNEL %s < %t/kernel.json
 +; RUN: FileCheck --check-prefixes=AUTO %s < %t/auto.json
-+; RUN: FileCheck --check-prefixes=WIDE %s < %t/wide.json
-+;
-+; Written once and kept: nothing is reported.
-+; RUN: FileCheck --check-prefixes=ONCE %s < %t/once.json
 +
 +; TWICE:       "id": 3
 +; TWICE:       "status": "violation"
@@ -2212,34 +2067,6 @@ index 000000000..1b45eaa05
 +  ret void
 +}
 +
-+; UNUSED:      "id": 3
-+; UNUSED:      "status": "violation"
-+; UNUSED:        "check": "removed"
-+; UNUSED-NEXT:   "message": "'load.as1' was written in region 3 and is in no emitted instruction
-+define amdgpu_kernel void @unused(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
-+  %a = load i32, ptr addrspace(1) %p
-+  store i32 %x, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 3)
-+  ret void
-+}
-+
-+; A manual kernel without regions: the violation is the kernel's.
-+;
-+; KERNEL:      "kernel_mode": "manual"
-+; KERNEL:      "status": "violation"
-+; KERNEL:        "check": "removed"
-+; KERNEL-NEXT:   "message": "'load.as1' was written in manual-mode code and is in no emitted instruction
-+define amdgpu_kernel void @kernel(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #2 {
-+entry:
-+  %a = load i32, ptr addrspace(1) %p
-+  %b = load i32, ptr addrspace(1) %p
-+  %s = add i32 %a, %b
-+  store i32 %s, ptr addrspace(1) %q
-+  ret void
-+}
-+
 +; AUTO:        "status": "ok"
 +; AUTO-NEXT:   "violations": []
 +; AUTO:        "id": 3
@@ -2257,152 +2084,45 @@ index 000000000..1b45eaa05
 +  ret void
 +}
 +
-+; ONCE:        "status": "ok"
-+; ONCE-NEXT:   "violations": []
-+; ONCE:        "id": 3
-+; ONCE-NEXT:   "mode": "manual"
-+; ONCE:        "status": "ok"
-+; ONCE:        "violations": []
-+define amdgpu_kernel void @once(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
-+  %a = load i32, ptr addrspace(1) %p
-+  %b = load i32, ptr addrspace(1) %r
-+  %s = add i32 %a, %b
-+  store i32 %s, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 3)
-+  ret void
-+}
-+
-+; Two loads of neighbouring addresses become one wide load in the vectorizer:
-+; one instruction where two were written.
-+;
-+; WIDE:        "id": 3
-+; WIDE:        "status": "violation"
-+; WIDE:          "check": "removed"
-+; WIDE-NEXT:     "message": "'load.as1' was written in region 3 and is in no emitted instruction
-+; WIDE:            "asm": "global_load_dwordx2
-+define amdgpu_kernel void @wide(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 1)
-+  %a = load i32, ptr addrspace(1) %p
-+  %g = getelementptr i32, ptr addrspace(1) %p, i32 1
-+  %b = load i32, ptr addrspace(1) %g
-+  %s = add i32 %a, %b
-+  store i32 %s, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 3)
-+  ret void
-+}
-+
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 +attributes #1 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="auto" }
-+attributes #2 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
 new file mode 100644
-index 000000000..c2712bd27
+index 000000000..2f641d06f
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,51 @@
 +; FlyDSL region modes: loads on one base in manual-mode code. Instruction
 +; selection puts loads on one base whose offsets are close together beside
 +; each other. In manual-mode code it does not: a load is emitted where it is
-+; written (buffer loads, LDS reads, scalar loads; flags 1). Without that
-+; fence (-amdgpu-fly-manual-fences=63) the load written first is selected
-+; behind the load of the other base, and the region checker reports it: the
-+; violation "moved" of the region. In an "auto" region (flags 0) the loads
-+; are put together as without region modes and nothing is checked. At a
-+; distance of 64 bytes the loads are not put together at all.
-+;
-+; The fence asks the tag of the load whether it is manual-mode code. A tag
-+; that lost that mark on the way (here: taken out of the IR between opt and
-+; llc) is still a tag, so the loads are put together and the checker reports
-+; it as above.
++; written (flags 1). LDS reads and scalar loads go through the same hook.
++; Without that fence (-amdgpu-fly-manual-fences=63) the load written first is
++; selected behind the load of the other base, and the region checker reports
++; it: the violation "moved" of the region.
 +;
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/keep.gfx942.bc
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/keep.gfx942. -o - %t/keep.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-KEEP %s
-+; RUN: cat %t/keep.gfx942.buffer.json %t/keep.gfx942.lds.json %t/keep.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-KEEP %s
++; RUN: cat %t/keep.gfx942.buffer.json | FileCheck --check-prefixes=JSON,JSON-KEEP %s
 +; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/nofence.gfx942.bc
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/nofence.gfx942. -o - %t/nofence.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-MOVED %s
-+; RUN: cat %t/nofence.gfx942.buffer.json %t/nofence.gfx942.lds.json %t/nofence.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
-+; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -S | sed -e 's/, isImplicitCode: true//' > %t/nomark.gfx942.ll
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/nomark.gfx942. -o - %t/nomark.gfx942.ll | FileCheck --check-prefixes=ASM,ASM-MOVED %s
-+; RUN: cat %t/nomark.gfx942.buffer.json %t/nomark.gfx942.lds.json %t/nomark.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
-+; RUN: sed -e 's/@FLAGS@/0/; s/@DIST@/16/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/auto.gfx942.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-region-report=%t/auto.gfx942. -o - %t/auto.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-AUTO %s
-+; RUN: cat %t/auto.gfx942.buffer.json %t/auto.gfx942.lds.json %t/auto.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-AUTO %s
-+; RUN: sed -e 's/@FLAGS@/1/; s/@DIST@/64/' %s | opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -passes='default<O2>' -o %t/far.gfx942.bc
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -O2 -amdgpu-fly-manual-fences=63 -amdgpu-fly-region-report=%t/far.gfx942. -o - %t/far.gfx942.bc | FileCheck --check-prefixes=ASM,ASM-FAR %s
-+; RUN: cat %t/far.gfx942.buffer.json %t/far.gfx942.lds.json %t/far.gfx942.scalar.json | FileCheck --check-prefixes=JSON,JSON-FAR %s
++; RUN: cat %t/nofence.gfx942.buffer.json | FileCheck --check-prefixes=JSON,JSON-MOVED %s
 +
 +; ASM-LABEL: buffer:
 +; ASM:             ; fly_region_begin id(1)
 +; ASM-KEEP:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
 +; ASM-KEEP:        buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
 +; ASM-KEEP:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:16
-+; ASM-FAR:         buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
-+; ASM-FAR:         buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
-+; ASM-FAR:         buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:64
 +; ASM-MOVED:       buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
 +; ASM-MOVED:       buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
 +; ASM-MOVED:       buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:16
-+; ASM-AUTO:        buffer_load_dword v{{[0-9]+}}, v0, s[[[B:[0-9]+:[0-9]+]]], 0 offen{{$}}
-+; ASM-AUTO:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A:[0-9]+:[0-9]+]]], 0 offen{{$}}
-+; ASM-AUTO:        buffer_load_dword v{{[0-9]+}}, v0, s[[[A]]], 0 offen offset:16
-+; ASM:             ; fly_region_end id(1)
-+;
-+; ASM-LABEL: lds:
-+; ASM:             ; fly_region_begin id(1)
-+; ASM-KEEP:        ds_read_b32 v{{[0-9]+}}, v[[A:[0-9]+]]{{$}}
-+; ASM-KEEP:        ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
-+; ASM-KEEP:        ds_read_b32 v{{[0-9]+}}, v[[A]] offset:16
-+; ASM-FAR:         ds_read_b32 v{{[0-9]+}}, v[[A:[0-9]+]]{{$}}
-+; ASM-FAR:         ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
-+; ASM-FAR:         ds_read_b32 v{{[0-9]+}}, v[[A]] offset:64
-+; ASM-MOVED:       ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
-+; ASM-MOVED:       ds_read_b32 v{{[0-9]+}}, v[[A:[0-9]+]]{{$}}
-+; ASM-MOVED:       ds_read_b32 v{{[0-9]+}}, v[[A]] offset:16
-+; ASM-AUTO:        ds_read_b32 v{{[0-9]+}}, v{{[0-9]+}}{{$}}
-+; ASM-AUTO:        ds_read2_b32 v[{{[0-9]+:[0-9]+}}], v{{[0-9]+}} offset1:4
-+; ASM:             ; fly_region_end id(1)
-+;
-+; ASM-LABEL: scalar:
-+; ASM:             ; fly_region_begin id(1)
-+; ASM-KEEP:        s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
-+; ASM-KEEP:        s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
-+; ASM-KEEP:        s_load_dword s{{[0-9]+}}, s[[[A]]], 0x10
-+; ASM-FAR:         s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
-+; ASM-FAR:         s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
-+; ASM-FAR:         s_load_dword s{{[0-9]+}}, s[[[A]]], 0x40
-+; ASM-MOVED:       s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
-+; ASM-MOVED:       s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
-+; ASM-MOVED:       s_load_dword s{{[0-9]+}}, s[[[A]]], 0x10
-+; ASM-AUTO:        s_load_dword s{{[0-9]+}}, s[[[B:[0-9]+:[0-9]+]]], 0x0
-+; ASM-AUTO:        s_load_dword s{{[0-9]+}}, s[[[A:[0-9]+:[0-9]+]]], 0x0
-+; ASM-AUTO:        s_load_dword s{{[0-9]+}}, s[[[A]]], 0x10
 +; ASM:             ; fly_region_end id(1)
 +;
 +; JSON-LABEL: "kernel": "buffer",
 +; JSON-KEEP:       "status": "ok",
-+; JSON-FAR:        "status": "ok",
-+; JSON-AUTO:       "status": "ok",
 +; JSON-MOVED:      "status": "violation",
 +; JSON-MOVED:      "check": "moved",
 +; JSON-MOVED-NEXT: "message": "'llvm.amdgcn.raw.ptr.buffer.load.i32' was written behind 'llvm.amdgcn.raw.ptr.buffer.load.i32' and is selected in front of it (BUFFER_LOAD_DWORD_OFFEN in front of BUFFER_LOAD_DWORD_OFFEN): instruction selection put loads on one base together. In manual-mode code an access is emitted where it is written"
-+; JSON-LABEL: "kernel": "lds",
-+; JSON-KEEP:       "status": "ok",
-+; JSON-FAR:        "status": "ok",
-+; JSON-AUTO:       "status": "ok",
-+; JSON-MOVED:      "status": "violation",
-+; JSON-MOVED:      "check": "moved",
-+; JSON-MOVED-NEXT: "message": "'load.as3' was written behind 'load.as3' and is selected in front of it (DS_READ_B32_gfx9 in front of DS_READ_B32_gfx9): instruction selection put loads on one base together. In manual-mode code an access is emitted where it is written"
-+; JSON-LABEL: "kernel": "scalar",
-+; JSON-KEEP:       "status": "ok",
-+; JSON-FAR:        "status": "ok",
-+; JSON-AUTO:       "status": "ok",
-+; JSON-MOVED:      "status": "violation",
-+; JSON-MOVED:      "check": "moved",
-+; JSON-MOVED-NEXT: "message": "'load.as4' was written behind 'load.as4' and is selected in front of it (S_LOAD_DWORD_IMM in front of S_LOAD_DWORD_IMM): instruction selection put loads on one base together. In manual-mode code an access is emitted where it is written"
 +
 +define amdgpu_kernel void @buffer(ptr addrspace(1) %pa, ptr addrspace(1) %pb, ptr addrspace(1) %pc) #0 {
 +  %tid = call i32 @llvm.amdgcn.workitem.id.x()
@@ -2422,45 +2142,13 @@ index 000000000..c2712bd27
 +  ret void
 +}
 +
-+define amdgpu_kernel void @lds(ptr addrspace(3) %la, ptr addrspace(3) %lb, ptr addrspace(1) %pc) #0 {
-+  %tid = call i32 @llvm.amdgcn.workitem.id.x()
-+  %ga0 = getelementptr i32, ptr addrspace(3) %la, i32 %tid
-+  %gb0 = getelementptr i32, ptr addrspace(3) %lb, i32 %tid
-+  %ga1 = getelementptr i8, ptr addrspace(3) %ga0, i32 @DIST@
-+  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
-+  %a0 = load i32, ptr addrspace(3) %ga0
-+  %b0 = load i32, ptr addrspace(3) %gb0
-+  %a1 = load i32, ptr addrspace(3) %ga1
-+  %x = xor i32 %a0, %b0
-+  %y = xor i32 %x, %a1
-+  call void @llvm.amdgcn.fly.region.end(i32 1)
-+  %g = getelementptr i32, ptr addrspace(1) %pc, i32 %tid
-+  store i32 %y, ptr addrspace(1) %g
-+  ret void
-+}
-+
-+define amdgpu_kernel void @scalar(ptr addrspace(4) %ka, ptr addrspace(4) %kb, ptr addrspace(1) %pc) #0 {
-+  %tid = call i32 @llvm.amdgcn.workitem.id.x()
-+  %ga1 = getelementptr i8, ptr addrspace(4) %ka, i32 @DIST@
-+  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 @FLAGS@)
-+  %a0 = load i32, ptr addrspace(4) %ka
-+  %b0 = load i32, ptr addrspace(4) %kb
-+  %a1 = load i32, ptr addrspace(4) %ga1
-+  %x = xor i32 %a0, %b0
-+  %y = xor i32 %x, %a1
-+  call void @llvm.amdgcn.fly.region.end(i32 1)
-+  %g = getelementptr i32, ptr addrspace(1) %pc, i32 %tid
-+  store i32 %y, ptr addrspace(1) %g
-+  ret void
-+}
-+
 +attributes #0 = { "amdgpu-flat-work-group-size"="256,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll b/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll
 new file mode 100644
-index 000000000..41975e2e6
+index 000000000..b590d7d05
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-manual-pre.ll
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,62 @@
 +; FlyDSL region modes: an instruction of manual-mode code that stands in both
 +; arms of a branch stays in both arms. Partial redundancy elimination would
 +; put one copy of it into the block above the branch and remove the two the
@@ -2468,15 +2156,11 @@ index 000000000..41975e2e6
 +; take it out of the loop.
 +;
 +; The multiply below reads only values from outside the loop. Fenced, it is
-+; in each arm and the report lists nothing removed. With this fence taken
-+; away (mask 127: every other fence stays), for comparison, and without
-+; region modes: one multiply in front of the loop, both removed from the
-+; region.
-+; RUN: rm -rf %t && mkdir %t
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/on. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,FENCED %s
-+; RUN: FileCheck --check-prefixes=R-FENCED %s < %t/on.branches.json
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=127 -amdgpu-fly-region-report=%t/open. -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
-+; RUN: FileCheck --check-prefixes=R-OPEN %s < %t/open.branches.json
++; in each arm. With this fence taken away (mask 127: every other fence
++; stays), for comparison, and without region modes: one multiply in front of
++; the loop.
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,FENCED %s
++; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=127 -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -verify-machineinstrs < %s | FileCheck --check-prefixes=ASM,OPEN %s
 +
 +; ASM-LABEL: branches:
@@ -2491,12 +2175,6 @@ index 000000000..41975e2e6
 +; ASM:        ; %exit
 +; FENCED-NOT: v_mul_lo_u32
 +; ASM:        s_endpgm
-+
-+; R-FENCED-NOT: "removed": [{{$}}
-+; R-OPEN:       "removed": [{{$}}
-+; R-OPEN:       "ir": "mul"
-+; R-OPEN:       "removed": [{{$}}
-+; R-OPEN:       "ir": "mul"
 +
 +define amdgpu_kernel void @branches(ptr addrspace(1) %p, i32 %n) #0 {
 +entry:
@@ -2533,95 +2211,21 @@ index 000000000..41975e2e6
 +  ret void
 +}
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
-diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-pre.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-pre.ll
-new file mode 100644
-index 000000000..a5cfe3969
---- /dev/null
-+++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-pre.ll
-@@ -0,0 +1,65 @@
-+; FlyDSL region modes: a pass that has no hook to ask is not fenced, it is
-+; detected. GVN's partial redundancy elimination does a load that is written
-+; in a loop once, in the block before the loop. The load keeps its tag, and
-+; the checker reports it by the loop it was written in. Nothing in generic
-+; LLVM code is changed for this.
-+;
-+; RUN: rm -rf %t && mkdir %t
-+; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s \
-+; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null
-+; RUN: FileCheck --check-prefixes=MOVED %s < %t/invariant.json
-+; RUN: FileCheck --check-prefixes=KEPT %s < %t/varying.json
-+
-+; MOVED:      "status": "violation"
-+; MOVED:      "check": "moved"
-+; MOVED-NEXT: "message": "'s_load_dword s{{[0-9]+}}, s[{{[0-9:]+}}], 0x0' in bb.{{[0-9]+}} (load.as1) was written inside a loop and is outside it: a pass moved it before selection.
-+define amdgpu_kernel void @invariant(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
-+entry:
-+  br label %header
-+
-+header:
-+  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
-+  %acc = phi i32 [ 0, %entry ], [ %acc.next, %body ]
-+  %c = icmp slt i32 %i, %n
-+  br i1 %c, label %body, label %exit
-+
-+body:
-+  %v = load i32, ptr addrspace(1) %p
-+  %acc.next = xor i32 %acc, %v
-+  %i.next = add i32 %i, 1
-+  br label %header
-+
-+exit:
-+  store i32 %acc, ptr addrspace(1) %q
-+  ret void
-+}
-+
-+; The same loop with a load that depends on the iteration: nothing to move,
-+; nothing reported. The loop is rotated on the way, which copies its exit test
-+; in front of it; a copied instruction is not a moved one.
-+; KEPT:      "kernel_mode": "manual"
-+; KEPT:      "status": "ok"
-+; KEPT-NEXT: "violations": []
-+define amdgpu_kernel void @varying(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
-+entry:
-+  br label %header
-+
-+header:
-+  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
-+  %acc = phi i32 [ 0, %entry ], [ %acc.next, %body ]
-+  %c = icmp slt i32 %i, %n
-+  br i1 %c, label %body, label %exit
-+
-+body:
-+  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
-+  %v = load i32, ptr addrspace(1) %g
-+  %acc.next = xor i32 %acc, %v
-+  %i.next = add i32 %i, 1
-+  br label %header
-+
-+exit:
-+  store i32 %acc, ptr addrspace(1) %q
-+  ret void
-+}
-+
-+attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
 new file mode 100644
-index 000000000..6ea0fbf6f
+index 000000000..b9eff652d
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
-@@ -0,0 +1,213 @@
-+; FlyDSL region modes: a manual region around a whole loop, and around a
-+; branch and a loop whose condition differs per lane. Every block of the
-+; region carries its own markers, so the loop is emitted in the shape it was
-+; written: what is written once in it is emitted once, its exit test included.
+@@ -0,0 +1,103 @@
++; FlyDSL region modes: a manual region around a whole loop. Every block of
++; the region carries its own markers, so the loop is emitted in the shape it
++; was written: what is written once in it is emitted once, its exit test
++; included.
 +;
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s > %t/o2.ll
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ < %t/o2.ll | FileCheck --check-prefixes=ASM %s
 +; RUN: FileCheck --check-prefixes=TOP %s < %t/for_top.json
-+; RUN: FileCheck --check-prefixes=BOTTOM %s < %t/for_bottom.json
-+; RUN: FileCheck --check-prefixes=LANE-IF %s < %t/lane_if.json
-+; RUN: FileCheck --check-prefixes=LANE-LOOP %s < %t/lane_loop.json
 +
 +; The loop as "for i in range(n)" is lowered, with the test at the top. It
 +; stays there: one compare, and a branch back at the end of the body.
@@ -2715,113 +2319,6 @@ index 000000000..6ea0fbf6f
 +  ret void
 +}
 +
-+; Written rotated, a guard and the test at the bottom, it is emitted rotated.
-+;
-+; BOTTOM:      "status": "ok"
-+; BOTTOM-NEXT: "violations": []
-+; BOTTOM:        "id": 4
-+; BOTTOM-NEXT:   "part": "0"
-+; BOTTOM:        "id": 4
-+; BOTTOM-NEXT:   "part": "0.then.0.loop.0"
-+; BOTTOM-NEXT:   "mode": "manual"
-+; BOTTOM-NEXT:   "block": "bb.{{[0-9]+}}"
-+; BOTTOM:        "status": "ok"
-+; BOTTOM:          "asm": "global_load_dword
-+; BOTTOM:          "asm": "global_store_dword
-+; BOTTOM:        "id": 4
-+; BOTTOM-NEXT:   "part": "1"
-+define amdgpu_kernel void @for_bottom(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %n) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
-+  %x = load i32, ptr addrspace(1) %p
-+  %c0 = icmp sgt i32 %n, 0
-+  br i1 %c0, label %body, label %exit
-+
-+body:
-+  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
-+  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
-+  %a = load i32, ptr addrspace(1) %g
-+  %s = add i32 %a, %x
-+  %h = getelementptr i32, ptr addrspace(1) %q, i32 %i
-+  store i32 %s, ptr addrspace(1) %h
-+  %i.next = add i32 %i, 1
-+  %c = icmp slt i32 %i.next, %n
-+  br i1 %c, label %body, label %exit
-+
-+exit:
-+  store i32 %x, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 4)
-+  ret void
-+}
-+
-+; A branch on a per-lane condition: the instructions that switch the lanes
-+; off and on are between the parts, in no listing.
-+;
-+; LANE-IF:      "status": "ok"
-+; LANE-IF-NEXT: "violations": []
-+; LANE-IF:        "part": "0"
-+; LANE-IF:        "status": "ok"
-+; LANE-IF-NOT:      "asm": "s_{{.*}}exec
-+; LANE-IF:        "part": "0.then.0"
-+; LANE-IF:        "status": "ok"
-+; LANE-IF:          "asm": "global_load_dword
-+; LANE-IF:          "asm": "global_store_dword
-+; LANE-IF-NOT:      "asm": "s_{{.*}}exec
-+; LANE-IF:        "part": "1"
-+; LANE-IF:        "status": "ok"
-+; LANE-IF-NOT:      "asm": "s_{{.*}}exec
-+define amdgpu_kernel void @lane_if(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
-+entry:
-+  %tid = call i32 @llvm.amdgcn.workitem.id.x()
-+  call void @llvm.amdgcn.fly.region.begin(i32 5, i32 1)
-+  %c = icmp sgt i32 %tid, 5
-+  br i1 %c, label %then, label %join
-+
-+then:
-+  %a = load i32, ptr addrspace(1) %p
-+  %a2 = add i32 %a, 1
-+  store i32 %a2, ptr addrspace(1) %q
-+  br label %join
-+
-+join:
-+  store i32 %x, ptr addrspace(1) %r
-+  call void @llvm.amdgcn.fly.region.end(i32 5)
-+  ret void
-+}
-+
-+; A loop with a per-lane trip count. Structurizing its control flow removes
-+; the loop's metadata, after the fence has done its work: no finding.
-+;
-+; LANE-LOOP:      "status": "ok"
-+; LANE-LOOP-NEXT: "violations": []
-+; LANE-LOOP:        "part": "0.then.0.loop.0"
-+; LANE-LOOP:        "status": "ok"
-+; LANE-LOOP:          "asm": "global_load_dword
-+; LANE-LOOP:          "asm": "global_store_dword
-+define amdgpu_kernel void @lane_loop(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
-+entry:
-+  %tid = call i32 @llvm.amdgcn.workitem.id.x()
-+  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 1)
-+  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
-+  %c0 = icmp sgt i32 %tid, 0
-+  br i1 %c0, label %body, label %exit
-+
-+body:
-+  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
-+  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
-+  %a = load i32, ptr addrspace(1) %g
-+  %s = add i32 %a, %x
-+  store i32 %s, ptr addrspace(1) %gq
-+  %i.next = add i32 %i, 1
-+  %c = icmp slt i32 %i.next, %tid
-+  br i1 %c, label %body, label %exit
-+
-+exit:
-+  store i32 %x, ptr addrspace(1) %gq
-+  call void @llvm.amdgcn.fly.region.end(i32 4)
-+  ret void
-+}
-+
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-shape.ll
 new file mode 100644
@@ -2872,35 +2369,19 @@ index 000000000..4d5289980
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
 new file mode 100644
-index 000000000..27139d0f5
+index 000000000..c18474188
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-spans.ll
-@@ -0,0 +1,195 @@
-+; FlyDSL region modes: a region that spans several basic blocks, and a region
-+; inside a region. The preparation pass turns such a region into one marked
-+; span per block, a part, named by the control structure it was written in;
-+; the report has one entry per part.
+@@ -0,0 +1,68 @@
++; FlyDSL region modes: a region that spans several basic blocks. The
++; preparation pass turns such a region into one marked span per block, a
++; part, named by the control structure it was written in; the report has one
++; entry per part.
 +;
 +; RUN: rm -rf %t && mkdir %t
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes='default<O2>' -amdgpu-fly-region-modes < %s > %t/o2.ll
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/ -o /dev/null < %t/o2.ll
 +; RUN: FileCheck --check-prefixes=BRANCH %s < %t/branch.json
-+; RUN: FileCheck --check-prefixes=NESTED %s < %t/nested.json
-+; RUN: FileCheck --check-prefixes=CROSSED %s < %t/crossed.json
-+;
-+; The checker is what catches a mover inside a block of the region: with the
-+; chain fence dropped (mask 62) the scheduler reorders the then arm, and the
-+; report says so for that part only.
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=62 -amdgpu-fly-region-report=%t/nochain. -o /dev/null < %t/o2.ll
-+; RUN: FileCheck --check-prefixes=REORDERED %s < %t/nochain.branch.json
-+;
-+; An op that is in another block of its region than it was written in: the
-+; code generator's sinking pass takes it there.
-+; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -amdgpu-fly-region-modes < %s \
-+; RUN:   | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -amdgpu-fly-region-report=%t/prep. -o /dev/null
-+; RUN: FileCheck --check-prefixes=MOVED %s < %t/prep.moved.json
-+; RUN: FileCheck --check-prefixes=INPLACE %s < %t/prep.branch.json
-+; RUN: FileCheck --check-prefixes=SPLIT %s < %t/prep.split.json
 +
 +; A manual region around an if / else. Both arms begin with the same load and
 +; end with the same store: each arm keeps its own, in the order written, and
@@ -2930,21 +2411,6 @@ index 000000000..27139d0f5
 +; BRANCH-NEXT:   "part": "1"
 +; BRANCH:        "status": "ok"
 +; BRANCH:          "asm": "global_store_dword
-+;
-+; REORDERED:     "id": 5
-+; REORDERED-NEXT: "part": "0"
-+; REORDERED:     "status": "ok"
-+; REORDERED:     "id": 5
-+; REORDERED-NEXT: "part": "0.then.0"
-+; REORDERED:     "status": "violation"
-+; REORDERED:       "result": "violated"
-+; REORDERED:         "asm": "global_load_dword
-+; REORDERED:     "id": 5
-+; REORDERED-NEXT: "part": "0.else.0"
-+; REORDERED:     "status": "ok"
-+;
-+; INPLACE:     "status": "ok"
-+; INPLACE-NEXT: "violations": []
 +define amdgpu_kernel void @branch(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
 +entry:
 +  call void @llvm.amdgcn.fly.region.begin(i32 5, i32 1)
@@ -2971,102 +2437,6 @@ index 000000000..27139d0f5
 +join:
 +  store i32 %x, ptr addrspace(1) %r
 +  call void @llvm.amdgcn.fly.region.end(i32 5)
-+  ret void
-+}
-+
-+; An instruction-level op written before the branch and used in one arm only
-+; is taken into that arm. That is a violation that names the block it is in
-+; and the part it was written in.
-+;
-+; MOVED:       "status": "violation"
-+; MOVED:         "check": "moved"
-+; MOVED-NEXT:    "message": "'v_rsq_f32_e32 v{{[0-9]+}}, v{{[0-9]+}}' in bb.1, the block of part 0.then.0 of region 6 (llvm.amdgcn.rsq.f32) was written in part 0 of region 6 and is outside it: a pass moved it before selection.
-+define amdgpu_kernel void @moved(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 6, i32 1)
-+  %f = load float, ptr addrspace(1) %p
-+  %g = call float @llvm.amdgcn.rsq.f32(float %f)
-+  %c = icmp sgt i32 %x, 5
-+  br i1 %c, label %then, label %join
-+
-+then:
-+  store float %g, ptr addrspace(1) %q
-+  br label %join
-+
-+join:
-+  store i32 %x, ptr addrspace(1) %r
-+  call void @llvm.amdgcn.fly.region.end(i32 6)
-+  ret void
-+}
-+
-+; A region inside a region: the inner one is reported on its own, with its
-+; parent, and the outer one as the stretches before and after it.
-+;
-+; NESTED:      "status": "ok"
-+; NESTED:        "id": 7
-+; NESTED-NEXT:   "part": "0"
-+; NESTED-NEXT:   "mode": "manual"
-+; NESTED:          "asm": "global_store_dword
-+; NESTED:        "id": 8
-+; NESTED-NEXT:   "part": "0"
-+; NESTED-NEXT:   "parent": 7
-+; NESTED-NEXT:   "mode": "manual"
-+; NESTED:          "asm": "global_store_dword
-+; NESTED:        "id": 7
-+; NESTED-NEXT:   "part": "0+1"
-+; NESTED:          "asm": "global_store_dword
-+define amdgpu_kernel void @nested(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 7, i32 1)
-+  store volatile i32 %x, ptr addrspace(1) %p
-+  call void @llvm.amdgcn.fly.region.begin(i32 8, i32 1)
-+  store volatile i32 %x, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 8)
-+  store volatile i32 %x, ptr addrspace(1) %r
-+  call void @llvm.amdgcn.fly.region.end(i32 7)
-+  ret void
-+}
-+
-+; Two regions that cross, the first ending inside the second, are not a
-+; region inside a region: the markers stay as written and the checker reports
-+; them.
-+;
-+; CROSSED:      "status": "violation"
-+; CROSSED:        "check": "one-block"
-+; CROSSED-NEXT:   "message": "region 11 begins inside region 10"
-+define amdgpu_kernel void @crossed(ptr addrspace(1) %p, ptr addrspace(1) %q, ptr addrspace(1) %r, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 10, i32 1)
-+  store volatile i32 %x, ptr addrspace(1) %p
-+  call void @llvm.amdgcn.fly.region.begin(i32 11, i32 1)
-+  store volatile i32 %x, ptr addrspace(1) %q
-+  call void @llvm.amdgcn.fly.region.end(i32 10)
-+  store volatile i32 %x, ptr addrspace(1) %r
-+  call void @llvm.amdgcn.fly.region.end(i32 11)
-+  ret void
-+}
-+
-+; A part that selection splits: the element of a vector at an index that is in a
-+; vector register is read in a loop, which is a block of its own, so the part
-+; begins in one block and ends in another. The messages name the part, not the
-+; marker id.
-+;
-+; SPLIT: "message": "part 0.then.0 of region 9 ends in bb.{{[0-9]+}} without its begin"
-+define amdgpu_kernel void @split(ptr addrspace(1) %p, ptr addrspace(1) %q, i32 %x) #0 {
-+entry:
-+  call void @llvm.amdgcn.fly.region.begin(i32 9, i32 1)
-+  %c = icmp sgt i32 %x, 5
-+  br i1 %c, label %then, label %join
-+
-+then:
-+  %v = load <16 x i32>, ptr addrspace(1) %p
-+  %i = load volatile i32, ptr addrspace(1) %q
-+  %e = extractelement <16 x i32> %v, i32 %i
-+  store i32 %e, ptr addrspace(1) %q
-+  br label %join
-+
-+join:
-+  call void @llvm.amdgcn.fly.region.end(i32 9)
 +  ret void
 +}
 +

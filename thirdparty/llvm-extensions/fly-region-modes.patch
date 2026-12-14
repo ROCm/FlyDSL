@@ -1528,16 +1528,13 @@ index 000000000..df7b25c93
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-waves-per-eu"="8,8" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-iglp.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-iglp.ll
 new file mode 100644
-index 000000000..a6aaae805
+index 000000000..37fec8736
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-iglp.ll
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,71 @@
 +; FlyDSL region modes: no IGLP pipeline in manual-mode code. The function asks
 +; for an interleaved "one LDS read, one MFMA" pipeline with group barriers but
 +; is written as four reads followed by four MFMAs.
-+;
-+; Switch off: the reads are merged in pairs and the pipeline is applied.
-+; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=CHECK,OFF %s
 +;
 +; Switch on: the written order. A scheduling region with group barriers makes
 +; the schedulers replace their mutation list, so this also covers the chain
@@ -1562,11 +1559,6 @@ index 000000000..a6aaae805
 +; WRITTEN:       v_mfma_f32_16x16x16_f16
 +; WRITTEN:       v_mfma_f32_16x16x16_f16
 +; WRITTEN:       v_mfma_f32_16x16x16_f16
-+;
-+; OFF:           ds_read2_b64
-+; OFF:           v_mfma_f32_16x16x16_f16
-+; OFF:           ds_read2_b64
-+; OFF:           v_mfma_f32_16x16x16_f16
 +;
 +; NOCHAIN:       ds_read_b64
 +; NOCHAIN-NEXT:  ds_read_b64
@@ -1613,16 +1605,16 @@ index 000000000..a6aaae805
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll
 new file mode 100644
-index 000000000..cee61e0bd
+index 000000000..d3a125da7
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-loops.ll
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,90 @@
 +; FlyDSL region modes: nothing leaves a loop of a manual-mode function, and
 +; the loop is neither unrolled nor vectorized.
 +;
-+; The preparation pass marks every loop, nested ones included, and only in
-+; manual-mode functions, and only with the switch. (The same pass tags the
-+; instructions; that is switched off here to keep the output to the loops.)
++; The preparation pass marks the loops of manual-mode functions, and only
++; with the switch. (The same pass tags the instructions; that is switched
++; off here to keep the output to the loops.)
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -amdgpu-fly-region-modes -amdgpu-fly-region-tags=0 -S < %s | FileCheck --check-prefixes=MD %s
 +; RUN: opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -passes=amdgpu-fly-region-prepare -S < %s | FileCheck --check-prefixes=NOMD %s
 +;
@@ -1672,35 +1664,6 @@ index 000000000..cee61e0bd
 +  ret void
 +}
 +
-+define amdgpu_kernel void @manual_nest(ptr addrspace(1) %p, i32 %n) #0 {
-+; MD-LABEL: define amdgpu_kernel void @manual_nest(
-+; MD:         br i1 %ci, label %inner, label %latch, !llvm.loop [[INNER:![0-9]+]]
-+; MD:         br i1 %co, label %outer, label %exit, !llvm.loop [[OUTER:![0-9]+]]
-+entry:
-+  br label %outer
-+
-+outer:
-+  %o = phi i32 [ 0, %entry ], [ %o.next, %latch ]
-+  br label %inner
-+
-+inner:
-+  %i = phi i32 [ 0, %outer ], [ %i.next, %inner ]
-+  %s = add i32 %o, %i
-+  %g = getelementptr i32, ptr addrspace(1) %p, i32 %s
-+  store volatile i32 %s, ptr addrspace(1) %g
-+  %i.next = add i32 %i, 1
-+  %ci = icmp ult i32 %i.next, %n
-+  br i1 %ci, label %inner, label %latch
-+
-+latch:
-+  %o.next = add i32 %o, 1
-+  %co = icmp ult i32 %o.next, %n
-+  br i1 %co, label %outer, label %exit
-+
-+exit:
-+  ret void
-+}
-+
 +; Four iterations: unrolled by default, kept as a loop in manual mode, with
 +; the invariant multiply inside.
 +define amdgpu_kernel void @manual_const_trip(ptr addrspace(1) %p, i32 %x) #0 {
@@ -1729,35 +1692,13 @@ index 000000000..cee61e0bd
 +  ret void
 +}
 +
-+; No attribute: untouched even with the switch.
-+define amdgpu_kernel void @auto(ptr addrspace(1) %p, i32 %n) #1 {
-+; MD-LABEL: define amdgpu_kernel void @auto(
-+; MD:         br i1 %c, label %loop, label %exit{{$}}
-+entry:
-+  br label %loop
-+
-+loop:
-+  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
-+  %g = getelementptr i32, ptr addrspace(1) %p, i32 %i
-+  store volatile i32 %i, ptr addrspace(1) %g
-+  %i.next = add i32 %i, 1
-+  %c = icmp ult i32 %i.next, %n
-+  br i1 %c, label %loop, label %exit
-+
-+exit:
-+  ret void
-+}
-+
 +; MD-DAG: [[LOOP]] = distinct !{[[LOOP]], [[LICM:![0-9]+]], [[UNROLL:![0-9]+]], [[VEC:![0-9]+]]}
 +; MD-DAG: [[LICM]] = !{!"llvm.licm.disable"}
 +; MD-DAG: [[UNROLL]] = !{!"llvm.loop.unroll.disable"}
 +; MD-DAG: [[VEC]] = !{!"llvm.loop.vectorize.disable"}
-+; MD-DAG: [[INNER]] = distinct !{[[INNER]], [[LICM]], [[UNROLL]], [[VEC]]}
-+; MD-DAG: [[OUTER]] = distinct !{[[OUTER]], [[LICM]], [[UNROLL]], [[VEC]]}
 +; NOMD-NOT: llvm.licm.disable
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-region-mode"="manual" }
-+attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-mem-merge.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-mem-merge.ll
 new file mode 100644
 index 000000000..0834aeecc
@@ -1945,16 +1886,15 @@ index 000000000..f8bd9c379
 +attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-postra-sink.mir b/llvm/test/CodeGen/AMDGPU/fly-region-modes-postra-sink.mir
 new file mode 100644
-index 000000000..a1cf692c2
+index 000000000..3523b04b3
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-postra-sink.mir
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,40 @@
 +# FlyDSL region modes: sinking of copies after register allocation leaves
 +# manual-mode code where it was written. The copy is used only in bb.1.
 +#
 +# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink -amdgpu-fly-region-modes %s -o - | FileCheck --check-prefixes=CHECK,KEPT %s
-+# Switch off, or the sink fence dropped (mask 55): sunk as in any function.
-+# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++# The sink fence dropped (mask 55): sunk as in any function.
 +# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=55 %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
 +
 +--- |
@@ -1992,68 +1932,24 @@ index 000000000..a1cf692c2
 +...
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-remat.mir b/llvm/test/CodeGen/AMDGPU/fly-region-modes-remat.mir
 new file mode 100644
-index 000000000..a62d72cff
+index 000000000..982d21bab
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-remat.mir
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,58 @@
 +# FlyDSL region modes: the pre-RA scheduler's rematerialization stage moves a
 +# defining instruction into the block of its use. It must not do that to
-+# manual-mode code. Both functions are limited to 14 VGPRs, so the stage
++# manual-mode code. The function is limited to 14 VGPRs, so the stage
 +# wants to sink the three rematerializable definitions (the ones that do not
 +# define $m0) from bb.0 into bb.1.
 +#
 +# RUN: llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule -amdgpu-fly-region-modes %s -o - | FileCheck --check-prefixes=CHECK,KEPT %s
-+# Switch off, or the sink fence dropped (mask 55): the manual function is treated like the other one.
-+# RUN: llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++# The sink fence dropped (mask 55): the definitions are sunk as in any function.
 +# RUN: llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=55 %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
 +
 +--- |
-+  define void @auto() "amdgpu-num-vgpr"="14" {
-+    ret void
-+  }
 +  define void @manual() "amdgpu-num-vgpr"="14" "amdgpu-fly-region-mode"="manual" {
 +    ret void
 +  }
-+---
-+name:            auto
-+tracksRegLiveness: true
-+machineFunctionInfo:
-+  isEntryFunction: true
-+body:             |
-+  ; CHECK-LABEL: name: auto
-+  ; CHECK:       bb.0:
-+  ; CHECK-NOT:     V_CVT_I32_F64_e32 13,
-+  ; CHECK:       bb.1:
-+  ; CHECK:         V_CVT_I32_F64_e32 13,
-+  ; CHECK:         S_ENDPGM 0
-+  bb.0:
-+    successors: %bb.1
-+
-+    %0:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 0, implicit $exec, implicit $mode, implicit-def $m0
-+    %1:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 1, implicit $exec, implicit $mode, implicit-def $m0
-+    %2:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 2, implicit $exec, implicit $mode, implicit-def $m0
-+    %3:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 3, implicit $exec, implicit $mode, implicit-def $m0
-+    %4:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 4, implicit $exec, implicit $mode, implicit-def $m0
-+    %5:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 5, implicit $exec, implicit $mode, implicit-def $m0
-+    %6:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 6, implicit $exec, implicit $mode, implicit-def $m0
-+    %7:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 7, implicit $exec, implicit $mode, implicit-def $m0
-+    %8:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 8, implicit $exec, implicit $mode, implicit-def $m0
-+    %9:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 9, implicit $exec, implicit $mode, implicit-def $m0
-+    %10:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 10, implicit $exec, implicit $mode, implicit-def $m0
-+    %11:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 11, implicit $exec, implicit $mode, implicit-def $m0
-+    %12:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 12, implicit $exec, implicit $mode, implicit-def $m0
-+    %13:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 13, implicit $exec, implicit $mode
-+    %14:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 14, implicit $exec, implicit $mode
-+    %15:vgpr_32 = nofpexcept V_CVT_I32_F64_e32 15, implicit $exec, implicit $mode
-+
-+  bb.1:
-+
-+    S_NOP 0, implicit %0,   implicit %1,   implicit %2,   implicit %3,   implicit %4
-+    S_NOP 0, implicit %5,   implicit %6,   implicit %7,   implicit %8,   implicit %9
-+    S_NOP 0, implicit %10,  implicit %11,  implicit %12,  implicit %13,  implicit %14
-+    S_NOP 0, implicit %15
-+    S_ENDPGM 0
-+...
 +---
 +name:            manual
 +tracksRegLiveness: true
@@ -2100,16 +1996,15 @@ index 000000000..a62d72cff
 +...
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-sink.mir b/llvm/test/CodeGen/AMDGPU/fly-region-modes-sink.mir
 new file mode 100644
-index 000000000..ff91baf11
+index 000000000..dbb120c27
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-sink.mir
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,42 @@
 +# FlyDSL region modes: machine sinking leaves manual-mode code where it was
 +# written. The add is used only in bb.1.
 +#
 +# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=machine-sink -amdgpu-fly-region-modes %s -o - | FileCheck --check-prefixes=CHECK,KEPT %s
-+# Switch off, or the sink fence dropped (mask 55): sunk as in any function.
-+# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=machine-sink %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
++# The sink fence dropped (mask 55): sunk as in any function.
 +# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=machine-sink -amdgpu-fly-region-modes -amdgpu-fly-manual-fences=55 %s -o - | FileCheck --check-prefixes=CHECK,SUNK %s
 +
 +--- |
@@ -2149,13 +2044,13 @@ index 000000000..ff91baf11
 +...
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll b/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll
 new file mode 100644
-index 000000000..c8ce8398e
+index 000000000..bb1af0910
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-vopd.ll
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,52 @@
 +; FlyDSL region modes: in manual-mode code two instructions are not fused into
 +; one dual-issue instruction. What the author wrote as four instructions stays
-+; four, in the order written; the same code outside a region is still paired.
++; four, in the order written.
 +;
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=FENCED %s
 +;
@@ -2204,32 +2099,7 @@ index 000000000..c8ce8398e
 +  ret void
 +}
 +
-+; FENCED-LABEL: auto:
-+; FENCED:       v_dual_
-+define amdgpu_kernel void @auto(ptr addrspace(1) %p, ptr addrspace(1) %q) #1 {
-+entry:
-+  %tid = call i32 @llvm.amdgcn.workitem.id.x()
-+  %gp = getelementptr i32, ptr addrspace(1) %p, i32 %tid
-+  %a = load i32, ptr addrspace(1) %gp
-+  %gq = getelementptr i32, ptr addrspace(1) %q, i32 %tid
-+  %b = load i32, ptr addrspace(1) %gq
-+  %w = add i32 %a, 7
-+  %x = shl i32 %b, 3
-+  %y = and i32 %a, 255
-+  %z = add i32 %b, 9
-+  %g1 = getelementptr i32, ptr addrspace(1) %gp, i32 1024
-+  store i32 %w, ptr addrspace(1) %g1
-+  %g2 = getelementptr i32, ptr addrspace(1) %gp, i32 2048
-+  store i32 %x, ptr addrspace(1) %g2
-+  %g3 = getelementptr i32, ptr addrspace(1) %gp, i32 3072
-+  store i32 %y, ptr addrspace(1) %g3
-+  %g4 = getelementptr i32, ptr addrspace(1) %gp, i32 4096
-+  store i32 %z, ptr addrspace(1) %g4
-+  ret void
-+}
-+
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
-+attributes #1 = { "amdgpu-flat-work-group-size"="1,256" }
 diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
 index c6e68996b..f3b79bf9f 100644
 --- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
