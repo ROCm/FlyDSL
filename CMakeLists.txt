@@ -104,7 +104,7 @@ add_definitions(${LLVM_DEFINITIONS})
 set(MLIR_PYTHON_PACKAGE_PREFIX "_mlir" CACHE STRING "" FORCE)
 set(MLIR_BINDINGS_PYTHON_INSTALL_PREFIX "python_packages/flydsl/${MLIR_PYTHON_PACKAGE_PREFIX}" CACHE STRING "" FORCE)
 # Unique nanobind domain to avoid clashes with other MLIR-based packages.
-# See https://github.com/llvm/llvm-project/blob/main/mlir/cmake/modules/AddMLIRPython.cmake#L489
+# See https://github.com/llvm/llvm-project/blob/dcd189e31e9d5b4423bf87433203476057aeb77e/mlir/cmake/modules/AddMLIRPython.cmake#L489
 set(MLIR_BINDINGS_PYTHON_NB_DOMAIN "flydsl" CACHE STRING "" FORCE)
 
 include(cmake/FlyDSLBackends.cmake)
