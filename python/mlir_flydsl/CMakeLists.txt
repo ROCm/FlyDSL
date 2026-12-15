@@ -209,12 +209,12 @@ set(FlyPythonModules_ROOT_PREFIX "${MLIR_BINARY_DIR}/${MLIR_BINDINGS_PYTHON_INST
 # Python Modules
 ################################################################################
 
+# MLIR also reads this variable directly when defining the extensions' C++ namespace.
+set(MLIR_BINDINGS_PYTHON_NB_DOMAIN "flydsl")
+
 add_mlir_python_modules(FlyPythonModules
   ROOT_PREFIX "${FlyPythonModules_ROOT_PREFIX}"
   INSTALL_PREFIX "${MLIR_BINDINGS_PYTHON_INSTALL_PREFIX}"
-  # All extensions here (upstream core + Fly) share one domain, so Fly types stay
-  # compatible with the IR types of the self-contained flydsl._mlir package.
-  MLIR_BINDINGS_PYTHON_NB_DOMAIN "${MLIR_BINDINGS_PYTHON_NB_DOMAIN}"
   DECLARED_SOURCES "${MLIRFlyDSLSources}"
   COMMON_CAPI_LINK_LIBS
     FlyPythonCAPI
