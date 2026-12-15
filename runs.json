@@ -1,8 +1,100 @@
 {
  "schema": 1,
- "updated": "2026-12-15T00:49:39Z",
+ "updated": "2026-12-15T02:55:15Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49442048144,
+   "pr": null,
+   "commit": "0ca183767925a0014d3726fa4e147e7415bf9e4b",
+   "branch": "main",
+   "event": "push",
+   "title": "[DSL] Add fx.fake_use to keep values live through llvm.fake.use (#1611)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49442048144",
+   "created_at": "2026-12-15T01:53:01Z",
+   "updated_at": "2026-12-15T02:29:36Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T02:19:47Z",
+     "completed_at": "2026-12-15T02:40:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49442048144/job/152206356135",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T02:19:45Z",
+     "completed_at": "2026-12-15T02:44:04Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49442048144/job/152206356200"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T02:29:35Z",
+     "completed_at": "2026-12-15T02:50:08Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49442048144/job/152206356269"
+    }
+   ]
+  },
+  {
+   "run_id": 49436538564,
+   "pr": 1621,
+   "commit": "d1161e3f0ecd92bc00a6d071e0edbcf0a20a56b1",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49436538564",
+   "created_at": "2026-12-15T01:15:07Z",
+   "updated_at": "2026-12-15T02:53:33Z",
+   "actor": "jli-melchior",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T01:52:53Z",
+     "completed_at": "2026-12-15T02:25:50Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49436538564/job/152192863993",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T01:51:32Z",
+     "completed_at": "2026-12-15T02:02:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49436538564/job/152192863999"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T01:51:42Z",
+     "completed_at": "2026-12-15T02:14:28Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49436538564/job/152192864040"
+    }
+   ]
+  },
   {
    "run_id": 49387340747,
    "pr": 1620,
@@ -1505,89 +1597,6 @@
    "updated_at": "2026-12-08T19:25:26Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 48116936233,
-   "pr": 1603,
-   "commit": "349d6736df5cbd009cf40ea2e087c647c89d4fb0",
-   "branch": "rmsnorm-autotuned-compiled-handle",
-   "event": "pull_request",
-   "title": "[Kernel][Perf] Launch rmsnorm_autotuned through a cached compiled handle",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48116936233",
-   "created_at": "2026-12-08T17:19:48Z",
-   "updated_at": "2026-12-08T18:05:21Z",
-   "actor": "menglcai-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T17:34:05Z",
-     "completed_at": "2026-12-08T17:54:36Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48116936233/job/147666794128",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T17:35:22Z",
-     "completed_at": "2026-12-08T18:05:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48116936233/job/147666794491"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T17:44:05Z",
-     "completed_at": "2026-12-08T17:52:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48116936233/job/147666794678"
-    }
-   ]
-  },
-  {
-   "run_id": 48025551797,
-   "pr": 1601,
-   "commit": "e74037eb5d9e64dc9081dc5e0d8a3df73714dda3",
-   "branch": "rdna4-gemm-swizzle",
-   "event": "pull_request",
-   "title": "[Kernel][Bugfix] Fix the RDNA4 GEMM swizzle for a partial last M group",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797",
-   "created_at": "2026-12-08T09:03:48Z",
-   "updated_at": "2026-12-08T11:51:19Z",
-   "actor": "menglcai-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T10:01:13Z",
-     "completed_at": "2026-12-08T10:38:30Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797/job/147352755135"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-08T09:31:05Z",
-     "completed_at": "2026-12-08T09:55:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48025551797/job/147352755169",
-     "machine": "gbt350-odcdh2-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
