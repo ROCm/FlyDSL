@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-15T11:57:06Z",
+ "updated": "2026-12-15T12:34:26Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49540603667,
+   "pr": 1593,
+   "commit": "cb72152c8b08b925159751c354cfeb2a8c5bd36a",
+   "branch": "rdna3-gemm-compiled-handle",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Launch the RDNA3 GEMMs through a cached compiled handle",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49540603667",
+   "created_at": "2026-12-15T12:31:42Z",
+   "updated_at": "2026-12-15T12:32:05Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 49540600962,
+   "pr": 1601,
+   "commit": "e74037eb5d9e64dc9081dc5e0d8a3df73714dda3",
+   "branch": "rdna4-gemm-swizzle",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Fix the RDNA4 GEMM swizzle for a partial last M group",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49540600962",
+   "created_at": "2026-12-15T12:31:41Z",
+   "updated_at": "2026-12-15T12:31:59Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 49540592951,
+   "pr": 1603,
+   "commit": "349d6736df5cbd009cf40ea2e087c647c89d4fb0",
+   "branch": "rmsnorm-autotuned-compiled-handle",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Launch rmsnorm_autotuned through a cached compiled handle",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49540592951",
+   "created_at": "2026-12-15T12:31:38Z",
+   "updated_at": "2026-12-15T12:31:59Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 49517456763,
    "pr": 1622,
@@ -1602,113 +1647,6 @@
    "updated_at": "2026-12-10T03:18:44Z",
    "actor": "dependabot[bot]",
    "jobs": []
-  },
-  {
-   "run_id": 48462872439,
-   "pr": 1596,
-   "commit": "fc0dc403424cd98975b2d7a5a4df3eb2ed32786d",
-   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
-   "event": "pull_request",
-   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439",
-   "created_at": "2026-12-10T03:14:56Z",
-   "updated_at": "2026-12-10T04:51:04Z",
-   "actor": "dependabot[bot]",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-10T03:58:16Z",
-     "completed_at": "2026-12-10T04:17:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439/job/148879541431",
-     "machine": "cv350-odcdh2-a06-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-10T04:05:08Z",
-     "completed_at": "2026-12-10T04:26:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439/job/148879541432"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-10T04:28:21Z",
-     "completed_at": "2026-12-10T04:51:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48462872439/job/148879541446"
-    }
-   ]
-  },
-  {
-   "run_id": 48373477618,
-   "pr": null,
-   "commit": "bc57add070f777ed2a1b167005803ec368ce9171",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48373477618",
-   "created_at": "2026-12-09T18:24:45Z",
-   "updated_at": "2026-12-09T19:50:04Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 48255816043,
-   "pr": 1607,
-   "commit": "2153badfd0f9768317eafa3c15aba8932e1ba330",
-   "branch": "ci/skillgauge-rename",
-   "event": "pull_request",
-   "title": "[CI] Fix skill evals (amd/skillgauge) and the zizmor HIGH findings",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043",
-   "created_at": "2026-12-09T07:53:10Z",
-   "updated_at": "2026-12-09T11:08:21Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T08:09:03Z",
-     "completed_at": "2026-12-09T08:21:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043/job/148144918040"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T08:35:37Z",
-     "completed_at": "2026-12-09T10:56:33Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043/job/148144918144"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T08:10:36Z",
-     "completed_at": "2026-12-09T08:30:45Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48255816043/job/148144918206",
-     "machine": "cv350-odcdh2-a06-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
