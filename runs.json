@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-15T09:30:24Z",
+ "updated": "2026-12-15T10:25:11Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49517456763,
+   "pr": 1622,
+   "commit": "eea7b61d8e9c48e3d35ed9ff24f8299c3c7aab26",
+   "branch": "ci/verify-labeler-1576-20261215",
+   "event": "pull_request",
+   "title": "[CI] Verify automatic kernels labeling (temporary, do not merge)",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49517456763",
+   "created_at": "2026-12-15T10:20:37Z",
+   "updated_at": "2026-12-15T10:22:50Z",
+   "actor": "sjfeng1999",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T10:22:45Z",
+     "completed_at": "2026-12-15T10:22:48Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49517456763/job/152448998943"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T10:22:46Z",
+     "completed_at": "2026-12-15T10:22:49Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49517456763/job/152448999001"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T10:22:46Z",
+     "completed_at": "2026-12-15T10:22:50Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49517456763/job/152448999027",
+     "machine": null,
+     "host_model": null,
+     "bench_skipped": "host unidentified != MI355"
+    }
+   ]
+  },
   {
    "run_id": 49507299954,
    "pr": 1614,
@@ -10,13 +56,32 @@
    "branch": "tensor-store-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Check the value type in tensor[i] = value and convert Python numbers to the element type",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49507299954",
    "created_at": "2026-12-15T09:24:20Z",
-   "updated_at": "2026-12-15T09:27:05Z",
+   "updated_at": "2026-12-15T10:07:42Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-15T10:08:10Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49507299954/job/152439637455"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-15T10:15:44Z",
+     "completed_at": "2026-12-15T10:17:40Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49507299954/job/152439637504"
+    }
+   ]
   },
   {
    "run_id": 49505908145,
@@ -44,9 +109,37 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627",
    "created_at": "2026-12-15T09:10:44Z",
-   "updated_at": "2026-12-15T09:12:57Z",
+   "updated_at": "2026-12-15T10:21:33Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-15T10:04:42Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458548"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-15T10:16:56Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458676"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-15T10:03:46Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458713"
+    }
+   ]
   },
   {
    "run_id": 49482897396,
@@ -1611,52 +1704,6 @@
      "machine": "cv350-odcdh2-a06-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 48248050771,
-   "pr": null,
-   "commit": "bc57add070f777ed2a1b167005803ec368ce9171",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Lower fx.rocdl.cvt_pk_bf16_f32 as a truncation so that LLVM \u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771",
-   "created_at": "2026-12-09T06:58:37Z",
-   "updated_at": "2026-12-09T10:56:13Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T07:23:31Z",
-     "completed_at": "2026-12-09T07:46:23Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062745",
-     "machine": "cv350-odcdh2-a06-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T07:34:04Z",
-     "completed_at": "2026-12-09T07:48:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062768"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T08:34:27Z",
-     "completed_at": "2026-12-09T10:54:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062849"
     }
    ]
   }
