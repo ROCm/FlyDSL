@@ -155,12 +155,14 @@ class Imm:
 
 class Dtype:
     """A result of type spec ``native`` that the caller may reinterpret through a keyword-only ``dtype`` parameter:
-    any DSL type of the same bit width (``fx.Vector[fx.BFloat16, 8]`` for a 128-bit load), applied by a bitcast."""
+    any DSL type of the same bit width (``fx.Vector[fx.BFloat16, 8]`` for a 128-bit load), applied by a bitcast.
+    ``default`` preserves DSL signedness when the native MLIR type is signless."""
 
-    __slots__ = ("native",)
+    __slots__ = ("native", "default")
 
-    def __init__(self, native):
+    def __init__(self, native, *, default=None):
         self.native = native
+        self.default = default
 
 
 def _camel(name):
@@ -375,7 +377,8 @@ class Instruction:
         if r is None:
             return "None"
         if isinstance(r, Dtype):
-            return f"{spec_text(r.native)}, or ``dtype`` of the same width"
+            default = spec_text(r.native) if r.default is None else f"``fx.{r.default.__name__}``"
+            return f"{default}, or ``dtype`` of the same width"
         if r.startswith("="):
             return f"type of {r[1:]}"
         return spec_text(r)
@@ -420,7 +423,10 @@ class Instruction:
                     )
         for a in self.args:
             if isinstance(values[a.name], Tensor) and not _is_pointer(a):
-                values[a.name] = values[a.name].load()
+                fragment = values[a.name].load()
+                if self.exact_operands and a.type in _SCALARS and fragment.numel == 1:
+                    fragment = fragment[0]
+                values[a.name] = fragment
         ods_kwargs, given = {}, {}
         by_name = {a.name: a for a in self.args}
         for a in sorted(self.args, key=lambda a: a.like is not None):
@@ -461,7 +467,7 @@ class Instruction:
         if isinstance(r, Dtype):
             native = mlir_type(r.native)
             if values["dtype"] is None:
-                return native, None, None
+                return native, r.default, None
             ty, cls = _dtype_type(values["dtype"], f"{self.__name__}: dtype")
             if bit_width(ty) != bit_width(native):
                 raise TypeError(f"{self.__name__}: dtype must be {bit_width(native)} bits like {native}, got {ty}")

@@ -17,6 +17,7 @@ wave-uniform.
 
 from ....._mlir.dialects import llvm
 from ....._mlir.dialects.fly_rocdl import CopyOpCDNA4LdsReadTransposeType
+from ....numeric import Uint8, Uint16
 from ._core import Arg, CopyInstruction, Dtype, Imm, Instruction, IrInstruction, mlir_type
 
 _AUX = Imm("aux", "cpol_gfx942", 0)
@@ -42,14 +43,14 @@ _STORE_WIDTHS = {
 # --------------------------------------------------------------------------------------------- buffer loads/stores
 
 
-def _buffer_load(width):
+def _buffer_load(width, *, default=None):
     native = _WIDTHS[width][1]
     return Instruction(
         f"BUFFER_LOAD_{width}",
         "rocdl.raw.ptr.buffer.load",
         args=(Arg("rsrc", "ptr8"), Arg("offset", "i32"), Arg("soffset", "i32", default=0)),
         imms=(_AUX,),
-        result=Dtype(native),
+        result=Dtype(native, default=default),
         doc=f"Load {_WIDTHS[width][0]} bytes per lane from ``rsrc + offset + soffset``; out-of-range lanes read 0.",
         sched="vmem_read",
     )
@@ -71,8 +72,8 @@ def _buffer_store(width):
     )
 
 
-BUFFER_LOAD_UBYTE = _buffer_load("UBYTE")
-BUFFER_LOAD_USHORT = _buffer_load("USHORT")
+BUFFER_LOAD_UBYTE = _buffer_load("UBYTE", default=Uint8)
+BUFFER_LOAD_USHORT = _buffer_load("USHORT", default=Uint16)
 BUFFER_LOAD_DWORD = _buffer_load("DWORD")
 BUFFER_LOAD_DWORDX2 = _buffer_load("DWORDX2")
 BUFFER_LOAD_DWORDX3 = _buffer_load("DWORDX3")
@@ -161,14 +162,16 @@ S_BUFFER_LOAD_DWORDX8 = _s_buffer_load("DWORDX8", "8xi32")
 S_BUFFER_LOAD_DWORDX16 = _s_buffer_load("DWORDX16", "16xi32")
 
 # --------------------------------------------------------------------------------------------- async LDS DMA
-# Each lane copies its bytes to LDS at ``lds_ptr`` (wave-uniform) + lane * size, bypassing registers. Only the async
-# form is provided: the compiler does not wait for the copy, so group copies with ``asyncmark()`` and wait with
-# ``wait_asyncmark(n)`` before reading the LDS data.
 
-_LDS_DOC = (
-    "Async copy of {n} bytes per lane from {src} to LDS at ``lds_ptr`` (wave-uniform) + lane * {n}. Track completion "
-    "with ``asyncmark()`` / ``wait_asyncmark(n)``."
-)
+
+def _lds_doc(n, src):
+    stride = 4 if n <= 4 else 16
+    return (
+        f"Each lane asynchronously reads {n} byte{'s' if n != 1 else ''} from ``{src} + offset`` and writes to "
+        f"``lds_ptr + offset + lane * {stride}``. Reserve {stride} bytes per lane in LDS, including padding. "
+        "``lds_ptr`` must be wave-uniform. The immediate byte ``offset`` applies to both addresses. "
+        "Track completion with ``asyncmark()`` / ``wait_asyncmark(n)``."
+    )
 
 
 def _buffer_load_lds(width):
@@ -178,7 +181,7 @@ def _buffer_load_lds(width):
         "rocdl.raw.ptr.buffer.load.async.lds",
         args=(Arg("rsrc", "ptr8"), Arg("lds_ptr", "ptr3"), Arg("voffset", "i32"), Arg("soffset", "i32", default=0)),
         imms=(Imm("size", operand=True, fixed=n), Imm("offset", "i32", 0, operand=True), _AUX),
-        doc=_LDS_DOC.format(n=n, src="``rsrc + voffset + soffset + offset``"),
+        doc=_lds_doc(n, "rsrc + voffset + soffset"),
         sched="ldsdma",
     )
 
@@ -190,7 +193,7 @@ def _global_load_lds(width):
         "rocdl.global.load.async.lds",
         args=(Arg("global_ptr", "ptr1"), Arg("lds_ptr", "ptr3")),
         imms=(Imm("size", fixed=n), Imm("offset", "i32", 0), _AUX),
-        doc=_LDS_DOC.format(n=n, src="``global_ptr + offset`` (per lane)"),
+        doc=_lds_doc(n, "global_ptr"),
         sched="ldsdma",
     )
 

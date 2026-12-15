@@ -14,19 +14,18 @@ bf8 MFMAs (:func:`fp8_mfmas`).
 """
 
 import itertools
+from functools import partial
 
 from ....._mlir import ir
 from ....._mlir.dialects.fly_rocdl import MmaOpCDNA3_MFMAType, MmaOpCDNA4_MFMAScaleType
 from ....typing import as_ir_value
 from ....utils.arith import unwrap
-from ._core import Arg, Imm, MatrixInstruction, MmaInstruction
+from ._core import Arg, Imm, MatrixInstruction, MmaInstruction, mlir_type
 
 _F16 = ir.F16Type.get
 _BF16 = ir.BF16Type.get
 _F32 = ir.F32Type.get
-# The atom identifies fp8/bf8 operands by these types; the layouts do not depend on the format.
 _FP8 = ir.Float8E4M3FNType.get
-_BF8 = ir.Float8E5M2FNUZType.get
 
 
 def _I8():
@@ -100,7 +99,8 @@ FP8_FORMATS = {"gfx942": {"FP8": "f8E4M3FNUZ", "BF8": "f8E5M2FNUZ"}, "gfx950": {
 
 def fp8_mfmas(arch):
     """The fp8 / bf8 MFMAs of ``arch`` by mnemonic, ``a`` / ``b`` in the formats ``arch`` reads (``FP8_FORMATS``)."""
-    fmt, atom = FP8_FORMATS[arch], {"FP8": _FP8, "BF8": _BF8}
+    fmt = FP8_FORMATS[arch]
+    atom = {name: partial(mlir_type, spec) for name, spec in fmt.items()}
     instrs = {}
     for mn, k, acc in ((16, 32, "4xf32"), (32, 16, "16xf32")):
         for ta, tb in itertools.product(("BF8", "FP8"), repeat=2):
@@ -328,13 +328,14 @@ V_MFMA_I32_16X16X4_4B_I8 = MatrixInstruction(
     result="=c",
     doc=_MFMA_DOC,
 )
-V_MFMA_I32_16X16X64_I8 = MatrixInstruction(
+V_MFMA_I32_16X16X64_I8 = MmaInstruction(
     "V_MFMA_I32_16X16X64_I8",
     "rocdl.mfma.i32.16x16x64.i8",
     args=(Arg("a", "16xi8", op_type="4xi32"), Arg("b", "16xi8", op_type="4xi32"), Arg("c", "4xi32")),
     imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
     result="=c",
     doc=_MFMA_DOC,
+    mma_op=lambda: _cdna3_mfma(16, 64, _I8, _I8, _I32),
 )  # gfx950
 V_MFMA_I32_32X32X16_I8 = MmaInstruction(
     "V_MFMA_I32_32X32X16_I8",
@@ -345,13 +346,14 @@ V_MFMA_I32_32X32X16_I8 = MmaInstruction(
     doc=_MFMA_DOC,
     mma_op=lambda: _cdna3_mfma(32, 16, _I8, _I8, _I32),
 )
-V_MFMA_I32_32X32X32_I8 = MatrixInstruction(
+V_MFMA_I32_32X32X32_I8 = MmaInstruction(
     "V_MFMA_I32_32X32X32_I8",
     "rocdl.mfma.i32.32x32x32.i8",
     args=(Arg("a", "16xi8", op_type="4xi32"), Arg("b", "16xi8", op_type="4xi32"), Arg("c", "16xi32")),
     imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
     result="=c",
     doc=_MFMA_DOC,
+    mma_op=lambda: _cdna3_mfma(32, 32, _I8, _I8, _I32),
 )  # gfx950
 V_MFMA_I32_32X32X4_2B_I8 = MatrixInstruction(
     "V_MFMA_I32_32X32X4_2B_I8",
