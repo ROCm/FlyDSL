@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-15T04:12:42Z",
+ "updated": "2026-12-15T04:34:14Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -71,38 +71,41 @@
    "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
    "event": "pull_request",
    "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123",
    "created_at": "2026-12-15T03:14:44Z",
-   "updated_at": "2026-12-15T03:33:44Z",
+   "updated_at": "2026-12-15T04:32:13Z",
    "actor": "dependabot[bot]",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-15T03:33:44Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T04:17:35Z",
+     "completed_at": "2026-12-15T04:28:48Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971185"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T03:37:07Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971244"
+     "completed_at": "2026-12-15T04:32:12Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971244",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T03:53:01Z",
-     "completed_at": null,
+     "completed_at": "2026-12-15T04:22:33Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971258"
     }
    ]
