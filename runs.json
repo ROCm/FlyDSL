@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-15T09:08:46Z",
+ "updated": "2026-12-15T09:26:28Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49507299954,
+   "pr": 1614,
+   "commit": "e4848413fca5b03d92c9c28676f7d4a170cea727",
+   "branch": "tensor-store-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Check the value type in tensor[i] = value and convert Python numbers to the element type",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49507299954",
+   "created_at": "2026-12-15T09:24:20Z",
+   "updated_at": "2026-12-15T09:24:39Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
+  {
+   "run_id": 49505908145,
+   "pr": null,
+   "commit": "a6dfa97d5da2ccc88ec0a46b0cedb939871f5c01",
+   "branch": "tensor-store-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Check the value type in tensor[i] = value and convert Python numbers to the element type",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49505908145",
+   "created_at": "2026-12-15T09:16:36Z",
+   "updated_at": "2026-12-15T09:24:39Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
+  {
+   "run_id": 49504870627,
+   "pr": 1610,
+   "commit": "65a036d63f099b361f8af887d84aa96337d54291",
+   "branch": "experiment-inst",
+   "event": "pull_request",
+   "title": "[ROCDL] Introduce experimental inst module",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627",
+   "created_at": "2026-12-15T09:10:44Z",
+   "updated_at": "2026-12-15T09:12:57Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 49482897396,
    "pr": 1620,
@@ -658,7 +703,7 @@
   },
   {
    "run_id": 49138421112,
-   "pr": 1614,
+   "pr": null,
    "commit": "27c8d17faea52371dc1ace7aecc93155075a507b",
    "branch": "tensor-store-dtype",
    "event": "pull_request",
@@ -1614,79 +1659,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48248050771/job/148122062849"
     }
    ]
-  },
-  {
-   "run_id": 48235984621,
-   "pr": null,
-   "commit": "f2959e7f0b7744b4998bc7771cd37a4588929d61",
-   "branch": "ci/skillgauge-rename",
-   "event": "pull_request",
-   "title": "[CI] Fix skill evals (amd/skillgauge) and the zizmor HIGH findings",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48235984621",
-   "created_at": "2026-12-09T05:26:09Z",
-   "updated_at": "2026-12-09T07:07:38Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T05:44:06Z",
-     "completed_at": "2026-12-09T06:04:32Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48235984621/job/148078434372"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-09T05:54:42Z",
-     "completed_at": "2026-12-09T06:09:23Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48235984621/job/148078434413"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-09T05:47:11Z",
-     "completed_at": "2026-12-09T05:49:05Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48235984621/job/148078434484"
-    }
-   ]
-  },
-  {
-   "run_id": 48219588286,
-   "pr": null,
-   "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
-   "branch": "dependabot/github_actions/github-actions-1321f51b65",
-   "event": "pull_request",
-   "title": "Bump the github-actions group across 1 directory with 10 updates",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48219588286",
-   "created_at": "2026-12-09T03:16:13Z",
-   "updated_at": "2026-12-09T03:16:26Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
-  },
-  {
-   "run_id": 48219586171,
-   "pr": null,
-   "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
-   "branch": "dependabot/github_actions/github-actions-1321f51b65",
-   "event": "pull_request",
-   "title": "Bump the github-actions group across 1 directory with 10 updates",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48219586171",
-   "created_at": "2026-12-09T03:16:12Z",
-   "updated_at": "2026-12-09T03:16:14Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
   }
  ]
 }
