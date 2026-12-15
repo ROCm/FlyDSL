@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-15T10:25:11Z",
+ "updated": "2026-12-15T11:52:32Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -56,20 +56,20 @@
    "branch": "tensor-store-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Check the value type in tensor[i] = value and convert Python numbers to the element type",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49507299954",
    "created_at": "2026-12-15T09:24:20Z",
-   "updated_at": "2026-12-15T10:07:42Z",
+   "updated_at": "2026-12-15T10:23:37Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T10:08:10Z",
-     "completed_at": null,
+     "completed_at": "2026-12-15T10:51:40Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49507299954/job/152439637455"
     },
     {
@@ -105,38 +105,41 @@
    "branch": "experiment-inst",
    "event": "pull_request",
    "title": "[ROCDL] Introduce experimental inst module",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627",
    "created_at": "2026-12-15T09:10:44Z",
-   "updated_at": "2026-12-15T10:21:33Z",
+   "updated_at": "2026-12-15T11:50:11Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T10:04:42Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458548"
+     "completed_at": "2026-12-15T10:35:50Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458548",
+     "machine": "smci350-rck-g03-f12-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T10:16:56Z",
-     "completed_at": null,
+     "completed_at": "2026-12-15T10:26:08Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458676"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T10:03:46Z",
-     "completed_at": null,
+     "completed_at": "2026-12-15T11:50:10Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458713"
     }
    ]
