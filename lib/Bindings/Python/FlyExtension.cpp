@@ -1252,6 +1252,21 @@ NB_MODULE(_mlirDialectsFly, m) {
       "name"_a, "value"_a, "Set an LLVM string cl::opt at runtime; returns the previous value.");
 
   m.def(
+      "set_llvm_option_raw",
+      [](const std::string &name, const std::string &value) -> bool {
+        int rc = flydslSetLLVMOptionRaw(name.c_str(), value.c_str());
+        if (rc == 1)
+          return false;
+        if (rc == 2)
+          throw std::invalid_argument("Invalid value '" + value + "' for LLVM option '" + name +
+                                      "'");
+        return true;
+      },
+      "name"_a, "value"_a,
+      "Set any LLVM option (cl::opt of any type, or library option) from its command-line "
+      "spelling. Returns False if no such option exists. Its previous value is not read back.");
+
+  m.def(
       "set_llvm_library_option",
       [](const std::string &name, const std::string &value) -> bool {
         int rc = flydslSetLLVMLibraryOption(name.c_str(), value.c_str());

@@ -84,6 +84,25 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
   return 0;
 }
 
+// Set an option from its command-line spelling, without reading its old value.
+// The typed setters above static_cast the option to cl::opt<bool|int|string> to
+// read the old value; for any other option type (parser options such as
+// pre-RA-sched, enum, unsigned or external-storage options) that read is
+// undefined behaviour. addOccurrence parses \p value with the option's own
+// parser, so this is safe for every cl::opt; an option that is not a cl::opt
+// goes through cl::ParseCommandLineOptions like a library option.
+__attribute__((visibility("default"))) int flydslSetLLVMOptionRaw(const char *name,
+                                                                 const char *value) {
+  cl::Option *opt = findOption(name);
+  if (!opt)
+    return flydslSetLLVMLibraryOption(name, value);
+  // addOccurrence reports a parse error on stderr and returns true; it never
+  // exits.
+  if (opt->addOccurrence(1, name, value))
+    return 2;
+  return 0;
+}
+
 __attribute__((visibility("default"))) void flydslFreeLLVMOptionStr(char *str) { std::free(str); }
 
 // LLVM moves options out of cl::opt into TableGen'd library option structs

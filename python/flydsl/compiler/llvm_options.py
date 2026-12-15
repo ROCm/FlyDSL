@@ -14,6 +14,13 @@ Two kinds of LLVM options are supported:
   and their values cannot be read back. Leaving a scope that set one therefore
   resets LLVM's options to their defaults (``cl::ResetAllOptionOccurrences``)
   and re-applies the options of the enclosing ``llvm_options`` scopes.
+
+A third form covers every other option: wrap the value in :class:`RawValue` to
+set it from its command-line spelling, as ``-<name>=<value>``. Use it for
+options whose C++ type is not ``bool``, ``int`` or ``std::string``, which the
+typed setters cannot read back: parser options such as ``pre-RA-sched``, enum,
+``unsigned`` and external-storage options. A raw value is restored the same way
+as a library option.
 """
 
 import warnings
@@ -23,7 +30,25 @@ from typing import Dict, List, Union
 _fly_module = None
 _UNKNOWN_OPTION_PREFIX = "Unknown LLVM option"
 
-OptionValue = Union[bool, int, str]
+
+class RawValue(str):
+    """An LLVM option value given as its command-line spelling.
+
+    ``llvm_options({"pre-RA-sched": RawValue("source")})`` acts like
+    ``-pre-RA-sched=source`` on LLVM's command line: LLVM parses the value with
+    the option's own parser, whatever the option's C++ type, and its old value
+    is not read. A ``str`` subclass, so a dict of options stays
+    JSON-serialisable (compile cache keys) and formats unchanged as a command
+    line for external LLVM codegen.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return f"RawValue({str.__repr__(self)})"
+
+
+OptionValue = Union[bool, int, str, RawValue]
 
 # Options of the llvm_options scopes that are currently entered, outermost first.
 _active_scopes: List[Dict[str, OptionValue]] = []
@@ -55,7 +80,16 @@ def _library_value(value: OptionValue) -> str:
 
 
 def _apply(_fly, name: str, value: OptionValue, stacklevel: int):
-    """Set one option. Returns ("cl", kind, old), ("lib", None, None) or None if unknown."""
+    """Set one option. Returns ("cl", kind, old), ("lib", None, None) or None if unknown.
+
+    A raw value returns ("lib", None, None) as well: its old value is not read,
+    so it is restored like a library option.
+    """
+    if isinstance(value, RawValue):
+        if _fly.set_llvm_option_raw(name, str(value)):
+            return ("lib", None, None)
+        _warn_unknown(name, stacklevel + 1)
+        return None
     setter, kind = _setter_for(_fly, name, value)
     try:
         return ("cl", kind, setter(name, value))
@@ -64,13 +98,17 @@ def _apply(_fly, name: str, value: OptionValue, stacklevel: int):
             raise
     if _fly.set_llvm_library_option(name, _library_value(value)):
         return ("lib", None, None)
+    _warn_unknown(name, stacklevel + 1)
+    return None
+
+
+def _warn_unknown(name: str, stacklevel: int):
     warnings.warn(
         f"Unknown LLVM option: {name}; ignoring it. It is neither a cl::opt nor an LLVM "
         f"library option in the LLVM version in use.",
         RuntimeWarning,
         stacklevel=stacklevel,
     )
-    return None
 
 
 @contextmanager
@@ -78,7 +116,8 @@ def llvm_options(opts: Dict[str, OptionValue]):
     """Temporarily set LLVM options, restoring the previous state on exit.
 
     Options that LLVM does not know (neither a cl::opt nor a library option)
-    are skipped with a RuntimeWarning instead of raising.
+    are skipped with a RuntimeWarning instead of raising. Wrap a value in
+    :class:`RawValue` for an option that is not a bool, int or string cl::opt.
     """
     _fly = _get_fly_module()
     saved: list = []
@@ -100,8 +139,8 @@ def llvm_options(opts: Dict[str, OptionValue]):
             _active_scopes.pop()
     finally:
         if set_library_option:
-            # Library options cannot be read back, so return everything to the
-            # LLVM defaults and replay the enclosing scopes.
+            # Library options and raw values cannot be read back, so return
+            # everything to the LLVM defaults and replay the enclosing scopes.
             _fly.reset_llvm_options()
             for outer in _active_scopes:
                 for name, value in outer.items():

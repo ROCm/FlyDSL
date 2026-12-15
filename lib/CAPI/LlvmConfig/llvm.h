@@ -17,6 +17,14 @@ MLIR_CAPI_EXPORTED int flydslSetLLVMOptionInt(const char *name, int value, int *
 MLIR_CAPI_EXPORTED int flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue);
 MLIR_CAPI_EXPORTED void flydslFreeLLVMOptionStr(char *str);
 
+/// Set any LLVM option from its command-line spelling (as `-<name>=<value>`),
+/// without reading its old value. Works for every cl::opt type, including
+/// parser, enum, unsigned and external-storage options that the typed setters
+/// above cannot read back, and for library options. Its previous value cannot
+/// be read back. Returns 0 on success, 1 if no such option exists, 2 if the
+/// value is invalid.
+MLIR_CAPI_EXPORTED int flydslSetLLVMOptionRaw(const char *name, const char *value);
+
 /// Set an LLVM library option (one declared in TableGen, such as the
 /// CodeGenOptions that replaced TargetPassConfig's cl::opts) by parsing
 /// "-<name>=<value>" with cl::ParseCommandLineOptions. Its previous value
