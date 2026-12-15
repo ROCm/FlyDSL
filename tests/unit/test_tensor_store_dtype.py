@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""tensor[i] = value: a Python number is converted to the element type; another DSL type raises."""
+"""``tensor[i] = value`` converts Python numbers and DSL scalars to the tensor element type."""
 
 import pytest
 
@@ -79,30 +79,44 @@ def _store_mask(X: fx.Tensor, Out: fx.Tensor):
     Out[i] = X[i] > 0.0
 
 
-def test_mask_into_uint8_still_allowed():
+@flyc.kernel
+def _store_mask_buffer(X: fx.Tensor, Out: fx.Tensor):
+    i = fx.block_idx.x * 256 + fx.thread_idx.x
+    ob = fx.rocdl.make_buffer_tensor(Out)
+    ob[i] = X[i] > 0.0
+
+
+@pytest.mark.parametrize(
+    "kern, dtype, fill",
+    [
+        (_store_mask, torch.uint8, 3),
+        (_store_mask, torch.int32, FILL),
+        (_store_mask_buffer, torch.uint8, 3),
+    ],
+)
+def test_store_mask(kern, dtype, fill):
     x = torch.randn(N, device="cuda")
-    base, out = _guarded(torch.uint8, fill=3)
-    _launch(_store_mask, x, out)
-    assert bool((out == (x > 0).to(torch.uint8)).all())
-    assert bool((base[N:] == 3).all())
+    base, out = _guarded(dtype, fill=fill)
+    _launch(kern, x, out)
+    assert bool((out == (x > 0).to(dtype)).all())
+    assert bool((base[N:] == fill).all())
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_store_after_to_matches_torch(dtype):
+@pytest.mark.parametrize(
+    "kern, dtype",
+    [
+        (_scale_to, torch.bfloat16),
+        (_scale_to, torch.float16),
+        (_scale_no_cast, torch.bfloat16),
+        (_scale_no_cast_buffer, torch.bfloat16),
+    ],
+)
+def test_store_scaled_value_matches_torch(kern, dtype):
     x = torch.randn(N, device="cuda").to(dtype)
     base, out = _guarded(dtype)
-    _launch(_scale_to, x, out)
+    _launch(kern, x, out)
     torch.testing.assert_close(out, x * 0.5, rtol=0, atol=0)
     assert bool((base[N:] == FILL).all())
-
-
-@pytest.mark.parametrize("kern", [_scale_no_cast, _scale_no_cast_buffer])
-def test_store_of_other_dtype_raises(kern):
-    x = torch.randn(N, device="cuda").to(torch.bfloat16)
-    base, out = _guarded(torch.bfloat16)
-    with pytest.raises(TypeError, match="must match tensor element type"):
-        _launch(kern, x, out)
-    assert bool((base == FILL).all())
 
 
 @pytest.mark.parametrize(

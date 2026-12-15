@@ -1975,26 +1975,11 @@ def memref_store(
     memref: Tensor,
     indices: IntTuple,
 ) -> fly.MemRefStoreOp:
-    """Store ``value`` into the element of ``memref`` at the coordinate ``indices``.
-
-    A Python number is converted to the element type first. Other types must match the element type.
+    """Convert ``value`` to the element type of ``memref`` and store it at ``indices``.
 
     :prefer: ``fx.Tensor.__setitem__``; ``tensor[coord] = value`` is the same store
     """
-    from .typing import as_ir_value
-
-    is_coord = isinstance(memref.type, CoordTensorType)
-    if isinstance(value, (bool, int, float)) and not is_coord:
-        value = memref.dtype(value)
-    value = as_ir_value(value)
-    if not is_coord and value.type != memref.type.element_type:
-        # A compare result (i1) into an integer tensor, e.g. a mask into torch.uint8, stays allowed.
-        is_mask = value.type == ir.IntegerType.get_signless(1) and isinstance(memref.type.element_type, ir.IntegerType)
-        if not is_mask:
-            raise TypeError(
-                f"value type {value.type} must match tensor element type {memref.type.element_type}; "
-                f"convert the value with .to(fx.{memref.dtype.__name__})"
-            )
+    value = memref.dtype(value).ir_value()
     if isinstance(indices, ir.Value):
         if not _is_int_tuple_value(indices):
             indices = make_int_tuple(indices)
