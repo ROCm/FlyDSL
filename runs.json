@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-15T06:40:59Z",
+ "updated": "2026-12-15T06:44:08Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -25,11 +25,11 @@
    "branch": "jli/wmma-ram-bank",
    "event": "pull_request",
    "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968",
    "created_at": "2026-12-15T03:59:36Z",
-   "updated_at": "2026-12-15T05:06:23Z",
+   "updated_at": "2026-12-15T06:42:43Z",
    "actor": "jli-melchior",
    "jobs": [
     {
@@ -44,10 +44,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T04:36:26Z",
-     "completed_at": null,
+     "completed_at": "2026-12-15T06:42:42Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872637"
     },
     {
