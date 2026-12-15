@@ -30,10 +30,10 @@ endif()
 declare_mlir_dialect_python_bindings(
   ADD_TO_PARENT FlyPythonSources
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/"
-  TD_FILE dialects/FlyKtrace.td
+  TD_FILE dialects/Ktrace.td
   SOURCES
-    dialects/fly_ktrace.py
-  DIALECT_NAME fly_ktrace
+    dialects/ktrace.py
+  DIALECT_NAME ktrace
 )
 
 # NOTE: Do NOT link MLIRFlyDialect/MLIRFlyROCDLDialect here via PRIVATE_LINK_LIBS.
@@ -141,7 +141,7 @@ add_mlir_python_common_capi_library(FlyPythonCAPI
 # archives on the link line, so the archive copies are never pulled in.
 # ---------------------------------------------------------------------------
 if(WIN32)
-  set(_fly_dialect_libs MLIRFlyDialect MLIRFlyKtraceDialect FlyCore)
+  set(_fly_dialect_libs MLIRFlyDialect MLIRKtraceDialect FlyCore)
   if(FLYDSL_HAS_ROCDL)
     list(APPEND _fly_dialect_libs MLIRFlyROCDLDialect)
   endif()
@@ -367,8 +367,8 @@ add_custom_target(CopyFlyPythonSources ALL
     "${MLIR_BINARY_DIR}/python/mlir_flydsl/dialects/_fly_enum_gen.py"
     "${MLIR_BINARY_DIR}/python_packages/flydsl/_mlir/dialects/_fly_enum_gen.py"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${MLIR_BINARY_DIR}/python/mlir_flydsl/dialects/_fly_ktrace_ops_gen.py"
-    "${MLIR_BINARY_DIR}/python_packages/flydsl/_mlir/dialects/_fly_ktrace_ops_gen.py"
+    "${MLIR_BINARY_DIR}/python/mlir_flydsl/dialects/_ktrace_ops_gen.py"
+    "${MLIR_BINARY_DIR}/python_packages/flydsl/_mlir/dialects/_ktrace_ops_gen.py"
   ${_FLY_COPY_ROCDL_TABLEGEN}
   ${_FLY_COPY_DEVICE_BITCODE}
   COMMAND ${CMAKE_COMMAND} -E copy_if_different

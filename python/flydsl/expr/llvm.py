@@ -30,6 +30,7 @@ __all__ = [
     "generic_load",
     "generic_store",
     "memory_fence",
+    "fake_use",
 ]
 
 
@@ -758,3 +759,34 @@ def memory_fence(
         TypeError: If ``ordering`` is not a supported atomic-ordering value.
     """
     _llvm.fence(_atomic_ordering(ordering), syncscope=syncscope or None)
+
+
+@dsl_loc_tracing
+def fake_use(*values: Numeric | Vector | Pointer | ir.Value) -> None:
+    """Keep each of ``values`` live up to this point, through ``llvm.fake.use``, without computing anything with it.
+
+    The use stops the compiler from treating a value as dead before this point
+    and anchors its definition: a value whose only real use is past a barrier
+    or a loop edge would otherwise be sunk there. It emits no instruction.
+
+    It is not a read of the register, unlike an empty side-effecting inline asm
+    that takes the value as a ``"v"`` / ``"s"`` operand:
+
+    - no wait counter, hazard or write-after-read distance is tracked for it,
+      so it neither pulls a wait in front of itself nor guarantees one;
+    - it constrains no register class and does not pin the register, so the
+      allocator may still split or rematerialize the value;
+    - it is not a scheduling barrier.
+
+    Use inline asm when the point is to hold a specific register (for example
+    to keep the allocator from reusing it while an instruction still reads it).
+
+    Args:
+        values: Scalars, vectors, pointers or raw LLVM-compatible MLIR values.
+            Each gets its own ``llvm.fake.use``: code generation keeps only the
+            first operand of a multi-operand one alive.
+    """
+    for value in values:
+        if isinstance(value, Pointer):
+            value = value.llvm_ptr
+        _llvm.intr_fake_use([as_ir_value(value)])
