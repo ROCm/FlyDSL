@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-15T06:44:08Z",
+ "updated": "2026-12-15T09:08:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49482897396,
+   "pr": 1620,
+   "commit": "7a20f14c18a24298fdc16a23b30d494d7337cef8",
+   "branch": "ehsan/fix_mlir_so_name_clash",
+   "event": "pull_request",
+   "title": "[Bugfix] Avoid MLIR library file name clashes with other packages",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49482897396",
+   "created_at": "2026-12-15T06:52:05Z",
+   "updated_at": "2026-12-15T06:52:05Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 49480163090,
    "pr": null,
@@ -10,13 +25,41 @@
    "branch": "main",
    "event": "push",
    "title": "[ROCDL] Let fx.rocdl.s_barrier_join take a named-barrier handle (#1616)",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49480163090",
    "created_at": "2026-12-15T06:32:46Z",
-   "updated_at": "2026-12-15T06:35:03Z",
+   "updated_at": "2026-12-15T09:06:28Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-15T07:02:55Z",
+     "completed_at": "2026-12-15T07:21:57Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49480163090/job/152330315109"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T07:03:31Z",
+     "completed_at": "2026-12-15T07:14:40Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49480163090/job/152330315110"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T07:36:30Z",
+     "completed_at": "2026-12-15T09:06:27Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49480163090/job/152330315215"
+    }
+   ]
   },
   {
    "run_id": 49459412968,
@@ -250,7 +293,7 @@
   },
   {
    "run_id": 49387340747,
-   "pr": 1620,
+   "pr": null,
    "commit": "105e922090369685a55d7a99498a454480fb985f",
    "branch": "ehsan/fix_mlir_so_name_clash",
    "event": "pull_request",
@@ -1642,21 +1685,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48219586171",
    "created_at": "2026-12-09T03:16:12Z",
    "updated_at": "2026-12-09T03:16:14Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
-  },
-  {
-   "run_id": 48219586032,
-   "pr": null,
-   "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
-   "branch": "dependabot/github_actions/github-actions-1321f51b65",
-   "event": "pull_request",
-   "title": "Bump the github-actions group across 1 directory with 10 updates",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48219586032",
-   "created_at": "2026-12-09T03:16:12Z",
-   "updated_at": "2026-12-09T03:16:13Z",
    "actor": "dependabot[bot]",
    "jobs": []
   }
