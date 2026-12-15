@@ -601,6 +601,29 @@ def disable_xdl_arb_stall():
 
 
 @dsl_loc_tracing
+def s_setprio_inc_wg(amount: int) -> None:
+    """``s_setprio_inc_wg amount`` (gfx1250): raise the priority of every wave of this workgroup on this SIMD.
+
+    Adds ``amount`` to the 2-bit user priority of each of those waves, the
+    calling one included, wrapping around. Waves seeded at different priorities
+    therefore take turns being the highest, an alternation ``s_setprio``, which
+    sets one wave's priority, cannot express. Like ``s_setprio`` it is a
+    scheduling boundary.
+
+    ``amount`` is the instruction's immediate, so it must be a Python ``int``.
+    """
+    from ..._mlir.dialects import llvm as _llvm
+    from .. import arith as _arith
+    from ..typing import T
+
+    if not isinstance(amount, int):
+        raise TypeError(f"s_setprio_inc_wg takes a Python int immediate, got {amount!r}")
+    _llvm.call_intrinsic(
+        None, "llvm.amdgcn.s.setprio.inc.wg", [_arith.unwrap(_arith.constant(amount, type=T.i16))], [], []
+    )
+
+
+@dsl_loc_tracing
 def s_wait_asynccnt(count=0):
     """Wait for outstanding async load/store operations (ASYNCcnt counter)."""
     _ods_s_wait_asynccnt(count)
