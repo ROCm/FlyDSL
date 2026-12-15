@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-15T04:34:14Z",
+ "updated": "2026-12-15T06:24:35Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,9 +14,40 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968",
    "created_at": "2026-12-15T03:59:36Z",
-   "updated_at": "2026-12-15T04:05:26Z",
+   "updated_at": "2026-12-15T05:06:23Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T04:36:14Z",
+     "completed_at": "2026-12-15T04:45:54Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872567"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-15T04:36:26Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872637"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T05:06:22Z",
+     "completed_at": "2026-12-15T05:38:33Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872700",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 49453586171,
