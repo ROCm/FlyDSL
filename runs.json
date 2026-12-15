@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-15T21:26:03Z",
+ "updated": "2026-12-15T22:19:05Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,11 +20,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-15T21:09:43Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643893573/job/152912634582"
+     "completed_at": "2026-12-15T21:39:59Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643893573/job/152912634582",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -44,13 +47,44 @@
    "branch": "rmsnorm-autotuned-compiled-handle",
    "event": "pull_request",
    "title": "[Kernel][Perf] Launch rmsnorm_autotuned through a cached compiled handle",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643856332",
    "created_at": "2026-12-15T20:48:26Z",
-   "updated_at": "2026-12-15T21:21:24Z",
+   "updated_at": "2026-12-15T22:16:56Z",
    "actor": "menglcai-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T21:39:02Z",
+     "completed_at": "2026-12-15T22:07:39Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643856332/job/152933558875",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T21:39:10Z",
+     "completed_at": "2026-12-15T22:08:36Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643856332/job/152933558996"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T21:49:54Z",
+     "completed_at": "2026-12-15T22:08:23Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643856332/job/152933559038"
+    }
+   ]
   },
   {
    "run_id": 49615159125,
