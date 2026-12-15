@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-15T06:24:35Z",
+ "updated": "2026-12-15T06:40:59Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49480163090,
+   "pr": null,
+   "commit": "78734a856bd504c9f2eede664a2be69e23b3dc0e",
+   "branch": "main",
+   "event": "push",
+   "title": "[ROCDL] Let fx.rocdl.s_barrier_join take a named-barrier handle (#1616)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49480163090",
+   "created_at": "2026-12-15T06:32:46Z",
+   "updated_at": "2026-12-15T06:35:03Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 49459412968,
    "pr": 1621,
@@ -1641,21 +1656,6 @@
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48219586032",
    "created_at": "2026-12-09T03:16:12Z",
-   "updated_at": "2026-12-09T03:16:13Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
-  },
-  {
-   "run_id": 48219585681,
-   "pr": null,
-   "commit": "50c583cb00d9f1ac093958f4091c7aab00fea546",
-   "branch": "dependabot/github_actions/github-actions-1321f51b65",
-   "event": "pull_request",
-   "title": "Bump the github-actions group across 1 directory with 10 updates",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48219585681",
-   "created_at": "2026-12-09T03:16:11Z",
    "updated_at": "2026-12-09T03:16:13Z",
    "actor": "dependabot[bot]",
    "jobs": []
