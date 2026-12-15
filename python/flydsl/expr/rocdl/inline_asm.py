@@ -9,10 +9,13 @@ LLVM's AMDGPU backend (VOP1Instructions.td / VOP3Instructions.td) but the
 MLIR ROCDLOps.td tablegen does not surface them.
 
 TODO: Remove these inline asm wrappers once upstream MLIR adds proper ROCDL
-dialect ops for v_cvt_off_f32_i4 and v_cvt_pk_bf16_f32.
+dialect ops for v_cvt_off_f32_i4.
 """
 
 from ..meta import dsl_loc_tracing
+
+# Re-exported so that imports from this module keep working.
+from .universal import cvt_pk_bf16_f32  # noqa: F401
 
 
 def _to_ir(v):
@@ -48,24 +51,5 @@ def cvt_off_f32_i4(src_i32, byte_sel=None):
         [_to_ir(src_i32)],
         "v_cvt_off_f32_i4 $0, $1",
         "=v,v",
-        has_side_effects=False,
-    )
-
-
-@dsl_loc_tracing
-def cvt_pk_bf16_f32(src_a_f32, src_b_f32):
-    """gfx950: v_cvt_pk_bf16_f32 vdst, vsrc0, vsrc1.
-
-    Pack two f32 values into 2xbf16 in i32.
-    dst[15:0] = bf16(src_a), dst[31:16] = bf16(src_b).
-    """
-    from ..._mlir import ir
-    from ..._mlir.dialects import llvm as _llvm
-
-    return _llvm.inline_asm(
-        ir.IntegerType.get_signless(32),
-        [_to_ir(src_a_f32), _to_ir(src_b_f32)],
-        "v_cvt_pk_bf16_f32 $0, $1, $2",
-        "=v,v,v",
         has_side_effects=False,
     )
