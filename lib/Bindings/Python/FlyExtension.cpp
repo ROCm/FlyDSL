@@ -1251,6 +1251,28 @@ NB_MODULE(_mlirDialectsFly, m) {
       },
       "name"_a, "value"_a, "Set an LLVM string cl::opt at runtime; returns the previous value.");
 
+  m.def(
+      "set_llvm_library_option",
+      [](const std::string &name, const std::string &value) -> bool {
+        int rc = flydslSetLLVMLibraryOption(name.c_str(), value.c_str());
+        if (rc == 1)
+          return false;
+        if (rc == 2)
+          throw std::invalid_argument("Invalid value '" + value + "' for LLVM option '" + name +
+                                      "'");
+        if (rc == 3)
+          throw std::runtime_error("LLVM option '" + name +
+                                   "' is a cl::opt; use set_llvm_option_{bool,int,str}");
+        return true;
+      },
+      "name"_a, "value"_a,
+      "Set an LLVM library option (declared in TableGen, not a cl::opt). Returns False if no "
+      "such option exists. Its previous value cannot be read back.");
+
+  m.def(
+      "reset_llvm_options", []() { flydslResetLLVMOptions(); },
+      "Reset every LLVM cl::opt and library option to its default.");
+
   static constexpr auto appendTo = [](MlirStringRef str, void *userData) {
     static_cast<std::string *>(userData)->append(str.data, str.length);
   };

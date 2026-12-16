@@ -43,7 +43,6 @@ between this file and the deriver is caught.
 | `scan:raw_mlir` | HK1 | raw MLIR builder in kernel code |
 | `scan:scf_control` | HK2 | explicit scf control flow in a kernel |
 | `scan:inline_asm` | HK3 | inline assembly |
-| `scan:smem_legacy` | HK4 | legacy SmemAllocator / SmemPtr |
 | `scan:legacy_buffer` | HK15 | raw buffer_ops.* or make_ptr in kernel code |
 | `scan:stream` | H1 H4 | explicit stream or cross-stream launch |
 | `scan:skip` | T8 C5 | module-level skip or importorskip |
@@ -67,4 +66,4 @@ between this file and the deriver is caught.
 | `scan:assert_guard` | H3 | assert guarding a kernel precondition |
 | `scan:codegen_knob` | P4 | compile hint, LLVM option or function attribute |
 
-77 rules in rules.md; unreachable from every family: none.
+76 rules in rules.md; unreachable from every family: none.

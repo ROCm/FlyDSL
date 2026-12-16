@@ -414,7 +414,7 @@ def _dump_isa(*, dump_dir: Path, ctx: ir.Context, asm: str, verify: bool, stage_
             context=ctx,
         )
         pm.enable_verifier(bool(verify))
-        pm.run(mod.operation)
+        _run_pass_manager(pm, mod)
 
         raw_mlir = mod.operation.get_asm(enable_debug_info=False)
         isa_text = _extract_isa_text(raw_mlir)
@@ -509,16 +509,16 @@ def _run_pipeline(module: ir.Module, fragments: list, *, verifier: bool, print_a
 
 
 def _run_pass_manager(pm: PassManager, module: ir.Module) -> None:
-    """Run *pm* on *module*, raising a failure as a DSLCompileError that points at the user's source."""
+    """Run *pm* on *module*, raising its errors as a DSLCompileError that points at the user's source."""
     with dsl_ir_diagnostics(module.context) as diags:
         try:
             pm.run(module.operation)
-        except ir.MLIRError as exc:
-            # PassManager.run captures the errors into the MLIRError before any other handler sees them.
-            records = diag_records_from_mlir_error(exc)
-            raise DSLCompileError(str(exc), diagnostics=records) from exc
         except Exception as exc:
             raise DSLCompileError(str(exc), diagnostics=diags) from exc
+    # gpu-module-to-binary reports LLVM code generation errors, such as a failed register
+    # allocation, as diagnostics and still succeeds.
+    if diags:
+        raise DSLCompileError("the MLIR pass pipeline emitted errors", diagnostics=diags)
 
 
 def _artifact_cache_key(asm: str, cfg: PipelineConfig, backend, *, link_libs=None, post_load_processors=()) -> str:
@@ -1332,11 +1332,9 @@ def _attach_ktrace_config(module, traced: bool, known_names=None) -> None:
 def _ktrace_names_from_module(module) -> dict | None:
     try:
         attrs = module.operation.attributes
-        if "fly_ktrace.event_names" not in attrs:
+        if "ktrace.event_names" not in attrs:
             return None
-        return {
-            str(named.name): int(str(named.attr).split(":")[0].strip()) for named in attrs["fly_ktrace.event_names"]
-        }
+        return {str(named.name): int(str(named.attr).split(":")[0].strip()) for named in attrs["ktrace.event_names"]}
     except Exception as exc:  # noqa: BLE001
         log().warning(f"ktrace: could not read the event-name table from the module: {exc}")
         return None

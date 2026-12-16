@@ -9,15 +9,18 @@ add_mlir_conversion_library(MLIRFlyToROCDL
   FloatConversions.cpp
   FlyToROCDL.cpp
   FlyEmitGPUBinary.cpp
+  KtraceToROCDL.cpp
 
   DEPENDS
   MLIRFlyIncGen
   MLIRFlyROCDLIncGen
+  MLIRKtraceIncGen
   FlyToROCDLPassIncGen
 
   LINK_LIBS PUBLIC
   MLIRFlyDialect
   MLIRFlyROCDLDialect
+  MLIRKtraceDialect
 
   MLIRAMDGPUUtils
   MLIRArithDialect

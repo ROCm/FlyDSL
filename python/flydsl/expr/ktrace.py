@@ -139,37 +139,37 @@ def _range_stop_impl(token, payload) -> None:
 def inactive_token(event_name: str) -> RangeToken:
     if not tracing_enabled():
         return _disabled_token(event_name)
-    from .._mlir.dialects import fly_ktrace
+    from .._mlir.dialects import ktrace
 
-    return RangeToken(fly_ktrace.inactive_token(_token_type()), event_name)
+    return RangeToken(ktrace.inactive_token(_token_type()), event_name)
 
 
 def _token_type():
     from .._mlir import ir
 
-    return ir.Type.parse("!fly_ktrace.token")
+    return ir.Type.parse("!ktrace.token")
 
 
 def _build_annotation(event_name, kind, *, payload=None, start_slot=None):
-    from .._mlir.dialects import fly_ktrace
+    from .._mlir.dialects import ktrace
     from .ktrace_common import payload_operand
 
     operand, payload_type = (None, "uint64") if payload is None else payload_operand(payload)
     kwargs = {"payload": operand, "payload_type": payload_type}
 
     if kind == KIND_MARK:
-        fly_ktrace.mark(event_name, **kwargs)
+        ktrace.mark(event_name, **kwargs)
         return None
     if kind == KIND_RANGE_PUSH:
-        fly_ktrace.range_push(event_name, **kwargs)
+        ktrace.range_push(event_name, **kwargs)
         return None
     if kind == KIND_RANGE_POP:
-        fly_ktrace.range_pop(**kwargs)
+        ktrace.range_pop(**kwargs)
         return None
     if kind == KIND_RANGE_START:
-        return fly_ktrace.range_start(_token_type(), event_name, **kwargs)
+        return ktrace.range_start(_token_type(), event_name, **kwargs)
     if kind == KIND_RANGE_STOP:
-        fly_ktrace.range_stop(start_slot._slot, event_name, **kwargs)
+        ktrace.range_stop(start_slot._slot, event_name, **kwargs)
         return None
     raise AssertionError(f"unknown ktrace event kind {kind}")
 

@@ -11,12 +11,11 @@ import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import arith
 from flydsl.compiler.diagnostics import DSLCompileError, SourceFrame
-from flydsl.compiler.jit_function import _run_pipeline
+from flydsl.compiler.jit_function import _create_mlir_context, _run_pipeline
 
 
 @pytest.mark.l1a_compile_no_target_dialect
 def test_pass_pipeline_error_keeps_the_source_chain():
-    # PassManager.run captures its errors into the MLIRError it raises, not into a context handler.
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.parse("func.func @f(%a: i32, %b: i64) { return }")
         block = module.body.operations[0].regions[0].blocks[0]
@@ -29,6 +28,26 @@ def test_pass_pipeline_error_keeps_the_source_chain():
             _run_pipeline(module, ["symbol-dce"], verifier=True, print_after_all=False)
 
     assert raised.value.diagnostics[0].chain == [SourceFrame("a.py", 7, 4, 4), SourceFrame("b.py", 3, 1, 1)]
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.rocm_lower
+def test_code_generation_error_of_a_succeeding_pass_is_raised():
+    # gpu-module-to-binary reports this LLVM code generation error and still succeeds.
+    asm = """
+    module attributes {gpu.container_module} {
+      gpu.module @kernels [#rocdl.target<chip = "gfx942">] {
+        llvm.func @k() attributes {gpu.kernel, rocdl.kernel} {
+          %0 = llvm.inline_asm has_side_effects "v_mov_b32 $0, 0", "={v300}" : () -> i32
+          llvm.return
+        }
+      }
+    }
+    """
+    with _create_mlir_context():
+        module = ir.Module.parse(asm)
+        with pytest.raises(DSLCompileError, match=r"could not allocate output register for constraint '\{v300\}'"):
+            _run_pipeline(module, ['gpu-module-to-binary{format=isa opts=""}'], verifier=True, print_after_all=False)
 
 
 @pytest.mark.l1b_target_dialect

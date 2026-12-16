@@ -246,10 +246,6 @@ def my_kernel(...):
     fx.memref_store(data, lds_key, [row_idx, swizzled_col])
 ```
 
-`fx.SharedAllocator` is the allocator for new kernels; the legacy
-`flydsl.utils.smem_allocator` path is kept for backward compatibility, but it is
-not recommended and warns when used.
-
 ### Choosing Swizzle Parameters
 
 The goal is to make vectorized access span enough banks:

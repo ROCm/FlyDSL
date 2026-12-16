@@ -28,6 +28,8 @@ class lazy_classattr:
       metaclass cannot be subclassed (such as ``ir.Value``), which rules out
       hosting a metaclass property; a plain descriptor in the class dict still
       fires on class access.
+
+    :meta private:
     """
 
     def __init__(self, fn: Callable[[], Any]):

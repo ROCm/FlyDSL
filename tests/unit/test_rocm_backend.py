@@ -9,9 +9,40 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
-from flydsl.compiler.backends.rocm import RocmBackend, _normalize_waves_per_eu
+from flydsl.compiler.backends.rocm import RocmBackend, _normalize_waves_per_eu, amdgpu_triple
+from flydsl.expr import rocdl as _rocdl
+from flydsl.expr.rocdl.experimental import sched_agpr
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
+
+
+# ──────────────────────────────────────────────────────────────
+# target triple
+# ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("arch", "triple"),
+    [
+        ("gfx906", "amdgpu9.06-amd-amdhsa"),
+        ("gfx90a", "amdgpu9.0a-amd-amdhsa"),
+        ("gfx942", "amdgpu9.42-amd-amdhsa"),
+        ("gfx950", "amdgpu9.50-amd-amdhsa"),
+        ("gfx1100", "amdgpu11.00-amd-amdhsa"),
+        ("gfx1201", "amdgpu12.01-amd-amdhsa"),
+        ("gfx1250", "amdgpu12.50-amd-amdhsa"),
+        ("gfx1250-strict", "amdgpu12.50s-amd-amdhsa"),
+    ],
+)
+def test_rocm_target_triple_carries_subarch(arch, triple):
+    assert amdgpu_triple(arch) == triple
+    backend = RocmBackend(RocmBackend.make_target(arch))
+    assert f'triple = "{triple}"' in backend.gpu_module_targets(compile_hints={})[0]
+
+
+def test_rocm_target_triple_rejects_unknown_arch():
+    with pytest.raises(ValueError, match="target triple"):
+        amdgpu_triple("sm_90")
 
 
 # ──────────────────────────────────────────────────────────────
@@ -53,72 +84,6 @@ def test_rocm_lower_wpe_preserves_source_default_and_overrides_kernel_entries():
         assert 'rocdl.waves_per_eu = "2"' in funcs[name]
     assert '"keep", "yes"' in funcs["a"]
     assert "rocdl.waves_per_eu" not in funcs["helper"]
-
-
-@pytest.mark.parametrize(
-    ("arch", "hint", "expected"),
-    [
-        (
-            "gfx942",
-            0,
-            {"wpe2": True, "wpe_range": True, "wpe1": False, "unset": False, "explicit": False}
-            | {"block512": True, "fwg512": True, "block256_wpe1": False},
-        ),
-        (
-            "gfx950",
-            0,
-            {"wpe2": True, "wpe_range": True, "wpe1": False, "unset": False, "explicit": False}
-            | {"block512": True, "fwg512": True, "block256_wpe1": False},
-        ),
-        (
-            "gfx950",
-            2,
-            {"wpe2": True, "wpe_range": True, "wpe1": True, "unset": True, "explicit": False}
-            | {"block512": True, "fwg512": True, "block256_wpe1": True},
-        ),
-        (
-            "gfx1250",
-            2,
-            {"wpe2": False, "wpe_range": False, "wpe1": False, "unset": False, "explicit": False}
-            | {"block512": False, "fwg512": False, "block256_wpe1": False},
-        ),
-    ],
-)
-def test_rocm_lower_disables_agprs_at_two_or_more_waves_per_eu(arch, hint, expected):
-    backend = RocmBackend(RocmBackend.make_target(arch))
-    src = r"""module {
-      gpu.module @m {
-        gpu.func @wpe2() kernel attributes {rocdl.waves_per_eu = 2 : i32} { gpu.return }
-        gpu.func @wpe_range() kernel attributes {rocdl.waves_per_eu = "2,4"} { gpu.return }
-        gpu.func @wpe1() kernel attributes {rocdl.waves_per_eu = 1 : i32} { gpu.return }
-        gpu.func @unset() kernel { gpu.return }
-        gpu.func @block512() kernel attributes {known_block_size = array<i32: 512, 1, 1>} { gpu.return }
-        gpu.func @fwg512() kernel attributes {rocdl.flat_work_group_size = "512,512"} { gpu.return }
-        gpu.func @block256_wpe1() kernel attributes {
-          known_block_size = array<i32: 256, 1, 1>,
-          rocdl.waves_per_eu = 1 : i32
-        } { gpu.return }
-        gpu.func @explicit() kernel attributes {
-          rocdl.waves_per_eu = 2 : i32,
-          llvm.passthrough = [["amdgpu-agpr-alloc", "64"]]
-        } { gpu.return }
-        gpu.func @helper() attributes {rocdl.waves_per_eu = 2 : i32} { gpu.return }
-      }
-    }"""
-
-    with ir.Context() as ctx, ir.Location.unknown(ctx):
-        ctx.load_all_available_dialects()
-        module = ir.Module.parse(src)
-        backend.lower_compile_hints(module, compile_hints={"waves_per_eu": hint})
-        funcs = {
-            ir.StringAttr(op.attributes["sym_name"]).value: str(op)
-            for op in module.body.operations[0].regions[0].blocks[0].operations
-        }
-
-    for name, added in expected.items():
-        assert ('["amdgpu-agpr-alloc", "0"]' in funcs[name]) == added, name
-    assert '["amdgpu-agpr-alloc", "64"]' in funcs["explicit"]
-    assert "amdgpu-agpr-alloc" not in funcs["helper"]
 
 
 @pytest.mark.parametrize(
@@ -197,6 +162,33 @@ def test_pipeline_lowers_vector_row_indexing(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path))
     null = flyc.from_c_void_p(fx.Float32, 0)
     flyc.compile(_swap_vector_rows, null, null, compile_only=True)
+
+
+def _agpr_place(regnum):
+    @flyc.kernel
+    def kernel(src: fx.Pointer, dst: fx.Pointer):
+        tid = fx.thread_idx.x
+        a = fx.Vector((src + tid * 8).load(fx.Vector.make_type(8, fx.BFloat16)), (8,), fx.BFloat16)
+        acc = _rocdl.mfma_f32_16x16x32_bf16(fx.T.vec(4, fx.T.f32), [a, a, fx.full(4, 0.0, fx.Float32), 0, 0, 0])
+        (dst + tid * 4).store(sched_agpr(acc, regnum))
+
+    @flyc.jit
+    def launch(src: fx.Pointer, dst: fx.Pointer):
+        # 512 threads force two waves per EU, where a zero AGPR budget leaves nothing to place.
+        kernel(src, dst).launch(grid=(1, 1, 1), block=(512, 1, 1))
+
+    return launch
+
+
+@pytest.mark.parametrize("regnum", [0, None])
+def test_agpr_placement_compiles_at_two_waves_per_eu(regnum, monkeypatch, tmp_path):
+    """The attributor must count sched.agpr placements, or it infers amdgpu-agpr-alloc=0 and LLVM
+    fails with 'no registers from class available to allocate' (issue #1569)."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
+    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path))
+    null_bf16 = flyc.from_c_void_p(fx.BFloat16, 0)
+    null_f32 = flyc.from_c_void_p(fx.Float32, 0)
+    flyc.compile(_agpr_place(regnum), null_bf16, null_f32, compile_only=True)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
