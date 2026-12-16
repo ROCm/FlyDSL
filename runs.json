@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-16T09:55:52Z",
+ "updated": "2026-12-16T11:15:25Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,39 +10,42 @@
    "branch": "main",
    "event": "push",
    "title": "[Bugfix] Avoid MLIR library file name clashes with other packages (#1\u2026",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515",
    "created_at": "2026-12-16T09:22:01Z",
-   "updated_at": "2026-12-16T09:42:03Z",
+   "updated_at": "2026-12-16T11:13:24Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-16T09:42:55Z",
-     "completed_at": null,
+     "completed_at": "2026-12-16T10:56:30Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799870"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-16T09:42:02Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-16T09:56:33Z",
+     "completed_at": "2026-12-16T10:08:25Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799897"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-16T09:42:03Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799946"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-16T10:31:31Z",
+     "completed_at": "2026-12-16T11:13:24Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799946",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -99,11 +102,11 @@
    "branch": "pr/docs-control-flow",
    "event": "pull_request",
    "title": "[DSL] Document control flow and fix error-prone rewriter paths",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970",
    "created_at": "2026-12-16T07:06:05Z",
-   "updated_at": "2026-12-16T09:01:33Z",
+   "updated_at": "2026-12-16T09:57:53Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
