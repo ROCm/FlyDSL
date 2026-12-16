@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-16T08:39:13Z",
+ "updated": "2026-12-16T08:43:54Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -84,11 +84,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-16T08:06:42Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970/job/153234160660"
+     "completed_at": "2026-12-16T08:37:56Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970/job/153234160660",
+     "machine": "gbt350-odcdh1-b10-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
