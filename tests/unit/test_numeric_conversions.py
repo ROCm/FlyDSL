@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""``Vector.to`` float conversions on the device, in every rounding mode, against exact rounding.
+"""Device tests for explicit vector conversions and scalar conversions on tensor stores.
 
-The instructions are picked per chip by convert-rocdl-math-ops (tests/mlir/Conversion/float_conversions.mlir).
+The vector rounding tests cover the per-chip instructions selected by convert-rocdl-math-ops
+(tests/mlir/Conversion/float_conversions.mlir).
 """
 
 import math
@@ -119,7 +120,7 @@ def convert(x, dst, out_dtype, mode=None):
 @pytest.mark.parametrize("mode", list(MODES))
 @pytest.mark.parametrize("dst,out_dtype", [(fx.BFloat16, torch.bfloat16), (fx.Float16, torch.float16)])
 def test_f32_narrowing_rounds_exactly(dst, out_dtype, mode):
-    x = torch.tensor(VALUES, dtype=torch.float32)
+    x = torch.tensor(VALUES, dtype=torch.float32, device="cpu")
     got = convert(x, dst, out_dtype, MODES[mode]).double().tolist()
     want = [exact_round(v, out_dtype, mode) for v in x.double().tolist()]
     bad = [(v, g, w) for v, g, w in zip(x.tolist(), got, want) if not (g == w or (math.isnan(g) and math.isnan(w)))]
@@ -139,7 +140,7 @@ def _native_fp8():
 
 def test_fp8_round_trip():
     fx_fp8, torch_fp8 = _native_fp8()
-    x = torch.linspace(-240.0, 240.0, 64 * N, dtype=torch.float32)
+    x = torch.linspace(-240.0, 240.0, 64 * N, dtype=torch.float32, device="cpu")
 
     @flyc.kernel
     def kernel(A: fx.Tensor, Q: fx.Tensor, D: fx.Tensor):
@@ -159,3 +160,69 @@ def test_fp8_round_trip():
     want = x.to(torch_fp8)
     assert torch.equal(q.cpu(), want.view(torch.uint8))
     assert torch.equal(d.cpu(), want.float())
+
+
+def _check_tensor_store(kernel, x, expected):
+    n = expected.numel()
+
+    @flyc.jit
+    def launch(X: fx.Tensor, Out: fx.Tensor, stream: fx.Stream):
+        kernel(X, Out).launch(grid=(1, 1, 1), block=(n, 1, 1), stream=stream)
+
+    # Nonzero high bytes expose partial stores. The second half catches writes past the output.
+    fill = 3 if expected.dtype == torch.uint8 else -3
+    base = torch.full((2 * n,), fill, dtype=expected.dtype, device="cuda")
+    launch(x, base[:n], torch.cuda.current_stream())
+    torch.testing.assert_close(base[:n], expected, rtol=0, atol=0)
+    assert bool((base[n:] == fill).all())
+
+
+@pytest.mark.parametrize("dtype, buffered", [(torch.uint8, False), (torch.int32, False), (torch.uint8, True)])
+def test_tensor_store_mask(dtype, buffered):
+    @flyc.kernel
+    def kernel(X: fx.Tensor, Out: fx.Tensor):
+        if fx.const_expr(buffered):
+            Out = fx.rocdl.make_buffer_tensor(Out)
+        i = fx.thread_idx.x
+        Out[i] = X[i] > 0.0
+
+    x = torch.tensor([-1.0, 0.0, 1.0, 2.0], device="cuda")
+    _check_tensor_store(kernel, x, (x > 0).to(dtype))
+
+
+@pytest.mark.parametrize(
+    "dtype, mode",
+    [
+        (torch.bfloat16, "explicit"),
+        (torch.float16, "explicit"),
+        (torch.bfloat16, "implicit"),
+        (torch.bfloat16, "buffer"),
+    ],
+)
+def test_tensor_store_scaled_value(dtype, mode):
+    @flyc.kernel
+    def kernel(X: fx.Tensor, Out: fx.Tensor):
+        if fx.const_expr(mode == "buffer"):
+            X = fx.rocdl.make_buffer_tensor(X)
+            Out = fx.rocdl.make_buffer_tensor(Out)
+        i = fx.thread_idx.x
+        value = X[i] * 0.5
+        if fx.const_expr(mode == "explicit"):
+            value = value.to(Out.dtype)
+        Out[i] = value
+
+    x = torch.tensor([-1.5, 0.0, 1.0, 2.5], dtype=dtype, device="cuda")
+    _check_tensor_store(kernel, x, x * 0.5)
+
+
+@pytest.mark.parametrize(
+    "literal, dtype",
+    [(0.5, torch.bfloat16), (0.5, torch.float16), (7, torch.float32), (7, torch.int64)],
+)
+def test_tensor_store_python_number(literal, dtype):
+    @flyc.kernel
+    def kernel(X: fx.Tensor, Out: fx.Tensor):
+        Out[fx.thread_idx.x] = literal
+
+    x = torch.zeros(4, device="cuda")
+    _check_tensor_store(kernel, x, torch.full_like(x, literal, dtype=dtype))

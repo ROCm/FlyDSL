@@ -1975,13 +1975,11 @@ def memref_store(
     memref: Tensor,
     indices: IntTuple,
 ) -> fly.MemRefStoreOp:
-    """Store ``value`` into the element of ``memref`` at the coordinate ``indices``.
+    """Convert ``value`` to the element type of ``memref`` and store it at ``indices``.
 
     :prefer: ``fx.Tensor.__setitem__``; ``tensor[coord] = value`` is the same store
     """
-    from .typing import as_ir_value
-
-    value = as_ir_value(value)
+    value = memref.dtype(value).ir_value()
     if isinstance(indices, ir.Value):
         if not _is_int_tuple_value(indices):
             indices = make_int_tuple(indices)
