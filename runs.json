@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-16T15:23:01Z",
+ "updated": "2026-12-16T18:24:27Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49870385591,
+   "pr": null,
+   "commit": "6432469b78337df71e20b6c1220b16549c0313ec",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49870385591",
+   "created_at": "2026-12-16T18:19:49Z",
+   "updated_at": "2026-12-16T18:20:53Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 49763012515,
    "pr": null,
@@ -1801,52 +1816,6 @@
      "started_at": "2026-12-11T03:34:10Z",
      "completed_at": "2026-12-11T03:46:30Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48704355325/job/149719650546"
-    }
-   ]
-  },
-  {
-   "run_id": 48697612272,
-   "pr": 1611,
-   "commit": "20f35de147b2a8eeffcb4d10fe58d769b48e2f86",
-   "branch": "jruan/fx-fake-use",
-   "event": "pull_request",
-   "title": "[DSL] Add fx.fake_use to keep values live through llvm.fake.use",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272",
-   "created_at": "2026-12-11T02:22:32Z",
-   "updated_at": "2026-12-11T06:26:54Z",
-   "actor": "ruanjm",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T02:43:26Z",
-     "completed_at": "2026-12-11T03:17:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272/job/149697826760",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T02:56:54Z",
-     "completed_at": "2026-12-11T03:09:58Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272/job/149697826767"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T05:40:06Z",
-     "completed_at": "2026-12-11T06:26:53Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48697612272/job/149697826768"
     }
    ]
   }
