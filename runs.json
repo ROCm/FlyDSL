@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-16T09:44:37Z",
+ "updated": "2026-12-16T09:54:12Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,9 +20,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-16T09:42:03Z",
+     "started_at": "2026-12-16T09:42:55Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799870"
     },
