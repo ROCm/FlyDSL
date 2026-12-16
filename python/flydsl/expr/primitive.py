@@ -1942,10 +1942,14 @@ def memref_store_vec(
     vector: Vector,
     memref: Tensor,
 ) -> fly.MemRefStoreVecOp:
-    """Store ``vector`` into all elements of the tensor ``memref``, in the column-major order of its shape.
+    """Convert ``vector`` to the element type of ``memref`` and store it into all elements, in column-major order.
 
     :prefer: ``fx.Tensor.store``; the member form of the same operation
     """
+    from .typing import Vector
+
+    if isinstance(vector, Vector):
+        vector = vector.to(memref.dtype)
     return fly.memref_store_vec(vector, memref)
 
 
