@@ -1,8 +1,51 @@
 {
  "schema": 1,
- "updated": "2026-12-16T00:41:28Z",
+ "updated": "2026-12-16T02:17:38Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49685905740,
+   "pr": 1621,
+   "commit": "ef2a19c69c3389fda97ed81f68b86adf76a5b911",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740",
+   "created_at": "2026-12-16T00:42:22Z",
+   "updated_at": "2026-12-16T02:15:09Z",
+   "actor": "jli-melchior",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-16T01:09:39Z",
+     "completed_at": "2026-12-16T01:24:12Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153055040742"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-16T00:57:44Z",
+     "completed_at": "2026-12-16T00:59:40Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153055040805"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-16T00:57:46Z",
+     "completed_at": "2026-12-16T02:15:08Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153055041059"
+    }
+   ]
+  },
   {
    "run_id": 49643893573,
    "pr": 1601,
@@ -1655,21 +1698,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463568422",
    "created_at": "2026-12-10T03:20:18Z",
    "updated_at": "2026-12-10T03:20:19Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
-  },
-  {
-   "run_id": 48463568357,
-   "pr": 1609,
-   "commit": "9c6c5af105f0cf38f1b44f3239425544f33300c8",
-   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
-   "event": "pull_request",
-   "title": "Bump the github-actions group across 1 directory with 11 updates",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48463568357",
-   "created_at": "2026-12-10T03:20:18Z",
-   "updated_at": "2026-12-10T03:20:20Z",
    "actor": "dependabot[bot]",
    "jobs": []
   }
