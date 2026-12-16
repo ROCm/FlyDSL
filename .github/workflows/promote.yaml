@@ -19,7 +19,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
           # Keep checkout independent of runner-local git-cache rewrites.
           # If that cache is unavailable, checkout fails before promotion starts.
@@ -32,7 +32,7 @@ jobs:
           path: flydsl
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           aws-region: us-east-1
           role-to-assume: arn:aws:iam::661452401056:role/framework-flydsl-${{ inputs.release_type }}
