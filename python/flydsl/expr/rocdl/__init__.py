@@ -88,6 +88,7 @@ _ods_cluster_load_async_to_lds_b32 = cluster_load_async_to_lds_b32
 _ods_cluster_load_async_to_lds_b64 = cluster_load_async_to_lds_b64
 _ods_cluster_load_async_to_lds_b128 = cluster_load_async_to_lds_b128
 _ods_s_wait_asynccnt = s_wait_asynccnt
+_ods_s_barrier_join = s_barrier_join
 _ods_readfirstlane = readfirstlane
 _ods_ballot = ballot
 _ods_readlane = readlane
@@ -621,6 +622,20 @@ def s_setprio_inc_wg(amount: int) -> None:
     _llvm.call_intrinsic(
         None, "llvm.amdgcn.s.setprio.inc.wg", [_arith.unwrap(_arith.constant(amount, type=T.i16))], [], []
     )
+
+
+@dsl_loc_tracing
+def s_barrier_join(barrier) -> None:
+    """``s_barrier_join`` (gfx1250): make the calling wave a member of the named barrier ``barrier``."""
+    from ..._mlir import ir as _ir
+    from ..._mlir.dialects import builtin as _builtin
+
+    # ``barrier`` is the ``!gpu.named_barrier`` handle ``gpu.initialize_named_barrier``
+    # returns, or its ``!llvm.ptr<15>`` form; cast the handle to the pointer the ODS op takes.
+    barrier_ptr = _ir.Type.parse("!llvm.ptr<15>")
+    if barrier.type != barrier_ptr:
+        barrier = _builtin.UnrealizedConversionCastOp([barrier_ptr], [barrier]).result
+    _ods_s_barrier_join(barrier)
 
 
 @dsl_loc_tracing
