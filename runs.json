@@ -1,20 +1,35 @@
 {
  "schema": 1,
- "updated": "2026-12-17T08:52:57Z",
+ "updated": "2026-12-17T09:06:24Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
-   "run_id": 50014090655,
+   "run_id": 50016367598,
    "pr": 1626,
-   "commit": "ffb521b813388dfee41ec54986a565529e486020",
+   "commit": "d12faa6b955c54ca3612b25e33f8ffdd36c98212",
    "branch": "tensor-store-vec-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
    "status": "in_progress",
    "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598",
+   "created_at": "2026-12-17T09:03:36Z",
+   "updated_at": "2026-12-17T09:04:08Z",
+   "actor": "menglcai-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 50014090655,
+   "pr": null,
+   "commit": "ffb521b813388dfee41ec54986a565529e486020",
+   "branch": "tensor-store-vec-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50014090655",
    "created_at": "2026-12-17T08:50:22Z",
-   "updated_at": "2026-12-17T08:51:03Z",
+   "updated_at": "2026-12-17T09:03:53Z",
    "actor": "menglcai-amd",
    "jobs": []
   },
@@ -25,13 +40,32 @@
    "branch": "moe-sorting-invalid-expert-ids",
    "event": "pull_request",
    "title": "[Bugfix] Skip invalid expert ids in MoE sorting",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374",
    "created_at": "2026-12-17T08:45:52Z",
-   "updated_at": "2026-12-17T08:48:03Z",
+   "updated_at": "2026-12-17T09:01:36Z",
    "actor": "Arist12",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:01:36Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374/job/154177201465"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:02:30Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374/job/154177202026"
+    }
+   ]
   },
   {
    "run_id": 50010102799,
@@ -55,11 +89,11 @@
    "branch": "zan/gfx1250/mab-iod-local",
    "event": "pull_request",
    "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990",
    "created_at": "2026-12-17T08:19:21Z",
-   "updated_at": "2026-12-17T08:33:05Z",
+   "updated_at": "2026-12-17T09:02:57Z",
    "actor": "Zzz9990",
    "jobs": [
     {
@@ -74,9 +108,9 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-17T08:33:05Z",
+     "started_at": "2026-12-17T09:02:56Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970887"
     },
@@ -1740,21 +1774,6 @@
    "created_at": "2026-12-13T07:05:13Z",
    "updated_at": "2026-12-13T07:05:13Z",
    "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 49009829885,
-   "pr": null,
-   "commit": "c9220c476479b87b2cfcd5fac37878896a23be17",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49009829885",
-   "created_at": "2026-12-12T18:25:26Z",
-   "updated_at": "2026-12-12T19:23:15Z",
-   "actor": "coderfeli",
    "jobs": []
   }
  ]
