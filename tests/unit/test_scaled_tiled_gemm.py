@@ -137,11 +137,7 @@ def test_tiled_gemm_broadcast_and_optional_scales(mode):
     with ir.Context(), ir.Location.unknown():
         module, (m, n, _) = _build_gemm(2, scale_mode=mode)
         PassManager.parse(PIPELINE).run(module.operation)
-        scales = [
-            tuple(_scale_val(v) for v in op.operands[3:])
-            for op in _walk(module.operation)
-            if op.name == MFMA
-        ]
+        scales = [tuple(_scale_val(v) for v in op.operands[3:]) for op in _walk(module.operation) if op.name == MFMA]
         expected_a = (
             [0] * m
             if mode in ("b_only", "none")
