@@ -29,6 +29,13 @@ def FlyROCDL_GetBufferRsrcOp : FlyROCDL_Op<"get_buffer_rsrc",
   let assemblyFormat = "`(` $ptr `)` attr-dict `:` functional-type($ptr, $result)";
 }
 
+def FlyROCDL_GetBufferByteOffsetOp : FlyROCDL_Op<"get_buffer_byte_offset", [Pure]> {
+  let summary = "Get the byte displacement of a buffer-descriptor pointer from its resource.";
+  let arguments = (ins AnyType:$ptr);
+  let results = (outs I32:$result);
+  let assemblyFormat = "`(` $ptr `)` attr-dict `:` type($ptr)";
+}
+
 class FlyROCDL_MakeTiledTdmAtomOp<string mnemonic>
     : FlyROCDL_Op<mnemonic, [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
   dag tdmArgs = (ins

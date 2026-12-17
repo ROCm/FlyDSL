@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import llvm
-from flydsl.expr.rocdl.experimental.inst import cdna3, cdna4
+from flydsl._mlir.passmanager import PassManager
+from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3, cdna4
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
@@ -16,7 +19,7 @@ def instruction_module():
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.create()
         with ir.InsertionPoint(module.body):
-            yield
+            yield module
         module.operation.verify()
 
 
@@ -57,3 +60,109 @@ def test_cdna4_i8_mfma_layouts(mn, k):
     assert inst.layout_A_tv.type == atom.layout_A_tv.type
     assert inst.layout_B_tv.type == atom.layout_B_tv.type
     assert inst.layout_C_tv.type == atom.layout_C_tv.type
+
+
+@pytest.mark.parametrize("arch, dtype", [(cdna3, fx.Float8E4M3FNUZ), (cdna4, fx.Float8E4M3FN)])
+def test_fp8_buffer_round_trip(arch, dtype):
+    rsrc = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<8>"))
+    value = arch.BUFFER_LOAD_UBYTE(rsrc, 0, dtype=dtype)
+    assert isinstance(value, dtype)
+    assert value.ir_value().owner.name == "arith.bitcast"
+    arch.BUFFER_STORE_BYTE(value, rsrc, 4)
+
+
+def test_buffer_pointer_offsets(instruction_module, monkeypatch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
+    base = fx.inttoptr(ir.Type.parse("!fly.ptr<f32, global>"), fx.Int64(4096))
+    ptr = fx.rocdl.make_buffer_ptr(base) + 16
+    lds = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<3>"))
+    value = cdna3.BUFFER_LOAD_DWORD(ptr, 4, 12)
+    cdna3.BUFFER_STORE_DWORD(value, ptr, 8, 12)
+    cdna3.BUFFER_ATOMIC_SMAX(1, ptr, 12, 16)
+    scalar = cdna3.S_BUFFER_LOAD_DWORD(ptr, 16)
+    cdna3.BUFFER_STORE_DWORD(scalar, ptr, 20)
+    cdna3.BUFFER_LOAD_DWORD_LDS(ptr, lds, 24, 28, offset=32)
+
+    PassManager.parse(
+        "builtin.module(fly-canonicalize,fly-layout-lowering,canonicalize,convert-fly-to-rocdl,canonicalize)"
+    ).run(instruction_module.operation)
+
+    def offsets(inst, start):
+        return [
+            [ir.IntegerAttr(v.owner.attributes["value"]).value for v in list(op.operands)[start:]]
+            for op in instruction_module.body.operations
+            if op.operation.name == inst.op
+        ]
+
+    # Sixteen f32 elements contribute 64 bytes to the checked offset alone.
+    assert offsets(cdna3.BUFFER_LOAD_DWORD, 1) == [[68, 12]]
+    assert offsets(cdna3.BUFFER_STORE_DWORD, 2) == [[72, 12], [84, 0]]
+    assert offsets(cdna3.BUFFER_ATOMIC_SMAX, 2) == [[76, 16]]
+    assert offsets(cdna3.S_BUFFER_LOAD_DWORD, 1) == [[80]]
+    assert offsets(cdna3.BUFFER_LOAD_DWORD_LDS, 3) == [[88, 28, 32]]
+
+
+@pytest.mark.parametrize("mfma, lanes", [(cdna3.V_MFMA_I32_16X16X32_I8, 8), (cdna4.V_MFMA_I32_16X16X64_I8, 16)])
+def test_signed_mfma_fragments(mfma, lanes):
+    a = fx.make_rmem_tensor(lanes, fx.Int8)
+    u = fx.make_rmem_tensor(lanes, fx.Uint8)
+    acc = fx.make_rmem_tensor(4, fx.Int32)
+    unsigned_acc = fx.make_rmem_tensor(4, fx.Uint32)
+    sliced = fx.make_rmem_tensor((lanes, 2), fx.Uint8)[None, 1]
+    assert isinstance(sliced[0], fx.Uint8)
+    assert fx.as_dsl_value(u, u).load().dtype is fx.Uint8
+    assert mfma(a, a, acc).dtype is fx.Int32
+    with pytest.raises(TypeError, match="Uint8"):
+        mfma(u, a, acc)
+    with pytest.raises(TypeError, match="Uint8"):
+        mfma(sliced, a, acc)
+    with pytest.raises(TypeError, match="Uint8"):
+        mfma(a, u.load(), acc)
+    with pytest.raises(TypeError, match="Uint32"):
+        mfma(a, a, unsigned_acc.load())
+    with pytest.raises(TypeError, match="Uint32"):
+        mfma(a, a, acc, out=unsigned_acc)
+
+
+@pytest.mark.parametrize("arch", [cdna3, cdna4])
+def test_lds_dma_offsets(arch):
+    rsrc = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<8>"))
+    ptr = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<1>"))
+    lds = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<3>"))
+    for inst, args, low in [
+        (arch.BUFFER_LOAD_DWORD_LDS, (rsrc, lds, 0), 0),
+        (arch.GLOBAL_LOAD_LDS_DWORD, (ptr, lds), -4096),
+    ]:
+        inst(*args, offset=low)
+        inst(*args, offset=fx.Int32(4095))
+        for offset in (low - 1, 4096, ir.IntegerAttr.get(ir.IntegerType.get_signless(32), 4096)):
+            with pytest.raises(ValueError, match="offset"):
+                inst(*args, offset=offset)
+
+
+def test_schedule_region_concurrent_traces(instruction_module):
+    region = ScheduleRegion()
+
+    def trace():
+        with ir.Context(), ir.Location.unknown():
+            module = ir.Module.create()
+            with ir.InsertionPoint(module.body), region:
+                rsrc = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<8>"))
+                cdna3.BUFFER_LOAD_DWORD(rsrc, 0)
+            assert module.operation.verify()
+            return str(module)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, region:
+        assert "rocdl.sched.group.barrier" in pool.submit(trace).result()
+        with pytest.raises(RuntimeError, match="do not nest"), ScheduleRegion():
+            pass
+    assert "rocdl.sched.group.barrier" not in str(instruction_module)
+
+
+def test_schedule_region_exception_cleanup(instruction_module):
+    with pytest.raises(ValueError, match="trace failed"), ScheduleRegion(priority=2):
+        raise ValueError("trace failed")
+    assert str(instruction_module).count("rocdl.sched.barrier") == 2
+    assert "rocdl.s.setprio 0" in str(instruction_module)
+    with ScheduleRegion():
+        pass

@@ -10,7 +10,8 @@ global pointer for ``global_ptr``) or an ``!llvm.ptr`` value. Data operands acce
 width (``BUFFER_STORE_DWORDX4`` stores an ``fx.Vector[fx.BFloat16, 8]``) or a register ``fx.Tensor`` of it; loads
 return the native type unless ``dtype=`` names another type of the same width, or store into ``out=``, a register
 ``fx.Tensor`` of that width (``out=frag`` loads ``frag``'s element type). Offsets are byte offsets; ``soffset`` is
-wave-uniform.
+wave-uniform and excluded from bounds checking. A buffer pointer's element displacement contributes to the
+checked byte offset.
 
 ``aux``: cache policy, ``"sc0"``, ``"sc1"``, ``"nt"`` joined with ``|`` (or the raw bits); 0 is the default policy.
 """
@@ -151,7 +152,7 @@ def _s_buffer_load(width, native):
         imms=(_AUX,),
         result=Dtype(native),
         doc="Scalar (SMEM) load from ``rsrc + offset``; ``rsrc`` and ``offset`` must be wave-uniform, otherwise the "
-        "backend falls back to a vector buffer load.",
+        "backend falls back to a vector buffer load. The data must stay invariant during the kernel.",
     )
 
 
@@ -180,7 +181,7 @@ def _buffer_load_lds(width):
         f"BUFFER_LOAD_{width}_LDS",
         "rocdl.raw.ptr.buffer.load.async.lds",
         args=(Arg("rsrc", "ptr8"), Arg("lds_ptr", "ptr3"), Arg("voffset", "i32"), Arg("soffset", "i32", default=0)),
-        imms=(Imm("size", operand=True, fixed=n), Imm("offset", "i32", 0, operand=True), _AUX),
+        imms=(Imm("size", operand=True, fixed=n), Imm("offset", "i32", 0, values=range(4096), operand=True), _AUX),
         doc=_lds_doc(n, "rsrc + voffset + soffset"),
         sched="ldsdma",
     )
@@ -192,7 +193,7 @@ def _global_load_lds(width):
         f"GLOBAL_LOAD_LDS_{width}",
         "rocdl.global.load.async.lds",
         args=(Arg("global_ptr", "ptr1"), Arg("lds_ptr", "ptr3")),
-        imms=(Imm("size", fixed=n), Imm("offset", "i32", 0), _AUX),
+        imms=(Imm("size", fixed=n), Imm("offset", "i32", 0, values=range(-4096, 4096)), _AUX),
         doc=_lds_doc(n, "global_ptr"),
         sched="ldsdma",
     )
