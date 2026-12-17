@@ -79,7 +79,9 @@ class TestLLVMOptionBindings:
 
     def test_str_round_trip(self):
         _fly = self._get_fly()
-        for opt_name in ("module-summary-dot-file", "filter-print-funcs"):
+        # Try known cl::opt<std::string> options; skip if none exist in this build.
+        # NOTE: filter-print-funcs is cl::list<std::string>, not cl::opt — do not use it here.
+        for opt_name in ("module-summary-dot-file", "start-after", "stop-after"):
             try:
                 old = _fly.set_llvm_option_str(opt_name, "/tmp/test.dot")
                 break
