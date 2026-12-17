@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-17T07:55:05Z",
+ "updated": "2026-12-17T08:19:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50008534732,
+   "pr": 1625,
+   "commit": "89f4a8b32f9e688ecebed3667c47698f5c87d7c8",
+   "branch": "zan/gfx1250/mab-iod-local",
+   "event": "pull_request",
+   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008534732",
+   "created_at": "2026-12-17T08:17:14Z",
+   "updated_at": "2026-12-17T08:17:47Z",
+   "actor": "Zzz9990",
+   "jobs": []
+  },
+  {
+   "run_id": 50007315206,
+   "pr": 1625,
+   "commit": "6677075a5a04df3eb46c9463c35529b4bc4126f1",
+   "branch": "zan/gfx1250/mab-iod-local",
+   "event": "pull_request",
+   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50007315206",
+   "created_at": "2026-12-17T08:09:51Z",
+   "updated_at": "2026-12-17T08:17:32Z",
+   "actor": "Zzz9990",
+   "jobs": []
+  },
   {
    "run_id": 50001029977,
    "pr": 1621,
@@ -1754,98 +1784,6 @@
    "updated_at": "2026-12-11T19:35:10Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 48796097316,
-   "pr": null,
-   "commit": "e2f471b5cbf862ea0c29b4a47b8dfd6ec7d7be1d",
-   "branch": "main",
-   "event": "push",
-   "title": "[Doc] Add community governance, maintainers, and CODEOWNERS (#1613)",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48796097316",
-   "created_at": "2026-12-11T13:50:49Z",
-   "updated_at": "2026-12-11T14:47:54Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T14:11:35Z",
-     "completed_at": "2026-12-11T14:47:24Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48796097316/job/150033769413"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T14:11:37Z",
-     "completed_at": "2026-12-11T14:47:53Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48796097316/job/150033769459",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T14:22:36Z",
-     "completed_at": "2026-12-11T14:32:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48796097316/job/150033769504"
-    }
-   ]
-  },
-  {
-   "run_id": 48785082064,
-   "pr": 1613,
-   "commit": "86020ebf305724cd1d4d8bcebd5347ca76264292",
-   "branch": "felix/oss-community-governance",
-   "event": "pull_request",
-   "title": "[Doc] Add community governance, maintainers, and CODEOWNERS",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48785082064",
-   "created_at": "2026-12-11T12:43:43Z",
-   "updated_at": "2026-12-11T14:14:57Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T13:23:37Z",
-     "completed_at": "2026-12-11T14:14:57Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48785082064/job/150005182610"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T13:23:24Z",
-     "completed_at": "2026-12-11T13:56:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48785082064/job/150005182679",
-     "machine": "gbt350-odcdh1-b10-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-11T13:22:55Z",
-     "completed_at": "2026-12-11T13:31:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48785082064/job/150005182691"
-    }
-   ]
   }
  ]
 }
