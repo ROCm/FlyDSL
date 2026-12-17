@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from ..._mlir import ir
 from ..._mlir._mlir_libs._mlirDialectsFlyROCDL import (
     MmaOpGFX11_WMMAType,
+    MmaOpGFX120X_SWMMACType,
     MmaOpGFX120X_WMMAType,
     MmaOpGFX1250_WMMAType,
 )
@@ -34,6 +39,9 @@ from ..typing import (
     is_target_address_space,
 )
 from .utils import normalize_s_waitcnt_field, require_lds_dma_support
+
+if TYPE_CHECKING:
+    from ..numeric import Numeric
 
 
 @dsl_loc_tracing
@@ -240,6 +248,79 @@ def WMMA(m, n, k, elem_ty_ab, elem_ty_acc=None, **kwargs):
     raise ValueError(
         f"WMMA is not available on target arch {arch!r}; supported: gfx11xx (RDNA3 / RDNA3.5), gfx120x (RDNA4), and gfx1250. "
     )
+
+
+def SWMMAC(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    elem_ty_b: type[Numeric] | ir.Type | None = None,
+    sign_a: bool = False,
+    sign_b: bool = False,
+    clamp: bool = False,
+) -> MmaOpGFX120X_SWMMACType:
+    """Create a 2:4 structured-sparse SWMMAC MMA op type for RDNA4 (``gfx120x``) wave32.
+
+    Supported shapes and types on ``gfx120x``:
+
+    - ``16x16x32``: ``f16`` to ``f32`` or ``f16``, ``bf16`` to ``f32`` or ``bf16``, and every
+      ``FP8(E4M3FN)``/``BF8(E5M2)`` A/B combination to ``f32`` (``sign_a``, ``sign_b``, and
+      ``clamp`` must be ``False``).
+    - ``16x16x32``: ``iu8`` to ``i32`` (accepts ``sign_a``, ``sign_b``, ``clamp``).
+    - ``16x16x32`` and ``16x16x64``: ``iu4`` to ``i32`` (accepts ``sign_a``, ``sign_b``, ``clamp``).
+
+    Pass operand A to ``fly.mma_atom_call_ssa`` / ``fx.gemm`` as a 2-value group
+    ``[a_compressed, sparse_index]``, where ``a_compressed`` holds the non-zero half of the
+    2:4 sparse ``(M, K)`` tile (``(M, K/2)``, ``K/4`` elements per lane) and ``sparse_index``
+    is a per-lane ``i32`` 2-bit selector word (for example ``0x44444444`` for positions
+    ``(0, 1)`` of each 4-element group). Because generic ``TiledMma`` operand-A helpers
+    (``partition_A``, ``make_fragment_A``, ``make_tiled_copy_A``) tile A by dense
+    ``shape_mnk`` (``(M, K)``), partition compressed A and ``sparse_index`` explicitly in
+    multi-K-tile kernels while using ``TiledMma`` for B, C/D, and variadic ``fx.gemm`` (or
+    invoke ``fx.gemm(atom, c, [a, idx], [b], c)`` directly on ``fx.make_rmem_tensor``
+    fragments).
+
+    Args:
+        m: Matrix M dimension (must be ``16``).
+        n: Matrix N dimension (must be ``16``).
+        k: Dense matrix K dimension (``32``, or ``64`` for ``iu4``).
+        elem_ty_ab: Element type of operand A (and B when ``elem_ty_b`` is ``None``).
+        elem_ty_acc: Accumulator element type; defaults to ``f32``.
+        elem_ty_b: Optional B operand element type for mixed FP8/BF8 or integer forms.
+        sign_a: Treat operand A as signed (``iu8``/``iu4`` only).
+        sign_b: Treat operand B as signed (``iu8``/``iu4`` only).
+        clamp: Saturate integer accumulator (``iu8``/``iu4`` only).
+
+    Returns:
+        The ``MmaOpGFX120X_SWMMACType`` MLIR op type for :func:`~flydsl.expr.make_mma_atom`.
+
+    Raises:
+        ValueError: If the active ROCm target architecture is not ``gfx120x``.
+    """
+    ty_a = elem_ty_ab.ir_type if hasattr(elem_ty_ab, "ir_type") else elem_ty_ab
+    ty_b = ty_a if elem_ty_b is None else (elem_ty_b.ir_type if hasattr(elem_ty_b, "ir_type") else elem_ty_b)
+    if elem_ty_acc is None:
+        ty_acc = ir.F32Type.get()
+    else:
+        ty_acc = elem_ty_acc.ir_type if hasattr(elem_ty_acc, "ir_type") else elem_ty_acc
+
+    arch = get_rocm_arch() or ""
+    if arch.startswith("gfx120"):
+        return MmaOpGFX120X_SWMMACType.get(
+            m,
+            n,
+            k,
+            ty_a,
+            ty_b,
+            ty_acc,
+            sign_a=bool(sign_a),
+            sign_b=bool(sign_b),
+            clamp=bool(clamp),
+        )
+    raise ValueError(f"SWMMAC is not available on target arch {arch!r}; supported: gfx120x (RDNA4).")
 
 
 def make_buffer_ptr(ptr: Pointer, num_records_bytes=None):
