@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-17T12:41:09Z",
+ "updated": "2026-12-17T13:14:47Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50059023463,
+   "pr": null,
+   "commit": "e88eb3eba894cc2c44dd5c51c1e142a4aaab26ca",
+   "branch": "main",
+   "event": "push",
+   "title": "[ROCDL] Introduce experimental inst module (#1610)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50059023463",
+   "created_at": "2026-12-17T13:02:11Z",
+   "updated_at": "2026-12-17T13:04:43Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 50034899597,
    "pr": 1629,
@@ -136,21 +151,24 @@
    "branch": "tensor-store-vec-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598",
    "created_at": "2026-12-17T09:03:36Z",
-   "updated_at": "2026-12-17T12:20:28Z",
+   "updated_at": "2026-12-17T13:12:17Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-17T12:20:29Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154298652539"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T12:41:34Z",
+     "completed_at": "2026-12-17T13:12:16Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154298652539",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -1096,7 +1114,7 @@
   },
   {
    "run_id": 49504870627,
-   "pr": 1610,
+   "pr": null,
    "commit": "65a036d63f099b361f8af887d84aa96337d54291",
    "branch": "experiment-inst",
    "event": "pull_request",
@@ -1864,21 +1882,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49092694528",
    "created_at": "2026-12-13T09:27:12Z",
    "updated_at": "2026-12-13T09:27:12Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 49088167360,
-   "pr": 1385,
-   "commit": "613a4f7c73d585c0d527f05b5b93ddbd5102b1ba",
-   "branch": "ext-hadamard-fwht",
-   "event": "pull_request",
-   "title": "[Feature][DSL] Add Fast Walsh-Hadamard Transform (fx.hadamard)",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49088167360",
-   "created_at": "2026-12-13T08:38:36Z",
-   "updated_at": "2026-12-13T08:38:36Z",
    "actor": "dimitri91209",
    "jobs": []
   }
