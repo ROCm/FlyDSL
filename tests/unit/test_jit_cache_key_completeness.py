@@ -2,6 +2,7 @@
 # Copyright (c) 2026 FlyDSL Project Contributors
 """IR-addressed artifact reuse across traces, processes and configurations."""
 
+import copy
 import ctypes
 import importlib.util
 import json
@@ -9,7 +10,9 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +85,54 @@ def _factory(traits):
         body(X).launch(grid=(1, 1, 1), block=(64, 1, 1))
 
     return launch
+
+
+def test_deepcopy_jit_preserves_the_callers_trace_snapshot(frontend):
+    traits = Traits(1)
+    launch = _factory(traits)
+    ptr = flyc.from_c_void_p(fx.Int32, 0)
+    key, _ = _compile(launch, ptr)
+    clone = copy.deepcopy(launch)
+
+    traits.amount = 2
+    assert _compile(launch, ptr)[0] != key
+    assert clone._last_compiled[0] == key
+    assert _compile(clone, ptr)[0] == launch._last_compiled[0]
+
+
+def test_concurrent_traces_isolate_kernel_state_and_reuse_artifacts(frontend, monkeypatch):
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+    sizes = (128, 256, 128)
+    barrier = threading.Barrier(len(sizes), timeout=10)
+
+    @flyc.kernel
+    def prefix():
+        pass
+
+    @flyc.kernel
+    def body(size: fx.Constexpr[int]):
+        barrier.wait()
+        fx.SharedAllocator(static=False).allocate(size)
+
+    @flyc.jit
+    def launch(size: fx.Constexpr[int]):
+        if size == 256:
+            prefix().launch(block=64)
+        body(size).launch(block=64)
+
+    def compile_size(size):
+        compiled = flyc.compile(launch, size, compile_only=True)
+        barrier.wait()
+        _, artifact = launch._last_compiled
+        assert artifact is compiled._keepalive
+        assert f"dynamic_shared_memory_size %c{size}_i32" in artifact.source_ir
+        return artifact
+
+    with ThreadPoolExecutor(max_workers=len(sizes)) as pool:
+        first, second, repeated = pool.map(compile_size, sizes)
+    assert first is repeated
+    assert first is not second
+    assert len(frontend) == 2
 
 
 @pytest.mark.parametrize("disk_cache", [False, True])
