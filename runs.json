@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-17T15:24:52Z",
+ "updated": "2026-12-17T15:33:20Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -25,11 +25,11 @@
    "branch": "felix/rocdl-inst-correctness",
    "event": "pull_request",
    "title": "[ROCDL] Fix buffer addressing, operand validation and scheduling in experimental inst",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50075645901",
    "created_at": "2026-12-17T14:26:59Z",
-   "updated_at": "2026-12-17T14:56:35Z",
+   "updated_at": "2026-12-17T15:30:56Z",
    "actor": "coderfeli",
    "jobs": [
     {
