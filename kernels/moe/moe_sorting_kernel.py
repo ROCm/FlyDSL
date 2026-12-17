@@ -262,14 +262,16 @@ def _compile_moe_sorting_oneshot(
 
                 global_idx = token_id * c_topk + topk_slot
                 eid = buffer_ops.buffer_load(topk_ids_rsrc, global_idx, vec_width=1, dtype=T.i32)
+                # Skip padded (-1) / out-of-range (>= E) ids: they would leave the LDS mesh.
+                should_store = is_valid & (eid >= c_zero_i32) & (eid < c_E)
 
                 # mesh[token_id, eid] = topk_slot + 1 (valid threads only).
                 # Invalid threads must NOT write to mesh[0] — that would race
                 # with a valid write to (token=0, expert=0).
                 mesh_addr = token_id * c_smem_cols + eid
                 last_mesh_idx = fx.Int32(sub_tokens * smem_cols - 1)
-                safe_mesh_addr = is_valid.select(mesh_addr, last_mesh_idx)
-                val = is_valid.select(topk_slot + c_one_i32, c_zero_i32)
+                safe_mesh_addr = should_store.select(mesh_addr, last_mesh_idx)
+                val = should_store.select(topk_slot + c_one_i32, c_zero_i32)
                 _lds_store_raw(mesh_mr, val, safe_mesh_addr)
             gpu.barrier()
 
@@ -1205,6 +1207,7 @@ def _compile_moe_sorting_multiphase(
         c_zero = fx.Int32(0)
         c_topk = fx.Int32(topk)
         c_one = fx.Int32(1)
+        c_E = fx.Int32(E)
 
         total = i32_tokens * c_topk
 
@@ -1215,6 +1218,8 @@ def _compile_moe_sorting_multiphase(
             token_id = safe_flat // c_topk
             topk_slot = safe_flat % c_topk
             eid = buffer_ops.buffer_load(topk_rsrc, safe_flat, vec_width=1, dtype=T.i32)
+            # Skip padded (-1) / out-of-range (>= E) ids: an OOB byte store faults.
+            valid = valid & (eid >= c_zero) & (eid < c_E)
             byte_offset = eid * i32_mesh_stride + token_id
             val_i8 = fx.Int8(topk_slot + c_one)
             if valid:
