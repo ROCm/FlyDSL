@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-17T09:24:05Z",
+ "updated": "2026-12-17T10:01:24Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50020719263,
+   "pr": 1628,
+   "commit": "fbeef8c969b2637f592d37307f49471ac9ac491e",
+   "branch": "pr/fix-concurrent-tracing",
+   "event": "pull_request",
+   "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50020719263",
+   "created_at": "2026-12-17T09:27:56Z",
+   "updated_at": "2026-12-17T09:30:21Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 50018834230,
    "pr": 1624,
@@ -10,13 +25,41 @@
    "branch": "llvm-update-coexec-scheduler",
    "event": "pull_request",
    "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50018834230",
    "created_at": "2026-12-17T09:17:20Z",
-   "updated_at": "2026-12-17T09:19:30Z",
+   "updated_at": "2026-12-17T09:53:59Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:53:59Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50018834230/job/154209179639"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:54:22Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50018834230/job/154209179710"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:54:11Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50018834230/job/154209179852"
+    }
+   ]
   },
   {
    "run_id": 50016367598,
@@ -29,9 +72,28 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598",
    "created_at": "2026-12-17T09:03:36Z",
-   "updated_at": "2026-12-17T09:05:33Z",
+   "updated_at": "2026-12-17T09:56:31Z",
    "actor": "menglcai-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:50:42Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154193729138"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T09:56:31Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154193729143"
+    }
+   ]
   },
   {
    "run_id": 50014090655,
@@ -55,29 +117,32 @@
    "branch": "moe-sorting-invalid-expert-ids",
    "event": "pull_request",
    "title": "[Bugfix] Skip invalid expert ids in MoE sorting",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374",
    "created_at": "2026-12-17T08:45:52Z",
-   "updated_at": "2026-12-17T09:01:36Z",
+   "updated_at": "2026-12-17T09:59:20Z",
    "actor": "Arist12",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-17T09:01:36Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374/job/154177201465"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T09:25:30Z",
+     "completed_at": "2026-12-17T09:59:19Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374/job/154177201465",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-17T09:02:30Z",
-     "completed_at": null,
+     "completed_at": "2026-12-17T09:50:21Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374/job/154177202026"
     }
    ]
@@ -123,19 +188,22 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-17T09:02:56Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970887"
+     "completed_at": "2026-12-17T09:33:18Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970887",
+     "machine": "smci350-rck-g03-f12-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-17T08:34:31Z",
-     "completed_at": null,
+     "completed_at": "2026-12-17T09:50:03Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970989"
     }
    ]
@@ -1758,21 +1826,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49088075092",
    "created_at": "2026-12-13T08:37:33Z",
    "updated_at": "2026-12-13T08:37:33Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 49083571704,
-   "pr": 1377,
-   "commit": "c2728d9490788a31cf3bf36382372f2107acc27c",
-   "branch": "pr2-gfx120x-swmmac",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add GFX120X SWMMAC 2:4 sparse MMA dialect atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49083571704",
-   "created_at": "2026-12-13T07:46:50Z",
-   "updated_at": "2026-12-13T07:46:50Z",
    "actor": "dimitri91209",
    "jobs": []
   }
