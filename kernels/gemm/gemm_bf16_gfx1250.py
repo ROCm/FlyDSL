@@ -64,7 +64,7 @@ def launch_gemm_bf16(
     """Requires N % tile_n == 0, K % 8 == 0 and ceil(K / tile_k) >= num_buffers - 1; M is clamped per tile, and when
     tile_k does not divide K the last K-tile is clamped by the TDM K extent (the hardware zero-fills A and B past K).
 
-    ``iod_b``: B is in the IOD-placed layout of ``iod_place`` and each cluster
+    ``iod_b``: B uses the layout in ``kernels.common.iod_place`` and each cluster
     takes the n-tiles of the domain it runs on (2: the other domain's, for
     measuring remote reads). Needs full K tiles, one M cluster and a multiple
     of eight N clusters."""

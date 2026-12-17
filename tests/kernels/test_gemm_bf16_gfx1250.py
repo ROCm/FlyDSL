@@ -85,7 +85,7 @@ def _build_case(
     c = torch.zeros(M, N, dtype=dt, device="cuda")
     ref = torch.matmul(a.float(), b.float().T)
     if iod_b:
-        from kernels.gemm import iod_place
+        from kernels.common import iod_place
 
         if not iod_place.supported(N, K, tile_n, tile_k, cluster_n):
             raise ValueError(f"no IOD-placed layout for N={N} K={K} tile_n={tile_n} cluster_n={cluster_n}")
