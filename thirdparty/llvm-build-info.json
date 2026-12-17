@@ -45,7 +45,7 @@
       },
       {
         "file": "wmma-ram-bank-hint.patch",
-        "description": "On gfx1250, prefer registers for the B and C operands of an F16/BF16 16x16x32 WMMA that start 4 VGPR RAM banks apart (ROCm/FlyDSL#1429). The VGPRs are stored in 8 RAMs, vN in RAM N % 8, and each RAM reads one value per cycle; a 16-bit WMMA reads half of B and half of C per cycle, so operands that start in the same RAM double the read cycles. When one of the two operands already has a register, SIRegisterInfo::getRegAllocationHints puts the candidates that start 4 RAMs away from it first, after the copy hints. This only reorders the candidates: with no free register of that kind the default order is used. Values with a sched.* pin keep their pin. Off by default; enable with -amdgpu-wmma-ram-bank-hint. Carries an llc FileCheck test.",
+        "description": "On gfx1250, prefer registers for the B and C operands of an F16/BF16 16x16x32 WMMA that start 4 VGPR RAM banks apart (ROCm/FlyDSL#1429). The VGPRs are stored in 8 RAMs, vN in RAM N % 8, and each RAM reads one value per cycle; a 16-bit WMMA reads half of B and half of C per cycle, so operands that start in the same RAM double the read cycles. When one of the two operands already has a register, SIRegisterInfo::getRegAllocationHints puts the candidates that start 4 RAMs away from it first, after the copy hints. This only reorders the candidates: with no free register of that kind the default order is used. Values with a sched.* pin keep their pin. On by default on gfx1250; disable with -amdgpu-wmma-ram-bank-hint=false. Carries an llc FileCheck test.",
         "upstream_status": "not yet submitted; applies after schedule-bank-and-gpr.patch"
       }
     ],
