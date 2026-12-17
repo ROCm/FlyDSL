@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-17T11:34:06Z",
+ "updated": "2026-12-17T11:48:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -29,9 +29,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-17T10:59:25Z",
+     "started_at": "2026-12-17T11:40:33Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50034899597/job/154249532126"
     }
@@ -90,11 +90,11 @@
    "branch": "llvm-update-coexec-scheduler",
    "event": "pull_request",
    "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50018834230",
    "created_at": "2026-12-17T09:17:20Z",
-   "updated_at": "2026-12-17T10:29:10Z",
+   "updated_at": "2026-12-17T11:46:20Z",
    "actor": "jli-melchior",
    "jobs": [
     {
@@ -112,10 +112,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-17T09:54:22Z",
-     "completed_at": null,
+     "completed_at": "2026-12-17T11:46:20Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50018834230/job/154209179710"
     },
     {
