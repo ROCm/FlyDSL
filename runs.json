@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-17T11:03:35Z",
+ "updated": "2026-12-17T11:34:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -136,11 +136,11 @@
    "branch": "tensor-store-vec-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598",
    "created_at": "2026-12-17T09:03:36Z",
-   "updated_at": "2026-12-17T09:56:31Z",
+   "updated_at": "2026-12-17T11:31:58Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
