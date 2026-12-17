@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-17T07:10:46Z",
+ "updated": "2026-12-17T07:55:05Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50001029977,
+   "pr": 1621,
+   "commit": "c24fb77bd642f56b7a4ca66177038b0d66a8ba6c",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50001029977",
+   "created_at": "2026-12-17T07:28:33Z",
+   "updated_at": "2026-12-17T07:52:44Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 49997785496,
    "pr": 1624,
@@ -1831,21 +1846,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/48785082064/job/150005182691"
     }
    ]
-  },
-  {
-   "run_id": 48784826572,
-   "pr": null,
-   "commit": "6151c435164ea7d76d9ae8ebc84b72293fb734b7",
-   "branch": "felix/oss-community-governance",
-   "event": "pull_request",
-   "title": "[Doc] Add community governance, maintainers, and CODEOWNERS",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48784826572",
-   "created_at": "2026-12-11T12:42:06Z",
-   "updated_at": "2026-12-11T12:43:44Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
