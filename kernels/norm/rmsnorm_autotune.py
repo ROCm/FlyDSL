@@ -8,6 +8,7 @@ import os
 import flydsl.compiler as flyc
 from flydsl.autotune import Config, _env_fingerprint, autotune
 from flydsl.compiler.kernel_function import CompilationContext
+from flydsl.utils import env
 from kernels.norm.rmsnorm_common import resolve_rmsnorm_weight_dtype
 from kernels.norm.rmsnorm_kernel import SMALL_N_THRESHOLD, default_block_threads, rmsnorm_direct
 
@@ -111,6 +112,11 @@ def rmsnorm_autotuned(
             launch_stream,
             weight_dtype_str,
         )
+        if env.runtime.run_only:
+            # Let the JIT check the run-only settings and find the run-only artifact.
+            # A cached launcher would skip both.
+            with CompilationContext.compile_hints(config.compiler_opts()):
+                return rmsnorm_direct(*args)
         key = (
             input_t.device,
             type(launch_stream),

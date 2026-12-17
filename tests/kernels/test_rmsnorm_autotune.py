@@ -281,6 +281,65 @@ def test_rmsnorm_autotuned_compile_only_does_not_launch_after_warm_call(monkeypa
     _assert_close(untouched, ref)
 
 
+@pytest.mark.parametrize(
+    "bad_env, error",
+    (
+        ({"FLYDSL_DUMP_IR": "1"}, ValueError),
+        ({"FLYDSL_DEBUG_DUMP_ASM": "1"}, ValueError),
+        ({"FLYDSL_RUNTIME_CACHE_DIR": ""}, RuntimeError),
+    ),
+)
+def test_rmsnorm_autotuned_keeps_run_only_checks_after_warm_call(monkeypatch, bad_env, error):
+    x, g, ref = _inputs(M=8)
+    out = torch.empty_like(x)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+
+    untouched = torch.full_like(x, float("nan"))
+    with monkeypatch.context() as m:
+        m.setenv("FLYDSL_RUNTIME_RUN_ONLY", "1")
+        for name, value in bad_env.items():
+            m.setenv(name, value)
+        with pytest.raises(error, match="FLYDSL_RUNTIME_RUN_ONLY=1"):
+            rmsnorm_autotuned(x, g, untouched, x.shape[0])
+    torch.cuda.synchronize()
+    assert bool(torch.isnan(untouched).all())
+
+    # The rejected call does not remove the warm launcher.
+    monkeypatch.setattr(
+        rmsnorm_direct,
+        "_trace",
+        lambda *args, **kwargs: pytest.fail("a warm call should not trace again"),
+    )
+    rmsnorm_autotuned(x, g, untouched, x.shape[0])
+    torch.cuda.synchronize()
+    _assert_close(untouched, ref)
+
+
+def test_rmsnorm_autotuned_run_only_goes_through_jit_after_warm_call(monkeypatch):
+    x, g, _ = _inputs(M=8)
+    out = torch.empty_like(x)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+
+    traces = []
+    original_trace = rmsnorm_direct._trace
+
+    def counted_trace(*args, **kwargs):
+        traces.append(1)
+        return original_trace(*args, **kwargs)
+
+    monkeypatch.setattr(rmsnorm_direct, "_trace", counted_trace)
+    monkeypatch.setenv("FLYDSL_RUNTIME_RUN_ONLY", "1")
+    for M in (8, 37):
+        x, g, ref = _inputs(M=M)
+        out = torch.full_like(x, float("nan"))
+        rmsnorm_autotuned(x, g, out, x.shape[0])
+        torch.cuda.synchronize()
+        _assert_close(out, ref)
+    assert traces == [1, 1]
+
+
 def test_rmsnorm_weight_dtype_has_distinct_tuning_identity():
     x, g, _ = _inputs(M=1)
     _, g_fp32, mixed_ref = _inputs(M=1, weight_dtype=torch.float32)
