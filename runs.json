@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-17T03:36:07Z",
+ "updated": "2026-12-17T04:20:13Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "llvm-update-coexec-scheduler",
    "event": "pull_request",
    "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052",
    "created_at": "2026-12-17T03:33:42Z",
-   "updated_at": "2026-12-17T03:34:05Z",
+   "updated_at": "2026-12-17T03:58:41Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-17T03:59:29Z",
+     "completed_at": "2026-12-17T04:16:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059545"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-17T03:58:41Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059593"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T04:14:56Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059615"
+    }
+   ]
   },
   {
    "run_id": 49967911656,
@@ -44,9 +72,40 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49965979196",
    "created_at": "2026-12-17T03:14:47Z",
-   "updated_at": "2026-12-17T03:16:54Z",
+   "updated_at": "2026-12-17T03:50:23Z",
    "actor": "dependabot[bot]",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T03:37:37Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49965979196/job/154022698205"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T03:50:22Z",
+     "completed_at": "2026-12-17T04:01:14Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49965979196/job/154022698232"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T03:37:38Z",
+     "completed_at": "2026-12-17T04:06:31Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49965979196/job/154022698236",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 49957187386,
@@ -70,11 +129,11 @@
    "branch": "jli/wmma-ram-bank",
    "event": "pull_request",
    "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49951692732",
    "created_at": "2026-12-17T01:33:54Z",
-   "updated_at": "2026-12-17T02:31:47Z",
+   "updated_at": "2026-12-17T04:18:44Z",
    "actor": "jli-melchior",
    "jobs": [
     {
