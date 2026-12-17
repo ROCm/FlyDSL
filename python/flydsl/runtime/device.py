@@ -56,6 +56,22 @@ def _arch_from_torch() -> str:
         return ""
 
 
+def _arch_from_initialized_torch() -> str:
+    """The current device's arch when this process already holds a ROCm torch context; "" otherwise.
+
+    Spawning an HSA-initializing tool from a process that already has GPU queues can change how
+    those queues are scheduled for the rest of the process (observed on gfx1201), and the tool
+    reports the first GPU rather than the visible one, so reuse the live context instead.
+    """
+    torch = sys.modules.get("torch")
+    try:
+        if torch is None or torch.version.hip is None or not torch.cuda.is_initialized():
+            return ""
+        return torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+    except Exception:
+        return ""
+
+
 @functools.lru_cache(maxsize=None)
 def _arch_from_hardware() -> str:
     """Cache hardware detection, including failures, to avoid repeated slow probes."""
@@ -63,7 +79,7 @@ def _arch_from_hardware() -> str:
         # Windows ROCm ships no rocm_agent_enumerator, and guessing gfx942 there
         # would compile for the wrong GPU.
         return _arch_from_torch()
-    arch = _arch_from_rocm_agent_enumerator() or _arch_from_rocminfo()
+    arch = _arch_from_initialized_torch() or _arch_from_rocm_agent_enumerator() or _arch_from_rocminfo()
     if arch:
         return arch.split(":", 1)[0]
     return ""
