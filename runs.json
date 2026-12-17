@@ -1,8 +1,69 @@
 {
  "schema": 1,
- "updated": "2026-12-17T14:05:09Z",
+ "updated": "2026-12-17T15:24:52Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50086866217,
+   "pr": 1615,
+   "commit": "9816be6cd4c675bb63cbac45fa0f415cf639290e",
+   "branch": "edson/fix-benchmark-shape-keys",
+   "event": "pull_request",
+   "title": "[Bugfix] Preserve full benchmark keys in the table parsed by CI",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50086866217",
+   "created_at": "2026-12-17T15:19:56Z",
+   "updated_at": "2026-12-17T15:19:56Z",
+   "actor": "Zhuoxi2000",
+   "jobs": []
+  },
+  {
+   "run_id": 50075645901,
+   "pr": 1630,
+   "commit": "47770b73d0d0caf658bdb58739227cfb4988a8f7",
+   "branch": "felix/rocdl-inst-correctness",
+   "event": "pull_request",
+   "title": "[ROCDL] Fix buffer addressing, operand validation and scheduling in experimental inst",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50075645901",
+   "created_at": "2026-12-17T14:26:59Z",
+   "updated_at": "2026-12-17T14:56:35Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T14:42:44Z",
+     "completed_at": "2026-12-17T14:56:08Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50075645901/job/154393989302"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T14:42:54Z",
+     "completed_at": "2026-12-17T15:12:47Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50075645901/job/154393989328",
+     "machine": "smci350-rck-g03-f12-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T14:43:03Z",
+     "completed_at": "2026-12-17T15:15:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50075645901/job/154393989382"
+    }
+   ]
+  },
   {
    "run_id": 50059023463,
    "pr": null,
@@ -1850,7 +1911,7 @@
   },
   {
    "run_id": 49139032208,
-   "pr": 1615,
+   "pr": null,
    "commit": "38b19698122c4528b183da27bed0ee1ecb1cc5f1",
    "branch": "edson/fix-benchmark-shape-keys",
    "event": "pull_request",
@@ -1861,58 +1922,6 @@
    "created_at": "2026-12-13T17:13:28Z",
    "updated_at": "2026-12-13T17:13:28Z",
    "actor": "Zhuoxi2000",
-   "jobs": []
-  },
-  {
-   "run_id": 49138421112,
-   "pr": null,
-   "commit": "27c8d17faea52371dc1ace7aecc93155075a507b",
-   "branch": "tensor-store-dtype",
-   "event": "pull_request",
-   "title": "[Bugfix] Check the value type in tensor[i] = value and convert Python numbers to the element type",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49138421112",
-   "created_at": "2026-12-13T17:07:44Z",
-   "updated_at": "2026-12-14T10:54:41Z",
-   "actor": "menglcai-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-13T17:22:42Z",
-     "completed_at": "2026-12-13T17:54:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49138421112/job/151552087578",
-     "machine": "gbt350-odcdh1-b10-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-13T17:23:11Z",
-     "completed_at": "2026-12-13T18:19:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49138421112/job/151552087933"
-    }
-   ]
-  },
-  {
-   "run_id": 49092694528,
-   "pr": 1384,
-   "commit": "e65f2c1b59df252fd7c58d7e4cfee5a5ac3e45cb",
-   "branch": "ext-coop-ballot-rdna-argmax",
-   "event": "pull_request",
-   "title": "[Feature][DSL] Add warp vote collectives and warp argmax/argmin (fx.coop)",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49092694528",
-   "created_at": "2026-12-13T09:27:12Z",
-   "updated_at": "2026-12-13T09:27:12Z",
-   "actor": "dimitri91209",
    "jobs": []
   }
  ]
