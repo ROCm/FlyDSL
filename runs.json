@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-17T08:21:39Z",
+ "updated": "2026-12-17T08:52:57Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50014090655,
+   "pr": 1626,
+   "commit": "ffb521b813388dfee41ec54986a565529e486020",
+   "branch": "tensor-store-vec-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50014090655",
+   "created_at": "2026-12-17T08:50:22Z",
+   "updated_at": "2026-12-17T08:51:03Z",
+   "actor": "menglcai-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 50013337374,
+   "pr": 1627,
+   "commit": "516a8c2d30b59ea7e7d0def0c104e0c877ea6280",
+   "branch": "moe-sorting-invalid-expert-ids",
+   "event": "pull_request",
+   "title": "[Bugfix] Skip invalid expert ids in MoE sorting",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374",
+   "created_at": "2026-12-17T08:45:52Z",
+   "updated_at": "2026-12-17T08:48:03Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
+  {
+   "run_id": 50010102799,
+   "pr": null,
+   "commit": "118e615587a695877987fea628d624212c3bc1b7",
+   "branch": "tensor-store-vec-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50010102799",
+   "created_at": "2026-12-17T08:26:40Z",
+   "updated_at": "2026-12-17T08:50:42Z",
+   "actor": "menglcai-amd",
+   "jobs": []
+  },
   {
    "run_id": 50008878990,
    "pr": 1625,
@@ -10,13 +55,41 @@
    "branch": "zan/gfx1250/mab-iod-local",
    "event": "pull_request",
    "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990",
    "created_at": "2026-12-17T08:19:21Z",
-   "updated_at": "2026-12-17T08:19:34Z",
+   "updated_at": "2026-12-17T08:33:05Z",
    "actor": "Zzz9990",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T08:33:17Z",
+     "completed_at": "2026-12-17T08:44:20Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970816"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-17T08:33:05Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970887"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-17T08:34:31Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970989"
+    }
+   ]
   },
   {
    "run_id": 50008534732,
@@ -1681,107 +1754,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49009829885",
    "created_at": "2026-12-12T18:25:26Z",
    "updated_at": "2026-12-12T19:23:15Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 48987044677,
-   "pr": null,
-   "commit": "c9220c476479b87b2cfcd5fac37878896a23be17",
-   "branch": "main",
-   "event": "push",
-   "title": "[Dialect][Ktrace] Rename the fly_ktrace dialect to ktrace (#1589)",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48987044677",
-   "created_at": "2026-12-12T14:43:11Z",
-   "updated_at": "2026-12-12T21:10:36Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-12T15:00:44Z",
-     "completed_at": "2026-12-12T15:29:40Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48987044677/job/150678105801"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-12T15:00:27Z",
-     "completed_at": "2026-12-12T15:12:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48987044677/job/150678105903"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-12T15:10:04Z",
-     "completed_at": "2026-12-12T21:10:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48987044677/job/150678106009"
-    }
-   ]
-  },
-  {
-   "run_id": 48972185208,
-   "pr": null,
-   "commit": "6b06b889db47663a21b1ea88b348a297a4bd6726",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL] Add fx.rocdl.s_setprio_inc_wg (#1612)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208",
-   "created_at": "2026-12-12T12:06:08Z",
-   "updated_at": "2026-12-12T14:43:36Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-12T12:20:18Z",
-     "completed_at": "2026-12-12T14:43:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208/job/150629253639"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-12T12:54:42Z",
-     "completed_at": "2026-12-12T13:11:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208/job/150629253671"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-12T12:20:09Z",
-     "completed_at": "2026-12-12T12:46:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/48972185208/job/150629253705"
-    }
-   ]
-  },
-  {
-   "run_id": 48971743114,
-   "pr": null,
-   "commit": "19afdaa76858499a6441a00987ded6bf60d8361f",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL] Move cvt_pk_bf16_f32 from inline_asm.py to rocdl/universal.py\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48971743114",
-   "created_at": "2026-12-12T12:01:15Z",
-   "updated_at": "2026-12-12T12:06:25Z",
    "actor": "coderfeli",
    "jobs": []
   }
