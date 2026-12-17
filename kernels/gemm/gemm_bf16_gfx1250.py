@@ -19,6 +19,22 @@ from .gemm_common_gfx1250 import (
     workgroup_barrier,
 )
 
+#: hwreg(HW_REG_HW_ID2, offset 0, size 6): QUEUE_ID [3:0], PIPE_ID [5:4].
+_HW_ID2_QUEUE_PIPE = 24 | (0 << 6) | ((6 - 1) << 11)
+
+
+def _launch_rotation():
+    """Rotation c of the running launch: cluster i is on IOD domain ((i + c) & 7) >= 4.
+
+    The dispatch of a launch starts on the XCC its hardware queue slot selects:
+    c = 4 - PIPE_ID - 4 QUEUE_ID mod 8, the same for every workgroup of a launch.
+    """
+    from flydsl._mlir.dialects import llvm as _llvm
+
+    imm = fx.Int32(_HW_ID2_QUEUE_PIPE).ir_value()
+    v = fx.Int32(_llvm.call_intrinsic(T.i32, "llvm.amdgcn.s.getreg", [imm], [], []))
+    return (fx.Int32(4) - (v >> 4) - (v << 2)) & 7
+
 
 @flyc.jit
 def launch_gemm_bf16(
@@ -43,9 +59,15 @@ def launch_gemm_bf16(
     cluster_n: Constexpr[int] = 1,
     tdm_balance: Constexpr[int] = 0,
     wmma_b2b: Constexpr[int] = 0,
+    iod_b: Constexpr[int] = 0,
 ):
     """Requires N % tile_n == 0, K % 8 == 0 and ceil(K / tile_k) >= num_buffers - 1; M is clamped per tile, and when
-    tile_k does not divide K the last K-tile is clamped by the TDM K extent (the hardware zero-fills A and B past K)."""
+    tile_k does not divide K the last K-tile is clamped by the TDM K extent (the hardware zero-fills A and B past K).
+
+    ``iod_b``: B is in the IOD-placed layout of ``iod_place`` and each cluster
+    takes the n-tiles of the domain it runs on (2: the other domain's, for
+    measuring remote reads). Needs full K tiles, one M cluster and a multiple
+    of eight N clusters."""
     WMMA_M = WMMA_N = 16
     WMMA_K = 32
     WAVE = 32
@@ -64,6 +86,12 @@ def launch_gemm_bf16(
     A_ROWS, B_ROWS = tile_m // tdm_parts, tile_n // tdm_parts
     TDM_PW = max(1, (2 * tdm_parts) // num_waves)
     use_cluster = cluster_m > 1 or cluster_n > 1
+    # iod_b: one 16 KiB B granule (64 rows) and one A row slice per wave per stage.
+    IOD_ROWS = 64
+    iod_ok = tile_n == IOD_ROWS * num_waves and KB * IOD_ROWS == 16384 and tile_m % num_waves == 0
+    assert not iod_b or iod_ok, "iod_b needs tile_n = 64 * waves, 16 KiB granules and tile_m % waves == 0"
+    A_ROWS = tile_m // num_waves if iod_b else A_ROWS
+    TDM_PW = 2 if iod_b else TDM_PW
 
     if tile_k % WMMA_K or warp_tile_m % WMMA_M or warp_tile_n % WMMA_N:
         raise ValueError(f"tile ({tile_m},{tile_n},{tile_k}) / warps ({m_warp},{n_warp}) not WMMA-aligned")
@@ -114,7 +142,18 @@ def launch_gemm_bf16(
         else:
             a_mask, b_mask = 0, 0
         blk_m = bid_x * tile_m
-        blk_n = bid_y * tile_n
+        n_tile = bid_y
+        if const_expr(iod_b):
+            # Clusters of one launch rotate over IOD domains in eights.
+            cid = fx.Int32(bid_y) // cluster_n
+            xr = (cid + _launch_rotation()) & 7
+            dom = xr >> 2
+            if const_expr(iod_b == 2):
+                dom = dom ^ 1
+            crank = (cid >> 3) * 4 + (xr & 3)
+            iod_lt = crank * cluster_n + fx.Int32(bid_y) % cluster_n
+            n_tile = dom * (i32_n // (2 * tile_n)) + iod_lt
+        blk_n = n_tile * tile_n
         mn_oob = i32_m - blk_m  # valid M rows (A; C clamps via the tensor extent)
 
         arena = fx.SharedAllocator(static=False)
@@ -155,24 +194,42 @@ def launch_gemm_bf16(
 
         a_jobs = [
             (
-                2 * p,
+                p if iod_b else 2 * p,
                 p,
                 _gv(
                     gA_base, fx.Int64(blk_m + p * A_ROWS) * lda_b, (_rows_left(mn_oob, p * A_ROWS), k_bytes), (lda_b, 1)
                 ),
             )
-            for p in range_constexpr(tdm_parts)
+            for p in range_constexpr(num_waves if iod_b else tdm_parts)
         ]
         b_jobs = [
             (2 * p + 1, p, _gv(gB_base, fx.Int64(blk_n + p * B_ROWS) * ldb_b, (B_ROWS, k_bytes), (ldb_b, 1)))
-            for p in range_constexpr(tdm_parts)
+            for p in range_constexpr(0 if iod_b else tdm_parts)
         ]
         tdm_jobs = [(w, _tdm(gt, (A_ROWS, KB), a_mask), p * A_ROWS * LDS_ROW, A_ROWS) for w, p, gt in a_jobs] + [
             (w, _tdm(gt, (B_ROWS, KB), b_mask), STAGE_A + p * B_ROWS * LDS_ROW, B_ROWS) for w, p, gt in b_jobs
         ]
 
+        if const_expr(iod_b):
+            iod_q0 = fx.Int64(iod_lt) * fx.Int64(K_TILES * num_waves) + fx.Int64(wave)
+
+        def _issue_iod_b(pa, kt):
+            """This wave's granule of k-tile kt: domain-local q, physical 2 q + half."""
+            q = iod_q0 + fx.Int64(kt) * num_waves
+            qi = fx.Int32(q)  # only q's low bits pick the half
+            half = (dom ^ 1 ^ (qi >> 2) ^ (qi >> 5) ^ (qi >> 8) ^ (qi >> 11)) & 1
+            off = ((q << 1) + fx.Int64(half)) << 14
+            gt = _gv(gB_base, off, (IOD_ROWS, KB), (KB, 1))
+            atom, blk = _tdm(gt, (IOD_ROWS, KB), b_mask)
+            dst = fx.add_offset(pa, STAGE_A + wave * (IOD_ROWS * LDS_ROW))
+            box = _lv(dst, ((IOD_ROWS, KB), 1), ((LDS_ROW, 1), IOD_ROWS * LDS_ROW))
+            ts, tg = fx.rocdl.cdna5.tdm_partition(atom, 0, fx.make_layout(1, 1), box, blk)
+            fx.copy(atom, tg[None, 0], ts[None, 0])
+
         def issue(s, kt):
             pa = _buf_ptr(s)
+            if const_expr(iod_b):
+                _issue_iod_b(pa, kt)
             kti = fx.Int32(kt)
             for j in range_constexpr(len(tdm_jobs)):
                 w, (atom, blk), lds_off, rows = tdm_jobs[j]
@@ -293,7 +350,7 @@ def launch_gemm_bf16(
             )
         )
         tCs, tCg = fx.rocdl.cdna5.tdm_partition(atomC, wave, fx.make_layout(num_waves, 1), sC_lds, blkC)
-        fx.copy(atomC, tCs[None, 0], tCg[None, bid_y])
+        fx.copy(atomC, tCs[None, 0], tCg[None, n_tile])
         rocdl.s_wait_tensorcnt(0)
 
     gx = (i32_m + (tile_m - 1)) // tile_m
