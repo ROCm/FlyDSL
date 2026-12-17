@@ -12,6 +12,7 @@ This guide covers the available FlyDSL kernels — normalization, softmax, GEMM,
 | **Softmax backward** | `build_softmax_bwd_module(N, dtype)` | Layout API (`@flyc.kernel`) | f32, f16, bf16 | fp32 dot reduction, native-dtype register buffering |
 | **GEMM** | `compile_preshuffle_gemm(...)` | `@flyc.kernel` | fp8, int8, fp16, bf16 | Preshuffle B, ping-pong LDS, MFMA 16x16 |
 | **FlashAttention** | `build_flash_attn_func_module(...)` | `@flyc.kernel` | bf16, f16 (any arch); fp8 e4m3fn (gfx950, D=128, dense) | Dual-wave SWP fwd, GQA/MQA, causal, descale ABI |
+| **QSA sparse decode** | `flydsl_qsa_sparse_decode(...)` | `@flyc.kernel` | bf16 q/out; bf16 or fp8 e4m3fn KV pool (gfx950) | Per-row top-k over a pooled KV cache, KV splits + reduce |
 | **Convolution** | `flydsl_conv_implicit(x, weight, ...)` | Layout API (`@flyc.kernel`) | bf16 (gfx950) | Implicit GEMM, 1D/2D/3D, heuristic tile pick or opt-in autotune, runtime resolution |
 
 All kernels use the `@flyc.kernel`/`@flyc.jit` API from `flydsl.compiler` and `flydsl.expr` (`python/flydsl/`).
@@ -432,6 +433,31 @@ and returns bf16, on the gfx95x 16x16x128 fp8 MFMA.
 
 ---
 
+## 3d. QSA sparse decode (`kernels/attention/qsa_sparse_decode.py`)
+
+Qwen sparse attention (QSA) decode over a pooled KV cache: each query row attends
+its own top-k selected positions, mapped to pool slots through `req_to_token`
+inside the kernel, so there is no gather pass or packed KV scratch.
+
+| Property | Value |
+|---|---|
+| Arch | gfx950 only (refused elsewhere) |
+| Shapes | `q`/`out` `[rows, Hq, 256]` bf16; K/V pool `[num_slots, Hkv, 256]` bf16 or fp8 e4m3fn (unit scale); GQA group 1..16 |
+| Selection | `indices` `[rows, topk]` int32; an entry is attended iff `0 <= pos < seq_lens[row]`; rows with none produce zeros |
+| Math | `mfma_f32_16x16x32_bf16` QK, `mfma_f32_16x16x16bf16_1k` PV from a transposed LDS V tile, fp32 online softmax, four-wave LDS merge |
+| Splits | `recommended_num_splits(rows, num_kv_heads, topk, device)` sizes KV splits from the runtime CU count; the entry allocates the split partials |
+
+```python
+from kernels.attention.qsa_sparse_decode import flydsl_qsa_sparse_decode, recommended_num_splits
+
+splits = recommended_num_splits(rows, k_cache.shape[1], indices.shape[1], q.device)
+out = flydsl_qsa_sparse_decode(
+    q, k_cache, v_cache, req_to_token, row_req, indices, seq_lens, 1.0 / 16.0, num_splits=splits
+)
+```
+
+---
+
 ## 4. Shared utilities
 
 ### 4.1 Common kernel helpers (`kernels/common/kernels_common.py`)
@@ -539,6 +565,7 @@ What operation do you need?
 | `kernels/attention/flash_attn_generic.py` | FlashAttention generic fallback |
 | `kernels/attention/flash_attn_gfx950.py` | FlashAttention gfx950 bf16/f16 fast path |
 | `kernels/attention/flash_attn_fp8_gfx950.py` | FlashAttention gfx950 fp8 dense fast path |
+| `kernels/attention/qsa_sparse_decode.py` | QSA sparse decode over a pooled KV cache (gfx950) |
 | `kernels/norm/layernorm_kernel.py` | LayerNorm (layout API) |
 | `kernels/norm/rmsnorm_kernel.py` | RMSNorm (layout API) |
 | `kernels/norm/softmax_kernel.py` | Softmax (layout API) |
@@ -571,6 +598,7 @@ What operation do you need?
 | `tests/kernels/test_moe_reduce.py` | MoE reduce kernel |
 | `tests/kernels/test_pa.py` | Paged attention decode |
 | `tests/kernels/test_flash_attn_fwd.py` | FlashAttention |
+| `tests/kernels/test_qsa_sparse_decode.py` | QSA sparse decode |
 | `tests/kernels/test_layernorm.py` | LayerNorm |
 | `tests/kernels/test_rmsnorm.py` | RMSNorm |
 | `tests/kernels/test_softmax.py` | Softmax |
