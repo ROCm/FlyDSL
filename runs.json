@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-17T03:23:53Z",
+ "updated": "2026-12-17T03:36:07Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 49968652052,
+   "pr": 1624,
+   "commit": "483b95c76218bed930ca99a4de606b21641dfca9",
+   "branch": "llvm-update-coexec-scheduler",
+   "event": "pull_request",
+   "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052",
+   "created_at": "2026-12-17T03:33:42Z",
+   "updated_at": "2026-12-17T03:34:05Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 49967911656,
+   "pr": 1624,
+   "commit": "6b1aad86547859b428c63efd89f6a78556ce4b6e",
+   "branch": "llvm-update-coexec-scheduler",
+   "event": "pull_request",
+   "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49967911656",
+   "created_at": "2026-12-17T03:28:28Z",
+   "updated_at": "2026-12-17T03:33:49Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 49965979196,
    "pr": 1596,
@@ -62,10 +92,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-17T02:19:06Z",
-     "completed_at": null,
+     "completed_at": "2026-12-17T03:24:51Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49951692732/job/153986267566"
     },
     {
@@ -1756,36 +1786,6 @@
    "created_at": "2026-12-11T12:36:22Z",
    "updated_at": "2026-12-11T12:42:23Z",
    "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 48782806282,
-   "pr": 1612,
-   "commit": "f63e9bfc41d2cb1d410dabf792d50f8acdaf4390",
-   "branch": "jruan/fx-setprio-inc-wg",
-   "event": "pull_request",
-   "title": "[ROCDL] Add fx.rocdl.s_setprio_inc_wg",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48782806282",
-   "created_at": "2026-12-11T12:29:15Z",
-   "updated_at": "2026-12-11T12:29:36Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 48739486866,
-   "pr": 1612,
-   "commit": "f63e9bfc41d2cb1d410dabf792d50f8acdaf4390",
-   "branch": "jruan/fx-setprio-inc-wg",
-   "event": "pull_request",
-   "title": "[ROCDL] Add fx.rocdl.s_setprio_inc_wg",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48739486866",
-   "created_at": "2026-12-11T07:49:19Z",
-   "updated_at": "2026-12-11T07:49:44Z",
-   "actor": "ruanjm",
    "jobs": []
   }
  ]
