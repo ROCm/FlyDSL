@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-17T08:19:46Z",
+ "updated": "2026-12-17T08:21:39Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50008878990,
+   "pr": 1625,
+   "commit": "73f912c99c860293a3fd26823ee1971f5e157908",
+   "branch": "zan/gfx1250/mab-iod-local",
+   "event": "pull_request",
+   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990",
+   "created_at": "2026-12-17T08:19:21Z",
+   "updated_at": "2026-12-17T08:19:34Z",
+   "actor": "Zzz9990",
+   "jobs": []
+  },
   {
    "run_id": 50008534732,
    "pr": 1625,
@@ -10,11 +25,11 @@
    "branch": "zan/gfx1250/mab-iod-local",
    "event": "pull_request",
    "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008534732",
    "created_at": "2026-12-17T08:17:14Z",
-   "updated_at": "2026-12-17T08:17:47Z",
+   "updated_at": "2026-12-17T08:19:25Z",
    "actor": "Zzz9990",
    "jobs": []
   },
@@ -1767,21 +1782,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/48971743114",
    "created_at": "2026-12-12T12:01:15Z",
    "updated_at": "2026-12-12T12:06:25Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 48847354503,
-   "pr": null,
-   "commit": "e2f471b5cbf862ea0c29b4a47b8dfd6ec7d7be1d",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/48847354503",
-   "created_at": "2026-12-11T18:26:51Z",
-   "updated_at": "2026-12-11T19:35:10Z",
    "actor": "coderfeli",
    "jobs": []
   }
