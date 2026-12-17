@@ -19,10 +19,11 @@ index 8cd10f156802..d49902630054 100644
      MRI.addRegAllocationHint(NewReg, Partner);
  }
  
-+/// \returns true for the gfx1250 F16/BF16 16x16x32 WMMAs, whose B and C
-+/// operands are both 8 VGPRs wide.
++/// \returns true for the gfx1250 WMMAs whose B and C operands are both
++/// 8 VGPRs wide: F16/BF16 16x16x32 and FP8/BF8/IU8 16x16x64.
 +static bool isWMMAWithBankedSrcBC(unsigned Opc) {
 +  switch (Opc) {
++  // F16/BF16 16x16x32
 +  case AMDGPU::V_WMMA_F32_16X16X32_F16_w32_twoaddr:
 +  case AMDGPU::V_WMMA_F32_16X16X32_F16_w32_threeaddr:
 +  case AMDGPU::V_WMMA_F32_16X16X32_BF16_w32_twoaddr:
@@ -33,6 +34,26 @@ index 8cd10f156802..d49902630054 100644
 +  case AMDGPU::V_WMMA_BF16_16X16X32_BF16_w32_threeaddr:
 +  case AMDGPU::V_WMMA_BF16F32_16X16X32_BF16_w32_twoaddr:
 +  case AMDGPU::V_WMMA_BF16F32_16X16X32_BF16_w32_threeaddr:
++  // FP8/BF8 16x16x64
++  case AMDGPU::V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_FP8_FP8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_FP8_BF8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_FP8_BF8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_BF8_FP8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_BF8_FP8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_BF8_BF8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F32_16X16X64_BF8_BF8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_FP8_FP8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_FP8_FP8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_FP8_BF8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_FP8_BF8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_BF8_FP8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_BF8_FP8_w32_threeaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_BF8_BF8_w32_twoaddr:
++  case AMDGPU::V_WMMA_F16_16X16X64_BF8_BF8_w32_threeaddr:
++  // IU8 16x16x64
++  case AMDGPU::V_WMMA_I32_16X16X64_IU8_w32_twoaddr:
++  case AMDGPU::V_WMMA_I32_16X16X64_IU8_w32_threeaddr:
 +    return true;
 +  default:
 +    return false;
