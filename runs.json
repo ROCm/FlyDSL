@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-17T11:48:02Z",
+ "updated": "2026-12-17T12:27:18Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,29 +10,29 @@
    "branch": "qsa-sparse-decode-reference",
    "event": "pull_request",
    "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50034899597",
    "created_at": "2026-12-17T10:46:35Z",
-   "updated_at": "2026-12-17T10:59:25Z",
+   "updated_at": "2026-12-17T12:22:31Z",
    "actor": "Arist12",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-17T10:59:25Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-17T12:22:30Z",
+     "completed_at": "2026-12-17T12:23:59Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50034899597/job/154249532016"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-17T11:40:33Z",
-     "completed_at": null,
+     "completed_at": "2026-12-17T12:15:31Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50034899597/job/154249532126"
     }
    ]
@@ -136,13 +136,22 @@
    "branch": "tensor-store-vec-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
-   "status": "completed",
-   "conclusion": "failure",
+   "status": "queued",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598",
    "created_at": "2026-12-17T09:03:36Z",
-   "updated_at": "2026-12-17T11:31:58Z",
+   "updated_at": "2026-12-17T12:20:28Z",
    "actor": "menglcai-amd",
    "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-17T12:20:29Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154298652539"
+    },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
@@ -150,16 +159,7 @@
      "conclusion": "success",
      "started_at": "2026-12-17T09:50:42Z",
      "completed_at": "2026-12-17T10:28:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154193729138"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-17T09:56:31Z",
-     "completed_at": "2026-12-17T10:10:32Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154193729143"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50016367598/job/154298655002"
     }
    ]
   },
