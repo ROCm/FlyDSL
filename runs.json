@@ -1,8 +1,51 @@
 {
  "schema": 1,
- "updated": "2026-12-17T21:23:21Z",
+ "updated": "2026-12-18T00:38:59Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50177501111,
+   "pr": 1603,
+   "commit": "cabcbe6caba687c1ad56251841348162a370a7c5",
+   "branch": "rmsnorm-autotuned-compiled-handle",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Launch rmsnorm_autotuned through a cached compiled handle",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50177501111",
+   "created_at": "2026-12-17T22:53:26Z",
+   "updated_at": "2026-12-18T00:36:26Z",
+   "actor": "menglcai-amd",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T23:12:28Z",
+     "completed_at": "2026-12-17T23:57:29Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50177501111/job/154752309262"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-17T23:22:02Z",
+     "completed_at": "2026-12-17T23:30:33Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50177501111/job/154752309274"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-17T23:12:19Z",
+     "completed_at": "2026-12-17T23:14:17Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50177501111/job/154752309617"
+    }
+   ]
+  },
   {
    "run_id": 50124660242,
    "pr": null,
@@ -1906,52 +1949,6 @@
      "started_at": "2026-12-14T03:49:43Z",
      "completed_at": "2026-12-14T04:03:03Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49204794292/job/151376075499"
-    }
-   ]
-  },
-  {
-   "run_id": 49184564471,
-   "pr": 1600,
-   "commit": "42545c73d97dca33c2444e5fd88262efc7cb83d9",
-   "branch": "low-level-tuning-framework",
-   "event": "pull_request",
-   "title": "[DSL][LLT] Introduce a framework for low-level tuning in FlyDSL",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49184564471",
-   "created_at": "2026-12-14T00:22:21Z",
-   "updated_at": "2026-12-14T01:37:55Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T00:55:04Z",
-     "completed_at": "2026-12-14T01:37:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49184564471/job/151316565650",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T01:05:37Z",
-     "completed_at": "2026-12-14T01:15:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49184564471/job/151316565663"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T00:55:02Z",
-     "completed_at": "2026-12-14T01:21:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49184564471/job/151316565733"
     }
    ]
   }
