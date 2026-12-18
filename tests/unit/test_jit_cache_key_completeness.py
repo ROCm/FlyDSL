@@ -23,7 +23,7 @@ import flydsl.expr as fx
 from flydsl.compiler import jit_function as jf
 from flydsl.compiler.backends import get_backend
 from flydsl.compiler.jit_argument import JitArgumentRegistry
-from flydsl.compiler.kernel_function import CompilationContext
+from flydsl.compiler.kernel_function import CompilationContext, KernelFunction
 
 pytestmark = pytest.mark.l1a_compile_no_target_dialect
 
@@ -98,6 +98,53 @@ def test_deepcopy_jit_preserves_the_callers_trace_snapshot(frontend):
     assert _compile(launch, ptr)[0] != key
     assert clone._last_compiled[0] == key
     assert _compile(clone, ptr)[0] == launch._last_compiled[0]
+
+
+def test_independent_launchers_keep_their_own_current_kernel(frontend):
+    barrier = threading.Barrier(2, timeout=10)
+
+    def worker():
+        @flyc.kernel
+        def body():
+            barrier.wait()
+            assert KernelFunction.get_current() is body
+            fx.SharedAllocator().allocate(256)
+
+        @flyc.jit
+        def launch():
+            body().launch(block=64)
+
+        flyc.compile(launch, compile_only=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(worker) for _ in range(2)]
+        for future in futures:
+            future.result()
+
+
+def test_failed_kernel_emission_restores_enclosing_kernel(frontend):
+    seen = []
+
+    @flyc.kernel
+    def inner():
+        seen.append(KernelFunction.get_current())
+        raise ValueError("inner kernel failed")
+
+    @flyc.kernel
+    def outer():
+        try:
+            inner().launch(block=64)
+        finally:
+            seen.append(KernelFunction.get_current())
+
+    @flyc.jit
+    def launch():
+        outer().launch(block=64)
+
+    with pytest.raises(ValueError, match="inner kernel failed"):
+        flyc.compile(launch, compile_only=True)
+    assert seen == [inner, outer]
+    assert KernelFunction.get_current() is None
 
 
 def test_concurrent_traces_isolate_kernel_state_and_reuse_artifacts(frontend, monkeypatch):
