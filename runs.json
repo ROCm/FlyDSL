@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-18T12:38:18Z",
+ "updated": "2026-12-18T13:46:33Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,44 @@
    "branch": "matthias.flydsl-gfx115x-gfx115x-all",
    "event": "pull_request",
    "title": "[Runtime] Cover gfx1100-gfx1153 and gfx1200 in the LDS capacity map",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50296573391",
    "created_at": "2026-12-18T12:36:12Z",
-   "updated_at": "2026-12-18T12:36:53Z",
+   "updated_at": "2026-12-18T13:43:34Z",
    "actor": "mgehre-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-18T12:57:58Z",
+     "completed_at": "2026-12-18T13:06:47Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50296573391/job/155151350670"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-18T12:58:08Z",
+     "completed_at": "2026-12-18T13:28:29Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50296573391/job/155151350674",
+     "machine": "smci350-rck-g03-f12-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-18T12:58:08Z",
+     "completed_at": "2026-12-18T13:43:34Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50296573391/job/155151350783"
+    }
+   ]
   },
   {
    "run_id": 50294043602,
