@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-18T11:05:42Z",
+ "updated": "2026-12-18T12:29:37Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50294043602,
+   "pr": 1631,
+   "commit": "55de6b8bcdbb6350edbec7503dfe05d7332ae8b3",
+   "branch": "matthias.flydsl-gfx115x-gfx115x-all",
+   "event": "pull_request",
+   "title": "[Runtime] Cover gfx1100-gfx1153 and gfx1200 in the LDS capacity map",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50294043602",
+   "created_at": "2026-12-18T12:20:28Z",
+   "updated_at": "2026-12-18T12:24:15Z",
+   "actor": "mgehre-amd",
+   "jobs": []
+  },
   {
    "run_id": 50273027023,
    "pr": 1628,
@@ -1937,21 +1952,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/49288542455",
    "created_at": "2026-12-14T12:41:12Z",
    "updated_at": "2026-12-14T12:48:17Z",
-   "actor": "xudoyuan",
-   "jobs": []
-  },
-  {
-   "run_id": 49287911944,
-   "pr": 1618,
-   "commit": "5e3a764670a010cd2c6b83dfc172217b0f028e73",
-   "branch": "tools-kperf",
-   "event": "pull_request",
-   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49287911944",
-   "created_at": "2026-12-14T12:37:38Z",
-   "updated_at": "2026-12-14T12:38:58Z",
    "actor": "xudoyuan",
    "jobs": []
   }
