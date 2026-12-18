@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-18T02:49:19Z",
+ "updated": "2026-12-18T03:25:04Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50215647704,
+   "pr": 1596,
+   "commit": "b03752dcdf0071a530a54708cc03039f78eb47ab",
+   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
+   "event": "pull_request",
+   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50215647704",
+   "created_at": "2026-12-18T03:14:47Z",
+   "updated_at": "2026-12-18T03:17:12Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
   {
    "run_id": 50212019720,
    "pr": 1624,
@@ -10,13 +25,41 @@
    "branch": "llvm-update-coexec-scheduler",
    "event": "pull_request",
    "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50212019720",
    "created_at": "2026-12-18T02:46:38Z",
-   "updated_at": "2026-12-18T02:47:00Z",
+   "updated_at": "2026-12-18T03:22:08Z",
    "actor": "jli-melchior",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-18T03:22:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50212019720/job/154873763900"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-18T03:22:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50212019720/job/154873763980"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-18T03:22:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50212019720/job/154873764022"
+    }
+   ]
   },
   {
    "run_id": 50211840628,
@@ -1874,21 +1917,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49226231910/job/151447113492"
     }
    ]
-  },
-  {
-   "run_id": 49226230693,
-   "pr": 1616,
-   "commit": "ccd17bb9e42d32dfe2d7fca026e5c172db77cb96",
-   "branch": "jruan/fx-barrier-join",
-   "event": "pull_request",
-   "title": "[ROCDL] Let fx.rocdl.s_barrier_join take a named-barrier handle",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49226230693",
-   "created_at": "2026-12-14T06:20:36Z",
-   "updated_at": "2026-12-14T06:20:38Z",
-   "actor": "ruanjm",
-   "jobs": []
   }
  ]
 }
