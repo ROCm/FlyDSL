@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-18T09:25:04Z",
+ "updated": "2026-12-18T11:05:42Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50273027023,
+   "pr": 1628,
+   "commit": "e042308b6c83c9fab3713f014f733358a0ea0f78",
+   "branch": "pr/fix-concurrent-tracing",
+   "event": "pull_request",
+   "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50273027023",
+   "created_at": "2026-12-18T10:08:42Z",
+   "updated_at": "2026-12-18T11:03:45Z",
+   "actor": "sjfeng1999",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-18T10:28:17Z",
+     "completed_at": "2026-12-18T10:37:01Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50273027023/job/155070618079"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-18T10:28:32Z",
+     "completed_at": "2026-12-18T11:03:45Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50273027023/job/155070618085",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-18T10:29:13Z",
+     "completed_at": "2026-12-18T10:56:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50273027023/job/155070618126"
+    }
+   ]
+  },
   {
    "run_id": 50215647704,
    "pr": 1596,
@@ -1908,52 +1954,6 @@
    "updated_at": "2026-12-14T12:38:58Z",
    "actor": "xudoyuan",
    "jobs": []
-  },
-  {
-   "run_id": 49226231910,
-   "pr": 1616,
-   "commit": "ccd17bb9e42d32dfe2d7fca026e5c172db77cb96",
-   "branch": "jruan/fx-barrier-join",
-   "event": "pull_request",
-   "title": "[ROCDL] Let fx.rocdl.s_barrier_join take a named-barrier handle",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49226231910",
-   "created_at": "2026-12-14T06:20:37Z",
-   "updated_at": "2026-12-14T09:15:43Z",
-   "actor": "ruanjm",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T06:39:08Z",
-     "completed_at": "2026-12-14T07:11:05Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49226231910/job/151447113397",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T08:39:57Z",
-     "completed_at": "2026-12-14T09:15:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49226231910/job/151447113403"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T06:38:54Z",
-     "completed_at": "2026-12-14T06:48:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49226231910/job/151447113492"
-    }
-   ]
   }
  ]
 }
