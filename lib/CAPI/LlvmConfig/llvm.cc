@@ -8,6 +8,7 @@
 #include "LlvmConfig/llvm.h"
 
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/LibraryOptionsContext.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdlib>
@@ -94,9 +95,12 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
 __attribute__((visibility("default"))) void flydslFreeLLVMOptionStr(char *str) { std::free(str); }
 
 // LLVM moves options out of cl::opt into TableGen'd library option structs
-// (e.g. TargetPassConfig's disable-machine-licm / disable-machine-sink now live
-// in llvm::CodeGenOptions). They are not in cl::getRegisteredOptions(); only
-// cl::ParseCommandLineOptions reaches them, and their values cannot be read back.
+// (e.g. VectorizeOptions' slp-threshold now lives in a per-LLVMContext struct).
+// They are not in cl::getRegisteredOptions().
+//
+// Route through the CAPI library-options context so that ModuleToObject::run()
+// (which copies from getCAPILibraryOptions()) picks them up.  Also replay into
+// the global defaults for code that reads T::Global directly.
 __attribute__((visibility("default"))) int flydslSetLLVMLibraryOption(const char *name,
                                                                       const char *value) {
   if (findOption(name))
@@ -105,15 +109,23 @@ __attribute__((visibility("default"))) int flydslSetLLVMLibraryOption(const char
   const char *argv[] = {"flydsl", arg.c_str()};
   std::string errors;
   raw_string_ostream errs(errors);
-  // A non-null error stream makes a parse error return false instead of exit().
-  if (cl::ParseCommandLineOptions(2, argv, "", &errs))
-    return 0;
-  errs.flush();
-  return StringRef(errors).contains("Unknown command line argument") ? 1 : 2;
+  // Parse into the CAPI context (inherited by new LLVMContexts).
+  if (!cl::parseCommandLineOptions(cl::getCAPILibraryOptions(),
+                                   ArrayRef<const char *>(argv, 2), "", &errs)) {
+    errs.flush();
+    return StringRef(errors).contains("Unknown command line argument") ? 1 : 2;
+  }
+  // Also set the process-wide global defaults (for code without a context).
+  cl::ParseCommandLineOptions(2, argv, "", &errs);
+  return 0;
 }
 
 __attribute__((visibility("default"))) void flydslResetLLVMOptions() {
   cl::ResetAllOptionOccurrences();
+  // Also clear per-context library options set via flydslSetLLVMLibraryOption,
+  // so the next compilation's LLVMContext starts fresh.
+  cl::LibraryOptionsContext empty;
+  cl::getCAPILibraryOptions().assign(empty);
 }
 
 } // extern "C"

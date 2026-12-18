@@ -1,0 +1,20 @@
+diff --git a/mlir/lib/Target/LLVM/ModuleToObject.cpp b/mlir/lib/Target/LLVM/ModuleToObject.cpp
+index 77b83d6a9d..30563763b1 100644
+--- a/mlir/lib/Target/LLVM/ModuleToObject.cpp
++++ b/mlir/lib/Target/LLVM/ModuleToObject.cpp
+@@ -25,6 +25,7 @@
+ #include "llvm/IRReader/IRReader.h"
+ #include "llvm/Linker/Linker.h"
+ #include "llvm/MC/TargetRegistry.h"
++#include "llvm/Support/CommandLine.h"
+ #include "llvm/Support/FileSystem.h"
+ #include "llvm/Support/MemoryBuffer.h"
+ #include "llvm/Support/SourceMgr.h"
+@@ -252,6 +253,7 @@ void ModuleToObject::setupLLVMContext(llvm::LLVMContext &llvmContext) {
+ std::optional<SmallVector<char, 0>> ModuleToObject::run() {
+   // Translate the module to LLVM IR.
+   llvm::LLVMContext llvmContext;
++  llvmContext.getLibraryOptions().assign(llvm::cl::getCAPILibraryOptions());
+   setupLLVMContext(llvmContext);
+   std::unique_ptr<llvm::Module> llvmModule = translateToLLVMIR(llvmContext);
+   if (!llvmModule) {

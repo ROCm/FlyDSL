@@ -37,6 +37,11 @@
         "file": "mbcnt-lo-range-wave64.patch",
         "description": "Fix mbcnt.lo range annotation in getLaneId() from [0,32) to [0,33). On wave64, mbcnt_lo(-1,0) returns 32 for threads 32-63 (all 32 lower-half bits are below), so the exclusive upper bound must be 33. The old [0,32) was latent-wrong: earlier LLVM used MaxCount=32 for both mbcnt_lo and mbcnt_hi in InstCombine, so [0,32)+[0,33)=[0,64) gave the correct lane-ID range by accident. Upstream commit 293a85c0 correctly differentiates mbcnt_hi MaxCount=31, turning [0,32)+[0,32)=[0,63) which excludes lane 63, causing InstCombine to remove lane-63 boundary checks in gpu.shuffle lowering and miscompiling wave64 segmented reductions.",
         "upstream_status": "not yet submitted"
+      },
+      {
+        "file": "module-to-object-library-options.patch",
+        "description": "Make ModuleToObject::run() inherit CAPI library options (e.g. slp-threshold, vectorize-slp) into the LLVMContext it creates for the LLVM opt+codegen pipeline. Without this, per-context library options set via LLVMParseCommandLineOptions or FlyDSL's llvm_options context manager have no effect on gpu-module-to-binary compilation because the LLVMContext starts with empty defaults.",
+        "upstream_status": "not yet submitted"
       }
     ],
     "extensions": []
