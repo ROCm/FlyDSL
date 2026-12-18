@@ -42,6 +42,11 @@
         "file": "gfx950-pk-f32-invalid-op-sel.patch",
         "description": "Avoid the gfx950 v_pk_{add,mul,fma}_f32 encodings that return wrong low halves when an MFMA wave runs on the same SIMD (ROCm/FlyDSL#1544): op_sel on src1 of add/mul (op_sel[1:0] == 2'b10) and on src1 or src2 of fma. Instruction selection commutes add/mul so src0 takes the op_sel, and builds an fma swizzle with v_pk_mov_b32 instead of folding it; isLegalToSwap refuses a swap that recreates the encoding, the MachineVerifier rejects it and the assembler reports it as an error. Backport of llvm/llvm-project#232016 (cac3cc283676) and #233970 (cfc479d87d4e) squashed; the CHECK lines of unpack-non-coissue-insts-post-ra-scheduler.mir are regenerated on this pin.",
         "upstream_status": "merged upstream as cac3cc283676 and cfc479d87d4e but not in pin e2ce52c885; drop when the pin passes cfc479d87d4e"
+      },
+      {
+        "file": "avgpr-banking.patch",
+        "description": "Charge AVGPR (av_*) pressure to the ArchVGPR bank first and the rest to AGPR, as the register allocator does, instead of counting all of it as ArchVGPR. Without it the scheduler sees regions with many AV operands (e.g. MFMA operands held across a loop) as over the 256 ArchVGPR limit and reverts their schedule to source order, although the final code does not spill. Backport of llvm/llvm-project#231388 (5b2614ff1b63), with option -amdgpu-avgpr-banking (default on) as a cl::opt because the pin has no AMDGPUOptions.td, a minimal GCNRPTracker pressure callback that keeps the pin's max(), and the tests that depend on upstream's later maxPerRegFile() and pressure printing left out or relaxed.",
+        "upstream_status": "merged upstream as 5b2614ff1b63 but not in pin e2ce52c885; drop when the pin passes 5b2614ff1b63"
       }
     ],
     "extensions": []
