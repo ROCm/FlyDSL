@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-19T13:14:21Z",
+ "updated": "2026-12-19T14:18:14Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "jhinpan/fix-inst-narrow-float-bitcast",
    "event": "pull_request",
    "title": "[DSL][Bugfix] Use arith and vector bitcasts for narrow-float experimental.inst operands",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515",
    "created_at": "2026-12-19T10:32:17Z",
-   "updated_at": "2026-12-19T11:08:28Z",
+   "updated_at": "2026-12-19T14:15:34Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -41,10 +41,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-19T11:08:28Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-19T13:40:00Z",
+     "completed_at": "2026-12-19T14:15:34Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701401"
     }
    ]
@@ -112,10 +112,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-19T12:20:16Z",
-     "completed_at": null,
+     "completed_at": "2026-12-19T13:39:34Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759749978"
     },
     {
