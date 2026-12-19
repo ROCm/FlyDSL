@@ -32,8 +32,10 @@ if not torch.cuda.is_available():
 
 import pytest  # noqa: E402
 
+from flydsl.compiler.jit_function import JitFunction  # noqa: E402
 from flydsl.runtime.device import get_rocm_arch  # noqa: E402
 from kernels.attention import flash_attn_interface  # noqa: E402
+from kernels.attention.flash_attn_generic import build_flash_attn_func_module  # noqa: E402
 from kernels.attention.flash_attn_gfx950 import build_flash_attn_dualwave_swp_module  # noqa: E402
 from kernels.attention.flash_attn_interface import flydsl_flash_attn_func  # noqa: E402
 from kernels.attention.flash_attn_utils import (  # noqa: E402
@@ -4556,6 +4558,39 @@ def test_return_lse_false_returns_only_out():
     torch.cuda.synchronize()
     assert isinstance(out, torch.Tensor)
     assert out.shape == q.shape
+
+
+# On gfx950, S=128 runs the generic kernel and S=512 the dual-wave kernel.
+@pytest.mark.parametrize("S", [128, 512])
+def test_repeat_call_does_not_retrace(monkeypatch, S):
+    traces = []
+    trace = JitFunction._trace
+
+    def counted(self, *args, **kwargs):
+        traces.append(self)
+        return trace(self, *args, **kwargs)
+
+    monkeypatch.setattr(JitFunction, "_trace", counted)
+    q, k, v = (_rand_lse(1, S, 4, 128, dtype=torch.bfloat16) for _ in range(3))
+    first = flydsl_flash_attn_func(q, k, v, causal=True)
+    num_traces = len(traces)
+    again = flydsl_flash_attn_func(q, k, v, causal=True)
+    torch.cuda.synchronize()
+    assert len(traces) == num_traces
+    torch.testing.assert_close(again, first, rtol=0, atol=0)
+
+
+def test_launcher_reuse_with_and_without_lse():
+    # An omitted lse passes Out in its slot: a 4-D bf16 tensor where lse is a 3-D fp32 one.
+    S = 128
+    launch = build_flash_attn_func_module(num_heads=4, head_dim=128, causal=False, dtype_str="bf16")
+    q, k, v = (_rand_lse(1, S, 4, 128, dtype=torch.bfloat16) for _ in range(3))
+    without = torch.empty_like(q)
+    launch(q, k, v, without, 1, S)
+    with_lse = torch.empty_like(q)
+    launch(q, k, v, with_lse, 1, S, lse=torch.empty(1, 4, S, device="cuda"))
+    torch.cuda.synchronize()
+    torch.testing.assert_close(with_lse, without, rtol=0, atol=0)
 
 
 _PAGED_FP8_DIMS = [(128, 128), (192, 128), (192, 192)]

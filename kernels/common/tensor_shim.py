@@ -11,7 +11,8 @@ import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import fly, llvm
-from flydsl.compiler.protocol import extract_to_ir_values
+from flydsl.compiler import JitArgumentRegistry
+from flydsl.compiler.protocol import cache_signature, extract_to_ir_values
 from flydsl.expr import range_constexpr
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
@@ -55,19 +56,34 @@ def buf_copy_store(buffer, index, value, elem, unit_elems, *, cache_modifier=0):
     fx.copy(_buf_copy_atom(elem, unit_elems, cache_modifier), fragment, fx.slice(buffer, (index, None)))
 
 
-def _run_compiled(exe, *args):
+def _arg_signatures(args):
+    """``cache_signature`` of each runtime argument; a caller keys ``Constexpr`` values itself."""
+    signatures = []
+    for value in args:
+        adapter, _ = JitArgumentRegistry.get(type(value))
+        signatures.append(cache_signature(adapter(value) if adapter else value))
+    return tuple(signatures)
+
+
+def _run_compiled(exe, *args, specialization_key=None):
     """First call: ``flyc.compile(exe, *args)`` compiles **and** executes the kernel.
     Subsequent calls: fast dispatch via the cached ``CompiledFunction``.
+
+    A ``specialization_key`` keeps one ``CompiledFunction`` per key, for a launcher
+    whose arguments specialize differently from call to call (``_arg_signatures``).
 
     A failed cold compile can leave an MLIR ``Context`` open on the stack; unwind
     it before re-raising so the next attempt starts clean.
     """
-    cf = getattr(exe, "_cf", None)
+    if specialization_key is None:
+        cf = getattr(exe, "_cf", None)
+    else:
+        cf = getattr(exe, "_cf_by_specialization", {}).get(specialization_key)
     if cf is not None:
         cf(*args)
         return
     try:
-        exe._cf = flyc.compile(exe, *args)
+        cf = flyc.compile(exe, *args)
     except Exception:
         try:
             while ir.Context.current is not None:
@@ -75,6 +91,12 @@ def _run_compiled(exe, *args):
         except Exception:
             pass
         raise
+    if specialization_key is None:
+        exe._cf = cf
+    else:
+        if not hasattr(exe, "_cf_by_specialization"):
+            exe._cf_by_specialization = {}
+        exe._cf_by_specialization[specialization_key] = cf
 
 
 def _preload_compiled(exe, *args):
