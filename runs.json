@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-19T09:24:05Z",
+ "updated": "2026-12-19T10:02:39Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50473507989,
+   "pr": 1629,
+   "commit": "31137d7927361dd27a159d3a47c73f2c33d35727",
+   "branch": "qsa-sparse-decode-reference",
+   "event": "pull_request",
+   "title": "[Kernel] Add QSA sparse decode attention for gfx950",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50473507989",
+   "created_at": "2026-12-19T09:58:13Z",
+   "updated_at": "2026-12-19T10:00:11Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
   {
    "run_id": 50429753730,
    "pr": null,
@@ -570,7 +585,7 @@
   },
   {
    "run_id": 50034899597,
-   "pr": 1629,
+   "pr": null,
    "commit": "42ca21e9eb55edfb7e8ab499fd697a8e3b6ca4b1",
    "branch": "qsa-sparse-decode-reference",
    "event": "pull_request",
@@ -2017,21 +2032,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49436538564/job/152192864040"
     }
    ]
-  },
-  {
-   "run_id": 49387340747,
-   "pr": null,
-   "commit": "105e922090369685a55d7a99498a454480fb985f",
-   "branch": "ehsan/fix_mlir_so_name_clash",
-   "event": "pull_request",
-   "title": "[Bugfix] Avoid MLIR library file name clashes with other packages",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49387340747",
-   "created_at": "2026-12-14T20:39:08Z",
-   "updated_at": "2026-12-16T09:22:00Z",
-   "actor": "ehsantn",
-   "jobs": []
   }
  ]
 }
