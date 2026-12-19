@@ -1,8 +1,66 @@
 {
  "schema": 1,
- "updated": "2026-12-19T00:38:25Z",
+ "updated": "2026-12-19T02:09:44Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50429510420,
+   "pr": null,
+   "commit": "ff0fccb75914db36853f10fd02db2236f4bfa619",
+   "branch": "main",
+   "event": "push",
+   "title": "[Bugfix] Skip invalid expert ids in MoE sorting (#1627)",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429510420",
+   "created_at": "2026-12-19T02:06:39Z",
+   "updated_at": "2026-12-19T02:07:18Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 50425449771,
+   "pr": null,
+   "commit": "0308d2e0eff2d08520edc8d93c248fed7d4c2f5e",
+   "branch": "main",
+   "event": "push",
+   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights (#1625)",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50425449771",
+   "created_at": "2026-12-19T01:28:38Z",
+   "updated_at": "2026-12-19T02:07:03Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-19T01:52:15Z",
+     "completed_at": "2026-12-19T02:06:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50425449771/job/155594127999"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-19T01:52:29Z",
+     "completed_at": "2026-12-19T02:07:02Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50425449771/job/155594128041"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-19T01:52:35Z",
+     "completed_at": "2026-12-19T02:06:56Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50425449771/job/155594128085"
+    }
+   ]
+  },
   {
    "run_id": 50359471365,
    "pr": null,
@@ -346,11 +404,11 @@
    "branch": "edson/fix-benchmark-shape-keys",
    "event": "pull_request",
    "title": "[Bugfix] Preserve full benchmark keys in the table parsed by CI",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "queued",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50086866217",
    "created_at": "2026-12-17T15:19:56Z",
-   "updated_at": "2026-12-17T15:19:56Z",
+   "updated_at": "2026-12-19T02:07:17Z",
    "actor": "Zhuoxi2000",
    "jobs": []
   },
@@ -723,7 +781,7 @@
   },
   {
    "run_id": 50008534732,
-   "pr": 1625,
+   "pr": null,
    "commit": "89f4a8b32f9e688ecebed3667c47698f5c87d7c8",
    "branch": "zan/gfx1250/mab-iod-local",
    "event": "pull_request",
@@ -738,7 +796,7 @@
   },
   {
    "run_id": 50007315206,
-   "pr": 1625,
+   "pr": null,
    "commit": "6677075a5a04df3eb46c9463c35529b4bc4126f1",
    "branch": "zan/gfx1250/mab-iod-local",
    "event": "pull_request",
@@ -1924,67 +1982,6 @@
    "updated_at": "2026-12-14T19:41:52Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 49341892851,
-   "pr": null,
-   "commit": "1d81907d49a7eedae24e1347ac1da43c00cdae5d",
-   "branch": "ehsan/fix_mlir_so_name_clash",
-   "event": "pull_request",
-   "title": "[Bugfix] Avoid MLIR library file name clashes with other packages",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49341892851",
-   "created_at": "2026-12-14T16:59:28Z",
-   "updated_at": "2026-12-16T09:22:00Z",
-   "actor": "ehsantn",
-   "jobs": []
-  },
-  {
-   "run_id": 49291276715,
-   "pr": 1618,
-   "commit": "9e9137280e0e81ef820b0764e699079434a4a620",
-   "branch": "tools-kperf",
-   "event": "pull_request",
-   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49291276715",
-   "created_at": "2026-12-14T12:56:23Z",
-   "updated_at": "2026-12-14T14:00:11Z",
-   "actor": "xudoyuan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T13:08:57Z",
-     "completed_at": "2026-12-14T13:20:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49291276715/job/151666994039"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T13:09:25Z",
-     "completed_at": "2026-12-14T13:35:21Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49291276715/job/151666994066",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-14T13:10:07Z",
-     "completed_at": "2026-12-14T13:51:02Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49291276715/job/151666994120"
-    }
-   ]
   }
  ]
 }
