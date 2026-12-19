@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-19T16:11:18Z",
+ "updated": "2026-12-19T18:25:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50522700740,
+   "pr": null,
+   "commit": "c6eef71e4d9814a1d284ebe23fdfcfd2caeba6a8",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50522700740",
+   "created_at": "2026-12-19T18:19:09Z",
+   "updated_at": "2026-12-19T18:19:54Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 50502156556,
    "pr": 1635,
@@ -1956,43 +1971,6 @@
      "started_at": "2026-12-15T10:03:46Z",
      "completed_at": "2026-12-15T11:50:10Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458713"
-    }
-   ]
-  },
-  {
-   "run_id": 49482897396,
-   "pr": 1620,
-   "commit": "7a20f14c18a24298fdc16a23b30d494d7337cef8",
-   "branch": "ehsan/fix_mlir_so_name_clash",
-   "event": "pull_request",
-   "title": "[Bugfix] Avoid MLIR library file name clashes with other packages",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49482897396",
-   "created_at": "2026-12-15T06:52:05Z",
-   "updated_at": "2026-12-16T09:00:36Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T07:18:15Z",
-     "completed_at": "2026-12-16T09:00:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49482897396/job/153233249744"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T07:38:42Z",
-     "completed_at": "2026-12-16T08:05:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49482897396/job/153233249773",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
