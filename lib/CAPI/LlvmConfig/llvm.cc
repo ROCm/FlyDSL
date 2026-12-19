@@ -31,6 +31,13 @@ cl::Option *findOption(const std::string &name) {
 /// ValueExpected flag as a proxy for the underlying C++ type.
 bool isBoolOption(cl::Option *opt) { return opt->getValueExpectedFlag() != cl::ValueRequired; }
 
+/// Reject cl::list / cl::bits options (multi-value).  Casting them to
+/// cl::opt<T>* and calling getValue() is undefined behavior.
+bool isMultiValueOption(cl::Option *opt) {
+  auto nf = opt->getNumOccurrencesFlag();
+  return nf == cl::ZeroOrMore || nf == cl::OneOrMore;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -58,8 +65,8 @@ __attribute__((visibility("default"))) int flydslSetLLVMOptionInt(const char *na
   cl::Option *opt = findOption(name);
   if (!opt)
     return 1;
-  if (isBoolOption(opt))
-    return 2; // type mismatch: option is bool, not int
+  if (isBoolOption(opt) || isMultiValueOption(opt))
+    return 2; // type mismatch: option is not a single-value int
   auto *typed = static_cast<cl::opt<int> *>(opt);
   if (oldValue)
     *oldValue = typed->getValue();
@@ -72,8 +79,8 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
   cl::Option *opt = findOption(name);
   if (!opt)
     return 1;
-  if (isBoolOption(opt))
-    return 2; // type mismatch: option is bool, not string
+  if (isBoolOption(opt) || isMultiValueOption(opt))
+    return 2; // type mismatch: option is not a single-value string
   auto *typed = static_cast<cl::opt<std::string> *>(opt);
   if (oldValue) {
     std::string prev = typed->getValue();

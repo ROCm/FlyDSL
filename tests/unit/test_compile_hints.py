@@ -79,9 +79,18 @@ class TestLLVMOptionBindings:
 
     def test_str_round_trip(self):
         _fly = self._get_fly()
-        old = _fly.set_llvm_option_str("module-summary-dot-file", "/tmp/test.dot")
+        # Try known cl::opt<std::string> options; skip if none exist in this build.
+        # NOTE: filter-print-funcs is cl::list<std::string>, not cl::opt — do not use it here.
+        for opt_name in ("module-summary-dot-file", "start-after", "stop-after"):
+            try:
+                old = _fly.set_llvm_option_str(opt_name, "/tmp/test.dot")
+                break
+            except RuntimeError:
+                continue
+        else:
+            pytest.skip("No suitable string cl::opt found in this LLVM build")
         assert old == ""
-        restored = _fly.set_llvm_option_str("module-summary-dot-file", old)
+        restored = _fly.set_llvm_option_str(opt_name, old)
         assert restored == "/tmp/test.dot"
 
     def test_unknown_option_raises(self):

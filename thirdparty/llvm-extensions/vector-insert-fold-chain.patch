@@ -1,0 +1,13 @@
+diff --git a/mlir/lib/Dialect/Vector/IR/VectorOps.cpp b/mlir/lib/Dialect/Vector/IR/VectorOps.cpp
+index e0f08def90..47a38fe9f4 100644
+--- a/mlir/lib/Dialect/Vector/IR/VectorOps.cpp
++++ b/mlir/lib/Dialect/Vector/IR/VectorOps.cpp
+@@ -4055,7 +4055,7 @@ static Value foldInsertUseChain(InsertOp insertOp) {
+     return {};
+ 
+   insertOp.setOperand(1, destInsert.getDest());
+-  return insertOp.getDest();
++  return insertOp.getResult();
+ }
+ 
+ void InsertOp::getCanonicalizationPatterns(RewritePatternSet &results,
