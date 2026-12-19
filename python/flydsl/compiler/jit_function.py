@@ -11,7 +11,7 @@ import threading
 import time
 import types
 from collections import namedtuple
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
@@ -761,7 +761,7 @@ class JitCacheManager:
             return self.memory_cache[cache_key]
 
         cache_file = self._cache_file(cache_key)
-        if cache_file.exists():
+        if os.path.exists(cache_file):
             lock_path = self._lock_file(cache_key)
             try:
                 with FileLock(lock_path, exclusive=False, timeout=30):
@@ -800,13 +800,23 @@ class JitCacheManager:
 
         If *existing* is not None, another process already wrote the artifact
         and *writer* is None.  Otherwise *writer* is a callable that performs
-        an atomic write under the already-held lock (no re-locking).
+        an atomic write under the already-held lock (no re-locking).  Both are
+        None when the cache directory cannot be written: compile uncached.
         """
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
         lock_path = self._lock_file(cache_key)
         cache_file = self._cache_file(cache_key)
+        lock = ExitStack()
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            lock.enter_context(FileLock(lock_path, exclusive=True, timeout=600))
+        except OSError as e:
+            log().warning(f"Compiling without the disk cache: {e}")
+            lock = None
+        if lock is None:
+            yield (None, None)
+            return
 
-        with FileLock(lock_path, exclusive=True, timeout=600):
+        with lock:
             # Re-check disk under exclusive lock.
             if cache_file.exists():
                 try:
