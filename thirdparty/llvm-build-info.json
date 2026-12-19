@@ -42,6 +42,11 @@
         "file": "gfx950-pk-f32-invalid-op-sel.patch",
         "description": "Avoid the gfx950 v_pk_{add,mul,fma}_f32 encodings that return wrong low halves when an MFMA wave runs on the same SIMD (ROCm/FlyDSL#1544): op_sel on src1 of add/mul (op_sel[1:0] == 2'b10) and on src1 or src2 of fma. Instruction selection commutes add/mul so src0 takes the op_sel, and builds an fma swizzle with v_pk_mov_b32 instead of folding it; isLegalToSwap refuses a swap that recreates the encoding, the MachineVerifier rejects it and the assembler reports it as an error. Backport of llvm/llvm-project#232016 (cac3cc283676) and #233970 (cfc479d87d4e) squashed; the CHECK lines of unpack-non-coissue-insts-post-ra-scheduler.mir are regenerated on this pin.",
         "upstream_status": "merged upstream as cac3cc283676 and cfc479d87d4e but not in pin e2ce52c885; drop when the pin passes cfc479d87d4e"
+      },
+      {
+        "file": "wmma-ram-bank-hint.patch",
+        "description": "On gfx1250, prefer registers for the B and C operands of F16/BF16 16x16x32 and FP8/BF8/IU8 16x16x64 WMMAs that start 4 VGPR RAM banks apart (ROCm/FlyDSL#1429). The VGPRs are stored in 8 RAMs, vN in RAM N % 8, and each RAM reads one value per cycle; a 16-bit WMMA reads half of B and half of C per cycle, so operands that start in the same RAM double the read cycles. When one of the two operands already has a register, SIRegisterInfo::getRegAllocationHints puts the candidates that start 4 RAMs away from it first, after the copy hints. This only reorders the candidates: with no free register of that kind the default order is used. Values with a sched.* pin keep their pin. On by default on gfx1250; disable with -amdgpu-wmma-ram-bank-hint=false. Carries an llc FileCheck test.",
+        "upstream_status": "not yet submitted; applies after schedule-bank-and-gpr.patch"
       }
     ],
     "extensions": []
