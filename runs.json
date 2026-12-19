@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-19T02:09:44Z",
+ "updated": "2026-12-19T02:12:16Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50429753730,
+   "pr": null,
+   "commit": "c6eef71e4d9814a1d284ebe23fdfcfd2caeba6a8",
+   "branch": "main",
+   "event": "push",
+   "title": "[Runtime] Cover gfx1100-gfx1153 and gfx1200 in the LDS capacity map (\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429753730",
+   "created_at": "2026-12-19T02:09:01Z",
+   "updated_at": "2026-12-19T02:09:22Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 50429510420,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Bugfix] Skip invalid expert ids in MoE sorting (#1627)",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429510420",
    "created_at": "2026-12-19T02:06:39Z",
-   "updated_at": "2026-12-19T02:07:18Z",
+   "updated_at": "2026-12-19T02:09:05Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -124,7 +139,7 @@
   },
   {
    "run_id": 50294043602,
-   "pr": 1631,
+   "pr": null,
    "commit": "55de6b8bcdbb6350edbec7503dfe05d7332ae8b3",
    "branch": "matthias.flydsl-gfx115x-gfx115x-all",
    "event": "pull_request",
@@ -404,11 +419,11 @@
    "branch": "edson/fix-benchmark-shape-keys",
    "event": "pull_request",
    "title": "[Bugfix] Preserve full benchmark keys in the table parsed by CI",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50086866217",
    "created_at": "2026-12-17T15:19:56Z",
-   "updated_at": "2026-12-19T02:07:17Z",
+   "updated_at": "2026-12-19T02:09:05Z",
    "actor": "Zhuoxi2000",
    "jobs": []
   },
@@ -1966,21 +1981,6 @@
    "created_at": "2026-12-14T20:39:08Z",
    "updated_at": "2026-12-16T09:22:00Z",
    "actor": "ehsantn",
-   "jobs": []
-  },
-  {
-   "run_id": 49359936222,
-   "pr": null,
-   "commit": "c9220c476479b87b2cfcd5fac37878896a23be17",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49359936222",
-   "created_at": "2026-12-14T18:25:15Z",
-   "updated_at": "2026-12-14T19:41:52Z",
-   "actor": "coderfeli",
    "jobs": []
   }
  ]
