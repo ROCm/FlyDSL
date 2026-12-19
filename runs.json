@@ -1,8 +1,137 @@
 {
  "schema": 1,
- "updated": "2026-12-19T10:30:48Z",
+ "updated": "2026-12-19T11:18:16Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50476676515,
+   "pr": 1634,
+   "commit": "9f90d35c15df420065b744ebe3255a1c33c8bfcf",
+   "branch": "jhinpan/fix-inst-narrow-float-bitcast",
+   "event": "pull_request",
+   "title": "[DSL][Bugfix] Use arith and vector bitcasts for narrow-float experimental.inst operands",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515",
+   "created_at": "2026-12-19T10:32:17Z",
+   "updated_at": "2026-12-19T11:08:28Z",
+   "actor": "jhinpan",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:54Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701380"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:28Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701390"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:28Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701401"
+    }
+   ]
+  },
+  {
+   "run_id": 50476667655,
+   "pr": 1633,
+   "commit": "e62a86160a67c9f088f01f0683c4eeb1dac9ab20",
+   "branch": "jhinpan/fix-flash-attn-bm256-guard-1595",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Lower block_m=256 FlashAttention K/V row guards to scf.if",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655",
+   "created_at": "2026-12-19T10:32:11Z",
+   "updated_at": "2026-12-19T11:08:20Z",
+   "actor": "jhinpan",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:33Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662199"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:46Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662202"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:40Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662205"
+    }
+   ]
+  },
+  {
+   "run_id": 50476660517,
+   "pr": 1632,
+   "commit": "c8b0c0875fd2a59836a9f624cc80e94bc7e00bec",
+   "branch": "jhinpan/fix-flash-attn-dma-swizzle-1594",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Use K_SWZ_ROWMASK for FlashAttention K LDS DMA swizzle",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517",
+   "created_at": "2026-12-19T10:32:07Z",
+   "updated_at": "2026-12-19T11:08:39Z",
+   "actor": "jhinpan",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:39Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759749978"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:08:39Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759750025"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-19T11:16:39Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759750027"
+    }
+   ]
+  },
   {
    "run_id": 50476346332,
    "pr": 1629,
@@ -10,13 +139,35 @@
    "branch": "qsa-sparse-decode-reference",
    "event": "pull_request",
    "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476346332",
    "created_at": "2026-12-19T10:28:44Z",
-   "updated_at": "2026-12-19T10:29:24Z",
+   "updated_at": "2026-12-19T11:16:15Z",
    "actor": "Arist12",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-19T10:42:43Z",
+     "completed_at": "2026-12-19T11:06:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476346332/job/155752144428"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-19T10:42:11Z",
+     "completed_at": "2026-12-19T11:16:14Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476346332/job/155752144452",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 50475424462,
@@ -1830,144 +1981,6 @@
      "started_at": "2026-12-15T07:36:30Z",
      "completed_at": "2026-12-15T09:06:27Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49480163090/job/152330315215"
-    }
-   ]
-  },
-  {
-   "run_id": 49459412968,
-   "pr": 1621,
-   "commit": "1db2918c05b90ce7fda63ef77d5a38a6b6cfb3c3",
-   "branch": "jli/wmma-ram-bank",
-   "event": "pull_request",
-   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968",
-   "created_at": "2026-12-15T03:59:36Z",
-   "updated_at": "2026-12-15T06:42:43Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T04:36:14Z",
-     "completed_at": "2026-12-15T04:45:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872567"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T04:36:26Z",
-     "completed_at": "2026-12-15T06:42:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872637"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T05:06:22Z",
-     "completed_at": "2026-12-15T05:38:33Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49459412968/job/152268872700",
-     "machine": "smci350-rck-g03-b20-03",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 49453586171,
-   "pr": null,
-   "commit": "904149010af56568234026d789a837aeead5baed",
-   "branch": "dependabot/github_actions/github-actions-253aa65b8e",
-   "event": "pull_request",
-   "title": "Bump the github-actions group across 1 directory with 11 updates",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453586171",
-   "created_at": "2026-12-15T03:16:02Z",
-   "updated_at": "2026-12-15T04:10:43Z",
-   "actor": "dependabot[bot]",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T03:30:05Z",
-     "completed_at": "2026-12-15T04:07:38Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453586171/job/152239081906"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T03:56:28Z",
-     "completed_at": "2026-12-15T04:07:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453586171/job/152239081910"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T03:30:06Z",
-     "completed_at": "2026-12-15T04:10:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453586171/job/152239082171",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 49453405123,
-   "pr": 1596,
-   "commit": "c293347772f73e067e436ff2df8bcfc48c026ec6",
-   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
-   "event": "pull_request",
-   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123",
-   "created_at": "2026-12-15T03:14:44Z",
-   "updated_at": "2026-12-15T04:32:13Z",
-   "actor": "dependabot[bot]",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T04:17:35Z",
-     "completed_at": "2026-12-15T04:28:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971185"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T03:37:07Z",
-     "completed_at": "2026-12-15T04:32:12Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971244",
-     "machine": "gbt350-odcdh1-b04-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T03:53:01Z",
-     "completed_at": "2026-12-15T04:22:33Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49453405123/job/152240971258"
     }
    ]
   }
