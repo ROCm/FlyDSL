@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-19T11:53:53Z",
+ "updated": "2026-12-19T12:21:52Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,20 +20,23 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-19T11:08:54Z",
-     "completed_at": null,
+     "completed_at": "2026-12-19T12:05:54Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701380"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-19T11:43:15Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701390"
+     "completed_at": "2026-12-19T12:15:07Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701390",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
@@ -53,11 +56,11 @@
    "branch": "jhinpan/fix-flash-attn-bm256-guard-1595",
    "event": "pull_request",
    "title": "[Kernel][Bugfix] Lower block_m=256 FlashAttention K/V row guards to scf.if",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655",
    "created_at": "2026-12-19T10:32:11Z",
-   "updated_at": "2026-12-19T11:08:20Z",
+   "updated_at": "2026-12-19T12:19:35Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -84,10 +87,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-19T11:08:40Z",
-     "completed_at": null,
+     "completed_at": "2026-12-19T12:07:40Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662205"
     }
    ]
@@ -118,10 +121,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-19T11:36:16Z",
-     "completed_at": null,
+     "completed_at": "2026-12-19T11:59:46Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759750025"
     },
     {
