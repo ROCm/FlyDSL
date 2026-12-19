@@ -983,9 +983,33 @@ class JitFunction:
         self.cache_manager = None
         self._sig = None  # lazy: set on first call
         self._has_self_param = False  # lazy: set in _ensure_sig
-        self._backend_target = None  # refreshed for each compilation request
         self._mem_cache = {}
-        self._last_compiled = None  # (cache_key, CompiledArtifact) for compile()
+        self._init_thread_state()
+
+    def _init_thread_state(self):
+        self._compile_lock = threading.RLock()
+        self._local = threading.local()
+
+    def __getstate__(self):
+        # Deep copies need fresh synchronization primitives and the caller's trace snapshot.
+        state = vars(self).copy()
+        del state["_compile_lock"], state["_local"]
+        state["_last_compiled"] = self._last_compiled
+        return state
+
+    def __setstate__(self, state):
+        self._init_thread_state()
+        for name, value in state.items():
+            setattr(self, name, value)
+
+    @property
+    def _last_compiled(self):
+        """The most recent (cache key, artifact) on the calling thread."""
+        return getattr(self._local, "last_compiled", None)
+
+    @_last_compiled.setter
+    def _last_compiled(self, value):
+        self._local.last_compiled = value
 
     def __get__(self, obj, objtype=None):
         # when used as a method on a class bind the owning instance as the
@@ -1069,7 +1093,7 @@ class JitFunction:
                 )
             bound_args[name] = ctor(arg)
 
-    def _trace(self, ctx, sig, bound, bound_self, *, execute: bool) -> "_TraceResult":
+    def _trace(self, ctx, sig, bound, bound_self, *, backend, execute: bool) -> "_TraceResult":
         """Trace the complete launcher and kernels without lowering or executing."""
         param_names, jit_args, dsl_types, constexpr_values = convert_to_jit_arguments(sig, bound)
         for pname, dsl_type in zip(param_names, dsl_types):
@@ -1089,7 +1113,6 @@ class JitFunction:
         _attach_ktrace_config(module, has_ktrace_buf)
 
         with ir.InsertionPoint(module.body), loc:
-            backend = get_backend()
             compile_hints = CompilationContext.get_compile_hints()
             gpu_module = create_gpu_module("kernels", targets=backend.gpu_module_targets(compile_hints=compile_hints))
 
@@ -1158,15 +1181,15 @@ class JitFunction:
         if ir.Context.current is not None:
             return self.func(*args, **kwargs)
 
-        bound_self, args = self._split_self(args)
+        with self._compile_lock:
+            bound_self, args = self._split_self(args)
+            self._ensure_cache_manager()
         sig = self._sig
         bound = sig.bind(*args, **kwargs)
         bound.apply_defaults()
         effective_hints = self._effective_compile_hints()
         backend = get_backend()
-        self._backend_target = backend.target
 
-        self._ensure_cache_manager()
         self._resolve_arguments(bound.arguments)
         args_tuple = tuple(bound.arguments.values())
 
@@ -1184,8 +1207,49 @@ class JitFunction:
 
             ensure_compile_runtime_pairing_from_env(backend.target.backend)
 
+        from ..expr.ktrace_common import name_assignment_lock
+
+        tracing = effective_hints.get("ktrace", env.ktrace.enable)
+        names_lock = name_assignment_lock() if tracing else nullcontext()
+        with names_lock, _create_mlir_context() as ctx, CompilationContext.compile_hints(effective_hints):
+            # Every ordinary JIT/compile request traces before ANY artifact hit.
+            # Only an explicit CompiledFunction skips tracing on invocation.
+            traced = self._trace(ctx, sig, bound, bound_self, backend=backend, execute=execute)
+            asm, config = MlirCompiler.prepare(
+                traced.module,
+                backend=backend,
+                compile_hints=effective_hints,
+                link_libs=traced.link_libs,
+            )
+            cache_key = _artifact_cache_key(
+                asm,
+                config,
+                backend,
+                link_libs=traced.link_libs,
+                post_load_processors=traced.post_load_processors,
+            )
+            compiled_func = self._get_or_compile(cache_key, traced, config)
+            self._last_compiled = (cache_key, compiled_func)
+
+        # OUTSIDE MLIR context/locks: engine initialization and kernel launch.
+        # TODO: Frankly, this inconsistency is ugly: COMPILE_ONLY=1 returns None, while
+        # compile_only=True returns a callable, so the env var and the keyword disagree on what
+        # "compile only" means. Returning a callable here is the obvious fix, but downstream (AITER)
+        # caches treat this None as "never launch" and would dispatch a cached callable on their
+        # next call. Until they stop relying on it, we are stuck with two meanings.
+        if env.compile.compile_only and not compile_only:
+            return None
+        if not execute:
+            return self._make_compiled_function(compiled_func, backend.target, bound, None) if return_compiled else None
+        # A traced call rebuilds its adapter (well under 1% of the trace); only a
+        # CompiledFunction keeps one to skip tracing.
+        state = _build_call_state(sig, args_tuple, compiled_func)
+        result = state(args_tuple)
+        return self._make_compiled_function(compiled_func, backend.target, bound, state) if return_compiled else result
+
+    def _get_or_compile(self, cache_key, traced: _TraceResult, config: PipelineConfig) -> CompiledArtifact:
         from ..expr import ktrace as _ktrace
-        from ..expr.ktrace_common import EventNameConflict, name_assignment_lock, name_table
+        from ..expr.ktrace_common import EventNameConflict, name_table
 
         def accept_cached(artifact):
             try:
@@ -1201,25 +1265,7 @@ class JitFunction:
                 return False
             return True
 
-        tracing = effective_hints.get("ktrace", env.ktrace.enable)
-        names_lock = name_assignment_lock() if tracing else nullcontext()
-        with names_lock, _create_mlir_context() as ctx, CompilationContext.compile_hints(effective_hints):
-            # Every ordinary JIT/compile request traces before ANY artifact hit.
-            # Only an explicit CompiledFunction skips tracing on invocation.
-            traced = self._trace(ctx, sig, bound, bound_self, execute=execute)
-            asm, config = MlirCompiler.prepare(
-                traced.module,
-                backend=backend,
-                compile_hints=effective_hints,
-                link_libs=traced.link_libs,
-            )
-            cache_key = _artifact_cache_key(
-                asm,
-                config,
-                backend,
-                link_libs=traced.link_libs,
-                post_load_processors=traced.post_load_processors,
-            )
+        with self._compile_lock:
             # Artifacts with post-load callbacks are process-local. The key also distinguishes
             # the callbacks so each initialization owns its loaded module.
             dumping = env.debug.dump_ir or env.debug.dump_asm
@@ -1275,33 +1321,16 @@ class JitFunction:
                                 log().warning(f"Failed to write compile cache: {e}")
 
             self._mem_cache[cache_key] = compiled_func
-            self._last_compiled = (cache_key, compiled_func)
+            return compiled_func
 
-        # OUTSIDE MLIR context/locks: engine initialization and kernel launch.
-        # TODO: Frankly, this inconsistency is ugly: COMPILE_ONLY=1 returns None, while
-        # compile_only=True returns a callable, so the env var and the keyword disagree on what
-        # "compile only" means. Returning a callable here is the obvious fix, but downstream (AITER)
-        # caches treat this None as "never launch" and would dispatch a cached callable on their
-        # next call. Until they stop relying on it, we are stuck with two meanings.
-        if env.compile.compile_only and not compile_only:
-            return None
-        if not execute:
-            return self._make_compiled_function(cache_key, bound, None) if return_compiled else None
-        # A traced call rebuilds its adapter (well under 1% of the trace); only a
-        # CompiledFunction keeps one to skip tracing.
-        state = _build_call_state(sig, args_tuple, compiled_func)
-        result = state(args_tuple)
-        return self._make_compiled_function(cache_key, bound, state) if return_compiled else result
-
-    def _make_compiled_function(self, cache_key, bound, call_state):
+    def _make_compiled_function(self, artifact, target, bound, call_state):
         """Reuse this dispatch's cache lookup and ABI; never prepare export IR here."""
-        artifact = self._mem_cache[cache_key]
         compiled = CompiledFunction(call_state, artifact)
         if call_state is None:
             compiled._call_spec = _build_call_spec(self._sig, tuple(bound.arguments.values()))
             compiled._call_params = _call_params(self._sig)
-        compiled._backend = self._backend_target.backend
-        compiled._aot_spec, compiled._aot_error = _prepare_aot_signature(self, bound, artifact)
+        compiled._backend = target.backend
+        compiled._aot_spec, compiled._aot_error = _prepare_aot_signature(bound, artifact, target)
         return compiled
 
 
@@ -1470,15 +1499,15 @@ class CompiledFunction:
             return self._aot_compiled
 
 
-def _prepare_aot_signature(jf, bound, artifact):
+def _prepare_aot_signature(bound, artifact, target):
     """Snapshot this callable's ABI without retaining buffers or parsing IR."""
     if getattr(artifact, "_ktrace_traced", False):
         return None, (NotImplementedError, "ktrace-instrumented kernels cannot be exported to C")
     try:
         from ._aot import _snapshot_abi
 
-        abi_spec = _snapshot_abi(jf._sig, bound.arguments)
-        return (abi_spec, jf._backend_target), None
+        abi_spec = _snapshot_abi(bound.signature, bound.arguments)
+        return (abi_spec, target), None
     except Exception as exc:
         error_type = (
             type(exc) if isinstance(exc, (TypeError, ValueError, NotImplementedError, RuntimeError)) else RuntimeError
