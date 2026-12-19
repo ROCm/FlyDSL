@@ -162,12 +162,13 @@ def test_fp8_round_trip():
     assert torch.equal(d.cpu(), want.float())
 
 
-def _check_tensor_store(kernel, x, expected):
+def _check_tensor_store(kernel, x, expected, threads=None):
     n = expected.numel()
+    threads = threads or n
 
     @flyc.jit
     def launch(X: fx.Tensor, Out: fx.Tensor, stream: fx.Stream):
-        kernel(X, Out).launch(grid=(1, 1, 1), block=(n, 1, 1), stream=stream)
+        kernel(X, Out).launch(grid=(1, 1, 1), block=(threads, 1, 1), stream=stream)
 
     # Nonzero high bytes expose partial stores. The second half catches writes past the output.
     fill = 3 if expected.dtype == torch.uint8 else -3
@@ -226,3 +227,45 @@ def test_tensor_store_python_number(literal, dtype):
 
     x = torch.zeros(4, device="cuda")
     _check_tensor_store(kernel, x, torch.full_like(x, literal, dtype=dtype))
+
+
+@pytest.mark.parametrize(
+    "src_dtype, dtype, mode",
+    [
+        (torch.bfloat16, torch.bfloat16, "scale"),
+        (torch.float16, torch.float16, "scale"),
+        (torch.bfloat16, torch.bfloat16, "fragment"),
+        (torch.bfloat16, torch.bfloat16, "buffer"),
+        (torch.float32, torch.bfloat16, "copy"),
+        (torch.bfloat16, torch.float32, "copy"),
+        (torch.int32, torch.float32, "copy"),
+        (torch.float32, torch.int32, "mask"),
+    ],
+)
+def test_tensor_store_vector(src_dtype, dtype, mode):
+    @flyc.kernel
+    def kernel(X: fx.Tensor, Out: fx.Tensor):
+        if fx.const_expr(mode == "buffer"):
+            Out = fx.rocdl.make_buffer_tensor(Out)
+        i = fx.thread_idx.x
+        src = fx.slice(fx.logical_divide(X, fx.make_layout(4, 1)), (None, i))
+        dst = fx.slice(fx.logical_divide(Out, fx.make_layout(4, 1)), (None, i))
+        value = src.load()
+        if fx.const_expr(mode == "fragment"):
+            frag = fx.make_fragment_like(src)
+            frag.store(value * 0.5)
+            value = frag.load()
+        if fx.const_expr(mode in ("scale", "buffer")):
+            value = value * 0.5
+        if fx.const_expr(mode == "mask"):
+            value = value > 0.0
+        dst.store(value)
+
+    x = torch.tensor([-1.5, 0.0, 1.0, 2.5, -3.0, 0.25, 7.0, 100.0], device="cuda").to(src_dtype)
+    if mode == "mask":
+        expected = (x > 0).to(dtype)
+    elif mode == "copy":
+        expected = x.to(dtype)
+    else:
+        expected = x * 0.5
+    _check_tensor_store(kernel, x, expected, threads=x.numel() // 4)
