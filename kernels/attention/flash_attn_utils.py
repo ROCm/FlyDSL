@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
-from flydsl._mlir.dialects import fly, llvm
+from flydsl._mlir.dialects import fly, llvm, scf
 from flydsl.expr import arith, const_expr, gpu, range_constexpr, rocdl
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
@@ -2553,11 +2553,13 @@ class GenericKvGmemToLdsLoader:
             else:
                 row_idx = self.row_clamp(tile_start + row + row_offset)
             if const_expr(traits.KV_NEEDS_GUARD):
-                if row < fx.Index(traits.BLOCK_N):
+                if_op = scf.IfOp((row < fx.Index(traits.BLOCK_N)).ir_value())
+                with ir.InsertionPoint(if_op.then_block):
                     g_idx = self.global_idx(row_idx, col)
                     lds_row = row + row_offset
                     lds_idx = k_base + lds_row * traits.K_STRIDE + self.k_swizzle(lds_row, col)
                     fx.ptr_store(self.load_f16xN(ctx.k_ptr, g_idx), lds_kv + fx.Int64(lds_idx))
+                    scf.YieldOp([])
             else:
                 lds_row = row + row_offset
                 lds_idx = k_base + lds_row * traits.K_STRIDE + self.k_swizzle(lds_row, col)
@@ -2576,7 +2578,13 @@ class GenericKvGmemToLdsLoader:
         for batch in range_constexpr(traits.NUM_BATCHES_KV):
             row_offset = batch * traits.ROWS_PER_BATCH_LOAD
             if const_expr(traits.PAGED):
-                row_idx = pid * fx.Index(traits.PAGE_SIZE) + ctx.load_row_in_batch + row_offset
+                if const_expr(traits.KV_NEEDS_GUARD):
+                    safe_row = (ctx.load_row_in_batch < fx.Index(traits.BLOCK_N)).select(
+                        ctx.load_row_in_batch, fx.Index(0)
+                    )
+                    row_idx = pid * fx.Index(traits.PAGE_SIZE) + safe_row + row_offset
+                else:
+                    row_idx = pid * fx.Index(traits.PAGE_SIZE) + ctx.load_row_in_batch + row_offset
             else:
                 row_idx = self.row_clamp(tile_start + ctx.load_row_in_batch + row_offset)
             vecs.append(self.load_f16xN(ctx.k_ptr, self.global_idx(row_idx, ctx.load_col_base)))
@@ -2589,10 +2597,12 @@ class GenericKvGmemToLdsLoader:
         for batch in range_constexpr(traits.NUM_BATCHES_KV):
             row_offset = batch * traits.ROWS_PER_BATCH_LOAD
             if const_expr(traits.KV_NEEDS_GUARD):
-                if ctx.load_row_in_batch < fx.Index(traits.BLOCK_N):
+                if_op = scf.IfOp((ctx.load_row_in_batch < fx.Index(traits.BLOCK_N)).ir_value())
+                with ir.InsertionPoint(if_op.then_block):
                     lds_row = ctx.load_row_in_batch + row_offset
                     lds_idx = k_base + lds_row * traits.K_STRIDE + self.k_swizzle(lds_row, ctx.load_col_base)
                     fx.ptr_store(vecs[batch], ctx.lds_kv + fx.Int64(lds_idx))
+                    scf.YieldOp([])
             else:
                 lds_row = ctx.load_row_in_batch + row_offset
                 lds_idx = k_base + lds_row * traits.K_STRIDE + self.k_swizzle(lds_row, ctx.load_col_base)
@@ -2627,9 +2637,11 @@ class GenericKvGmemToLdsLoader:
             else:
                 row_idx = self.row_clamp(tile_start + row + row_offset)
             if const_expr(traits.KV_NEEDS_GUARD):
-                if row < fx.Index(traits.BLOCK_N):
+                if_op = scf.IfOp((row < fx.Index(traits.BLOCK_N)).ir_value())
+                with ir.InsertionPoint(if_op.then_block):
                     g_idx = self.global_idx(row_idx, col)
                     self._v_store_to_lds(v_base, row + row_offset, self.load_f16xN(ctx.v_ptr, g_idx))
+                    scf.YieldOp([])
             else:
                 lds_row = row + row_offset
                 if const_expr(traits.KV_VECTORIZED):
@@ -2659,7 +2671,13 @@ class GenericKvGmemToLdsLoader:
         for batch in range_constexpr(traits.NUM_BATCHES_KV):
             row_offset = batch * traits.ROWS_PER_BATCH_LOAD
             if const_expr(traits.PAGED):
-                row_idx = pid * fx.Index(traits.PAGE_SIZE) + ctx.load_row_in_batch + row_offset
+                if const_expr(traits.KV_NEEDS_GUARD):
+                    safe_row = (ctx.load_row_in_batch < fx.Index(traits.BLOCK_N)).select(
+                        ctx.load_row_in_batch, fx.Index(0)
+                    )
+                    row_idx = pid * fx.Index(traits.PAGE_SIZE) + safe_row + row_offset
+                else:
+                    row_idx = pid * fx.Index(traits.PAGE_SIZE) + ctx.load_row_in_batch + row_offset
             else:
                 row_idx = self.row_clamp(tile_start + ctx.load_row_in_batch + row_offset)
             vecs.append(self.load_f16xN(ctx.v_ptr, self.global_idx(row_idx, ctx.load_col_base)))
@@ -2686,8 +2704,10 @@ class GenericKvGmemToLdsLoader:
         for batch in range_constexpr(traits.NUM_BATCHES_KV):
             row_offset = batch * traits.ROWS_PER_BATCH_LOAD
             if const_expr(traits.KV_NEEDS_GUARD):
-                if ctx.load_row_in_batch < fx.Index(traits.BLOCK_N):
+                if_op = scf.IfOp((ctx.load_row_in_batch < fx.Index(traits.BLOCK_N)).ir_value())
+                with ir.InsertionPoint(if_op.then_block):
                     self._v_store_to_lds(v_base, ctx.load_row_in_batch + row_offset, vecs[batch])
+                    scf.YieldOp([])
             else:
                 self._v_store_to_lds(v_base, ctx.load_row_in_batch + row_offset, vecs[batch])
 
