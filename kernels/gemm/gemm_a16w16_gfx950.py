@@ -11,6 +11,7 @@ import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.runtime.device import SMEM_CAPACITY_MAP, get_rocm_arch
+from kernels.common.utils import align_up, cdiv
 
 from .gemm_a16w16_gfx950_utils import (
     GFX950_DMA_BYTES,
@@ -1309,6 +1310,52 @@ def get_split_k_buffers(stream, device):
     return semaphore, signal
 
 
+@functools.lru_cache(maxsize=None)
+def _num_cu(device):
+    return torch.cuda.get_device_properties(device).multi_processor_count
+
+
+def select_default_launch(m: int, n: int, k: int, num_cu: int, arch: str) -> dict:
+    """Launch overrides for a call that names none; {} keeps the 256x256 default."""
+    if arch != "gfx950":
+        return {}
+    k_tiles = k // 64
+    hti_ok = k_tiles >= 2 and k_tiles % 2 == 0
+    min_tiles = 5 * num_cu // 8
+    if m < 32 and cdiv(n, 256) > num_cu // 2 and hti_ok:
+        return {}
+    group_m = 0
+    if n <= 128:
+        block_n = min(128, align_up(n, 32))
+        if block_n == 128 and cdiv(m, 128) >= num_cu:
+            block_m, stages, m_waves, n_waves = 128, 3, 2, 2
+        elif cdiv(m, 64) >= num_cu:
+            block_m, stages, m_waves, n_waves = 64, 4, 2, 2
+        else:
+            block_m, stages, m_waves, n_waves = 32, 6, 2, 2
+    elif m <= 640 or n <= 512:
+        if cdiv(m, 128) * cdiv(n, 128) >= min_tiles:
+            block_m, block_n, stages, m_waves, n_waves = 128, 128, 4, 4, 2
+        elif cdiv(m, 64) * cdiv(n, 128) >= min_tiles:
+            block_m, block_n, stages, m_waves, n_waves = 64, 128, 4, 2, 4
+        else:
+            block_m, block_n, stages, m_waves, n_waves = 64, 64, 5, 2, 2
+    elif cdiv(m, 256) * cdiv(n, 256) >= min_tiles and hti_ok:
+        return {}
+    else:
+        block_m, block_n, stages, m_waves, n_waves, group_m = 128, 256, 3, 2, 4, 4
+    return {
+        "block_m": block_m,
+        "block_n": block_n,
+        # assert_no_k_tail needs at least stages - 1 K tiles.
+        "stages": min(stages, k_tiles + 1),
+        "m_waves": m_waves,
+        "n_waves": n_waves,
+        "group_m": group_m,
+        "use_half_tile_interleaved": False,
+    }
+
+
 def _dynamic_tensor_arg(tensor, leading_dim):
     return flyc.from_dlpack(tensor).mark_layout_dynamic(leading_dim=leading_dim)
 
@@ -1434,6 +1481,8 @@ def gemm_a16w16(
     kwargs["in_dtype_id"] = GEMM_A16W16_DTYPE_FP16 if a.dtype is torch.float16 else GEMM_A16W16_DTYPE_BF16
     kwargs["out_dtype_id"] = GEMM_A16W16_DTYPE_FP32 if out.dtype is torch.float32 else kwargs["in_dtype_id"]
     kwargs["has_bias"] = False if bias is None else True
+    if not user_kwargs and bias is None and out_dtype == a.dtype and layout in ("nt", "nn"):
+        kwargs.update(select_default_launch(m, n, k, _num_cu(device), get_rocm_arch()))
     split_k = kwargs["split_k"]
     assert_no_k_tail(k, kwargs)
 
