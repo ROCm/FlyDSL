@@ -1292,6 +1292,15 @@ class Pointer(BuiltinDslType):
 class Tensor(BuiltinDslType):
     """A layout over an iterator: a ``Pointer`` to memory or registers, or a base coordinate (a coordinate tensor)."""
 
+    _dtype = None
+
+    @classmethod
+    def __construct_from_ir_values__(cls, values, exemplar=None):
+        tensor = cls(values[0])
+        if isinstance(exemplar, cls) and exemplar._dtype is not None and tensor.type == exemplar.type:
+            tensor._dtype = exemplar._dtype
+        return tensor
+
     @property
     def element_type(self) -> type[Numeric]:
         """The element type, the same as ``dtype``.
@@ -1300,6 +1309,8 @@ class Tensor(BuiltinDslType):
         """
         if isinstance(self.type, CoordTensorType):
             raise TypeError("CoordTensor doesn't have an element type")
+        if self._dtype is not None:
+            return self._dtype
         return Numeric.from_ir_type(self.type.element_type)
 
     @property

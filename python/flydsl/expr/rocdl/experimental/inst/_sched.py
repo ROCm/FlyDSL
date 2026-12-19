@@ -52,6 +52,7 @@ or an if-else flow blocks several times longer.
 import ast
 import linecache
 import sys
+from contextvars import ContextVar
 
 from ....._mlir import ir
 from ....._mlir._mlir_libs._mlir import globals as _mlir_globals
@@ -68,7 +69,7 @@ _BARRIER = "rocdl.sched.barrier"
 # Frames of user code kept in a traceback location; the block's frame lies within the innermost few.
 _TRACEBACK_DEPTH = 64
 
-_open = None  # the open ScheduleRegion
+_open = ContextVar("open_schedule_region", default=None)
 
 
 def _mask(names):
@@ -142,34 +143,55 @@ class ScheduleRegion:
         self.force = force
 
     def __enter__(self):
-        global _open
-        if _open is not None:
+        if _open.get() is not None:
             raise RuntimeError("ScheduleRegion: regions do not nest")
-        if self.priority is not None:
-            _set_priority(self.priority, self.max_priority)
+        region = _ActiveRegion(self, sys._getframe(1))
+        region.token = _open.set(region)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        region = _open.get()
+        _open.reset(region.token)
+        region.close(exc_type, exc, tb)
+
+
+class _ActiveRegion:
+    """Per-entry state, even when concurrent traces reuse a ScheduleRegion."""
+
+    def __init__(self, config, frame):
+        self.force = config.force
+        self.priority = config.priority
+        if self.force:
+            self._file, self._statements = _statements(frame)
         self._block = ir.InsertionPoint.current.block
+        if self.priority is not None:
+            _set_priority(self.priority, config.max_priority)
         self._entry = _rocdl.SchedBarrier(_mask("none"))
         self._emitted = {_GROUP_BARRIER: 0, _BARRIER: 0}  # barriers the region has in the block
         self._span = None  # (block, closing wall or None) of the open span of explicit VALUs
         if self.force:
-            self._file, self._statements = _statements(sys._getframe(1))
             _mlir_globals.register_traceback_file_exclusion(_FLYDSL_PKG_ROOT)
             self._tracebacks = ir.loc_tracebacks(
                 max_depth=_TRACEBACK_DEPTH, on_explicit_actn=ir.OnExplicitAction.USE_TRACEBACK
             )
             self._tracebacks.__enter__()
-        _open = self
-        return self
 
-    def __exit__(self, exc_type, exc, tb):
-        global _open
-        _open = None
+    def close(self, exc_type, exc, tb):
         if self.force:
-            self._tracebacks.__exit__(None, None, None)
-        if exc_type is not None:
-            return
+            self._tracebacks.__exit__(exc_type, exc, tb)
         if ir.InsertionPoint.current.block != self._block:
+            if exc_type is not None:
+                return
             raise RuntimeError("ScheduleRegion: the block ends in another block than it started")
+        try:
+            if exc_type is None:
+                self._finish()
+        finally:
+            _rocdl.SchedBarrier(_mask("none"))
+            if self.priority is not None:
+                _rocdl.s_setprio(0)
+
+    def _finish(self):
         found = dict.fromkeys(self._emitted, 0)
         ops = [op.operation for op in self._block.operations]
         ops = ops[ops.index(self._entry.operation) + 1 :]
@@ -180,9 +202,6 @@ class ScheduleRegion:
                 raise RuntimeError(f"ScheduleRegion: '{name}' in the region; the region already orders it")
         if self.force:
             self._split(ops)
-        _rocdl.SchedBarrier(_mask("none"))
-        if self.priority is not None:
-            _rocdl.s_setprio(0)
 
     def _wall(self):
         """``sched_barrier(salu)``: only SALU crosses it."""
@@ -263,28 +282,30 @@ def _count(op, found):
 def check(instr):
     """Before ``instr`` is built in the open region (if any): an ordered instruction ends the span of explicit VALUs,
     and the first explicit VALU after it opens one with a wall."""
-    if _open is None or _open.force or instr.sched is None:
+    region = _open.get()
+    if region is None or region.force or instr.sched is None:
         return
     if instr.sched != "valu":
-        _open._span = None
+        region._span = None
         return
     block = ir.InsertionPoint.current.block
-    if _open._span is None or _open._span[0] != block:
-        _open._wall()
-        _open._span = (block, None)
+    if region._span is None or region._span[0] != block:
+        region._wall()
+        region._span = (block, None)
 
 
 def order(instr):
     """After ``instr`` is built in the open region (if any): a group barrier after an ordered instruction; after an
     explicit VALU, the wall that closes its span, in place of the previous one."""
-    if _open is None or _open.force or instr.sched is None:
+    region = _open.get()
+    if region is None or region.force or instr.sched is None:
         return
     if instr.sched != "valu":
         _rocdl.SchedGroupBarrier(_mask(instr.sched), 1, _GROUP_ID)
-        _open._emitted[_GROUP_BARRIER] += 1
+        region._emitted[_GROUP_BARRIER] += 1
         return
-    block, wall = _open._span
+    block, wall = region._span
     if wall is not None:
         wall.operation.erase()
-        _open._emitted[_BARRIER] -= 1
-    _open._span = (block, _open._wall())
+        region._emitted[_BARRIER] -= 1
+    region._span = (block, region._wall())

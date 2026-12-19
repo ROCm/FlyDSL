@@ -20,9 +20,9 @@ from enum import IntEnum
 
 from ....._mlir import ir
 from ....._mlir.dialects import _rocdl_ops_gen as _ods_gen
-from ....._mlir.dialects import llvm
+from ....._mlir.dialects import arith, fly_rocdl, llvm
 from ....meta import dsl_loc_tracing
-from ....numeric import Numeric
+from ....numeric import Integer, Numeric
 from ....typing import Pointer, Tensor, Vector, as_ir_value
 from ....utils.arith import constant, unwrap
 from . import _sched
@@ -91,7 +91,12 @@ def bit_width(ty: ir.Type) -> int | None:
 
 
 def _bitcast(value, ty):
-    return value if value.type == ty else llvm.bitcast(ty, value)
+    if value.type == ty:
+        return value
+    # Narrow scalar floats (e.g. f8E4M3FN) are not LLVM dialect types.
+    if not isinstance(value.type, ir.VectorType) and not isinstance(ty, ir.VectorType):
+        return arith.bitcast(ty, value)
+    return llvm.bitcast(ty, value)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -241,7 +246,11 @@ def _immediate(spec: Imm, value, what):
     """The Python value or attribute to pass to the ODS builder for an immediate."""
     value = _static(value, what)
     if isinstance(value, ir.Attribute):
-        return value
+        if spec.kind not in ("i16", "i32"):
+            return value
+        if not isinstance(value, ir.IntegerAttr):
+            raise TypeError(f"{what} must be an integer, got {value}")
+        value = value.value
     if spec.kind in ENUMS:
         if isinstance(value, int) and spec.values is not None and value not in spec.values:
             raise ValueError(f"{what} must be one of {sorted(spec.values)}, got {value}")
@@ -253,6 +262,8 @@ def _immediate(spec: Imm, value, what):
     if spec.kind == "bool":
         return bool(value)
     if spec.values is not None and value not in spec.values:
+        if isinstance(spec.values, range) and spec.values.step == 1:
+            raise ValueError(f"{what} must be in [{spec.values.start}, {spec.values.stop - 1}], got {value}")
         raise ValueError(f"{what} must be one of {sorted(spec.values)}, got {value}")
     if spec.operand:
         return unwrap(constant(int(value), type=ir.IntegerType.get_signless(32)))
@@ -263,12 +274,22 @@ def _immediate(spec: Imm, value, what):
 # Operands and results
 
 
+def _check_signed(value, what):
+    # Integer MFMA operands and accumulators are signed. Once unwrapped,
+    # both signed and unsigned DSL values have the same signless MLIR type.
+    dtype = value.dtype if isinstance(value, (Tensor, Vector)) else type(value)
+    if issubclass(dtype, Integer) and not dtype.signed:
+        raise TypeError(f"{what} must be signed, got {dtype.__name__}")
+
+
 def _operand(value, types, what, *, exact=False):
     """Convert ``value`` to an ``ir.Value`` of one of ``types`` (``None``: any type).
 
     ``exact``: the value must have one of ``types``; otherwise a value of another type with the same bit width is
     bitcast. Returns ``(value, type before any bitcast)``.
     """
+    if exact:
+        _check_signed(value, what)
     if isinstance(value, Pointer):
         if types is not None and any(str(t) == "!llvm.ptr<8>" for t in types):
             from ...universal import get_buffer_rsrc
@@ -421,6 +442,8 @@ class Instruction:
                         f"{self.__name__}: out must hold {bit_width(native)} bits like {native}, "
                         f"got a tensor of {values['dtype']}"
                     )
+            if self.exact_operands:
+                _check_signed(out, f"{self.__name__}: out")
         for a in self.args:
             if isinstance(values[a.name], Tensor) and not _is_pointer(a):
                 fragment = values[a.name].load()
@@ -437,6 +460,12 @@ class Instruction:
             value, src_ty = _operand(raw, types, what, exact=self.exact_operands)
             ods_kwargs[a.ods] = a.to_op(value)
             given[a.name] = (_dsl_class(values[a.name]), src_ty)
+        if isinstance(values.get("rsrc"), Pointer):
+            # Include the pointer displacement in bounds checking. For DMA the
+            # immediate also shifts the LDS destination, so only adjust voffset.
+            key = "voffset" if "voffset" in ods_kwargs else "offset"
+            displacement = fly_rocdl.get_buffer_byte_offset(values["rsrc"])
+            ods_kwargs[key] = arith.addi(ods_kwargs[key], displacement)
         for i in self.imms:
             value = values[i.name] if i.fixed is None else i.fixed(values) if callable(i.fixed) else i.fixed
             v = _immediate(i, value, f"{self.__name__}: '{i.name}'")

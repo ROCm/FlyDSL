@@ -607,6 +607,22 @@ public:
   }
 };
 
+class GetBufferByteOffsetOpLowering : public OpConversionPattern<fly_rocdl::GetBufferByteOffsetOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult matchAndRewrite(fly_rocdl::GetBufferByteOffsetOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    auto ptrTy = dyn_cast<fly::PointerType>(op.getPtr().getType());
+    if (!ptrTy || !isTargetAddressSpace<BufferDescAddressAttr>(ptrTy.getAddressSpace()))
+      return rewriter.notifyMatchFailure(op, "expected a buffer_desc address space pointer");
+
+    BufferFatPtr bp(ptrTy, adaptor.getPtr());
+    rewriter.replaceOp(op, bp.swizzleByteOffset(rewriter, op.getLoc()));
+    return success();
+  }
+};
+
 class AddOffsetOpLowering : public OpConversionPattern<AddOffsetOp> {
 public:
   AddOffsetOpLowering(const TypeConverter &typeConverter, MLIRContext *context)
@@ -1463,7 +1479,7 @@ public:
     patterns.add<MakePtrOpLowering, GetDynSharedOpLowering>(typeConverter, context);
     patterns.add<IntToPtrOpLowering, PtrToIntOpLowering>(typeConverter, context);
     patterns.add<ToLLVMPtrOpLowering>(typeConverter, context);
-    patterns.add<GetBufferRsrcOpLowering>(typeConverter, context);
+    patterns.add<GetBufferRsrcOpLowering, GetBufferByteOffsetOpLowering>(typeConverter, context);
     patterns.add<AddOffsetOpLowering>(typeConverter, context);
 
     for (auto name : {StaticOp::getOperationName(), MakeIntTupleOp::getOperationName(),
