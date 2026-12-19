@@ -20,7 +20,7 @@ from enum import IntEnum
 
 from ....._mlir import ir
 from ....._mlir.dialects import _rocdl_ops_gen as _ods_gen
-from ....._mlir.dialects import llvm
+from ....._mlir.dialects import arith, vector
 from ....meta import dsl_loc_tracing
 from ....numeric import Numeric
 from ....typing import Pointer, Tensor, Vector, as_ir_value
@@ -91,7 +91,20 @@ def bit_width(ty: ir.Type) -> int | None:
 
 
 def _bitcast(value, ty):
-    return value if value.type == ty else llvm.bitcast(ty, value)
+    src_ty = value.type
+    if src_ty == ty:
+        return value
+    src_vec = isinstance(src_ty, ir.VectorType)
+    dst_vec = isinstance(ty, ir.VectorType)
+    if src_vec and dst_vec:
+        return vector.bitcast(ty, value)
+    if not src_vec and not dst_vec:
+        return arith.bitcast(ty, value)
+    if not src_vec:
+        vec1 = vector.from_elements(ir.VectorType.get([1], src_ty), [value])
+        return vector.bitcast(ty, vec1)
+    vec1 = vector.bitcast(ir.VectorType.get([1], ty), value)
+    return vector.extract(vec1, static_position=[0], dynamic_position=[])
 
 
 # ---------------------------------------------------------------------------------------------------------------------
