@@ -172,6 +172,11 @@ bytes the JIT loads, for example an HSACO ELF on ROCm. Use it to inspect
 register, LDS, or ISA properties of a kernel instead of parsing the printed IR,
 whose format keywords are not a stable interface.
 
+``CompiledFunction.assembly()`` returns the assembly text those code objects were assembled from, with the
+same keys. It is the text of the compile that produced the object, not a second code generation. It raises
+``RuntimeError`` for an object the compiler did not assemble itself (a build without in-process LLD) or one
+that was replaced after the compile.
+
 The same compiled specialization can be exported as a position-independent
 host object with a generated C header:
 

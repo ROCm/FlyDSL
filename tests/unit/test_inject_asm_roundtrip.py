@@ -103,6 +103,6 @@ def test_prepare_edit_run(tmp_path):
     torch.testing.assert_close(torch.load(out), torch.zeros_like(reference), rtol=0, atol=0)
 
     # run uses RUN_ONLY: a changed cache key is an error, not a silent recompile.
-    proc = _tool("run", ws, FLYDSL_COMPILE_OPT_LEVEL="1")  # part of the key; prepare ran at the default
+    proc = _tool("run", ws, FLYDSL_DEBUG_ENABLE_DEBUG_INFO="1")  # part of the key; prepare ran at the default
     assert proc.returncode != 0
     assert "no usable AOT cache" in proc.stderr

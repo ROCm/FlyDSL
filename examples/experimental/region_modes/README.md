@@ -1,0 +1,43 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 FlyDSL Project Contributors -->
+
+# Region modes: examples
+
+Region modes are experimental; they run on gfx942 and compile for gfx950. The reference, with the build they
+need: [`docs/experimental/region_modes.md`](../../../docs/experimental/region_modes.md).
+
+| File | Shows | What you see when you run it |
+| --- | --- | --- |
+| `01-written_order.py` | direct `fx.copy` and `fx.gemm` calls in a manual region, plus an `"auto"` build | moving an independent load across an MFMA changes the manual listing; both written schedules compute the same tile |
+| `02-gemm_hot_loop.py` | the hot loop of `examples/04-preshuffle_gemm.py` as a schedule table: manual regions, placed fragments, the report | the instructions of the loop body are the steps of the table, the memory accesses and the A and B operands of the MFMAs on their placed registers, and every wait is the compiler's; the last two stages, behind the loop, are a second manual region, `tail`, checked against the same table |
+| `03-hints_to_manual.py` | a loop with scheduler hints (`fx.rocdl.sched_*`) migrated to a manual region; the two forms compared at compile level | one line per form: both have the same loads and MFMAs, the manual loop body is in the order of the table, and it is longer than the hinted one: the loop-invariant arithmetic stays in the loop, and the compiler adds two copies |
+
+## Running them
+
+From the repository root, with FlyDSL importable as for the other examples:
+
+```bash
+python3 examples/experimental/region_modes/01-written_order.py
+python3 -m pytest tests/unit/test_region_examples.py -k gfx950
+```
+
+Each script first compiles its kernels without launching them, prints the lines to look at and asserts what it
+shows: a claim that does not hold ends the script with an `AssertionError`. The target is the one FlyDSL
+resolves, `FLYDSL_GPU_ARCH` when it is set, else the device. Where no device is visible the script ends after
+that part with `No device: compiled only.`: everything it shows was checked, and no kernel ran. With a device
+it then runs the kernels, compares their output with a reference computed in torch, and ends with
+`Result correct: True`. `tests/unit/test_region_examples.py` runs the compile part for gfx942 and gfx950
+(`-k gfx950` above selects the second), and `scripts/run_tests.sh` runs the scripts on a gfx942 device. Set
+`FLYDSL_GPU_ARCH` to a target other than the visible device's only on a machine with no visible device: with a
+device the script launches what it compiled.
+
+## What each part of the API is shown in
+
+| Part | Example |
+| --- | --- |
+| `mode="auto"` | 01 (compile hint), 03 |
+| `mode="manual"` | 01, 02, 03 |
+| `reg.register_place` | 02 |
+| scheduler hints migrated to a manual region | 03 |
+| the region report | 01 (order and listing), 02 (rows and listing), 03 (counts and copies) |
+| `fx.const_expr` (Python that runs while the kernel is traced) | 01, 02 |

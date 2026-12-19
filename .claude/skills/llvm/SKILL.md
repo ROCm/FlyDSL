@@ -118,8 +118,15 @@ ls $FLYDSL_DUMP_DIR/*/            # expect ~18 files, 00_origin.mlir .. 17_final
 | `compile_hints` → attribute path | `rocdl.waves_per_eu` → `"amdgpu-waves-per-eu"` | **live** |
 | `compile_hints` → `opts=` CLI path | `gpu-module-to-binary{opts="..."}` | ⚠ **DEAD on AMD** |
 | `llvm_options` | LLVM `cl::opt` set in-process (or argv in external mode) | **live** |
-| `kernel_attrs` / `value_attrs` | any MLIR attr on `gpu.func`, incl. raw `passthrough` | **live** |
+| `kernel_attrs` / `value_attrs` | any MLIR attr on `gpu.func`, incl. `llvm.passthrough` (a bare `passthrough` is dropped, with a warning) | **live** |
 | ROCDL intrinsics | `llvm.amdgcn.sched.*`, `s_setprio`, `s_waitcnt` | **live** |
+
+Two checks make a hint that would do nothing a message:
+
+- A `compile_hints` key that the compiler does not read is a `ValueError` that lists the keys it reads (and the nearest
+  one, if there is one). Fix: use one of those keys, or drop the entry.
+- A bare `passthrough` value attribute warns: only `llvm.passthrough` reaches the code generator. Fix: write
+  `llvm.passthrough`.
 
 ⚠ **The `opts=` lane is discarded on AMD.** `TargetOptions::tokenizeCmdOptions()`
 is called only by the XeVM and NVVM targets; ROCDL never calls it, and
@@ -143,11 +150,12 @@ the `rocdl.waves_per_eu` MLIR attribute. `maxnreg` had no such second path — s
 | `unsafe_fp_math` | `unsafe_math` flag of the `#rocdl.target` only | truthiness | ⚠ target flag only — **no** op flags |
 | `fastmath` | explicit fastmath flags on traced ops | normalised | `fadd fast float` in IR |
 | `llvm_options` | arbitrary LLVM `cl::opt`s | type dispatch | ISA diff |
+| `region_mode` | `"manual"` → `"amdgpu-fly-region-mode"="manual"` on kernel entries **+** the `amdgpu-fly-region-modes` `cl::opt`, set around the compile and required (the compile raises on an LLVM without it); `"auto"` (default) adds nothing | `"auto"` / `"manual"` for the kernel, or per region in the grammar of `FLYDSL_REGION_MODE` (`"*=auto,mma=manual"`); else raises | grep `*_llvm_ir.ll`; disassemble `binaries()` |
 
-⚠ **The dict is un-whitelisted.** There is no key whitelist and no unknown-key
-error. A typo is ignored by every consumer **but still rides the JIT cache key**,
-so you get a genuine recompile that behaves exactly like no hint. This is the
-single most likely way to conclude a knob "does not work".
+A key outside this table is refused: the compile raises `ValueError: unknown compile hint
+'<key>' (did you mean ...?)` and lists the keys it reads. A key in the table can still do
+nothing for a given kernel (a target flag the kernel's ops ignore, a value equal to the
+default), so verify every hint in the IR or the ISA (Step 7).
 
 `fast_fp_math` and `unsafe_fp_math` are **not** a symmetric pair: the first also
 seeds ambient tracing fastmath, the second does not.
@@ -222,9 +230,9 @@ After an assertion passes, **repeat it with a deliberately misspelled key**:
 CompilationContext.compile_hints({"waves_per_eU": 4})   # note the typo
 ```
 
-The assertion **must now fail**. If it still passes, your instrument is dead —
-stop and fix that before recording any result. An un-whitelisted hint dict makes
-this failure silent by default (§4).
+The compile **must now fail** with `ValueError: unknown compile hint 'waves_per_eU'`
+(§4). Then repeat the run without the hint: the assertion **must now fail**. If it
+still passes, your instrument is dead — stop and fix that before recording any result.
 
 ### Replaying just the LLVM half
 
@@ -259,8 +267,7 @@ Each was verified by running `llc` against the pinned LLVM. Do not reach for the
 | `amdgpu-expert-scheduling-mode` on gfx942 | **Gate is false.** `hasExpertSchedulingMode()` is `>= GFX12`. [measured] toggling it changes nothing on gfx942/gfx950 while visibly changing gfx1250 codegen. On gfx12 it is also *additive* — it raises waitcnt count and enters hardware SCHED_MODE 2, not a free win. | removed from the gfx942 path |
 | `FLYDSL_LLVM_ENABLE_POST_MISChed` | **Casing typo**, one occurrence tree-wide; the natural `..._MISCHED` spelling did nothing. Benign by accident: the default matched intent. | spelling fixed |
 
-Also note `FLYDSL_COMPILE_OPT_LEVEL` is validated and folded into the cache key
-but has **zero consumers** — `RocmBackend.gpu_module_targets` hard-codes `O = 2`.
+Also note `FLYDSL_COMPILE_OPT_LEVEL` has **zero consumers**: it is not in the cache key and a set value warns once — `RocmBackend.gpu_module_targets` hard-codes `O = 2`.
 
 ## Step 9 — Failure-mode taxonomy
 

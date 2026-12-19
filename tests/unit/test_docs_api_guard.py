@@ -107,3 +107,14 @@ def test_file_line_citation_is_not_a_path():
 def test_existing_path_passes_and_missing_path_fails():
     assert _check_paths(_P(), "See `scripts/check_docs_api.py`.") == []
     assert len(_check_paths(_P(), "See `scripts/no_such_file_here.py`.")) == 1
+
+
+def test_a_module_that_exports_its_own_name_is_walked_once(tmp_path):
+    """Only a package's names can be its submodules: ``mod.py`` exporting ``mod`` is no module ``mod.mod``."""
+    from scripts.list_stable_apis import _collect_namespace_exports
+
+    module = tmp_path / "mod.py"
+    module.write_text('__all__ = ["mod"]\n')
+    paths = set()
+    _collect_namespace_exports(module, "flydsl.mod", paths, set())
+    assert paths == {"flydsl.mod", "flydsl.mod.mod"}

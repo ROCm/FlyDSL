@@ -44,6 +44,19 @@
         "upstream_status": "merged upstream as cac3cc283676 and cfc479d87d4e but not in pin e2ce52c885; drop when the pin passes cfc479d87d4e"
       }
     ],
-    "extensions": []
+    "extensions": [
+      {
+        "switch": ["-amdgpu-fly-region-modes", "attr amdgpu-fly-region-mode=manual", "attr amdgpu-fly-regions=manual|auto", "intrinsic llvm.amdgcn.fly.region.begin / llvm.amdgcn.fly.region.end"],
+        "file": "fly-region-modes.patch",
+        "description": "Region modes. With -amdgpu-fly-region-modes (default off), code in manual mode keeps the instruction order it is written in: a function with \"amdgpu-fly-region-mode\"=\"manual\", or a manual region between llvm.amdgcn.fly.region.begin / .end (ROCDL ops rocdl.fly.region.begin / .end) in a function with \"amdgpu-fly-regions\". The schedulers get chain edges between its instructions, the IGLP pipeline is skipped, MachineLICM, sinking, rematerialization by sinking and MachineCSE's partial redundancy elimination (new hook TargetInstrInfo::shouldPRE) leave its instructions in place, loads and stores are not merged or put together by selection, its VALU instructions are not paired into dual-issue instructions, a barrier written in it is kept in a work-group of one wave, and a preparation pass fences its loops against IR LICM, unrolling and vectorization, keeps register placements (llvm.amdgcn.sched.vgpr / .sgpr / .agpr) where they are written and tags its instructions. Markers are scheduling boundaries; a region may cover several blocks and hold other regions. Folding, CSE, dead-code elimination, waits and hazard padding are unchanged. -amdgpu-fly-manual-fences and -amdgpu-fly-region-tags turn single mechanisms off for tests. Without -amdgpu-fly-region-modes the attributes and markers change nothing and no pass is added.",
+        "upstream_status": "FlyDSL-specific, not for upstream"
+      },
+      {
+        "switch": ["-amdgpu-fly-region-modes", "-amdgpu-fly-region-report=<prefix>"],
+        "file": "fly-region-check.patch",
+        "description": "The region checker; needs fly-region-modes.patch. With -amdgpu-fly-region-modes a pass records the order of manual-mode code and of every region after instruction selection, and with -amdgpu-fly-region-report=<prefix> a pass that runs last before emission writes <prefix><function>.json: per region or manual-mode block the emitted listing, the order compared with the order after selection (removed, moved out, reordered, duplicated, created), waits and nops with their origin, scheduling hints inside manual-mode code, loops that lost their fence, and ops that a pass moved out of the region or loop they were written in. A load or store that selection builds again under the tag of another instruction keeps the tag of the access it stands for (moved behind a later op is a violation, merged or dropped is removed), and the report lists the loads and stores per region and kind and the kernel's occupancy. The checker never fails the compile.",
+        "upstream_status": "FlyDSL-specific, not for upstream"
+      }
+    ]
   }
 }

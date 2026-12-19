@@ -249,7 +249,9 @@ def _collect_namespace_exports(
         child_public_path = f"{public_path}.{name}"
         _add_path(paths, child_public_path)
 
-        child_module = _module_file(module_dir, name)
+        # Only a package's names can be its submodules: a module exporting a name of its own, as a function
+        # named like its file does, would otherwise walk into itself without end.
+        child_module = _module_file(module_dir, name) if module_file.name == "__init__.py" else None
         if child_module is not None:
             _collect_namespace_exports(child_module, child_public_path, paths, seen, exclude_experimental)
 

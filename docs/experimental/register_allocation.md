@@ -23,7 +23,7 @@ from flydsl.experimental import register_allocation as reg
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `reg.RegisterAllocator(register_class, start_idx)`          | Allocates new register memory in `register_class`, from `start_idx` upward                         |
 | `reg.register_place(storage, register_class, *, start_idx)` | Places register memory created elsewhere, such as MMA fragments                                    |
-| `reg.register_value(value, register_class, *, start_idx)`   | Returns an SSA value, such as a `Numeric` or a `Vector`, placed in `register_class`                |
+| `reg.register_value(value, register_class, *, start_idx)`   | Returns an SSA value (a `Numeric`, a `Vector`) or a buffer resource, placed in `register_class`    |
 | `register_class[n](value)`, `register_class[a:b](value)`    | `register_value` at `a`, for a value of at most `b - a` registers; `[n]` is `[n:n+1]`              |
 | `reg.rocdl.SGPR32`, `.VGPR32`, `.AGPR32`                    | The AMDGPU register classes; numbers are the ISA `sN`, `vN`, `aN`                                  |
 | `reg.RegisterClass(target, name, register_bits)`            | Any LLVM register class by name and member width, such as `RegisterClass("amdgcn", "VGPR_32", 32)` |
@@ -153,6 +153,29 @@ The instructions that compute the value are chosen as without placement; when on
 other registers, its result is copied into the requested ones. In particular, placing the value read
 from an MMA fragment (`frag.load()`) does not make the MMAs accumulate there: place the fragment
 itself with `register_place` for that.
+
+### Placing a buffer resource
+
+A buffer tensor (`fx.rocdl.make_buffer_tensor`) reads and writes through a buffer resource, four
+32-bit words that every `buffer_load` and `buffer_store` names as `s[n:n+3]`. `register_value`
+places it: pass the buffer tensor, or its buffer-descriptor pointer, and use what is returned.
+
+```python
+gA = reg.rocdl.SGPR32[36:40](fx.rocdl.make_buffer_tensor(A))  # resource of gA in s36-s39
+gB = reg.register_value(fx.rocdl.make_buffer_tensor(B), reg.rocdl.SGPR32, start_idx=40)  # s40-s43
+```
+
+Every `fx.copy` through the returned tensor, and through tensors made from it (slices, divides,
+partitions), loads and stores with the placed registers, whatever the order in which the resources
+are created and whatever other code is in front of a loop. The tensor passed in still refers to the
+unplaced resource. A resource takes four SGPRs that start at a multiple of 4 (`SGPR32[36:40]`, not
+`[37:41]`); another class or start is a compile error.
+
+## Placement in manual-mode code
+
+In manual-mode code of [region modes](region_modes.md) (`fx.region(name, mode="manual")`), a placement
+stays where it is written, in the written order of the region. It is still a hint, as described
+above; see [What the compiler still does in manual-mode code](region_modes.md#what-the-compiler-still-does-in-manual-mode-code).
 
 The limitations below apply to every entry point.
 
