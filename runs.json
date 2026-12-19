@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-19T12:21:52Z",
+ "updated": "2026-12-19T12:25:30Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -112,9 +112,9 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-19T11:08:39Z",
+     "started_at": "2026-12-19T12:20:16Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759749978"
     },
