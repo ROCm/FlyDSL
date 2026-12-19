@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>__KPERF_TITLE__</title>
+<style>
+:root{
+  --bg:#14171c; --bg2:#1b1f26; --bg3:#232832; --line:#2f3642; --fg:#d7dce4; --dim:#8a93a2; --acc:#4da3ff;
+  --sel:#ffffff; --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:13px/1.4 system-ui,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+#app{display:flex;flex-direction:column;height:100vh;min-width:900px}
+button,select,input{font:inherit;color:var(--fg);background:var(--bg3);border:1px solid var(--line);border-radius:4px;padding:2px 8px}
+button{cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.on{background:#27456b;border-color:var(--acc);color:#fff}
+input[type=number]{width:92px;font-family:var(--mono)}
+input[type=text]{min-width:120px}
+label{white-space:nowrap}
+.sep{width:1px;align-self:stretch;background:var(--line);margin:0 4px}
+#top{display:flex;align-items:center;gap:10px;padding:6px 10px;background:var(--bg2);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#top h1{font-size:15px;margin:0 6px 0 0;font-weight:600}
+#top .chip{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:1px 9px;font-family:var(--mono);font-size:12px}
+#top .chip b{color:#fff;font-weight:600}
+#top .chip.cur{background:#27456b;border-color:var(--acc);color:#fff;font-weight:600}
+#top .chip.src{border-style:dashed}
+#graphbox{overflow-x:auto;border:1px solid var(--line);border-radius:4px;background:#101317;padding:2px}
+#graphbox svg{display:block}
+.gnode{cursor:pointer}
+.gnode rect{stroke:#0000;stroke-width:2}
+.gnode:hover rect{stroke:#ffffff99}
+.gnode.cur rect{stroke:#fff;stroke-width:2.5}
+.gnode text{font:600 11px ui-monospace,Menlo,Consolas,monospace;fill:#10131a;pointer-events:none}
+.gnode text.sub{font:10px ui-monospace,Menlo,Consolas,monospace;fill:#8a93a2}
+.glane{font:12px ui-monospace,Menlo,Consolas,monospace;fill:#b5bdc9}
+.place{display:inline-block;border:1px solid var(--line);border-radius:4px;background:#101317;padding:6px 8px}
+.pxcc{display:flex;align-items:flex-start;gap:8px;margin:3px 0}
+.pxlab{font:600 12px ui-monospace,Menlo,monospace;color:#b5bdc9;width:42px;padding-top:2px}
+.prow{display:flex;align-items:center;gap:6px;margin:1px 0}
+.plab{font:11px ui-monospace,Menlo,monospace;color:var(--dim);width:34px}
+.pcell{display:inline-block;width:19px;height:17px;line-height:15px;text-align:center;font:10px ui-monospace,Menlo,monospace;font-style:normal;
+  border:1px solid #2f3642;border-radius:3px;color:#5b6470;background:#191d24;cursor:default;margin-right:2px}
+.pcell.has{color:#10131a;font-weight:600}
+.pcell.pick{cursor:pointer}
+.pcell.pick:hover{border-color:#ffffffaa}
+.pcell.shown{border:2px solid #fff;line-height:13px}
+.pcell.off{background:repeating-linear-gradient(45deg,#191d24,#191d24 3px,#232832 3px,#232832 5px);color:#3f4652}
+.pcell.unk{border-style:dashed}
+.pcell.has.untraced{opacity:.55}
+#toolbar{display:flex;align-items:center;gap:8px;padding:5px 10px;background:var(--bg2);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#viewinfo{flex:1 1 300px;min-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lang-picker{margin-left:auto;color:var(--dim)}
+.lang-picker select{margin-left:4px;color:var(--fg)}
+#legend{display:flex;align-items:center;gap:6px;padding:4px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px}
+#legend .lg{display:flex;align-items:center;gap:5px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);cursor:pointer;user-select:none}
+#legend .lg.off{opacity:.35}
+#legend .sw{width:11px;height:11px;border-radius:2px;display:inline-block}
+#legend .hint{color:var(--dim);margin-left:6px}
+#work{flex:1;display:flex;min-height:0}
+#main{flex:1;display:flex;flex-direction:column;min-height:0;min-width:520px}
+#srcsplit{flex:0 0 6px;background:var(--bg2);border-left:1px solid var(--line);border-right:1px solid var(--line);cursor:col-resize;display:none}
+#srcdock{flex:0 0 auto;width:560px;min-width:280px;display:none;flex-direction:column;background:#0d0f13;min-height:0}
+body.srcon #srcsplit{display:block}
+body.srcon #srcdock{display:flex}
+#srcbar{display:flex;align-items:center;gap:6px;padding:4px 8px;background:var(--bg2);border-bottom:1px solid var(--line);font-size:12px}
+#srcbar b{flex:0 0 auto}
+#srchint{flex:0 0 auto;font-size:11px}
+#bSrcClose{flex:0 0 auto;background:#2a3140;border:1px solid #3a4354;color:#e6eaf0;border-radius:4px;padding:2px 8px;cursor:pointer;font-size:12px}
+#bSrcClose:hover{background:#3a4354;border-color:#5a6578}
+#srcpath{font-family:var(--mono);font-size:11px;color:#ffd479;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#srcframes{display:flex;gap:4px;flex:0 0 auto}
+#srcframes .fr{border:1px solid var(--line);border-radius:9px;padding:0 7px;cursor:pointer;font-family:var(--mono);font-size:11px;color:var(--dim)}
+#srcframes .fr:hover{border-color:var(--acc)}
+#srcframes .fr.on{border-color:var(--acc);background:#27456b;color:#fff}
+#srcscroll{flex:1;overflow:auto;position:relative}
+#srccode{display:inline-block;min-width:100%;font-family:var(--mono);font-size:12px;line-height:17px}
+.sline{display:flex;white-space:pre;cursor:pointer}
+.sline:hover{background:#ffffff0c}
+.sline .sn{flex:0 0 46px;text-align:right;padding-right:8px;color:#5b6470;user-select:none;position:sticky;left:0;background:#0d0f13}
+.sline .sh{flex:0 0 76px;text-align:right;padding-right:10px;color:#6f7a8a;font-size:11px;user-select:none;position:sticky;left:46px;background:#0d0f13}
+.sline .st{flex:1 0 auto;padding-right:20px;color:#c9d1d9}
+.sline i{font-style:normal}
+.sline i.tc{color:#6b7482;font-style:italic}
+.sline i.ts{color:#8ddb8d}
+.sline i.tk{color:#ff7b72}
+.sline i.tb{color:#56d4dd}
+.sline i.tn{color:#d2a8ff}
+.sline i.td{color:#ffb454}
+.sline i.tf{color:#ffd479}
+.sline:hover .sn,.sline:hover .sh{background:#171b22}
+.sline.hot .sh{color:#ffb454}
+.sline.cur{background:#27456b}
+.sline.cur .sn,.sline.cur .sh{background:#27456b;color:#dbe7ff}
+.sline.cur .st{color:#fff}
+.sline.outer{background:#27456b55}
+.sline.outer .sn,.sline.outer .sh{background:#1d2735}
+#srcempty{padding:14px 12px;color:var(--dim);font-size:12px;line-height:1.8;white-space:normal}
+#tlpane{flex:1 1 60%;min-height:140px;display:flex;flex-direction:column;position:relative}
+#ov{display:block;width:100%;height:54px;border-bottom:1px solid var(--line);cursor:pointer}
+#tlscroll{flex:1;overflow-y:auto;overflow-x:hidden;position:relative}
+#tl{display:block;width:100%}
+#tip{position:fixed;z-index:20;pointer-events:none;background:#0d0f13f2;border:1px solid #47505f;border-radius:5px;padding:6px 9px;font-size:12px;max-width:620px;display:none;box-shadow:0 4px 14px #000a}
+#tip .isa{font-family:var(--mono);color:#fff;word-break:break-all}
+#tip table{border-collapse:collapse;margin-top:3px}
+#tip td{padding:0 8px 0 0;color:var(--dim);vertical-align:top}
+#tip td+td{color:var(--fg);font-family:var(--mono)}
+#hsplit{height:6px;background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line);cursor:row-resize}
+#bottom{flex:1 1 40%;min-height:120px;display:flex;min-width:0}
+#asmpane{flex:1 1 58%;display:flex;flex-direction:column;min-width:300px}
+#asmbar{display:flex;gap:8px;align-items:center;padding:4px 8px;background:var(--bg2);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#asmhead,.arow{display:grid;grid-template-columns:46px 62px 14px minmax(230px,1fr) 62px 58px 74px 74px 58px minmax(100px,230px);gap:0 8px;align-items:center;padding:0 8px}
+#asmhead{font-size:11px;color:var(--dim);background:var(--bg2);border-bottom:1px solid var(--line);height:20px;overflow:hidden;flex-shrink:0}
+#asmhead span{white-space:nowrap}
+#asmhead .r,.arow .r{text-align:right}
+#asmscroll{flex:1;overflow:auto;position:relative}
+#asmrows{position:relative}
+.arow{position:absolute;left:0;right:0;height:18px;font-family:var(--mono);font-size:12px;white-space:nowrap;cursor:pointer}
+.arow:hover{background:#ffffff10}
+.arow.fn{color:#ffd479;font-weight:600;background:#ffffff08;cursor:default}
+.arow.cold{color:#6b7482}
+.arow.sel{background:#27456b;color:#fff;outline:1px solid var(--acc)}
+.arow .isa{overflow:hidden;text-overflow:ellipsis}
+.arow .src{overflow:hidden;text-overflow:ellipsis;color:var(--dim);font-size:11px;cursor:pointer}
+.arow .src:hover{color:#9ecbff;text-decoration:underline}
+.srcjump{cursor:pointer}
+.srcjump:hover{color:#9ecbff;text-decoration:underline}
+.arow .ord{color:#9fb3c8;font-size:11px}
+.arow.sel .ord{color:#fff}
+.arow .dot{width:9px;height:9px;border-radius:2px;display:inline-block}
+.arow .heat{position:absolute;right:0;top:0;bottom:0;background:#ff5b3a;opacity:.16;pointer-events:none}
+#vsplit{width:6px;background:var(--bg2);border-left:1px solid var(--line);border-right:1px solid var(--line);cursor:col-resize}
+#side{flex:1 1 42%;display:flex;flex-direction:column;min-width:280px}
+#tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--line);overflow-x:auto;flex-shrink:0}
+#tabs button{border:0;border-radius:0;background:transparent;padding:5px 12px;border-bottom:2px solid transparent;white-space:nowrap;flex:0 0 auto}
+#tabs button.on{border-bottom-color:var(--acc);background:transparent;color:#fff}
+#tabbody{flex:1;overflow:auto;padding:8px 10px}
+.tab{display:none}.tab.on{display:block}
+.mono{font-family:var(--mono)}
+.dim{color:var(--dim)}
+h3{font-size:12px;margin:10px 0 4px;color:#fff;font-weight:600}
+h3:first-child{margin-top:0}
+table.t{border-collapse:collapse;width:100%;font-size:12px}
+table.t th{text-align:left;color:var(--dim);font-weight:500;border-bottom:1px solid var(--line);padding:2px 6px;position:sticky;top:-8px;background:var(--bg)}
+table.t td{padding:1px 6px;border-bottom:1px solid #232832;font-family:var(--mono);white-space:nowrap}
+table.t td.w{white-space:normal;word-break:break-all}
+table.t td.d{font-family:system-ui;color:var(--dim);font-size:11px;max-width:0;width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+table.t tr.open td.d{white-space:normal;overflow:visible}
+table.t tr.clk{cursor:pointer}
+table.t tr.clk:hover{background:#ffffff10}
+table.t tr.ktrace-picked{background:#a678ff2b;outline:1px solid #a678ff88}
+.ktrace-detail{border:1px solid #a678ff88;background:#a678ff18;border-radius:5px;padding:8px 10px;margin:6px 0 9px;line-height:1.6;overflow-wrap:anywhere}
+.ktrace-detail strong{color:#e4c7ff;font-size:13px}
+.ktrace-detail[data-kind="mark"]{border-color:#ffd16688;background:#ffd16612}
+.ktrace-detail[data-kind="mark"] strong{color:#ffd166}
+.ktrace-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:5px 0}
+.ktrace-controls label{cursor:pointer;display:flex;align-items:center;gap:5px}
+.ktrace-controls input{accent-color:var(--acc);margin:0}
+.ktrace-label-hint{font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+table.ktrace-summary{margin:6px 0;table-layout:fixed}
+table.ktrace-summary th{position:static;white-space:nowrap;font-size:11px}
+table.ktrace-summary th:first-child{width:42%}
+table.ktrace-summary td{overflow:hidden;text-overflow:ellipsis;padding:3px 4px}
+table.ktrace-summary button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 5px;font-size:11px}
+.ktrace-choice{display:flex;align-items:center;gap:4px;min-width:0}
+.ktrace-choice input{flex:0 0 auto;accent-color:var(--acc);margin:0;cursor:pointer}
+.ktrace-choice button{min-width:0}
+.ktrace-summary button[data-kt-kind="mark"]{color:#ffd166}
+.ktrace-summary button[data-kt-kind="range"]{color:#d7b7ff}
+.ktrace-scroll{max-width:100%;max-height:280px;overflow:auto}
+table.ktrace-table{min-width:900px}
+table.ktrace-table th,table.ktrace-table td.w{white-space:nowrap;word-break:normal}
+table.t tr.zero td{color:#5b6470}
+table.t .r{text-align:right}
+.kind{display:inline-block;padding:0 6px;border-radius:8px;font-size:11px;color:#111;font-family:system-ui}
+.kcnt{background:#ffe066}.kbar{background:#ff7df7}.kreg{background:#6fe3ff}.kgate{background:#fff}
+.tag{display:inline-block;padding:0 6px;border-radius:8px;font-size:11px;font-family:system-ui;border:1px solid var(--line);color:var(--dim)}
+.tag.roc{border-color:#3d7a4f;color:#8fd6a3}
+.tag.der{border-color:#7a6a3d;color:#e0c97a}
+.bar{display:flex;height:14px;border-radius:2px;overflow:hidden;background:#0c0e12;min-width:60px}
+.bar i{display:block;height:100%}
+.srcbox{background:#0d0f13;border:1px solid var(--line);border-radius:4px;padding:4px 6px;font-family:var(--mono);font-size:12px;white-space:pre;overflow:auto;max-height:170px}
+.srcbox .cur{background:#27456b;color:#fff;display:block}
+.note{background:#3a2f12;border:1px solid #6b5720;border-radius:4px;padding:4px 8px;margin:4px 0;font-size:12px}
+.okbox{background:#12301c;border:1px solid #2c6a40;border-radius:4px;padding:4px 8px;margin:4px 0;font-size:12px}
+#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#0d0f13;border:1px solid var(--acc);padding:6px 14px;border-radius:16px;display:none;z-index:30}
+kbd{background:var(--bg3);border:1px solid var(--line);border-radius:3px;padding:0 4px;font-family:var(--mono);font-size:11px}
+.cnt-list{max-height:230px;overflow:auto;border:1px solid var(--line);border-radius:4px}
+.cnt-list label{display:block;padding:1px 6px;font-family:var(--mono);font-size:12px;cursor:pointer}
+.cnt-list label:hover{background:#ffffff10}
+details.blk{border:1px solid var(--line);border-radius:4px;margin:4px 0;background:#171a20}
+details.blk>summary{cursor:pointer;padding:3px 8px;color:#fff;font-size:12px;user-select:none}
+details.blk>summary .dim{font-weight:400}
+details.blk[open]>summary{border-bottom:1px solid var(--line)}
+.spark{display:inline-flex;align-items:flex-end;gap:1px;height:12px;vertical-align:middle;margin-left:4px}
+.spark i{display:inline-block;width:3px;background:#4da3ff;min-height:1px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <h1 id="title">kernel 性能报告</h1>
+    <span id="curRun" class="chip cur" title="当前显示的这一次 kernel 运行；在右下“执行图”里单击节点切换"></span>
+    <span class="sep"></span>
+    <span id="chips" style="display:flex;gap:6px;flex-wrap:wrap"></span>
+    <label for="reportLang" class="lang-picker" data-i18n-skip>语言 / Language
+      <select id="reportLang" aria-label="语言 / Language" data-i18n-skip>
+        <option value="zh">中文</option>
+        <option value="en">English</option>
+      </select>
+    </label>
+  </div>
+  <div id="toolbar">
+    <span>视图</span>
+    <button id="bExpand" title="每个 SIMD 一条合并时间线 / 展开为该 SIMD 上的每个 wave 槽">展开 wave 槽</button>
+    <button id="bWtag" class="on" title="在每个 wave 的时间段开头标出它是哪个软件 wave：tg#B·waveW（tg = threadgroup，即 workgroup；B = 这个 CU 上第 B 个启动的 threadgroup，不是 grid 里的 blockIdx；W = 该 threadgroup 内的 wave 下标）">wave 标签</button>
+    <button id="bState" title="每个 wave 槽下方的状态条：EXEC / WAIT / IDLE / STALL（rocprofv3 解码的 wave 状态）">状态条</button>
+    <button id="bStall" title="把指令的 stall 段（已取到但还发不出去）用半透明画出来">显示 stall</button>
+    <button id="bText" title="放大后在色块内显示指令助记符">指令文字</button>
+    <button id="bKtrace" aria-pressed="false" hidden title="显示 FlyDSL KTRACE 的 mark 和 range">KTRACE 标记</button>
+    <button id="bSrc" title="右侧弹出源码面板：整个文件、可上下翻，选中的指令对应的那一行实时高亮（快捷键 s）">源码</button>
+    <span class="sep"></span>
+    <span>依赖线</span>
+    <button id="bDepCnt" title="s_waitcnt ← 它等待的访存指令（rocprofv3 解码器给出的 waitcnt 依赖）">计数器等待</button>
+    <button id="bDepBar" title="s_barrier ← 同一个 workgroup 里最后到达的那个 wave（跨 wave、跨 SIMD；推断）">barrier</button>
+    <button id="bDepReg" title="寄存器 写→读。关闭时只对选中的指令画">寄存器(视窗内)</button>
+    <span class="sep"></span>
+    <span>cycle 范围</span>
+    <input id="iFrom" type="number" step="1"> – <input id="iTo" type="number" step="1">
+    <button id="bApply">应用</button>
+    <button id="bAll" title="显示整次运行 (快捷键 0)">全程</button>
+    <button id="bBack" title="回到上一个视图 (Backspace)">⟲</button>
+    <button id="bZin" title="放大 (+)">＋</button><button id="bZout" title="缩小 (-)">－</button>
+    <label title="坐标轴和各处的时刻用 ns 显示（cycle ÷ 这次 trace 实测的 shader clock 频率）"><input id="cNs" type="checkbox"> ns</label>
+    <label title="坐标轴显示这个 SE 的原始 shader clock，而不是相对 trace 起点"><input id="cAbs" type="checkbox"> 绝对时钟</label>
+    <span class="sep"></span>
+    <span id="viewinfo" class="mono dim"></span>
+  </div>
+  <div id="legend"></div>
+  <div id="work">
+  <div id="main">
+    <div id="tlpane">
+      <canvas id="ov"></canvas>
+      <div id="tlscroll"><canvas id="tl"></canvas></div>
+    </div>
+    <div id="hsplit"></div>
+    <div id="bottom">
+      <div id="asmpane">
+        <div id="asmbar">
+          <b>汇编</b>
+          <select id="selFn" title="函数"></select>
+          <input id="iFilter" type="text" placeholder="过滤：助记符 / 寄存器 / 源码行…">
+          <label><input id="cHot" type="checkbox"> 只看本次执行过的</label>
+          <span class="sep"></span>
+          <button id="bPrev" title="该指令上一次出现 (p)">◀ 上一次</button>
+          <span id="occinfo" class="mono dim">–</span>
+          <button id="bNext" title="该指令下一次出现 (n)">下一次 ▶</button>
+        </div>
+        <div id="asmhead"><span class="r">#</span><span>地址</span><span></span><span>指令</span>
+          <span class="r" title="这条指令是汇编里（同一个函数，从上到下）第几条同名指令 / 共几条">第几条</span>
+          <span class="r" title="Hit：执行次数">次数</span><span class="r" title="Latency：stall + 发射，按 rocprofv3 的口径">cycles</span>
+          <span class="r" title="Stall：取到了但发不出去的 cycle">stall</span><span class="r" title="Idle：上一条指令发完到这条开始之间的空档">idle</span><span>源码行</span></div>
+        <div id="asmscroll"><div id="asmrows"></div></div>
+      </div>
+      <div id="vsplit"></div>
+      <div id="side">
+        <div id="tabs">
+          <button data-tab="graph" class="on">执行图</button>
+          <button data-tab="inst">指令详情</button>
+          <button data-tab="mark">标记</button>
+          <button data-tab="hot">热点</button>
+          <button data-tab="stat">统计</button>
+          <button data-tab="cnt">性能计数器</button>
+          <button data-tab="info">说明</button>
+        </div>
+        <div id="tabbody">
+          <div class="tab on" id="tab-graph"></div>
+          <div class="tab" id="tab-inst"></div>
+          <div class="tab" id="tab-mark"></div>
+          <div class="tab" id="tab-hot"></div>
+          <div class="tab" id="tab-stat"></div>
+          <div class="tab" id="tab-cnt"></div>
+          <div class="tab" id="tab-info"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="srcsplit"></div>
+  <div id="srcdock">
+    <div id="srcbar">
+      <b>源码</b>
+      <span id="srcframes"></span>
+      <span id="srcpath"></span>
+      <span id="srchint" class="dim" title="每行行号右边那个数：本视图里这一行的指令一共占了多少 cycles（k = 千，M = 百万）；鼠标放上去看执行次数">行号右边的数 = 这一行的 cycles</span>
+      <button id="bSrcClose" title="关闭源码面板（也可以按 Esc，或再点一次工具栏的“源码”）">✕ 关闭</button>
+    </div>
+    <div id="srcscroll"><div id="srccode"></div></div>
+  </div>
+  </div>
+</div>
+<div id="tip"></div>
+<div id="toast"></div>
+__KPERF_PAYLOADS__
+<script id="kperf-data" type="application/json">__KPERF_DATA__</script>
+<script>
+__KPERF_FORMULAS__
+</script>
+<script>
+__KPERF_I18N__
+</script>
+<script>
+__KPERF_VIEWER__
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+# Generated reports and profiler output
+runs/
+state/
+dist/
+.backups/
+
+# Local configuration and web credentials
+kperf.local.json
+web/config.sh
+web/.auth
+web/serve.log*
+
+# Python, browser, and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pw/
+tests/.xdg/
+
+# Local editor and environment files
+.venv/
+venv/
+.env

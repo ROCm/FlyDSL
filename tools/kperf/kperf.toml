@@ -1,0 +1,18 @@
+# Default collection settings. Command-line options take precedence.
+# Run ./kperf.sh hw on the target machine to add its hardware information.
+
+[trace]
+gpu = "auto"          # Choose an idle GPU, or set a ROCr GPU index.
+se = 0                # Shader engine index, a list of indices, or "all".
+cu = "auto"           # Select an active target CU, or set its index.
+simd_mask = 0xf       # Trace all four SIMD units in the target CU.
+buffer_mb = 96        # ATT buffer size per SE in MiB.
+period = 2            # Counter stream sample period in units of 80 clocks.
+max_dispatches = 4   # Trace up to this many launches of each kernel.
+
+[counters]
+pmc = "all"           # "all", "core", "none", or comma-separated counter names.
+stream = "default"    # "default", "all", "none", or comma-separated names.
+
+[run]
+setup = ""            # Optional shell script sourced before every workload pass.
