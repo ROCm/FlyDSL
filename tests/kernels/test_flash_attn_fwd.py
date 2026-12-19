@@ -7320,3 +7320,85 @@ def test_bf16_split_kv_writes_every_row(seq_len, num_heads, head_dim):
     if isinstance(unsplit, (tuple, list)):
         unsplit = unsplit[0]
     torch.testing.assert_close(out.float(), unsplit.float(), rtol=2e-3, atol=2e-3)
+
+
+@_requires_gfx950
+@pytest.mark.parametrize("mode", ["varlen", "dense", "paged"])
+def test_generic_block_m_256_kv_row_guard(monkeypatch, mode):
+    """block_m=256 K/V row guard must lower to scf.if rather than Python bool (#1595)."""
+    from kernels.attention.flash_attn_generic import build_flash_attn_func_module
+
+    monkeypatch.setenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_DMA", "0")
+    torch.manual_seed(1595)
+    D = 64
+    scale = 1.0 / math.sqrt(D)
+    if mode == "varlen":
+        H, G, S = 32, 4, 8191
+        exe = build_flash_attn_func_module(
+            num_heads=H, head_dim=D, causal=True, dtype_str="bf16", sm_scale=scale, num_kv_heads=G, varlen=True
+        )
+        q = torch.randn(S, H, D, dtype=torch.bfloat16, device="cuda")
+        k = torch.randn(S, G, D, dtype=torch.bfloat16, device="cuda")
+        v = torch.randn_like(k)
+        o = torch.empty_like(q)
+        cu = torch.tensor([0, S], dtype=torch.int32, device="cuda")
+        exe(q, k, v, o, 1, S, cu_seqlens_q=cu, cu_seqlens_kv=cu, seq_len_kv=S, stream=torch.cuda.current_stream())
+        qf = q.unsqueeze(0).permute(0, 2, 1, 3).float()
+        kf = k.unsqueeze(0).permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1).float()
+        vf = v.unsqueeze(0).permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1).float()
+        ref = torch.nn.functional.scaled_dot_product_attention(qf, kf, vf, is_causal=True, scale=scale)
+        ref = ref.permute(0, 2, 1, 3).squeeze(0)
+    elif mode == "dense":
+        H, G, S = 64, 8, 4096
+        exe = build_flash_attn_func_module(
+            num_heads=H, head_dim=D, causal=True, dtype_str="bf16", sm_scale=scale, num_kv_heads=G
+        )
+        q = torch.randn(1, S, H, D, dtype=torch.bfloat16, device="cuda")
+        k = torch.randn(1, S, G, D, dtype=torch.bfloat16, device="cuda")
+        v = torch.randn_like(k)
+        o = torch.empty_like(q)
+        exe(q, k, v, o, 1, S, stream=torch.cuda.current_stream())
+        qf = q.permute(0, 2, 1, 3).float()
+        kf = k.permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1).float()
+        vf = v.permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1).float()
+        ref = torch.nn.functional.scaled_dot_product_attention(qf, kf, vf, is_causal=True, scale=scale)
+        ref = ref.permute(0, 2, 1, 3)
+    else:
+        H, G, S, page_size = 32, 4, 256, 64
+        num_pages = S // page_size
+        exe = build_flash_attn_func_module(
+            num_heads=H,
+            head_dim=D,
+            causal=True,
+            dtype_str="bf16",
+            sm_scale=scale,
+            num_kv_heads=G,
+            block_m=256,
+            flat_work_group_size=512,
+            paged=True,
+            kv_cache_layout="linear",
+        )
+        q = torch.randn(1, S, H, D, dtype=torch.bfloat16, device="cuda")
+        k = torch.randn(num_pages, page_size, G, D, dtype=torch.bfloat16, device="cuda")
+        v = torch.randn(num_pages, page_size, G, D, dtype=torch.bfloat16, device="cuda")
+        bt = torch.arange(num_pages, dtype=torch.int32, device="cuda").unsqueeze(0)
+        o = torch.empty_like(q)
+        exe(
+            q,
+            k,
+            v,
+            o,
+            1,
+            S,
+            block_table=bt,
+            block_table_stride=num_pages,
+            seq_len_kv=S,
+            stream=torch.cuda.current_stream(),
+        )
+        qf = q.permute(0, 2, 1, 3).float()
+        kf = k.reshape(1, S, G, D).permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1).float()
+        vf = v.reshape(1, S, G, D).permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1).float()
+        ref = torch.nn.functional.scaled_dot_product_attention(qf, kf, vf, is_causal=True, scale=scale)
+        ref = ref.permute(0, 2, 1, 3)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(o.float(), ref, rtol=2e-2, atol=2e-2)
