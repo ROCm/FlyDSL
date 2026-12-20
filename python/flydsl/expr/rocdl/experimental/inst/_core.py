@@ -15,6 +15,7 @@ layouts of the FlyROCDL atom that lowers to the same instruction.
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from enum import IntEnum
 
@@ -325,6 +326,35 @@ def _dtype_type(dtype, what):
 # Instructions
 
 
+_TARGET_CHIP_RE = re.compile(r'chip\s*=\s*"([^"]+)"')
+_ARCH_MODULE = {"gfx942": "cdna3", "gfx950": "cdna4"}
+
+
+def _active_target_arch() -> str | None:
+    """Target arch for the kernel currently being traced, or ``None`` outside a kernel."""
+    from .....compiler.backends import current_target
+    from .....compiler.kernel_function import CompilationContext
+
+    in_kernel = CompilationContext.get_current() is not None
+    try:
+        owner = ir.InsertionPoint.current.block.owner
+    except (RuntimeError, ValueError):
+        owner = None
+    op = owner.operation if owner is not None else None
+    while op is not None:
+        if op.name == "gpu.module" and "targets" in op.attributes:
+            match = _TARGET_CHIP_RE.search(str(op.attributes["targets"]))
+            if match is not None:
+                return match.group(1)
+            in_kernel = True
+        elif op.name == "gpu.func" or "rocdl.kernel" in op.attributes:
+            in_kernel = True
+        op = op.parent
+    if not in_kernel:
+        return None
+    return current_target().arch
+
+
 class Instruction:
     """One ISA instruction, called like a function.
 
@@ -337,6 +367,8 @@ class Instruction:
     ``sched``: the ``sched_group_mask`` class the instruction belongs to, or ``None`` when it has none. In a
     :class:`ScheduleRegion` an exclusive class (``"vmem_read"``) orders the instruction, ``"valu"`` keeps it between the
     ordered instructions around it, and ``None`` leaves it free.
+    ``arches``: target chip names (e.g. ``("gfx942", "gfx950")``) that support this instruction, checked when tracing
+    inside a kernel.
 
     Register memory works in place of values. A register operand also takes an ``fx.Tensor``: it is loaded whole
     (``tensor.load()``) and used as that vector. An instruction with a result takes a keyword-only ``out``, an
@@ -347,18 +379,38 @@ class Instruction:
 
     exact_operands = False  # operands must have their declared types (no same-width bitcast)
     sched = None
+    arches = None
 
-    def __init__(self, name, op, *, args=(), imms=(), result=None, doc="", sched=None):
+    def __init__(self, name, op, *, args=(), imms=(), result=None, doc="", sched=None, arches=None):
         self.op = op
         self._cls = _OPS.get(op)
         self.args, self.imms, self.result = tuple(args), tuple(imms), result
         if sched is not None:
             self.sched = sched
+        if arches is not None:
+            self.arches = tuple(arches)
         self.__name__ = self.__qualname__ = name
         self.__module__ = sys._getframe(1).f_globals.get("__name__", __name__)
         self.__signature__ = self._signature()
         self.__doc__ = self._doc(doc)
         self._emit_traced = dsl_loc_tracing(self._emit)
+
+    def _check_arch(self):
+        if self.arches is None:
+            return
+        arch = _active_target_arch()
+        if not arch:
+            return
+        chip = arch.split("-", 1)[0]
+        if chip in self.arches:
+            return
+        supported = ", ".join(self.arches)
+        label = (
+            f"{_ARCH_MODULE[self.arches[0]]}.{self.__name__}"
+            if len(self.arches) == 1 and self.arches[0] in _ARCH_MODULE
+            else self.__name__
+        )
+        raise ValueError(f"{label} is not supported on target arch {arch!r}; supported: {supported}")
 
     def _signature(self):
         P = inspect.Parameter
@@ -400,6 +452,7 @@ class Instruction:
         return self._emit_traced(*args, **kwargs)
 
     def _emit(self, *args, **kwargs):
+        self._check_arch()
         _sched.check(self)
         try:
             bound = self.__signature__.bind(*args, **kwargs)
