@@ -171,7 +171,7 @@ def _check_tensor_store(kernel, x, expected, threads=None):
         kernel(X, Out).launch(grid=(1, 1, 1), block=(threads, 1, 1), stream=stream)
 
     # Nonzero high bytes expose partial stores. The second half catches writes past the output.
-    fill = 3 if expected.dtype == torch.uint8 else -3
+    fill = {torch.uint8: 3, torch.bool: False}.get(expected.dtype, -3)
     base = torch.full((2 * n,), fill, dtype=expected.dtype, device="cuda")
     launch(x, base[:n], torch.cuda.current_stream())
     torch.testing.assert_close(base[:n], expected, rtol=0, atol=0)
@@ -240,6 +240,7 @@ def test_tensor_store_python_number(literal, dtype):
         (torch.bfloat16, torch.float32, "copy"),
         (torch.int32, torch.float32, "copy"),
         (torch.float32, torch.int32, "mask"),
+        (torch.int8, torch.bool, "copy"),
     ],
 )
 def test_tensor_store_vector(src_dtype, dtype, mode):
@@ -262,6 +263,8 @@ def test_tensor_store_vector(src_dtype, dtype, mode):
         dst.store(value)
 
     x = torch.tensor([-1.5, 0.0, 1.0, 2.5, -3.0, 0.25, 7.0, 100.0], device="cuda").to(src_dtype)
+    if dtype == torch.bool:
+        x = (x > 0).to(src_dtype)
     if mode == "mask":
         expected = (x > 0).to(dtype)
     elif mode == "copy":
