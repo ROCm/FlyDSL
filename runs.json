@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-20T12:53:21Z",
+ "updated": "2026-12-20T13:01:54Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "jhinpan/inst-transcendental-codegen",
    "event": "pull_request",
    "title": "[ROCDL] Add transcendental and V_CVT_PK_BF16_F32 wrappers to experimental.inst with full ISA codegen tests",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971",
    "created_at": "2026-12-20T11:41:29Z",
-   "updated_at": "2026-12-20T12:27:46Z",
+   "updated_at": "2026-12-20T13:00:07Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -38,11 +38,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T12:27:46Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385253"
+     "completed_at": "2026-12-20T13:00:07Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385253",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -53,11 +56,11 @@
    "branch": "jhinpan/inst-arch-guard",
    "event": "pull_request",
    "title": "[ROCDL][Bugfix] Guard experimental.inst wrappers against mismatched compile target arch",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230",
    "created_at": "2026-12-20T11:41:28Z",
-   "updated_at": "2026-12-20T11:57:08Z",
+   "updated_at": "2026-12-20T12:51:58Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -81,11 +84,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T12:22:37Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422888"
+     "completed_at": "2026-12-20T12:59:54Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422888",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
