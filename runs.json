@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-20T11:58:25Z",
+ "updated": "2026-12-20T12:14:18Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "jhinpan/inst-transcendental-codegen",
    "event": "pull_request",
    "title": "[ROCDL] Add transcendental and V_CVT_PK_BF16_F32 wrappers to experimental.inst with full ISA codegen tests",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971",
    "created_at": "2026-12-20T11:41:29Z",
-   "updated_at": "2026-12-20T11:43:09Z",
+   "updated_at": "2026-12-20T11:57:00Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-20T12:04:50Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385236"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-20T11:57:36Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385244"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-20T11:57:00Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385253"
+    }
+   ]
   },
   {
    "run_id": 50620468230,
@@ -25,13 +53,41 @@
    "branch": "jhinpan/inst-arch-guard",
    "event": "pull_request",
    "title": "[ROCDL][Bugfix] Guard experimental.inst wrappers against mismatched compile target arch",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230",
    "created_at": "2026-12-20T11:41:28Z",
-   "updated_at": "2026-12-20T11:43:08Z",
+   "updated_at": "2026-12-20T11:57:08Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-20T11:57:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422841"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-20T11:57:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422871"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-20T11:57:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422888"
+    }
+   ]
   },
   {
    "run_id": 50620464415,
@@ -83,11 +139,11 @@
    "branch": "tensor-store-vec-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50618071285",
    "created_at": "2026-12-20T11:16:25Z",
-   "updated_at": "2026-12-20T11:32:36Z",
+   "updated_at": "2026-12-20T12:12:29Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -102,11 +158,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T11:32:36Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50618071285/job/156193870507"
+     "completed_at": "2026-12-20T12:10:08Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50618071285/job/156193870507",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
