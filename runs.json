@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-20T12:25:57Z",
+ "updated": "2026-12-20T12:53:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "jhinpan/inst-transcendental-codegen",
    "event": "pull_request",
    "title": "[ROCDL] Add transcendental and V_CVT_PK_BF16_F32 wrappers to experimental.inst with full ISA codegen tests",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971",
    "created_at": "2026-12-20T11:41:29Z",
-   "updated_at": "2026-12-20T11:57:00Z",
+   "updated_at": "2026-12-20T12:27:46Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -29,18 +29,18 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T11:57:36Z",
-     "completed_at": null,
+     "completed_at": "2026-12-20T12:26:16Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385244"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-20T11:57:00Z",
+     "started_at": "2026-12-20T12:27:46Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385253"
     }
@@ -63,19 +63,19 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-20T11:57:08Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-20T12:26:33Z",
+     "completed_at": "2026-12-20T12:49:02Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422841"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-20T11:57:08Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-20T12:32:55Z",
+     "completed_at": "2026-12-20T12:42:23Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422871"
     },
     {
@@ -96,38 +96,41 @@
    "branch": "jhinpan/harden-schedule-region",
    "event": "pull_request",
    "title": "[ROCDL][Bugfix] Harden ScheduleRegion against competing ops, broken VALU walls, and single-statement force loops",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620464415",
    "created_at": "2026-12-20T11:41:26Z",
-   "updated_at": "2026-12-20T11:53:59Z",
+   "updated_at": "2026-12-20T12:51:33Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T11:55:51Z",
-     "completed_at": null,
+     "completed_at": "2026-12-20T12:48:03Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620464415/job/156200487444"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T11:54:21Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620464415/job/156200487451"
+     "completed_at": "2026-12-20T12:27:39Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620464415/job/156200487451",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-20T11:53:59Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-20T12:42:50Z",
+     "completed_at": "2026-12-20T12:51:32Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620464415/job/156200487494"
     }
    ]
