@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-20T12:14:18Z",
+ "updated": "2026-12-20T12:25:57Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,10 +20,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-20T12:04:50Z",
-     "completed_at": null,
+     "completed_at": "2026-12-20T12:19:04Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620469971/job/156201385236"
     },
     {
@@ -81,9 +81,9 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-20T11:57:08Z",
+     "started_at": "2026-12-20T12:22:37Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50620468230/job/156201422888"
     }
