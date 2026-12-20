@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-20T03:26:07Z",
+ "updated": "2026-12-20T06:31:07Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50577130629,
+   "pr": 1639,
+   "commit": "c7574463415dee4ec3a7c69e5c8ffa1daa743721",
+   "branch": "feat/pretrace-l1-cache",
+   "event": "pull_request",
+   "title": "[DNM][Compiler] Add pre-trace L1 dependency-manifest cache for warm disk hits",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50577130629",
+   "created_at": "2026-12-20T03:44:15Z",
+   "updated_at": "2026-12-20T03:44:15Z",
+   "actor": "benenzhu",
+   "jobs": []
+  },
   {
    "run_id": 50522700740,
    "pr": null,
@@ -1927,52 +1942,6 @@
    "updated_at": "2026-12-15T09:24:39Z",
    "actor": "sjfeng1999",
    "jobs": []
-  },
-  {
-   "run_id": 49504870627,
-   "pr": null,
-   "commit": "65a036d63f099b361f8af887d84aa96337d54291",
-   "branch": "experiment-inst",
-   "event": "pull_request",
-   "title": "[ROCDL] Introduce experimental inst module",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627",
-   "created_at": "2026-12-15T09:10:44Z",
-   "updated_at": "2026-12-15T11:50:11Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T10:04:42Z",
-     "completed_at": "2026-12-15T10:35:50Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458548",
-     "machine": "smci350-rck-g03-f12-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T10:16:56Z",
-     "completed_at": "2026-12-15T10:26:08Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458676"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T10:03:46Z",
-     "completed_at": "2026-12-15T11:50:10Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49504870627/job/152436458713"
-    }
-   ]
   }
  ]
 }
