@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-21T09:27:27Z",
+ "updated": "2026-12-21T10:11:16Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,20 +10,20 @@
    "branch": "pr/enh-deprecated-warnings",
    "event": "pull_request",
    "title": "[DSL] Add a deprecated decorator and report warnings at user source locations",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938",
    "created_at": "2026-12-21T08:42:32Z",
-   "updated_at": "2026-12-21T08:58:04Z",
+   "updated_at": "2026-12-21T10:08:45Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-21T08:58:33Z",
-     "completed_at": null,
+     "completed_at": "2026-12-21T09:47:24Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938/job/156653405702"
     },
     {
@@ -38,11 +38,13 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-21T08:58:04Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938/job/156653405781"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-21T09:41:28Z",
+     "completed_at": "2026-12-21T10:08:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938/job/156653405781",
+     "machine": "smci355-ccs-aus-m12-29",
+     "host_model": "MI355"
     }
    ]
   },
