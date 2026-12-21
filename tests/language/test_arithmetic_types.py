@@ -745,6 +745,15 @@ class TestToConversion:
 
         run(body)
 
+    @pytest.mark.parametrize("dtype, comparison", [(Int32, "arith.cmpi ne"), (Float32, "arith.cmpf une")])
+    def test_vector_to_boolean(self, dtype, comparison):
+        def body():
+            result = vec(dtype).to(Boolean)
+            assert result.dtype is Boolean
+            assert result.shape == (8,)
+
+        assert comparison in source_ir(body)
+
     def test_float_to_float_truncf(self):
         def body():
             _ = vec(Float32).to(BFloat16)

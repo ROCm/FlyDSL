@@ -2168,7 +2168,10 @@ class Vector(ArithValue):
         *,
         rounding_mode: arith.RoundingMode | None = None,
     ) -> Vector:
-        """Convert each element to ``dtype`` by value; ``rounding_mode`` applies to a narrowing float-to-float cast."""
+        """Convert each element to ``dtype`` by value. A ``Boolean`` result is true for each nonzero element.
+
+        ``rounding_mode`` applies to a narrowing float-to-float cast.
+        """
         if dtype is ir.Value:
             if rounding_mode is not None:
                 raise TypeError("rounding_mode is only supported for float-to-float casts")
@@ -2189,6 +2192,8 @@ class Vector(ArithValue):
                     f"got {src_dtype.__name__} -> {dtype.__name__}"
                 )
             rounding_mode = rounding_mode if dtype.width <= src_dtype.width else None
+        if dtype is Boolean:
+            return self != 0
         if src_float and dst_float:
             res = fp_to_fp(self, dtype.ir_type, rounding_mode=rounding_mode)
         elif src_float:
@@ -2410,7 +2415,7 @@ class Vector(ArithValue):
 
         The result has the common element type of the two branches.
         """
-        cond = self if self._dtype is Boolean else (self != 0)
+        cond = self.to(Boolean)
         dtypes = [
             dtype
             for dtype in (self._operand_element_dtype(true_value), self._operand_element_dtype(false_value))

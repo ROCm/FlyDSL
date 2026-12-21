@@ -1942,10 +1942,21 @@ def memref_store_vec(
     vector: Vector,
     memref: Tensor,
 ) -> fly.MemRefStoreVecOp:
-    """Store ``vector`` into all elements of the tensor ``memref``, in the column-major order of its shape.
+    """Store ``vector`` in ``memref`` in column-major order.
+
+    Elements are converted to ``memref.dtype`` unless the destination type is ``Boolean``.
 
     :prefer: ``fx.Tensor.store``; the member form of the same operation
     """
+    from .numeric import Boolean
+    from .typing import Vector
+
+    if isinstance(vector, Vector):
+        dtype = memref.dtype
+        # Skip implicit casts to Boolean until scalar and vector accesses agree on the storage layout.
+        # An i1 vector store can pack bits even when scalar accesses expect one byte per element.
+        if dtype is not Boolean:
+            vector = vector.to(dtype)
     return fly.memref_store_vec(vector, memref)
 
 
