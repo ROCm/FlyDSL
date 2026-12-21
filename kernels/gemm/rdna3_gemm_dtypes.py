@@ -3,9 +3,9 @@
 
 import torch
 
-FLOAT_INPUT_TYPES = {"bf16": torch.bfloat16, "f16": torch.float16}
+FLOAT_INPUT_TYPES = {"bf16": torch.bfloat16, "f16": torch.float16, "fp16": torch.float16}
 INT_INPUT_TYPES = {"int8": torch.int8, "uint8": torch.uint8}
-FLOAT_OUTPUT_TYPES = {**FLOAT_INPUT_TYPES, "f32": torch.float32}
+FLOAT_OUTPUT_TYPES = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch.float32}
 INT_OUTPUT_TYPES = {**FLOAT_OUTPUT_TYPES, "i32": torch.int32}
 
 

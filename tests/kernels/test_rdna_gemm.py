@@ -297,6 +297,19 @@ def test_rdna3_autotuned_fp16_dtypes(monkeypatch):
         gemm.rdna3_gemm_autotuned(c.bfloat16(), a, b, in_dtype="f16", out_dtype="f16")
 
 
+def test_rdna3_autotuned_fp16_input_spelling():
+    _requires_rdna3()
+    from kernels.gemm.rdna3_f16_gemm_autotune import rdna3_gemm_autotuned
+
+    torch.manual_seed(404)
+    a, b = [torch.randn(256, 256, dtype=torch.float16, device="cuda") * 0.1 for _ in range(2)]
+    expected = torch.empty_like(a, dtype=torch.bfloat16)
+    actual = torch.empty_like(expected)
+    rdna3_gemm_autotuned(expected, a, b, in_dtype="f16")
+    rdna3_gemm_autotuned(actual, a, b, in_dtype="fp16")
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
 def test_f16_gemm_autotuned_keys_the_cache_on_the_row_strides():
     """A padded and a tight operand of one shape must not share a built module.
 
