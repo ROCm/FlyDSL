@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-21T16:52:50Z",
+ "updated": "2026-12-21T18:26:46Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50868048559,
+   "pr": null,
+   "commit": "83df934f10f422db3c6f6052d2684675094f0438",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50868048559",
+   "created_at": "2026-12-21T18:20:40Z",
+   "updated_at": "2026-12-21T18:21:18Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 50827039589,
    "pr": 1630,
@@ -1959,52 +1974,6 @@
      "completed_at": "2026-12-16T08:11:14Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740760800/job/153234962604",
      "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 49740639970,
-   "pr": 1554,
-   "commit": "201c9e28fae95005c4a18444207d4be06714f10d",
-   "branch": "pr/docs-control-flow",
-   "event": "pull_request",
-   "title": "[DSL] Document control flow and fix error-prone rewriter paths",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970",
-   "created_at": "2026-12-16T07:06:05Z",
-   "updated_at": "2026-12-16T09:57:53Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T07:58:59Z",
-     "completed_at": "2026-12-16T08:15:04Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970/job/153234160568"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T09:00:54Z",
-     "completed_at": "2026-12-16T09:31:57Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970/job/153234160628"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T08:06:42Z",
-     "completed_at": "2026-12-16T08:37:56Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740639970/job/153234160660",
-     "machine": "gbt350-odcdh1-b10-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
