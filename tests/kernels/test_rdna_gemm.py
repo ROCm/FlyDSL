@@ -263,6 +263,40 @@ def test_f16_gemm_autotuned_matches_the_heuristic_path(M, N, K):
     assert gemm_autotune._resolved[signature] is resolved
 
 
+def test_rdna3_comparison_benchmark_fp16(monkeypatch, capsys):
+    _requires_rdna3()
+    from scripts import bench_rdna3_gemm_compare as benchmark
+
+    monkeypatch.setattr(
+        sys, "argv", ["bench", "--dtype", "fp16", "--shapes", "256", "--iters", "1", "--warmup", "1", "--skip-triton"]
+    )
+    torch.manual_seed(42)
+    assert benchmark.main() == 0
+    rows = [line for line in capsys.readouterr().out.splitlines() if "flydsl_" in line and "maxdiff=" in line]
+    assert len(rows) == 2
+    for row in rows:
+        assert float(row.split("maxdiff=")[1]) < 1e-4
+
+
+def test_rdna3_autotuned_fp16_dtypes(monkeypatch):
+    _requires_rdna3()
+    from kernels.gemm import rdna3_f16_gemm_autotune as gemm
+
+    monkeypatch.setattr(gemm, "_resolved", {})
+    a = torch.ones((256, 256), device="cuda", dtype=torch.float16)
+    b = torch.ones_like(a)
+    c = torch.empty_like(a)
+    with pytest.raises(ValueError, match="A.dtype"):
+        gemm.rdna3_gemm_autotuned(c, a, b)
+
+    gemm.rdna3_gemm_autotuned(c, a, b, in_dtype="f16", out_dtype="f16")
+    torch.testing.assert_close(c, a @ b.T, atol=0, rtol=0)
+    with pytest.raises(ValueError, match="B_T.dtype"):
+        gemm.rdna3_gemm_autotuned(c, a, b.bfloat16(), in_dtype="f16", out_dtype="f16")
+    with pytest.raises(ValueError, match="C.dtype"):
+        gemm.rdna3_gemm_autotuned(c.bfloat16(), a, b, in_dtype="f16", out_dtype="f16")
+
+
 def test_f16_gemm_autotuned_keys_the_cache_on_the_row_strides():
     """A padded and a tight operand of one shape must not share a built module.
 

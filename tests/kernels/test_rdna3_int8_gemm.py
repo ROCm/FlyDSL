@@ -303,6 +303,19 @@ def test_int8_gemm_autotuned_default():
     torch.testing.assert_close(C.cpu(), _int_reference(A, B_T).to(torch.int32), atol=0, rtol=0)
 
 
+def test_int8_autotuned_uint8_dtypes():
+    a = torch.full((256, 256), 200, device="cuda", dtype=torch.uint8)
+    b = torch.ones_like(a)
+    c = torch.empty_like(a, dtype=torch.int32)
+    with pytest.raises(ValueError, match="A.dtype"):
+        rdna3_int8_gemm_autotuned(c, a, b)
+
+    rdna3_int8_gemm_autotuned(c, a, b, in_dtype="uint8")
+    torch.testing.assert_close(c, torch.full_like(c, 200 * 256), atol=0, rtol=0)
+    with pytest.raises(ValueError, match="B_T.dtype"):
+        rdna3_int8_gemm_autotuned(c, a, b.to(torch.int8), in_dtype="uint8")
+
+
 def test_int8_gemm_strided():
     M = N = K = 256
     pad = 16
