@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-21T00:47:11Z",
+ "updated": "2026-12-21T03:27:57Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50720614353,
+   "pr": 1596,
+   "commit": "7e2455b606f35f9b8c796b7ce18fd14628b1639f",
+   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
+   "event": "pull_request",
+   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50720614353",
+   "created_at": "2026-12-21T03:21:39Z",
+   "updated_at": "2026-12-21T03:23:42Z",
+   "actor": "dependabot[bot]",
+   "jobs": []
+  },
   {
    "run_id": 50662499373,
    "pr": null,
@@ -1993,43 +2008,6 @@
      "started_at": "2026-12-16T00:57:46Z",
      "completed_at": "2026-12-16T02:15:08Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153094909069"
-    }
-   ]
-  },
-  {
-   "run_id": 49643893573,
-   "pr": 1601,
-   "commit": "bcab698afac939f2b5752cb3b388c1a0d067dc89",
-   "branch": "rdna4-gemm-swizzle",
-   "event": "pull_request",
-   "title": "[Kernel][Bugfix] Fix the RDNA4 GEMM swizzle for a partial last M group",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643893573",
-   "created_at": "2026-12-15T20:48:38Z",
-   "updated_at": "2026-12-16T04:55:24Z",
-   "actor": "menglcai-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T21:09:43Z",
-     "completed_at": "2026-12-15T21:39:59Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643893573/job/153114752597",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-15T21:09:46Z",
-     "completed_at": "2026-12-15T22:45:59Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49643893573/job/153114779540"
     }
    ]
   }
