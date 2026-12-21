@@ -297,6 +297,17 @@ def test_rdna3_autotuned_fp16_dtypes(monkeypatch):
         gemm.rdna3_gemm_autotuned(c.bfloat16(), a, b, in_dtype="f16", out_dtype="f16")
 
 
+def test_rdna3_rejects_narrow_output_before_cache_lookup(monkeypatch):
+    _requires_rdna3()
+    from kernels.gemm import rdna3_f16_gemm_autotune as gemm
+
+    # Stop at the cache lookup if the type check fails to reject the call.
+    monkeypatch.setattr(gemm, "_resolved", None)
+    a = torch.empty((256, 256), dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="C.dtype"):
+        gemm.rdna3_gemm_autotuned(torch.empty_like(a), a, a, out_dtype="f32")
+
+
 def test_rdna3_autotuned_fp16_input_spelling():
     _requires_rdna3()
     from kernels.gemm.rdna3_f16_gemm_autotune import rdna3_gemm_autotuned

@@ -9,7 +9,16 @@ FLOAT_OUTPUT_TYPES = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch
 INT_OUTPUT_TYPES = {**FLOAT_OUTPUT_TYPES, "i32": torch.int32}
 
 
-def check_gemm_dtypes(A, B_T, C, in_dtype, out_dtype, input_types, output_types):
+def check_gemm_dtypes(
+    A: torch.Tensor,
+    B_T: torch.Tensor,
+    C: torch.Tensor,
+    in_dtype: str,
+    out_dtype: str,
+    input_types: dict[str, torch.dtype],
+    output_types: dict[str, torch.dtype],
+) -> None:
+    """Check the storage types before the launcher cache lookup."""
     expected_in = input_types.get(in_dtype)
     expected_out = output_types.get(out_dtype)
     if A.dtype != expected_in:
