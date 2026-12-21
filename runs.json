@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-21T03:27:57Z",
+ "updated": "2026-12-21T03:49:33Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50723558092,
+   "pr": 1621,
+   "commit": "c7274a17f379ace0b24b31e58c00d10324a05a40",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50723558092",
+   "created_at": "2026-12-21T03:47:19Z",
+   "updated_at": "2026-12-21T03:47:49Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
+  {
+   "run_id": 50723067490,
+   "pr": 1621,
+   "commit": "3bbd04c409cd6aa4912e9f74c5c4e8d953112c11",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50723067490",
+   "created_at": "2026-12-21T03:43:02Z",
+   "updated_at": "2026-12-21T03:47:37Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 50720614353,
    "pr": 1596,
@@ -10,13 +40,41 @@
    "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
    "event": "pull_request",
    "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/50720614353",
    "created_at": "2026-12-21T03:21:39Z",
-   "updated_at": "2026-12-21T03:23:42Z",
+   "updated_at": "2026-12-21T03:35:04Z",
    "actor": "dependabot[bot]",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-21T03:35:04Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50720614353/job/156516678401"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-21T03:44:58Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50720614353/job/156516678431"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-21T03:35:19Z",
+     "completed_at": "2026-12-21T03:35:40Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50720614353/job/156516678451"
+    }
+   ]
   },
   {
    "run_id": 50662499373,
@@ -1916,98 +1974,6 @@
      "started_at": "2026-12-16T03:30:05Z",
      "completed_at": "2026-12-16T03:49:50Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49708599918/job/153129483271"
-    }
-   ]
-  },
-  {
-   "run_id": 49708365314,
-   "pr": 1596,
-   "commit": "32eed0873459e30b2867d4eb3aebf5d6cd89e5d3",
-   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
-   "event": "pull_request",
-   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49708365314",
-   "created_at": "2026-12-16T03:14:50Z",
-   "updated_at": "2026-12-16T07:50:54Z",
-   "actor": "dependabot[bot]",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T07:16:23Z",
-     "completed_at": "2026-12-16T07:50:53Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49708365314/job/153233125329",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T04:11:52Z",
-     "completed_at": "2026-12-16T04:22:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49708365314/job/153233127263"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T05:12:29Z",
-     "completed_at": "2026-12-16T06:26:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49708365314/job/153233172940"
-    }
-   ]
-  },
-  {
-   "run_id": 49685905740,
-   "pr": 1621,
-   "commit": "ef2a19c69c3389fda97ed81f68b86adf76a5b911",
-   "branch": "jli/wmma-ram-bank",
-   "event": "pull_request",
-   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740",
-   "created_at": "2026-12-16T00:42:22Z",
-   "updated_at": "2026-12-16T03:02:59Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T02:17:02Z",
-     "completed_at": "2026-12-16T02:47:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153094857678",
-     "machine": "smci350-rck-g03-f12-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T01:09:39Z",
-     "completed_at": "2026-12-16T01:24:12Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153094860339"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T00:57:46Z",
-     "completed_at": "2026-12-16T02:15:08Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49685905740/job/153094909069"
     }
    ]
   }
