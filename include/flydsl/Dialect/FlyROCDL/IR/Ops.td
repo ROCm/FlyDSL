@@ -33,6 +33,7 @@ def FlyROCDL_GetBufferByteOffsetOp : FlyROCDL_Op<"get_buffer_byte_offset", [Pure
   let summary = "Get the byte displacement of a buffer-descriptor pointer from its resource.";
   let arguments = (ins AnyType:$ptr);
   let results = (outs I32:$result);
+  let hasVerifier = 1;
   let assemblyFormat = "`(` $ptr `)` attr-dict `:` type($ptr)";
 }
 

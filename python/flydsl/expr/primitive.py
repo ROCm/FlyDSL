@@ -1028,10 +1028,7 @@ def slice(
     if not _is_int_tuple_value(coord):
         coord = make_int_tuple(coord)
     _check_profile(is_profile_weakly_congruent, coord, src)
-    result = fly.slice(src, coord)
-    if getattr(src, "_dtype", None) is not None:
-        result._dtype = src._dtype
-    return result
+    return fly.slice(src, coord)
 
 
 @dsl_loc_tracing
@@ -1965,12 +1962,11 @@ def memref_load(
     if isinstance(indices, ir.Value):
         if not _is_int_tuple_value(indices):
             indices = make_int_tuple(indices)
-    else:
-        indices = make_int_tuple(indices)
-        _check_profile(is_profile_weakly_congruent, indices, memref)
-    value = fly.memref_load(memref, indices)
-    dtype = getattr(memref, "_dtype", None)
-    return dtype(value) if dtype is not None else value
+        return fly.memref_load(memref, indices)
+
+    indices = make_int_tuple(indices)
+    _check_profile(is_profile_weakly_congruent, indices, memref)
+    return fly.memref_load(memref, indices)
 
 
 @dsl_loc_tracing

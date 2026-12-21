@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from .._mlir.dialects import fly
 from .._mlir.dialects._fly_enum_gen import MmaOperand
 from .meta import dsl_loc_tracing
-from .numeric import Integer, Numeric
+from .numeric import Numeric
 from .primitive import *
 from .typing import Layout, Tensor, TiledCopy, TiledMma
 
@@ -152,12 +152,7 @@ def make_rmem_tensor(
         layout = shape_or_layout
 
     tensorTy = fly.MemRefType.get(dtype.ir_type, layout.type, fly.AddressSpace.Register)
-    tensor = memref_alloca(tensorTy, layout=layout)
-    # The MLIR integer element type is signless. Keep the declared DSL dtype
-    # on the register fragment so loads retain unsigned element types.
-    if issubclass(dtype, Integer) and not dtype.signed:
-        tensor._dtype = dtype
-    return tensor
+    return memref_alloca(tensorTy, layout=layout)
 
 
 @dsl_loc_tracing

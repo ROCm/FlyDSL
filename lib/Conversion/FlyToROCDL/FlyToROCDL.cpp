@@ -574,16 +574,7 @@ public:
     }
     auto loc = op.getLoc();
     BufferFatPtr bp(srcTy, adaptor.getSrc());
-    Value offset = bp.valOffset(rewriter, loc);
-    auto constant = [&](int64_t value) {
-      return arith::ConstantIntOp::create(rewriter, loc, value, 32);
-    };
-    if (srcBits % dstBits == 0) {
-      offset = arith::MulIOp::create(rewriter, loc, offset, constant(srcBits / dstBits));
-    } else {
-      offset = arith::MulIOp::create(rewriter, loc, offset, constant(srcBits));
-      offset = arith::DivUIOp::create(rewriter, loc, offset, constant(dstBits));
-    }
+    Value offset = bp.offsetInUnits(rewriter, loc, dstBits);
     rewriter.replaceOp(op, BufferFatPtr::pack(rewriter, loc, bp.bufferRsrc(rewriter, loc), offset));
     return success();
   }
@@ -595,13 +586,9 @@ public:
 
   LogicalResult matchAndRewrite(fly_rocdl::GetBufferRsrcOp op, OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const override {
-    auto flyPtrTy = dyn_cast<fly::PointerType>(op.getPtr().getType());
-    if (!flyPtrTy || !isTargetAddressSpace<BufferDescAddressAttr>(flyPtrTy.getAddressSpace()))
-      return rewriter.notifyMatchFailure(op, "expected a buffer_desc address space pointer");
-
     // adaptor.getPtr() is the already-converted BufferFatPtr struct; extract the
     // buffer resource (element 0, an !llvm.ptr<8>).
-    BufferFatPtr bp(flyPtrTy, adaptor.getPtr());
+    BufferFatPtr bp(cast<fly::PointerType>(op.getPtr().getType()), adaptor.getPtr());
     rewriter.replaceOp(op, bp.bufferRsrc(rewriter, op.getLoc()));
     return success();
   }
@@ -613,11 +600,7 @@ public:
 
   LogicalResult matchAndRewrite(fly_rocdl::GetBufferByteOffsetOp op, OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const override {
-    auto ptrTy = dyn_cast<fly::PointerType>(op.getPtr().getType());
-    if (!ptrTy || !isTargetAddressSpace<BufferDescAddressAttr>(ptrTy.getAddressSpace()))
-      return rewriter.notifyMatchFailure(op, "expected a buffer_desc address space pointer");
-
-    BufferFatPtr bp(ptrTy, adaptor.getPtr());
+    BufferFatPtr bp(cast<fly::PointerType>(op.getPtr().getType()), adaptor.getPtr());
     rewriter.replaceOp(op, bp.swizzleByteOffset(rewriter, op.getLoc()));
     return success();
   }

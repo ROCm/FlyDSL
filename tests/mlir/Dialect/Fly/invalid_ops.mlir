@@ -2,6 +2,14 @@
 // Copyright (c) 2026 FlyDSL Project Contributors
 // RUN: %fly-opt %s --split-input-file --verify-diagnostics
 
+func.func @buffer_offset_from_global(%ptr: !fly.ptr<f32, global>) {
+  // expected-error @+1 {{expected a buffer_desc address space pointer}}
+  %off = fly_rocdl.get_buffer_byte_offset(%ptr) : !fly.ptr<f32, global>
+  return
+}
+
+// -----
+
 // An error in the Core result of an operation is reported on the operation.
 func.func @non_injective_complement(%layout: !fly.layout<(3,2):(1,2)>, %codomain: !fly.int_tuple<12>) {
   // expected-error @+2 {{invalid layout algebra result: !non-injective-layout (in complement)}}

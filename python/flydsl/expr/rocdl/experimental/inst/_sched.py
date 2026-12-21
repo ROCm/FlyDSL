@@ -52,7 +52,9 @@ or an if-else flow blocks several times longer.
 import ast
 import linecache
 import sys
+from contextlib import ExitStack
 from contextvars import ContextVar
+from threading import Lock
 
 from ....._mlir import ir
 from ....._mlir._mlir_libs._mlir import globals as _mlir_globals
@@ -66,8 +68,6 @@ from ....typing import as_ir_value
 _GROUP_ID = 0
 _GROUP_BARRIER = "rocdl.sched.group.barrier"
 _BARRIER = "rocdl.sched.barrier"
-# Frames of user code kept in a traceback location; the block's frame lies within the innermost few.
-_TRACEBACK_DEPTH = 64
 
 _open = ContextVar("open_schedule_region", default=None)
 
@@ -145,68 +145,100 @@ class ScheduleRegion:
     def __enter__(self):
         if _open.get() is not None:
             raise RuntimeError("ScheduleRegion: regions do not nest")
-        region = _ActiveRegion(self, sys._getframe(1))
+        region = _StatementRegion(self, sys._getframe(1)) if self.force else _ActiveRegion(self)
         region.token = _open.set(region)
         return self
 
     def __exit__(self, exc_type, exc, tb):
         region = _open.get()
         _open.reset(region.token)
-        region.close(exc_type, exc, tb)
+        region.close(exc_type)
 
 
 class _ActiveRegion:
     """Per-entry state, even when concurrent traces reuse a ScheduleRegion."""
 
-    def __init__(self, config, frame):
+    def __init__(self, config):
         self.force = config.force
         self.priority = config.priority
-        if self.force:
-            self._file, self._statements = _statements(frame)
         self._block = ir.InsertionPoint.current.block
         if self.priority is not None:
             _set_priority(self.priority, config.max_priority)
         self._entry = _rocdl.SchedBarrier(_mask("none"))
         self._emitted = {_GROUP_BARRIER: 0, _BARRIER: 0}  # barriers the region has in the block
         self._span = None  # (block, closing wall or None) of the open span of explicit VALUs
-        if self.force:
-            _mlir_globals.register_traceback_file_exclusion(_FLYDSL_PKG_ROOT)
-            self._tracebacks = ir.loc_tracebacks(
-                max_depth=_TRACEBACK_DEPTH, on_explicit_actn=ir.OnExplicitAction.USE_TRACEBACK
-            )
-            self._tracebacks.__enter__()
 
-    def close(self, exc_type, exc, tb):
-        if self.force:
-            self._tracebacks.__exit__(exc_type, exc, tb)
+    def close(self, exc_type):
         if ir.InsertionPoint.current.block != self._block:
             if exc_type is not None:
                 return
             raise RuntimeError("ScheduleRegion: the block ends in another block than it started")
-        try:
-            if exc_type is None:
-                self._finish()
-        finally:
-            _rocdl.SchedBarrier(_mask("none"))
-            if self.priority is not None:
-                _rocdl.s_setprio(0)
+        end = _rocdl.SchedBarrier(_mask("none"))
+        if self.priority is not None:
+            _rocdl.s_setprio(0)
+        if exc_type is None:
+            ops = [op.operation for op in self._block.operations]
+            self._finish(ops[ops.index(self._entry.operation) + 1 : ops.index(end.operation)])
 
-    def _finish(self):
+    def _finish(self, ops):
         found = dict.fromkeys(self._emitted, 0)
-        ops = [op.operation for op in self._block.operations]
-        ops = ops[ops.index(self._entry.operation) + 1 :]
         for op in ops:
             _count(op, found)
         for name, n in found.items():
             if n != self._emitted[name]:
                 raise RuntimeError(f"ScheduleRegion: '{name}' in the region; the region already orders it")
-        if self.force:
-            self._split(ops)
 
     def _wall(self):
         """``sched_barrier(salu)``: only SALU crosses it."""
         self._emitted[_BARRIER] += 1
         return _rocdl.SchedBarrier(_mask("salu"))
+
+
+# Frames of user code kept in a traceback location; the block's frame lies within the innermost few.
+_TRACEBACK_DEPTH = 64
+
+
+class _SharedTracebacks:
+    """MLIR traceback settings are process-wide. Overlapping regions can exit in either order."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._users = 0
+        self._stack = ExitStack()
+
+    def acquire(self):
+        with self._lock:
+            if self._users == 0:
+                _mlir_globals.register_traceback_file_exclusion(_FLYDSL_PKG_ROOT)
+                self._stack.enter_context(
+                    ir.loc_tracebacks(max_depth=_TRACEBACK_DEPTH, on_explicit_actn=ir.OnExplicitAction.USE_TRACEBACK)
+                )
+            self._users += 1
+
+    def release(self):
+        with self._lock:
+            self._users -= 1
+            if self._users == 0:
+                self._stack.close()
+
+
+class _StatementRegion(_ActiveRegion):
+    """Order source statements using the locations captured during this entry."""
+
+    _tracebacks = _SharedTracebacks()
+
+    def __init__(self, config, frame):
+        self._file, self._statements = _statements(frame)
+        super().__init__(config)
+        self._tracebacks.acquire()
+
+    def close(self, exc_type):
+        self._tracebacks.release()
+        super().close(exc_type)
+
+    def _finish(self, ops):
+        super()._finish(ops)
+        self._split(ops)
 
     def _statement(self, loc):
         """The statement of the block that the innermost frame of ``loc`` in the block's lines executes, or None."""
