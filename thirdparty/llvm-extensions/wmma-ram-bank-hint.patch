@@ -15,7 +15,7 @@ index 8cd10f156802..d49902630054 100644
  std::array<std::vector<int16_t>, 32> SIRegisterInfo::RegSplitParts;
  std::array<std::array<uint16_t, 32>, 9> SIRegisterInfo::SubRegFromChannelTable;
  
-@@ -4300,6 +4306,84 @@ void SIRegisterInfo::updateRegAllocHint(Register Reg, Register NewReg,
+@@ -4300,6 +4306,105 @@ void SIRegisterInfo::updateRegAllocHint(Register Reg, Register NewReg,
      MRI.addRegAllocationHint(NewReg, Partner);
  }
  
@@ -121,7 +121,7 @@ index 8cd10f156802..d49902630054 100644
  bool SIRegisterInfo::getRegAllocationHints(Register VirtReg,
                                             ArrayRef<MCPhysReg> Order,
                                             SmallSetVector<MCPhysReg, 16> &Hints,
-@@ -4477,9 +4561,13 @@ bool SIRegisterInfo::getRegAllocationHints(Register VirtReg,
+@@ -4477,9 +4582,13 @@ bool SIRegisterInfo::getRegAllocationHints(Register VirtReg,
      // of silently using the other file.
      return Strict;
    }
