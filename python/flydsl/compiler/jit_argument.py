@@ -6,7 +6,6 @@ import ctypes
 import inspect
 import struct as _struct
 import threading
-import warnings
 from typing import Callable, Dict, List, Optional, Tuple, Type, get_origin
 
 import torch
@@ -14,6 +13,7 @@ import torch
 from .._mlir import ir
 from .._mlir._mlir_libs._mlirDialectsFly import DLTensorAdaptor, MemRefType
 from .._mlir.extras import types as T
+from ..expr.meta import warn_at_definition
 from ..expr.numeric import Numeric
 from ..expr.typing import (
     AddressSpace,
@@ -40,7 +40,7 @@ def resolve_signature(func):
         key = getattr(func, "__qualname__", repr(func))
         if key not in _RESOLVE_SIG_WARNED:
             _RESOLVE_SIG_WARNED.add(key)
-            warnings.warn(f"FlyDSL: unresolved annotation in {key!r} ({exc}); cache key may degrade.", stacklevel=2)
+            warn_at_definition(f"FlyDSL: unresolved annotation in {key!r} ({exc}); cache key may degrade.", func)
         return inspect.signature(func)
 
 

@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from .._mlir import ir
 from .._mlir.dialects import func
 from .._mlir.passmanager import PassManager
-from ..expr.meta import tracing_context
+from ..expr.meta import func_def_location, tracing_context
 from ..expr.typing import Constexpr, Stream
 from ..utils import env, log
 from ..utils.file import atomic_write
@@ -48,7 +48,6 @@ from .kernel_function import (
     CompilationContext,
     create_gpu_module,
     effective_fastmath_hint,
-    func_def_location,
     get_gpu_module_body,
     merge_compile_hints,
 )
@@ -1027,7 +1026,7 @@ class JitFunction:
             self._sig = full_sig
 
         # Definition-time annotation validity check (once per function, signature-only).
-        warn_invalid_annotations(self._sig, context="@jit")
+        warn_invalid_annotations(self.func, self._sig, context="@jit")
 
     def _ensure_cache_manager(self):
         run_only = env.runtime.run_only
