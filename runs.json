@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-22T12:57:56Z",
+ "updated": "2026-12-22T13:19:25Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,38 +10,41 @@
    "branch": "tools-kperf",
    "event": "pull_request",
    "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51053251209",
    "created_at": "2026-12-22T12:06:52Z",
-   "updated_at": "2026-12-22T12:30:10Z",
+   "updated_at": "2026-12-22T13:17:45Z",
    "actor": "xudoyuan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-22T12:30:26Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51053251209/job/157646108288"
+     "completed_at": "2026-12-22T12:56:53Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51053251209/job/157646108288",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-22T12:45:28Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T12:58:37Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51053251209/job/157646108308"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-22T12:46:54Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T13:12:40Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51053251209/job/157646108376"
     }
    ]
