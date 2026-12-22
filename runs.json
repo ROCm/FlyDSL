@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-22T09:19:17Z",
+ "updated": "2026-12-22T09:25:22Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,7 +14,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466",
    "created_at": "2026-12-22T09:17:12Z",
-   "updated_at": "2026-12-22T09:17:46Z",
+   "updated_at": "2026-12-22T09:19:19Z",
    "actor": "xudoyuan",
    "jobs": []
   },
@@ -40,13 +40,32 @@
    "branch": "rdna3-gemm-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013",
    "created_at": "2026-12-22T09:04:38Z",
-   "updated_at": "2026-12-22T09:08:34Z",
+   "updated_at": "2026-12-22T09:20:07Z",
    "actor": "menglcai-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-22T09:20:07Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013/job/157519769860"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-22T09:20:07Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013/job/157519769936"
+    }
+   ]
   },
   {
    "run_id": 51013623133,
