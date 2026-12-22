@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-22T06:33:03Z",
+ "updated": "2026-12-22T08:30:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51010511525,
+   "pr": 1618,
+   "commit": "217978826aa2e01ef82a014f5f924cda3b20c02a",
+   "branch": "tools-kperf",
+   "event": "pull_request",
+   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51010511525",
+   "created_at": "2026-12-22T08:26:28Z",
+   "updated_at": "2026-12-22T08:27:56Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
   {
    "run_id": 50971553054,
    "pr": 1557,
@@ -1932,21 +1947,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059615"
     }
    ]
-  },
-  {
-   "run_id": 49967911656,
-   "pr": 1624,
-   "commit": "6b1aad86547859b428c63efd89f6a78556ce4b6e",
-   "branch": "llvm-update-coexec-scheduler",
-   "event": "pull_request",
-   "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49967911656",
-   "created_at": "2026-12-17T03:28:28Z",
-   "updated_at": "2026-12-17T03:33:49Z",
-   "actor": "jli-melchior",
-   "jobs": []
   }
  ]
 }
