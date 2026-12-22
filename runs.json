@@ -1,11 +1,11 @@
 {
  "schema": 1,
- "updated": "2026-12-22T12:08:51Z",
+ "updated": "2026-12-22T12:28:10Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
    "run_id": 51053251209,
-   "pr": 1618,
+   "pr": null,
    "commit": "8ede94d698062845728e49e5080097b2d156d009",
    "branch": "tools-kperf",
    "event": "pull_request",
@@ -14,7 +14,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51053251209",
    "created_at": "2026-12-22T12:06:52Z",
-   "updated_at": "2026-12-22T12:07:26Z",
+   "updated_at": "2026-12-22T12:14:00Z",
    "actor": "xudoyuan",
    "jobs": []
   },
@@ -44,9 +44,9 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-22T11:55:26Z",
+     "started_at": "2026-12-22T12:17:48Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045119062/job/157622958323"
     },
@@ -78,20 +78,23 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-22T12:07:03Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T12:17:16Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949696"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-22T11:57:57Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949707"
+     "completed_at": "2026-12-22T12:24:02Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949707",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -121,7 +124,7 @@
   },
   {
    "run_id": 51043135570,
-   "pr": 1618,
+   "pr": null,
    "commit": "8ede94d698062845728e49e5080097b2d156d009",
    "branch": "tools-kperf",
    "event": "pull_request",
@@ -200,7 +203,7 @@
   },
   {
    "run_id": 51020154466,
-   "pr": 1618,
+   "pr": null,
    "commit": "91f911c2aa5cf1183e73144c4735363f8481b228",
    "branch": "tools-kperf",
    "event": "pull_request",
@@ -243,7 +246,7 @@
   },
   {
    "run_id": 51018118318,
-   "pr": 1618,
+   "pr": null,
    "commit": "9689c8b97caf7384ce7b12b786210feba44058ef",
    "branch": "tools-kperf",
    "event": "pull_request",
@@ -292,7 +295,7 @@
   },
   {
    "run_id": 51013623133,
-   "pr": 1618,
+   "pr": null,
    "commit": "217978826aa2e01ef82a014f5f924cda3b20c02a",
    "branch": "tools-kperf",
    "event": "pull_request",
@@ -307,7 +310,7 @@
   },
   {
    "run_id": 51012082233,
-   "pr": 1618,
+   "pr": null,
    "commit": "b75d77f8928174f5b9294defce1df84eee930291",
    "branch": "tools-kperf",
    "event": "pull_request",
@@ -322,7 +325,7 @@
   },
   {
    "run_id": 51010511525,
-   "pr": 1618,
+   "pr": null,
    "commit": "217978826aa2e01ef82a014f5f924cda3b20c02a",
    "branch": "tools-kperf",
    "event": "pull_request",
