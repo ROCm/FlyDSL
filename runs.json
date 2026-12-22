@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-22T09:43:50Z",
+ "updated": "2026-12-22T10:15:13Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51031040110,
+   "pr": 1644,
+   "commit": "f3d7477ef53f3c5975eb517e9b1fb12dfc2e5810",
+   "branch": "rdna3-gemm-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110",
+   "created_at": "2026-12-22T10:12:37Z",
+   "updated_at": "2026-12-22T10:13:16Z",
+   "actor": "menglcai-amd",
+   "jobs": []
+  },
   {
    "run_id": 51020154466,
    "pr": 1618,
@@ -29,9 +44,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-22T09:36:19Z",
+     "started_at": "2026-12-22T09:49:42Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594585"
     },
@@ -63,34 +78,34 @@
   },
   {
    "run_id": 51017680013,
-   "pr": 1644,
+   "pr": null,
    "commit": "c58d4928bd0ac67f37eeacf175e6fe8f3765217d",
    "branch": "rdna3-gemm-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013",
    "created_at": "2026-12-22T09:04:38Z",
-   "updated_at": "2026-12-22T09:20:07Z",
+   "updated_at": "2026-12-22T10:12:55Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-22T09:20:07Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-22T09:49:12Z",
+     "completed_at": "2026-12-22T10:12:55Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013/job/157519769860"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-22T09:20:07Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T10:12:38Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013/job/157519769936"
     }
    ]
@@ -1920,52 +1935,6 @@
    "updated_at": "2026-12-17T08:50:42Z",
    "actor": "menglcai-amd",
    "jobs": []
-  },
-  {
-   "run_id": 50008878990,
-   "pr": 1625,
-   "commit": "73f912c99c860293a3fd26823ee1971f5e157908",
-   "branch": "zan/gfx1250/mab-iod-local",
-   "event": "pull_request",
-   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990",
-   "created_at": "2026-12-17T08:19:21Z",
-   "updated_at": "2026-12-17T11:00:52Z",
-   "actor": "Zzz9990",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T08:33:17Z",
-     "completed_at": "2026-12-17T08:44:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970816"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T09:02:56Z",
-     "completed_at": "2026-12-17T09:33:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970887",
-     "machine": "smci350-rck-g03-f12-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T08:34:31Z",
-     "completed_at": "2026-12-17T09:50:03Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970989"
-    }
-   ]
   }
  ]
 }
