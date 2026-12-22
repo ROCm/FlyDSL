@@ -314,17 +314,10 @@ def test_int8_autotuned_uint8_dtypes():
     torch.testing.assert_close(c, torch.full_like(c, 200 * 256), atol=0, rtol=0)
     with pytest.raises(ValueError, match="B_T.dtype"):
         rdna3_int8_gemm_autotuned(c, a, b.to(torch.int8), in_dtype="uint8")
-
-
-def test_int8_rejects_narrow_output_before_cache_lookup(monkeypatch):
-    from kernels.gemm import rdna3_int8_gemm_autotune as gemm
-
-    # Stop at the cache lookup if the type check fails to reject the call.
-    monkeypatch.setattr(gemm, "_resolved", None)
-    a = torch.empty((256, 256), dtype=torch.int8)
-    c = torch.empty_like(a, dtype=torch.bfloat16)
+    # Reserve space for a 32-bit store if the dtype check fails.
+    narrow = torch.empty((2, *c.shape), device=c.device, dtype=torch.bfloat16)[0]
     with pytest.raises(ValueError, match="C.dtype"):
-        gemm.rdna3_int8_gemm_autotuned(c, a, a)
+        rdna3_int8_gemm_autotuned(narrow, a, b, in_dtype="uint8")
 
 
 def test_int8_gemm_strided():

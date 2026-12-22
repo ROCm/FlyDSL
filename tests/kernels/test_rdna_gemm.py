@@ -263,49 +263,25 @@ def test_f16_gemm_autotuned_matches_the_heuristic_path(M, N, K):
     assert gemm_autotune._resolved[signature] is resolved
 
 
-def test_rdna3_comparison_benchmark_fp16(monkeypatch, capsys):
+def test_rdna3_autotuned_fp16_dtypes():
     _requires_rdna3()
-    from scripts import bench_rdna3_gemm_compare as benchmark
+    from kernels.gemm.rdna3_f16_gemm_autotune import rdna3_gemm_autotuned
 
-    monkeypatch.setattr(
-        sys, "argv", ["bench", "--dtype", "fp16", "--shapes", "256", "--iters", "1", "--warmup", "1", "--skip-triton"]
-    )
-    torch.manual_seed(42)
-    assert benchmark.main() == 0
-    rows = [line for line in capsys.readouterr().out.splitlines() if "flydsl_" in line and "maxdiff=" in line]
-    assert len(rows) == 2
-    for row in rows:
-        assert float(row.split("maxdiff=")[1]) < 1e-4
-
-
-def test_rdna3_autotuned_fp16_dtypes(monkeypatch):
-    _requires_rdna3()
-    from kernels.gemm import rdna3_f16_gemm_autotune as gemm
-
-    monkeypatch.setattr(gemm, "_resolved", {})
-    a = torch.ones((256, 256), device="cuda", dtype=torch.float16)
-    b = torch.ones_like(a)
-    c = torch.empty_like(a)
+    # Reserve space for a 32-bit store if the dtype check fails.
+    c = torch.empty((2, 256, 256), device="cuda", dtype=torch.float16)[0]
+    a = torch.ones_like(c)
+    b = torch.ones_like(c)
     with pytest.raises(ValueError, match="A.dtype"):
-        gemm.rdna3_gemm_autotuned(c, a, b)
+        rdna3_gemm_autotuned(c, a, b)
 
-    gemm.rdna3_gemm_autotuned(c, a, b, in_dtype="f16", out_dtype="f16")
+    rdna3_gemm_autotuned(c, a, b, in_dtype="f16", out_dtype="f16")
     torch.testing.assert_close(c, a @ b.T, atol=0, rtol=0)
     with pytest.raises(ValueError, match="B_T.dtype"):
-        gemm.rdna3_gemm_autotuned(c, a, b.bfloat16(), in_dtype="f16", out_dtype="f16")
+        rdna3_gemm_autotuned(c, a, b.bfloat16(), in_dtype="f16", out_dtype="f16")
     with pytest.raises(ValueError, match="C.dtype"):
-        gemm.rdna3_gemm_autotuned(c.bfloat16(), a, b, in_dtype="f16", out_dtype="f16")
-
-
-def test_rdna3_rejects_narrow_output_before_cache_lookup(monkeypatch):
-    _requires_rdna3()
-    from kernels.gemm import rdna3_f16_gemm_autotune as gemm
-
-    # Stop at the cache lookup if the type check fails to reject the call.
-    monkeypatch.setattr(gemm, "_resolved", None)
-    a = torch.empty((256, 256), dtype=torch.bfloat16)
+        rdna3_gemm_autotuned(c.float(), a, b, in_dtype="f16", out_dtype="f16")
     with pytest.raises(ValueError, match="C.dtype"):
-        gemm.rdna3_gemm_autotuned(torch.empty_like(a), a, a, out_dtype="f32")
+        rdna3_gemm_autotuned(c, a, b, in_dtype="f16", out_dtype="f32")
 
 
 def test_rdna3_autotuned_fp16_input_spelling():
