@@ -105,9 +105,10 @@ def _slot_spec(slot):
     return ctype, fill
 
 
-def _check_status(symbol, status):
+def _check_status(symbol, status, backend=None):
     if status:
-        reason = _STATUS_MESSAGES.get(status, f"HIP error {status}")
+        default = f"{backend} runtime error {status}" if backend else f"device runtime error {status}"
+        reason = _STATUS_MESSAGES.get(status, default)
         raise RuntimeError(f"{symbol} failed with status {status} ({reason})")
 
 
@@ -161,12 +162,13 @@ def load_module(path: Union[str, "os.PathLike[str]"]) -> CompiledFunction:
 
     # Everything above can reject the object; only now is it linked. Resolving the
     # runtime libraries also rejects a backend this build does not have.
-    host_object = _HostObject(data, _resolve_runtime_libs(metadata["backend"]))
+    backend = metadata["backend"]
+    host_object = _HostObject(data, _resolve_runtime_libs(backend))
 
     def lifecycle(key, *argtypes):
         symbol = metadata[key]
         fn = ctypes.CFUNCTYPE(ctypes.c_int32, *argtypes)(host_object.lookup(symbol))
-        return lambda *args: _check_status(symbol, fn(*args))
+        return lambda *args: _check_status(symbol, fn(*args), backend)
 
     symbol = metadata["symbol"]
     entry = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p)(host_object.lookup(symbol))
@@ -179,16 +181,16 @@ def load_module(path: Union[str, "os.PathLike[str]"]) -> CompiledFunction:
     loaded = _LoadedModule(host_object, module_unload)
     module_load(_CURRENT_DEVICE)
 
-    def func_exe(packed, _entry=entry, _symbol=symbol, _load=module_load):
+    def func_exe(packed, _entry=entry, _symbol=symbol, _load=module_load, _backend=backend):
         status = _entry(packed)
         if status == _NOT_LOADED:
             # First call on this device: nothing was launched, so load and launch again.
             _load(_CURRENT_DEVICE)
             status = _entry(packed)
         if status:
-            _check_status(_symbol, status)
+            _check_status(_symbol, status, _backend)
 
     compiled = CompiledFunction(CallState(tuple(slot_specs), func_exe, params=params), loaded)
-    compiled._backend = metadata["backend"]
+    compiled._backend = backend
     compiled._aot_error = (RuntimeError, "a function from flyc.load_module cannot be exported again")
     return compiled

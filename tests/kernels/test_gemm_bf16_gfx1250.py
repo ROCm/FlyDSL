@@ -67,10 +67,14 @@ def _build_case(
     const_val=None,
     tdm_balance=0,
     wmma_b2b=0,
+    iod_b=0,
+    iod_contig=1,
 ):
     """Inputs, a make_args(stream) thunk, the f32 reference, and tolerances."""
     if (N // tile_n) % cluster_n:
         raise ValueError(f"cluster_n={cluster_n} needs N/tile_n={N // tile_n} to be a multiple of it")
+    if iod_b and M > tile_m * cluster_m:
+        raise ValueError("IOD-local B requires a single cluster along M")
     dt = _DT[dtype]
     if const_val is None:
         a = torch.randn(M, K, dtype=torch.float32, device="cuda").to(dt)
@@ -80,6 +84,12 @@ def _build_case(
         b = torch.full((N, K), const_val, dtype=dt, device="cuda")
     c = torch.zeros(M, N, dtype=dt, device="cuda")
     ref = torch.matmul(a.float(), b.float().T)
+    if iod_b:
+        from kernels.common import iod_place
+
+        if not iod_place.supported(N, K, tile_n, tile_k, cluster_n):
+            raise ValueError(f"no IOD-placed layout for N={N} K={K} tile_n={tile_n} cluster_n={cluster_n}")
+        b = iod_place.place(b, tile_n, tile_k, contiguous=bool(iod_contig))
 
     def make_args(stream, c=c, a=a, b=b):
         return (
@@ -104,6 +114,7 @@ def _build_case(
             cluster_n,
             tdm_balance,
             wmma_b2b,
+            iod_b,
         )
 
     # bf16/f16 inputs with f32 accumulation: error grows with sqrt(K).
@@ -111,7 +122,7 @@ def _build_case(
     return c, a, b, make_args, ref, tol
 
 
-def _bench_us(launch, *, warmup=10, iters=100):
+def _bench_us(launch, *, warmup=10, iters=int(os.environ.get("BENCH_ITERS", "100"))):
     """Median per-launch latency (us) from saturated back-to-back throughput."""
     for _ in range(warmup):
         launch()
@@ -255,6 +266,21 @@ def _main():
         help="1 sets SCHED_MODE.DISABLE_XDL_ARB_STALL so a wave can issue back-to-back "
         "WMMAs. Pass both to sweep (default: 0)",
     )
+    parser.add_argument(
+        "--iod-b",
+        nargs="+",
+        type=int,
+        default=[0],
+        choices=[0, 1, 2],
+        help="B IOD-placed: 1 local reads, 2 remote reads (validation). Pass several to sweep",
+    )
+    parser.add_argument(
+        "--iod-contig",
+        type=int,
+        default=1,
+        choices=[0, 1],
+        help="placed B in a physically contiguous allocation (0: plain torch, control)",
+    )
     args = parser.parse_args()
 
     shapes = [_parse_csv_ints(v, 3, "mnk") for v in args.mnk]
@@ -264,8 +290,8 @@ def _main():
     dtypes = args.dtype if isinstance(args.dtype, list) else [args.dtype]
 
     rows = []
-    sweep = itertools.product(shapes, dtypes, args.init_mode, args.tdm_balance, args.wmma_b2b)
-    for (M, N, K), dtype, init, tdm_bal, b2b in sweep:
+    sweep = itertools.product(shapes, dtypes, args.init_mode, args.tdm_balance, args.wmma_b2b, args.iod_b)
+    for (M, N, K), dtype, init, tdm_bal, b2b, iod in sweep:
         c, a, b, make_args, ref, (rtol, atol) = _build_case(
             M,
             N,
@@ -279,6 +305,8 @@ def _main():
             const_val=_parse_init_mode(init),
             tdm_balance=tdm_bal,
             wmma_b2b=b2b,
+            iod_b=iod,
+            iod_contig=args.iod_contig,
         )
         compiled = flyc.compile(launch_gemm_bf16, *make_args(torch.cuda.current_stream()))
         torch.cuda.synchronize()
@@ -306,6 +334,7 @@ def _main():
                 init,
                 str(tdm_bal),
                 str(b2b),
+                str(iod),
                 *perf,
                 f"{max_err:.4g}",
                 f"{rel_err:.3g}",
@@ -326,6 +355,7 @@ def _main():
             "init_mode",
             "tdm_bal",
             "wmma_b2b",
+            "iod_b",
             "latency us",
             "TFLOPS",
             "BW TB/s",

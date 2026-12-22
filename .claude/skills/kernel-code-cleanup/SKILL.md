@@ -34,7 +34,7 @@ specialized memory operations.
   local style.
 - **Keep the requested scope.** A broad kernel cleanup can include tuned paths;
   migrate them in bounded steps and retain their scheduling and ABI contracts.
-- **Verify** numerics and generated code before and after (§10).
+- **Verify** numerics and generated code before and after (§9).
 - **Raw boundaries are semantic.** Preserve atomic scope/ordering, volatile and
   alias metadata, raw SSA contracts, and unsupported integer widths. Record why
   a boundary remains; moving it behind a new facade does not remove it.
@@ -104,7 +104,7 @@ idx  = tx
 ## 2. `buffer_ops` → `make_buffer_tensor` + copy atoms
 
 `create_buffer_resource` + manual offsets is legacy. Build a buffer-resource view
-with `fx.rocdl.make_buffer_tensor()`, then use layout ops + `fx.copy` (§7b);
+with `fx.rocdl.make_buffer_tensor()`, then use layout ops + `fx.copy` (§6b);
 the OOB-checked V# descriptor is built for you.
 
 ```python
@@ -116,7 +116,7 @@ buffer_ops.buffer_store(data, rsrc, row * N + col)
 bufA = fx.rocdl.make_buffer_tensor(A)
 tA   = fx.make_view(fx.get_iter(bufA), fx.make_layout((M, K), (K, 1)))
 copy = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), fx.Float32)
-fx.copy(copy, fx.slice(tA, (None, tid)), rA)   # after partitioning tA (§7b: prefer fx.copy)
+fx.copy(copy, fx.slice(tA, (None, tid)), rA)   # after partitioning tA (§6b: prefer fx.copy)
 ```
 
 - `make_buffer_tensor(tensor, max_size=True)` mirrors `create_buffer_resource`;
@@ -166,7 +166,7 @@ an older checkout):
 - Ordinary `range` without `init` infers the carried state and uses `i32`
   bounds, or `i64` if any bound is `i64`; index bounds are cast, with a warning.
 
-Preserve the selected loop form, supported bounds and state types. See §5 for
+Preserve the selected loop form, supported bounds and state types. See §4 for
 runtime branches inside helper functions.
 
 ### `vector`
@@ -244,42 +244,7 @@ fx.rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0, expcnt=0)  # matches raw s_waitcnt(0)
 
 ---
 
-## 4. `SmemAllocator` / `SmemPtr` → `SharedAllocator`
-
-The legacy LDS path used a manual base pointer, byte offsets, and `finalize()`.
-`flydsl.utils.smem_allocator` still exists so existing kernels keep working, but
-it is **not recommended** and warns on use: migrate when you touch such a kernel
-rather than leaving it on the old path. Declare an `@fx.struct` of `fx.Array`
-fields and allocate via `fx.SharedAllocator` — the compiler sizes the LDS global;
-**no finalize**.
-
-```python
-# Before
-allocator = SmemAllocator(None, arch=GPU_ARCH, global_sym_name="smem")
-base = allocator.get_base()
-smem_a = SmemPtr(base, 0, dtype_, shape=(BLOCK_M * BLOCK_K,))
-smem_b = SmemPtr(base, a_bytes, dtype_, shape=(BLOCK_K * BLOCK_N,))
-allocator.finalize()
-# After
-@fx.struct
-class SharedStorage:
-    a: fx.Array[fx.Float16, BLOCK_M * BLOCK_K]
-    b: fx.Array[fx.Float16, BLOCK_K * BLOCK_N]
-
-lds   = fx.SharedAllocator().allocate(SharedStorage).peek()
-lds_a = lds.a.view(fx.make_layout((BLOCK_M, BLOCK_K), (BLOCK_K, 1)))
-lds_b = lds.b.view(fx.make_layout((BLOCK_K, BLOCK_N), (BLOCK_N, 1)))
-```
-
-- Default `static=True` leaves `launch(smem=...)` unset; only `static=False`
-  auto-infers `smem` from `allocated_bytes`.
-- Build each `.view(...)` at the top of the kernel: a view created inside a
-  runtime loop does not dominate the epilogue (SSA dominance error).
-- Structural change — migrate a kernel's whole LDS at once and re-run its test.
-
----
-
-## 5. Runtime branches inside helper functions
+## 4. Runtime branches inside helper functions
 
 Inside a rewritten `@flyc.kernel` or `@flyc.jit` function, ordinary Python `if`
 supports side effects and carried scalar/list/tuple state. Initialize carried
@@ -315,7 +280,7 @@ dispatch()
 
 ---
 
-## 6. Raw `rocdl.mfma_*` → MMA atom + `fx.gemm`
+## 5. Raw `rocdl.mfma_*` → MMA atom + `fx.gemm`
 
 Raw intrinsics hardcode fragment types, the `[a, b, c, 0, 0, 0]` tuple, and the
 instruction. Build an atom and issue it; fragment layouts/packing are handled and
@@ -341,9 +306,9 @@ fx.gemm(mma, frag_C, frag_A, frag_B, frag_C)                    # d, a, b, c: ac
 
 ---
 
-## 7. Tiled copy/MMA: build from a TV layout, iterate with `fx.copy` / `fx.gemm`
+## 6. Tiled copy/MMA: build from a TV layout, iterate with `fx.copy` / `fx.gemm`
 
-### 7a. Build the tiled copy/MMA (TV layout)
+### 6a. Build the tiled copy/MMA (TV layout)
 
 A tiled copy is a copy atom laid over a **thread-value (TV) layout** plus a tiler.
 Build the TV layout from separate thread/value layouts with `fx.make_layout_tv`
@@ -377,7 +342,7 @@ frag       = fx.make_fragment_like(part_src)
 - Layouts passed to `make_layout_tv` must be **static** (compile-time) — plain
   Python-int shapes/strides in `make_layout`.
 
-### 7b. Prefer `fx.copy` / `fx.gemm` over `*_atom_call` — even for a single atom
+### 6b. Prefer `fx.copy` / `fx.gemm` over `*_atom_call` — even for a single atom
 
 `fx.copy` / `fx.gemm` iterate the atom over a tiled/partitioned layout and take
 atom state as kwargs — no hand-written loop or `atom_set_value`. Prefer them over
@@ -411,7 +376,7 @@ fx.gemm(mma, frag_C, frag_A, frag_B, frag_C, scale_a=sa, scale_b=sb)   # atom st
 
 ---
 
-## 8. Trim comments and dead code
+## 7. Trim comments and dead code
 
 Cut low-value comments and dead code within the requested scope. A line-count
 reduction is useful context, not evidence of correctness or complete cleanup.
@@ -444,7 +409,7 @@ quirks, offset-unit gotchas, invariants, spec/ISA references.
 
 ---
 
-## 9. Cut launch overhead with `_run_compiled`
+## 8. Cut launch overhead with `_run_compiled`
 
 Calling a `@flyc.jit` wrapper directly re-runs per-call dispatch (DLPack, arg
 marshalling, cache lookup). On hot paths use `_run_compiled`
@@ -469,7 +434,7 @@ _run_compiled(compiled["launch"], out.data_ptr(), a.data_ptr(), b.data_ptr(),
 
 ---
 
-## 10. Procedure
+## 9. Procedure
 
 1. **Find** legacy usage (under `kernels/`):
    ```bash
@@ -477,7 +442,6 @@ _run_compiled(compiled["launch"], out.data_ptr(), a.data_ptr(), b.data_ptr(),
    rg -n 'buffer_ops\.(create_buffer_resource|buffer_load|buffer_store)' <file>
    rg -n '_mlir\.dialects|from flydsl\.expr import' <file>
    rg -n '\b(scf\.(For|If)Op|vector\.(extract|bitcast|splat)|llvm\.(load|store|mlir))' <file>
-   rg -n 'SmemPtr|SmemAllocator|\.finalize\(\)' <file>
    rg -n 'fx\.(Int32|Int64|Float32)\(fx\.(Int32|Int64|Float32)\(' <file>
    rg -n 'rocdl\.mfma_|\bmfma_(f32|i32)_|copy_atom_call|mma_atom_call' <file>
    rg -n 'create_llvm_ptr|_create_llvm_ptr|get_llvm_ptr|IntToPtrOp' <file>
@@ -499,7 +463,7 @@ _run_compiled(compiled["launch"], out.data_ptr(), a.data_ptr(), b.data_ptr(),
    compare numerical results, ISA and performance for the changed paths, with
    a fresh dump directory per specialization (dumps are keyed by kernel name
    only, so later shapes overwrite earlier ones). A predicate-only change is
-   proven by its specialization keys instead (§8).
+   proven by its specialization keys instead (§7).
 5. **Review the actual merge-base diff and all remaining candidates.** Check
    callers of shared helpers, excluded paths importing them, and the final tree
    after any upstream merge. Inspect `git diff --stat` and `git diff --check`.

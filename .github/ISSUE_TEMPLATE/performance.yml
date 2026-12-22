@@ -1,0 +1,35 @@
+name: Performance issue or regression
+description: A kernel or compile step is slower than expected, or slower than a previous version.
+labels: ["performance"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What is slow
+      description: The kernel or API, the shapes and dtypes, and what you compared against.
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Measurements
+      description: Before/after or FlyDSL vs. baseline, with units, and how you measured (script, warmup, iterations).
+    validations:
+      required: true
+  - type: input
+    id: good
+    attributes:
+      label: Last known good version or commit (for regressions)
+  - type: input
+    id: bad
+    attributes:
+      label: FlyDSL version or commit
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and architecture
+      placeholder: e.g. MI300X (gfx942)
+    validations:
+      required: true

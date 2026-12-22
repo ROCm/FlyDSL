@@ -310,9 +310,10 @@ def check_expert_ids(ref_eids, gpu_eids, label="sorted_expert_ids", num_valid_bl
 # ---------------------------------------------------------------------------
 # Single test case
 # ---------------------------------------------------------------------------
-def run_test(T, E, topk, unit_size=UNIT_SIZE, max_tokens=None):
+def run_test(T, E, topk, unit_size=UNIT_SIZE, max_tokens=None, invalid_ids=None):
     """Run a single MoE sorting test case.
 
+    ``invalid_ids``: ``"all"`` sets every route to -1, ``"mixed"`` sets every other route to -1 or E + 5.
     Returns (passed: bool, gpu_time_us: float or None).
     """
     # Let moe_sorting_flydsl auto-select oneshot/multiphase path.
@@ -333,6 +334,12 @@ def run_test(T, E, topk, unit_size=UNIT_SIZE, max_tokens=None):
 
     torch.manual_seed(42 + T * 1000 + E * 10 + topk)
     topk_ids, topk_weights = generate_topk_ids(T, E, topk)
+    if invalid_ids == "all":
+        topk_ids.fill_(-1)
+    elif invalid_ids == "mixed":
+        flat = torch.arange(topk_ids.numel(), device=topk_ids.device).view_as(topk_ids)
+        topk_ids.masked_fill_(flat % 4 == 0, -1)
+        topk_ids.masked_fill_(flat % 4 == 2, E + 5)
 
     # --- Reference ---
     ref_ids, ref_w, ref_eids, ref_nvalid = moe_sorting_reference(topk_ids, topk_weights, E, unit_size)
@@ -634,6 +641,19 @@ EP_CONFIGS = [
 def test_moe_sorting_ep(T, E, topk, mask_ratio):
     passed = run_test_ep(T, E, topk, mask_ratio)
     assert passed, f"EP test failed: T={T}, E={E}, topk={topk}, mask_ratio={mask_ratio}"
+
+
+@pytest.mark.parametrize(
+    "T,E,topk,invalid_ids",
+    [
+        (8, 256, 8, "mixed"),  # oneshot: half the routes -1 / E+5
+        (2049, 256, 8, "all"),  # 4k_fused p0_scatter: every route -1
+        (2049, 256, 8, "mixed"),  # 4k_fused p0_scatter: half the routes -1 / E+5
+    ],
+)
+def test_moe_sorting_invalid_expert_ids(T, E, topk, invalid_ids):
+    passed, _ = run_test(T, E, topk, invalid_ids=invalid_ids)
+    assert passed, f"invalid-id routing failed: T={T}, E={E}, topk={topk}, invalid_ids={invalid_ids}"
 
 
 @pytest.mark.parametrize(

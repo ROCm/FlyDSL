@@ -1,0 +1,2578 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUGISel.td b/llvm/lib/Target/AMDGPU/AMDGPUGISel.td
+index a1c4af109b..2a09ed982a 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUGISel.td
++++ b/llvm/lib/Target/AMDGPU/AMDGPUGISel.td
+@@ -47,6 +47,14 @@ def gi_vop3pmods :
+     GIComplexOperandMatcher<s32, "selectVOP3PMods">,
+     GIComplexPatternEquiv<VOP3PMods>;
+ 
++def gi_vop3pmodspkfmaopsel0 :
++    GIComplexOperandMatcher<s32, "selectVOP3PModsPkFmaOpSel0">,
++    GIComplexPatternEquiv<VOP3PModsPkFmaOpSel0>;
++
++def gi_vop3pmodspkaddmulopsel0 :
++    GIComplexOperandMatcher<s32, "selectVOP3PModsPkAddMulOpSel0">,
++    GIComplexPatternEquiv<VOP3PModsPkAddMulOpSel0>;
++
+ def gi_vop3pmodsdot :
+     GIComplexOperandMatcher<s32, "selectVOP3PModsDOT">,
+     GIComplexPatternEquiv<VOP3PModsDOT>;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+index 40d893b681..b185ff0f6a 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+@@ -75,6 +75,14 @@ static bool isExtractHiElt(SDValue In, SDValue &Out) {
+   return false;
+ }
+ 
++static bool isLoEltExtractHi(SDValue BV) {
++  SDValue Lo = stripBitcast(BV.getOperand(0));
++  if (Lo.getOpcode() == ISD::FNEG)
++    Lo = stripBitcast(Lo.getOperand(0));
++  SDValue Unused;
++  return isExtractHiElt(Lo, Unused);
++}
++
+ static SDValue createVOP3PSrc32FromLo16(SDValue Lo, SDValue Src,
+                                         llvm::SelectionDAG *CurDAG,
+                                         const GCNSubtarget *Subtarget) {
+@@ -3779,8 +3787,27 @@ bool AMDGPUDAGToDAGISel::SelectVOP3OMods(SDValue In, SDValue &Src,
+   return true;
+ }
+ 
++bool AMDGPUDAGToDAGISel::SelectVOP3PModsPkFmaOpSel0(SDValue In, SDValue &Src,
++                                                    SDValue &SrcMods) const {
++  return SelectVOP3PMods(In, Src, SrcMods, false,
++                         Subtarget->hasPkF32InvalidOpSel() &&
++                             In.getValueType() == MVT::v2f32);
++}
++
++bool AMDGPUDAGToDAGISel::SelectVOP3PModsPkAddMulOpSel0(SDValue In, SDValue &Src,
++                                                       SDValue &SrcMods) const {
++  if (!SelectVOP3PMods(In, Src, SrcMods))
++    return false;
++
++  return !Subtarget->hasPkF32InvalidOpSel() ||
++         In.getValueType() != MVT::v2f32 ||
++         (cast<ConstantSDNode>(SrcMods)->getZExtValue() &
++          SISrcMods::OP_SEL_0) == 0;
++}
++
+ bool AMDGPUDAGToDAGISel::SelectVOP3PMods(SDValue In, SDValue &Src,
+-                                         SDValue &SrcMods, bool IsDOT) const {
++                                         SDValue &SrcMods, bool IsDOT,
++                                         bool NoOpSel0) const {
+   unsigned Mods = SISrcMods::NONE;
+   Src = In;
+ 
+@@ -3794,7 +3821,8 @@ bool AMDGPUDAGToDAGISel::SelectVOP3PMods(SDValue In, SDValue &Src,
+   bool HasOpSel = Src.getValueSizeInBits() != 128;
+ 
+   if (Src.getOpcode() == ISD::BUILD_VECTOR && Src.getNumOperands() == 2 &&
+-      (!IsDOT || !Subtarget->hasDOTOpSelHazard())) {
++      (!IsDOT || !Subtarget->hasDOTOpSelHazard()) &&
++      (!NoOpSel0 || !isLoEltExtractHi(Src))) {
+     unsigned VecMods = Mods;
+ 
+     SDValue Lo = stripBitcast(Src.getOperand(0));
+@@ -3903,7 +3931,7 @@ bool AMDGPUDAGToDAGISel::SelectVOP3PMods(SDValue In, SDValue &Src,
+     auto *SVN = cast<ShuffleVectorSDNode>(Src);
+     ArrayRef<int> Mask = SVN->getMask();
+ 
+-    if (Mask[0] < 2 && Mask[1] < 2) {
++    if (Mask[0] < 2 && Mask[1] < 2 && (!NoOpSel0 || Mask[0] != 1)) {
+       // src1 should be undef.
+       SDValue ShuffleSrc = SVN->getOperand(0);
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h
+index 51d7fda018..301c25aaa0 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.h
+@@ -241,7 +241,11 @@ private:
+                        SDValue &Omod) const;
+ 
+   bool SelectVOP3PMods(SDValue In, SDValue &Src, SDValue &SrcMods,
+-                       bool IsDOT = false) const;
++                       bool IsDOT = false, bool NoOpSel0 = false) const;
++  bool SelectVOP3PModsPkFmaOpSel0(SDValue In, SDValue &Src,
++                                  SDValue &SrcMods) const;
++  bool SelectVOP3PModsPkAddMulOpSel0(SDValue In, SDValue &Src,
++                                     SDValue &SrcMods) const;
+   bool SelectVOP3PModsDOT(SDValue In, SDValue &Src, SDValue &SrcMods) const;
+   bool SelectVOP3PNoModsDOT(SDValue In, SDValue &Src) const;
+   bool SelectVOP3PModsF32(SDValue In, SDValue &Src, SDValue &SrcMods) const;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+index 39c8f65f4f..b6e27bc625 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+@@ -5369,7 +5369,8 @@ static bool isValidToPack(SrcStatus HiStat, SrcStatus LoStat, Register NewReg,
+ }
+ 
+ std::pair<Register, unsigned> AMDGPUInstructionSelector::selectVOP3PModsImpl(
+-    Register RootReg, const MachineRegisterInfo &MRI, bool IsDOT) const {
++    Register RootReg, const MachineRegisterInfo &MRI, bool IsDOT,
++    bool NoOpSel0) const {
+   unsigned Mods = 0;
+   // No modification if Root type is not form of <2 x Type>.
+   if (isVectorOfTwoOrScalar(RootReg, MRI) != TypeClass::VECTOR_OF_TWO) {
+@@ -5422,9 +5423,13 @@ std::pair<Register, unsigned> AMDGPUInstructionSelector::selectVOP3PModsImpl(
+     for (int J = StatlistLo.size() - 1; J >= 0; J--) {
+       if (StatlistHi[I].first == StatlistLo[J].first &&
+           isValidToPack(StatlistHi[I].second, StatlistLo[J].second,
+-                        StatlistHi[I].first, RootReg, TII, MRI))
+-        return {StatlistHi[I].first,
+-                updateMods(StatlistHi[I].second, StatlistLo[J].second, Mods)};
++                        StatlistHi[I].first, RootReg, TII, MRI)) {
++        unsigned NewMods =
++            updateMods(StatlistHi[I].second, StatlistLo[J].second, Mods);
++        if (NoOpSel0 && (NewMods & SISrcMods::OP_SEL_0))
++          continue;
++        return {StatlistHi[I].first, NewMods};
++      }
+     }
+   }
+   // Packed instructions do not have abs modifiers.
+@@ -5476,16 +5481,19 @@ getLegalRegBank(Register NewReg, Register RootReg, MachineInstr &Use,
+ 
+ InstructionSelector::ComplexRendererFns
+ AMDGPUInstructionSelector::selectVOP3PRetHelper(MachineOperand &Root,
+-                                                bool IsDOT) const {
++                                                bool IsDOT,
++                                                bool NoOpSel0) const {
+   MachineRegisterInfo &MRI = Root.getParent()->getMF()->getRegInfo();
+   Register Reg;
+   unsigned Mods;
+-  std::tie(Reg, Mods) = selectVOP3PModsImpl(Root.getReg(), MRI, IsDOT);
++  std::tie(Reg, Mods) =
++      selectVOP3PModsImpl(Root.getReg(), MRI, IsDOT, NoOpSel0);
+ 
+-  Reg = getLegalRegBank(Reg, Root.getReg(), *Root.getParent(), RBI, MRI, TRI,
+-                        TII);
+   return {{
+-      [=](MachineInstrBuilder &MIB) { MIB.addReg(Reg); },
++      [=, &Root, &MRI](MachineInstrBuilder &MIB) {
++        MIB.addReg(getLegalRegBank(Reg, Root.getReg(), *MIB.getInstr(), RBI,
++                                   MRI, TRI, TII));
++      },
+       [=](MachineInstrBuilder &MIB) { MIB.addImm(Mods); } // src_mods
+   }};
+ }
+@@ -5496,6 +5504,28 @@ AMDGPUInstructionSelector::selectVOP3PMods(MachineOperand &Root) const {
+   return selectVOP3PRetHelper(Root);
+ }
+ 
++InstructionSelector::ComplexRendererFns
++AMDGPUInstructionSelector::selectVOP3PModsPkFmaOpSel0(
++    MachineOperand &Root) const {
++  MachineRegisterInfo &MRI = Root.getParent()->getMF()->getRegInfo();
++  LLT Ty = MRI.getType(Root.getReg());
++  bool NoOpSel0 = Subtarget->hasPkF32InvalidOpSel() && Ty.isFixedVector() &&
++                  Ty.getNumElements() == 2 && Ty.getScalarSizeInBits() == 32;
++  return selectVOP3PRetHelper(Root, /*IsDOT=*/false, NoOpSel0);
++}
++
++InstructionSelector::ComplexRendererFns
++AMDGPUInstructionSelector::selectVOP3PModsPkAddMulOpSel0(
++    MachineOperand &Root) const {
++  MachineRegisterInfo &MRI = Root.getParent()->getMF()->getRegInfo();
++  LLT Ty = MRI.getType(Root.getReg());
++  if (Subtarget->hasPkF32InvalidOpSel() && Ty.isFixedVector() &&
++      Ty.getNumElements() == 2 && Ty.getScalarSizeInBits() == 32 &&
++      (selectVOP3PModsImpl(Root.getReg(), MRI).second & SISrcMods::OP_SEL_0))
++    return std::nullopt;
++  return selectVOP3PRetHelper(Root);
++}
++
+ InstructionSelector::ComplexRendererFns
+ AMDGPUInstructionSelector::selectVOP3PModsDOT(MachineOperand &Root) const {
+ 
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.h b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.h
+index 0fac1edfb8..05602b2684 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.h
+@@ -194,12 +194,17 @@ private:
+ 
+   std::pair<Register, unsigned>
+   selectVOP3PModsImpl(Register RootReg, const MachineRegisterInfo &MRI,
+-                      bool IsDOT = false) const;
++                      bool IsDOT = false, bool NoOpSel0 = false) const;
+   InstructionSelector::ComplexRendererFns
+-  selectVOP3PRetHelper(MachineOperand &Root, bool IsDOT = false) const;
++  selectVOP3PRetHelper(MachineOperand &Root, bool IsDOT = false,
++                       bool NoOpSel0 = false) const;
+ 
+   InstructionSelector::ComplexRendererFns
+   selectVOP3PMods(MachineOperand &Root) const;
++  InstructionSelector::ComplexRendererFns
++  selectVOP3PModsPkFmaOpSel0(MachineOperand &Root) const;
++  InstructionSelector::ComplexRendererFns
++  selectVOP3PModsPkAddMulOpSel0(MachineOperand &Root) const;
+ 
+   InstructionSelector::ComplexRendererFns
+   selectVOP3PModsDOT(MachineOperand &Root) const;
+diff --git a/llvm/lib/Target/AMDGPU/AsmParser/AMDGPUAsmParser.cpp b/llvm/lib/Target/AMDGPU/AsmParser/AMDGPUAsmParser.cpp
+index e21510cf45..0231e75eb2 100644
+--- a/llvm/lib/Target/AMDGPU/AsmParser/AMDGPUAsmParser.cpp
++++ b/llvm/lib/Target/AMDGPU/AsmParser/AMDGPUAsmParser.cpp
+@@ -4815,6 +4815,22 @@ bool AMDGPUAsmParser::validateOpSel(const MCInst &Inst) {
+       return false;
+   }
+ 
++  // gfx950 v_pk_add/mul/fma_f32 have several invalid op_sel encodings
++  if (getFeatureBits()[AMDGPU::FeatureGFX950Insts] &&
++      (Opc == AMDGPU::V_PK_ADD_F32_vi || Opc == AMDGPU::V_PK_MUL_F32_vi ||
++       Opc == AMDGPU::V_PK_FMA_F32_vi)) {
++    int OpSelIdx = AMDGPU::getNamedOperandIdx(Opc, AMDGPU::OpName::op_sel);
++    unsigned OpSel = Inst.getOperand(OpSelIdx).getImm();
++
++    // op_sel[2:1] == 2'b01, 2'b10, or 2'b11 for v_pk_fma.
++    if (Opc == AMDGPU::V_PK_FMA_F32_vi &&
++        (((OpSel >> 1) & 1) || ((OpSel >> 2) & 1)))
++      return false;
++    // op_sel[1:0] == 2'b10 for v_pk_add/mul_f32.
++    else if ((OpSel & 3) == 2)
++      return false;
++  }
++
+   // Packed math FP32 instructions typically accept SGPRs or VGPRs as source
+   // operands. On gfx12+, if a source operand uses SGPRs, the HW can only read
+   // the first SGPR and use it for both the low and high operations.
+diff --git a/llvm/lib/Target/AMDGPU/GCNSubtarget.h b/llvm/lib/Target/AMDGPU/GCNSubtarget.h
+index fe4d5acedb..24f08aa790 100644
+--- a/llvm/lib/Target/AMDGPU/GCNSubtarget.h
++++ b/llvm/lib/Target/AMDGPU/GCNSubtarget.h
+@@ -618,6 +618,8 @@ public:
+     return getGeneration() == GFX11;
+   }
+ 
++  bool hasPkF32InvalidOpSel() const { return HasGFX950Insts; }
++
+   bool hasCvtScaleForwardingHazard() const { return HasGFX950Insts; }
+ 
+   bool hasPermlaneForwardingHazard() const { return HasGFX950Insts; }
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index 0a30ac3965..9c0828ca97 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -2975,6 +2975,33 @@ static MachineInstr *swapImmOperands(MachineInstr &MI,
+   return &MI;
+ }
+ 
++// GFX950 v_pk_{add,mul}_f32 must not have opsel[1:0] == 2'b10, i.e. OP_SEL_0 on
++// src1 but not on src0, and v_pk_fma_f32 must not have OP_SEL_0 on src1 or
++// src2.
++static bool isLegalPkF32OpSel(const SIInstrInfo &TII, const MachineInstr &MI,
++                              bool CheckSwappedSrc = false) {
++  unsigned Opc = MI.getOpcode();
++  if (!TII.getSubtarget().hasPkF32InvalidOpSel() ||
++      (Opc != AMDGPU::V_PK_ADD_F32 && Opc != AMDGPU::V_PK_MUL_F32 &&
++       Opc != AMDGPU::V_PK_FMA_F32))
++    return true;
++
++  auto Mods = [&](AMDGPU::OpName Name) {
++    const MachineOperand *Op = TII.getNamedOperand(MI, Name);
++    return Op ? static_cast<unsigned>(Op->getImm()) : 0u;
++  };
++  unsigned Src0Mods = Mods(AMDGPU::OpName::src0_modifiers);
++  unsigned Src1Mods = Mods(AMDGPU::OpName::src1_modifiers);
++  unsigned Src2Mods = Mods(AMDGPU::OpName::src2_modifiers);
++
++  if (CheckSwappedSrc)
++    std::swap(Src0Mods, Src1Mods);
++
++  if (Opc == AMDGPU::V_PK_FMA_F32)
++    return !((Src1Mods | Src2Mods) & SISrcMods::OP_SEL_0);
++  return (Src0Mods & SISrcMods::OP_SEL_0) || !(Src1Mods & SISrcMods::OP_SEL_0);
++}
++
+ bool SIInstrInfo::isLegalToSwap(const MachineInstr &MI, unsigned OpIdx0,
+                                 unsigned OpIdx1) const {
+   const MCInstrDesc &InstDesc = MI.getDesc();
+@@ -2983,6 +3010,14 @@ bool SIInstrInfo::isLegalToSwap(const MachineInstr &MI, unsigned OpIdx0,
+ 
+   unsigned Opc = MI.getOpcode();
+   int Src0Idx = AMDGPU::getNamedOperandIdx(Opc, AMDGPU::OpName::src0);
++  int Src1Idx = AMDGPU::getNamedOperandIdx(Opc, AMDGPU::OpName::src1);
++
++  // Swapping src0 and src1 swaps their modifiers; refuse a swap that would
++  // leave an invalid GFX950 packed FP32 op_sel.
++  bool IsSrc01Swap = ((int)OpIdx0 == Src0Idx && (int)OpIdx1 == Src1Idx) ||
++                     ((int)OpIdx0 == Src1Idx && (int)OpIdx1 == Src0Idx);
++  if (IsSrc01Swap && !isLegalPkF32OpSel(*this, MI, true))
++    return false;
+ 
+   const MachineOperand &MO0 = MI.getOperand(OpIdx0);
+   const MachineOperand &MO1 = MI.getOperand(OpIdx1);
+@@ -6245,6 +6280,12 @@ bool SIInstrInfo::verifyInstruction(const MachineInstr &MI,
+     }
+   }
+ 
++  // GFX950 v_pk_{add,mul,fma}_f32 must not have an invalid op_sel.
++  if (!isLegalPkF32OpSel(*this, MI)) {
++    ErrInfo = "GFX950 v_pk_{add,mul,fma}_f32 has an invalid op_sel.";
++    return false;
++  }
++
+   return true;
+ }
+ 
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.td b/llvm/lib/Target/AMDGPU/SIInstrInfo.td
+index 240d03478d..c2affedae5 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.td
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.td
+@@ -1775,6 +1775,12 @@ def VOP3OMods : ComplexPattern<untyped, 3, "SelectVOP3OMods">;
+ 
+ def VOP3PMods  : ComplexPattern<untyped, 2, "SelectVOP3PMods">;
+ 
++def VOP3PModsPkFmaOpSel0 :
++    ComplexPattern<untyped, 2, "SelectVOP3PModsPkFmaOpSel0">;
++
++def VOP3PModsPkAddMulOpSel0 :
++    ComplexPattern<untyped, 2, "SelectVOP3PModsPkAddMulOpSel0">;
++
+ def VOP3PModsDOT  : ComplexPattern<untyped, 2, "SelectVOP3PModsDOT">;
+ def VOP3PNoModsDOT  : ComplexPattern<untyped, 1, "SelectVOP3PNoModsDOT">;
+ def VOP3PModsF32  : ComplexPattern<untyped, 2, "SelectVOP3PModsF32">;
+diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
+index 517fc653d5..b4ac1e3973 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -3872,15 +3872,17 @@ def : GCNPat<
+   (V_MUL_F32_e64 0, (i32 CONST.FP32_NEG_ONE), $src_mods, $src)
+ >;
+ 
++// GFX950 v_pk_mul_f32 must not have OP_SEL_0 on src1 without src0, so put the
++// operand, which may carry a folded swizzle, in src0 and the constant in src1.
+ let SubtargetPredicate = HasPackedFP32Ops in {
+   def : GCNPat<
+     (fcanonicalize (v2f32 (VOP3PMods v2f32:$src, i32:$src_mods))),
+-    (V_PK_MUL_F32 0, (i64 CONST.FP32_ONE), $src_mods, $src)
++    (V_PK_MUL_F32 $src_mods, $src, 0, (i64 CONST.FP32_ONE))
+   >;
+ 
+   def : GCNPat<
+     (fcanonicalize (v2f32 (fneg (VOP3PMods v2f32:$src, i32:$src_mods)))),
+-    (V_PK_MUL_F32 0, (i64 CONST.FP32_NEG_ONE), $src_mods, $src)
++    (V_PK_MUL_F32 $src_mods, $src, 0, (i64 CONST.FP32_NEG_ONE))
+   >;
+ } // End SubtargetPredicate = HasPackedFP32Ops
+ 
+diff --git a/llvm/lib/Target/AMDGPU/VOP3PInstructions.td b/llvm/lib/Target/AMDGPU/VOP3PInstructions.td
+index 2f7e12cb2a..a0f26c5686 100644
+--- a/llvm/lib/Target/AMDGPU/VOP3PInstructions.td
++++ b/llvm/lib/Target/AMDGPU/VOP3PInstructions.td
+@@ -1582,6 +1582,32 @@ let isCommutable = 1, isReMaterializable = 1 in {
+   } // End SubtargetPredicate = HasPackedFP64SingleSGPROps, SchedRW = [WriteDouble]
+ } // End isCommutable = 1, isReMaterializable = 1
+ 
++// GFX950 v_pk_{add,mul}_f32: opsel[1:0] == 2'b10 is invalid. These patterns
++// reject a src1 that needs OP_SEL_0, so the commuted form puts that operand in
++// src0. Otherwise, the default pattern gives the valid opsel[1:0] == 2'b11.
++let SubtargetPredicate = HasGFX950Insts, AddedComplexity = 1 in {
++def : GCNPat<
++  (v2f32 (any_fadd (VOP3PMods v2f32:$src0, i32:$src0_mods),
++                   (VOP3PModsPkAddMulOpSel0 v2f32:$src1, i32:$src1_mods))),
++  (V_PK_ADD_F32 $src0_mods, $src0, $src1_mods, $src1)
++>;
++
++def : GCNPat<
++  (v2f32 (any_fmul (VOP3PMods v2f32:$src0, i32:$src0_mods),
++                   (VOP3PModsPkAddMulOpSel0 v2f32:$src1, i32:$src1_mods))),
++  (V_PK_MUL_F32 $src0_mods, $src0, $src1_mods, $src1)
++>;
++
++// v_pk_fma_f32: Don't fold a swizzle that needs OP_SEL_0 into src1 or src2; it
++// is materialized separately instead.
++def : GCNPat<
++  (v2f32 (any_fma (VOP3PMods v2f32:$src0, i32:$src0_mods),
++                  (VOP3PModsPkFmaOpSel0 v2f32:$src1, i32:$src1_mods),
++                  (VOP3PModsPkFmaOpSel0 v2f32:$src2, i32:$src2_mods))),
++  (V_PK_FMA_F32 $src0_mods, $src0, $src1_mods, $src1, $src2_mods, $src2)
++>;
++} // End SubtargetPredicate = HasGFX950Insts, AddedComplexity = 1
++
+ def : AMDGPUMnemonicAlias<"v_accvgpr_read",  "v_accvgpr_read_b32">;
+ def : AMDGPUMnemonicAlias<"v_accvgpr_write", "v_accvgpr_write_b32">;
+ 
+diff --git a/llvm/test/CodeGen/AMDGPU/gfx950-pk-f32-invalid-op-sel.ll b/llvm/test/CodeGen/AMDGPU/gfx950-pk-f32-invalid-op-sel.ll
+new file mode 100644
+index 0000000000..364aa2df61
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/gfx950-pk-f32-invalid-op-sel.ll
+@@ -0,0 +1,1647 @@
++; NOTE: Assertions have been autogenerated by utils/update_llc_test_checks.py UTC_ARGS: --version 6
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa < %s | FileCheck -check-prefix=GFX950 %s
++; RUN: llc -global-isel -mtriple=amdgpu9.50-amd-amdhsa < %s | FileCheck -check-prefix=GFX950-GISEL %s
++; RUN: llc -mtriple=amdgpu9.0a-amd-amdhsa < %s | FileCheck -check-prefix=GFX90A %s
++
++; GFX950 v_pk_{add,mul}_f32 with opsel[1:0] == 2'b10 is invalid, and so is
++; OP_SEL_0 on src1/src2 of v_pk_fma_f32. v_pk_{add,mul}_f32 swap src0 and src1
++; instead of materializing the swizzle; v_pk_fma_f32 only folds a swizzle that
++; needs OP_SEL_0 into src0.
++
++define amdgpu_kernel void @add_swap_src0(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_swap_src0:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_swap_src0:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_swap_src0:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  ; The swizzle is on the first operand: the first pattern order matches.
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %sa, %b
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_swap_src1(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_swap_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_swap_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_swap_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[0,1] op_sel_hi:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  ; The swizzle is on the second operand: the first order is rejected and the
++  ; commuted pattern puts it in src0.
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %a, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_swap_both(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_swap_both:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3]
++; GFX950-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_swap_both:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,1] op_sel_hi:[0,0]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_swap_both:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3]
++; GFX90A-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  ; SelectionDAG hoists the shuffles above the add (DAGCombiner::SimplifyVBinOp),
++  ; so no op_sel is folded there; GlobalISel folds both (opsel[1:0] == 2'b11).
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %sa, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_hi_src1(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_hi_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_hi_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_hi_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[0,1]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %hb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 1>
++  %r = fadd <2 x float> %a, %hb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_hi_swap(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_hi_swap:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,1] op_sel_hi:[1,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_hi_swap:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,1] op_sel_hi:[1,0]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_hi_swap:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,1] op_sel_hi:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %ha = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 1>
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %ha, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_neg_swap_src1(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_neg_swap_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0] op_sel_hi:[0,1] neg_lo:[1,0] neg_hi:[1,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_neg_swap_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0] op_sel_hi:[0,1] neg_lo:[1,0] neg_hi:[1,0]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_neg_swap_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3] op_sel:[0,1] op_sel_hi:[1,0] neg_lo:[0,1] neg_hi:[0,1]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %nb = fneg <2 x float> %sb
++  %r = fadd <2 x float> %a, %nb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_swap_const(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_swap_const:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], v[0:1], 1.0 op_sel:[1,0] op_sel_hi:[0,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_swap_const:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], v[0:1], 1.0 op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_swap_const:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], 1.0 op_sel:[1,0] op_sel_hi:[0,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %sa, <float 1.0, float 1.0>
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_swap_sgpr(ptr addrspace(1) %out, ptr addrspace(1) %in, <2 x float> %s) {
++; GFX950-LABEL: add_swap_sgpr:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[4:5], 0x10
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], s[6:7], v[0:1] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_swap_sgpr:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[4:5], 0x10
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], s[6:7], v[0:1] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_swap_sgpr:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[8:9], 0x10
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[4:5] op_sel:[0,1] op_sel_hi:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %ss = shufflevector <2 x float> %s, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %a, %ss
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @mul_swap_src1(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: mul_swap_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_mul_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: mul_swap_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_mul_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: mul_swap_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], s[2:3] op_sel:[0,1] op_sel_hi:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fmul <2 x float> %a, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @mul_swap_both(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: mul_swap_both:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], s[2:3]
++; GFX950-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: mul_swap_both:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], s[2:3] op_sel:[1,1] op_sel_hi:[0,0]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: mul_swap_both:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], s[2:3]
++; GFX90A-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  ; Same as add_swap_both.
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fmul <2 x float> %sa, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_src0(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_src0:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[4:5]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[1,0,0] op_sel_hi:[0,1,1]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_src0:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[4:5]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[1,0,0] op_sel_hi:[0,1,1]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_src0:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX90A-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[4:5], s[4:5] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[1,0,0] op_sel_hi:[0,1,1]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %sa, <2 x float> %b, <2 x float> %c)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_src1(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_mov_b32 s2, s5
++; GFX950-NEXT:    s_mov_b32 s3, s4
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[6:7]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[2:3], v[2:3]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, s5
++; GFX950-GISEL-NEXT:    s_mov_b32 s3, s4
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[6:7]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[2:3], v[2:3]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX90A-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[4:5], s[4:5] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[0,1,0] op_sel_hi:[1,0,1]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %sb, <2 x float> %c)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_src2(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_src2:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_mov_b32_e32 v2, s5
++; GFX950-NEXT:    v_mov_b32_e32 v3, s4
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_src2:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, s5
++; GFX950-GISEL-NEXT:    s_mov_b32 s3, s4
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_src2:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX90A-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[4:5], s[4:5] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[0,0,1] op_sel_hi:[1,1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sc = shufflevector <2 x float> %c, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %b, <2 x float> %sc)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_src1_src2(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_src1_src2:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_mov_b32 s2, s5
++; GFX950-NEXT:    s_mov_b32 s3, s4
++; GFX950-NEXT:    v_mov_b32_e32 v2, s7
++; GFX950-NEXT:    v_mov_b32_e32 v3, s6
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[2:3], v[2:3]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_src1_src2:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, s5
++; GFX950-GISEL-NEXT:    s_mov_b32 s3, s4
++; GFX950-GISEL-NEXT:    s_mov_b32 s4, s7
++; GFX950-GISEL-NEXT:    s_mov_b32 s5, s6
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[4:5]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[2:3], v[2:3]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_src1_src2:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX90A-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[4:5], s[4:5] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[0,1,1] op_sel_hi:[1,0,0]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %sc = shufflevector <2 x float> %c, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %sb, <2 x float> %sc)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_all(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_all:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_mov_b32 s2, s5
++; GFX950-NEXT:    s_mov_b32 s3, s4
++; GFX950-NEXT:    v_mov_b32_e32 v2, s7
++; GFX950-NEXT:    v_mov_b32_e32 v3, s6
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[2:3], v[2:3] op_sel:[1,0,0] op_sel_hi:[0,1,1]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_all:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, s5
++; GFX950-GISEL-NEXT:    s_mov_b32 s3, s4
++; GFX950-GISEL-NEXT:    s_mov_b32 s4, s7
++; GFX950-GISEL-NEXT:    s_mov_b32 s5, s6
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[4:5]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[2:3], v[2:3] op_sel:[1,0,0] op_sel_hi:[0,1,1]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_all:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX90A-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[4:5], s[4:5] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[1,1,1] op_sel_hi:[0,0,0]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %sc = shufflevector <2 x float> %c, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %sa, <2 x float> %sb, <2 x float> %sc)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_hi_src1(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_hi_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_mov_b32 s4, s5
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[6:7]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[4:5], v[2:3]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_hi_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    s_mov_b32 s4, s5
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[6:7]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[4:5], v[2:3]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_hi_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[2:3], 0x10000
++; GFX90A-NEXT:    s_load_dwordx2 s[6:7], s[2:3], 0x8000
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[4:5], s[4:5] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[6:7], v[2:3] op_sel:[0,1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %hb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 1>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %hb, <2 x float> %c)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_sgpr_src1(ptr addrspace(1) %out, ptr addrspace(1) %in, <2 x float> %s) {
++; GFX950-LABEL: fma_swap_sgpr_src1:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    s_load_dwordx2 s[6:7], s[4:5], 0x10
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x10000
++; GFX950-NEXT:    s_mov_b32 s4, s7
++; GFX950-NEXT:    s_mov_b32 s5, s6
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[2:3]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[4:5], v[2:3]
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_sgpr_src1:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[6:7], s[4:5], 0x10
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x10000
++; GFX950-GISEL-NEXT:    s_mov_b32 s4, s7
++; GFX950-GISEL-NEXT:    s_mov_b32 s5, s6
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[2:3], s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[4:5], v[2:3]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_sgpr_src1:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    s_load_dwordx2 s[4:5], s[8:9], 0x10
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v4, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x10000
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[2:3], s[2:3], s[2:3] op_sel:[0,1]
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], s[4:5], v[2:3] op_sel:[0,1,0] op_sel_hi:[1,0,1]
++; GFX90A-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %g2 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 8192
++  %c = load <2 x float>, ptr addrspace(1) %g2
++  %ss = shufflevector <2 x float> %s, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %ss, <2 x float> %c)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @add_swap_src1_vgpr(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_swap_src1_vgpr:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_lshl_add_u64 v[2:3], s[2:3], 0, v[0:1]
++; GFX950-NEXT:    v_add_co_u32_e32 v2, vcc, 0x8000, v2
++; GFX950-NEXT:    s_nop 1
++; GFX950-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v3, vcc
++; GFX950-NEXT:    global_load_dwordx2 v[4:5], v0, s[2:3]
++; GFX950-NEXT:    global_load_dwordx2 v[6:7], v[2:3], off
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[2:3], v[6:7], v[4:5] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-NEXT:    global_store_dwordx2 v1, v[2:3], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_swap_src1_vgpr:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v6, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[0:1], s[2:3]
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v0, vcc, v0, v6
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v1, vcc
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v0, vcc, 0x8000, v0
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v1, vcc
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v6, s[2:3]
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[4:5], v[0:1], off
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v6, 0
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], v[4:5], v[2:3] op_sel:[1,0] op_sel_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v6, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_swap_src1_vgpr:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v6, 3, v0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_mov_b32_e32 v0, s3
++; GFX90A-NEXT:    v_add_co_u32_e32 v1, vcc, s2, v6
++; GFX90A-NEXT:    v_addc_co_u32_e32 v2, vcc, 0, v0, vcc
++; GFX90A-NEXT:    v_add_co_u32_e32 v0, vcc, 0x8000, v1
++; GFX90A-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v2, vcc
++; GFX90A-NEXT:    global_load_dwordx2 v[2:3], v6, s[2:3]
++; GFX90A-NEXT:    global_load_dwordx2 v[4:5], v[0:1], off
++; GFX90A-NEXT:    v_mov_b32_e32 v6, 0
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], v[2:3], v[4:5] op_sel:[0,1] op_sel_hi:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v6, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %gb = getelementptr i8, ptr addrspace(1) %g, i64 32768
++  %b = load <2 x float>, ptr addrspace(1) %gb
++  %gc = getelementptr i8, ptr addrspace(1) %g, i64 65536
++  %c = load <2 x float>, ptr addrspace(1) %gc
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %a, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_src1_vgpr(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_src1_vgpr:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_lshl_add_u64 v[2:3], s[2:3], 0, v[0:1]
++; GFX950-NEXT:    v_add_co_u32_e32 v4, vcc, 0x8000, v2
++; GFX950-NEXT:    s_nop 1
++; GFX950-NEXT:    v_addc_co_u32_e32 v5, vcc, 0, v3, vcc
++; GFX950-NEXT:    v_add_co_u32_e32 v2, vcc, 0x10000, v2
++; GFX950-NEXT:    s_nop 1
++; GFX950-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v3, vcc
++; GFX950-NEXT:    global_load_dwordx2 v[6:7], v0, s[2:3]
++; GFX950-NEXT:    global_load_dwordx2 v[8:9], v[4:5], off
++; GFX950-NEXT:    global_load_dwordx2 v[10:11], v[2:3], off
++; GFX950-NEXT:    s_waitcnt vmcnt(1)
++; GFX950-NEXT:    v_pk_mov_b32 v[2:3], v[8:9], v[8:9] op_sel:[1,0]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[2:3], v[6:7], v[2:3], v[10:11]
++; GFX950-NEXT:    global_store_dwordx2 v1, v[2:3], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_src1_vgpr:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v8, 3, v0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[0:1], s[2:3]
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v2, vcc, v0, v8
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v1, vcc
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v0, vcc, 0x8000, v2
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v3, vcc
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v2, vcc, 0x10000, v2
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v3, vcc
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[10:11], v[0:1], off
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[4:5], v8, s[2:3]
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[6:7], v[2:3], off
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(2)
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v0, v11
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, v10
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[4:5], v[0:1], v[6:7]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_src1_vgpr:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v10, 3, v0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_mov_b32_e32 v0, s3
++; GFX90A-NEXT:    v_add_co_u32_e32 v2, vcc, s2, v10
++; GFX90A-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v0, vcc
++; GFX90A-NEXT:    v_add_co_u32_e32 v0, vcc, 0x8000, v2
++; GFX90A-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v3, vcc
++; GFX90A-NEXT:    v_add_co_u32_e32 v2, vcc, 0x10000, v2
++; GFX90A-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v3, vcc
++; GFX90A-NEXT:    global_load_dwordx2 v[4:5], v10, s[2:3]
++; GFX90A-NEXT:    global_load_dwordx2 v[6:7], v[0:1], off
++; GFX90A-NEXT:    global_load_dwordx2 v[8:9], v[2:3], off
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[4:5], v[6:7], v[8:9] op_sel:[0,1,0] op_sel_hi:[1,0,1]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %gb = getelementptr i8, ptr addrspace(1) %g, i64 32768
++  %b = load <2 x float>, ptr addrspace(1) %gb
++  %gc = getelementptr i8, ptr addrspace(1) %g, i64 65536
++  %c = load <2 x float>, ptr addrspace(1) %gc
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %sb, <2 x float> %c)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++define amdgpu_kernel void @fma_swap_src1_src2_vgpr(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: fma_swap_src1_src2_vgpr:
++; GFX950:       ; %bb.0: ; %entry
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_lshl_add_u64 v[2:3], s[2:3], 0, v[0:1]
++; GFX950-NEXT:    v_add_co_u32_e32 v4, vcc, 0x8000, v2
++; GFX950-NEXT:    s_nop 1
++; GFX950-NEXT:    v_addc_co_u32_e32 v5, vcc, 0, v3, vcc
++; GFX950-NEXT:    v_add_co_u32_e32 v2, vcc, 0x10000, v2
++; GFX950-NEXT:    s_nop 1
++; GFX950-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v3, vcc
++; GFX950-NEXT:    global_load_dwordx2 v[6:7], v[4:5], off
++; GFX950-NEXT:    global_load_dwordx2 v[8:9], v[2:3], off
++; GFX950-NEXT:    global_load_dwordx2 v[10:11], v0, s[2:3]
++; GFX950-NEXT:    s_waitcnt vmcnt(2)
++; GFX950-NEXT:    v_pk_mov_b32 v[2:3], v[6:7], v[6:7] op_sel:[1,0]
++; GFX950-NEXT:    s_waitcnt vmcnt(1)
++; GFX950-NEXT:    v_pk_mov_b32 v[4:5], v[8:9], v[8:9] op_sel:[1,0]
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_fma_f32 v[2:3], v[10:11], v[2:3], v[4:5]
++; GFX950-NEXT:    global_store_dwordx2 v1, v[2:3], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: fma_swap_src1_src2_vgpr:
++; GFX950-GISEL:       ; %bb.0: ; %entry
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v4, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v6, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_mov_b64_e32 v[0:1], s[2:3]
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v2, vcc, v0, v4
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v1, vcc
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v0, vcc, 0x8000, v2
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v3, vcc
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[8:9], v[0:1], off
++; GFX950-GISEL-NEXT:    v_add_co_u32_e32 v0, vcc, 0x10000, v2
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v3, vcc
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[10:11], v[0:1], off
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v4, s[2:3]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(2)
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v0, v9
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, v8
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(1)
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v4, v11
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v5, v10
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[2:3], v[0:1], v[4:5]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v6, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: fma_swap_src1_src2_vgpr:
++; GFX90A:       ; %bb.0: ; %entry
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v10, 3, v0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_mov_b32_e32 v0, s3
++; GFX90A-NEXT:    v_add_co_u32_e32 v2, vcc, s2, v10
++; GFX90A-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v0, vcc
++; GFX90A-NEXT:    v_add_co_u32_e32 v0, vcc, 0x8000, v2
++; GFX90A-NEXT:    v_addc_co_u32_e32 v1, vcc, 0, v3, vcc
++; GFX90A-NEXT:    v_add_co_u32_e32 v2, vcc, 0x10000, v2
++; GFX90A-NEXT:    v_addc_co_u32_e32 v3, vcc, 0, v3, vcc
++; GFX90A-NEXT:    global_load_dwordx2 v[4:5], v10, s[2:3]
++; GFX90A-NEXT:    global_load_dwordx2 v[6:7], v[0:1], off
++; GFX90A-NEXT:    global_load_dwordx2 v[8:9], v[2:3], off
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_fma_f32 v[0:1], v[4:5], v[6:7], v[8:9] op_sel:[0,1,1] op_sel_hi:[1,0,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %gb = getelementptr i8, ptr addrspace(1) %g, i64 32768
++  %b = load <2 x float>, ptr addrspace(1) %gb
++  %gc = getelementptr i8, ptr addrspace(1) %g, i64 65536
++  %c = load <2 x float>, ptr addrspace(1) %gc
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %sc = shufflevector <2 x float> %c, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.fma.v2f32(<2 x float> %a, <2 x float> %sb, <2 x float> %sc)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++; fcanonicalize of a swapped operand: the swizzle must go in src0 of v_pk_mul_f32.
++define amdgpu_kernel void @canon_swap(ptr addrspace(1) %out, ptr addrspace(1) %in) #0 {
++; GFX950-LABEL: canon_swap:
++; GFX950:       ; %bb.0:
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x8
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x0
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[4:5], 0x8
++; GFX950-NEXT:    s_mov_b32 s4, 0x3ff
++; GFX950-NEXT:    v_and_b32_e64 v0, v0, s4
++; GFX950-NEXT:    v_ashrrev_i32_e64 v1, 31, v0
++; GFX950-NEXT:    s_mov_b32 s4, 3
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[2:3]
++; GFX950-NEXT:    v_lshl_add_u64 v[0:1], v[0:1], s4, v[2:3]
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX950-NEXT:    v_max_f32_e64 v1, v1, v1
++; GFX950-NEXT:    v_max_f32_e64 v0, v0, v0
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: canon_swap:
++; GFX950-GISEL:       ; %bb.0:
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v1, s[4:5]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_readfirstlane_b32 s0, v2
++; GFX950-GISEL-NEXT:    v_readfirstlane_b32 s1, v3
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v1, s[4:5] offset:8
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, 0x3ff
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, s2
++; GFX950-GISEL-NEXT:    v_and_b32_e64 v0, v0, v1
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, 3
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, s2
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e64 v0, v1, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_add_co_u32_e64 v0, s[2:3], v2, v0
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e64 v1, s[2:3], v3, v1, s[2:3]
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], 1.0 op_sel:[1,0] op_sel_hi:[0,0]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: canon_swap:
++; GFX90A:       ; %bb.0:
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x8
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x0
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[8:9], 0x8
++; GFX90A-NEXT:    s_mov_b32 s4, 0x3ff
++; GFX90A-NEXT:    v_and_b32_e64 v0, v0, s4
++; GFX90A-NEXT:    v_ashrrev_i32_e64 v1, 31, v0
++; GFX90A-NEXT:    s_mov_b32 s4, 3
++; GFX90A-NEXT:    v_lshlrev_b64 v[0:1], s4, v[0:1]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_add_co_u32_e64 v0, s[4:5], s2, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v3, s3
++; GFX90A-NEXT:    v_addc_co_u32_e64 v1, s[2:3], v3, v1, s[4:5]
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX90A-NEXT:    v_max_f32_e64 v1, v1, v1
++; GFX90A-NEXT:    v_max_f32_e64 v0, v0, v0
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %v = load <2 x float>, ptr addrspace(1) %g
++  %s = shufflevector <2 x float> %v, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = call <2 x float> @llvm.canonicalize.v2f32(<2 x float> %s)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++; Same with a broadcast of the high half.
++define amdgpu_kernel void @canon_hi(ptr addrspace(1) %out, ptr addrspace(1) %in) #0 {
++; GFX950-LABEL: canon_hi:
++; GFX950:       ; %bb.0:
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x8
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x0
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[4:5], 0x8
++; GFX950-NEXT:    s_mov_b32 s4, 0x3ff
++; GFX950-NEXT:    v_and_b32_e64 v0, v0, s4
++; GFX950-NEXT:    v_ashrrev_i32_e64 v1, 31, v0
++; GFX950-NEXT:    s_mov_b32 s4, 3
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[2:3]
++; GFX950-NEXT:    v_lshl_add_u64 v[0:1], v[0:1], s4, v[2:3]
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_mov_b32_e32 v0, v1
++; GFX950-NEXT:    v_max_f32_e64 v1, v1, v1
++; GFX950-NEXT:    v_max_f32_e64 v0, v0, v0
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: canon_hi:
++; GFX950-GISEL:       ; %bb.0:
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v1, s[4:5]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_readfirstlane_b32 s0, v2
++; GFX950-GISEL-NEXT:    v_readfirstlane_b32 s1, v3
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v1, s[4:5] offset:8
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, 0x3ff
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, s2
++; GFX950-GISEL-NEXT:    v_and_b32_e64 v0, v0, v1
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, 3
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, s2
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e64 v0, v1, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_add_co_u32_e64 v0, s[2:3], v2, v0
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e64 v1, s[2:3], v3, v1, s[2:3]
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], 1.0 op_sel:[1,0] op_sel_hi:[1,0]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: canon_hi:
++; GFX90A:       ; %bb.0:
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x8
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x0
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[8:9], 0x8
++; GFX90A-NEXT:    s_mov_b32 s4, 0x3ff
++; GFX90A-NEXT:    v_and_b32_e64 v0, v0, s4
++; GFX90A-NEXT:    v_ashrrev_i32_e64 v1, 31, v0
++; GFX90A-NEXT:    s_mov_b32 s4, 3
++; GFX90A-NEXT:    v_lshlrev_b64 v[0:1], s4, v[0:1]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_add_co_u32_e64 v0, s[4:5], s2, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v3, s3
++; GFX90A-NEXT:    v_addc_co_u32_e64 v1, s[2:3], v3, v1, s[4:5]
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_mov_b32_e32 v0, v1
++; GFX90A-NEXT:    v_max_f32_e64 v1, v1, v1
++; GFX90A-NEXT:    v_max_f32_e64 v0, v0, v0
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %v = load <2 x float>, ptr addrspace(1) %g
++  %s = shufflevector <2 x float> %v, <2 x float> poison, <2 x i32> <i32 1, i32 1>
++  %r = call <2 x float> @llvm.canonicalize.v2f32(<2 x float> %s)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++; Same with a negate, which selects the -1.0 pattern.
++define amdgpu_kernel void @canon_neg_swap(ptr addrspace(1) %out, ptr addrspace(1) %in) #0 {
++; GFX950-LABEL: canon_neg_swap:
++; GFX950:       ; %bb.0:
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x8
++; GFX950-NEXT:    v_mov_b32_e32 v4, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    s_load_dwordx2 s[0:1], s[4:5], 0x0
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[4:5], 0x8
++; GFX950-NEXT:    s_mov_b32 s4, 0x3ff
++; GFX950-NEXT:    v_and_b32_e64 v0, v0, s4
++; GFX950-NEXT:    v_ashrrev_i32_e64 v1, 31, v0
++; GFX950-NEXT:    s_mov_b32 s4, 3
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    v_mov_b64_e32 v[2:3], s[2:3]
++; GFX950-NEXT:    v_lshl_add_u64 v[0:1], v[0:1], s4, v[2:3]
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX950-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX950-NEXT:    s_mov_b32 s2, 0x80000000
++; GFX950-NEXT:    v_xor_b32_e64 v1, v1, s2
++; GFX950-NEXT:    v_xor_b32_e64 v0, v0, s2
++; GFX950-NEXT:    v_max_f32_e64 v1, v1, v1
++; GFX950-NEXT:    v_max_f32_e64 v0, v0, v0
++; GFX950-NEXT:    global_store_dwordx2 v4, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: canon_neg_swap:
++; GFX950-GISEL:       ; %bb.0:
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v1, s[4:5]
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_readfirstlane_b32 s0, v2
++; GFX950-GISEL-NEXT:    v_readfirstlane_b32 s1, v3
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[2:3], v1, s[4:5] offset:8
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, 0x3ff
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, s2
++; GFX950-GISEL-NEXT:    v_and_b32_e64 v0, v0, v1
++; GFX950-GISEL-NEXT:    s_mov_b32 s2, 3
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, s2
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e64 v0, v1, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v1, 0
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_add_co_u32_e64 v0, s[2:3], v2, v0
++; GFX950-GISEL-NEXT:    s_nop 1
++; GFX950-GISEL-NEXT:    v_addc_co_u32_e64 v1, s[2:3], v3, v1, s[2:3]
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], -1.0 op_sel:[1,0] op_sel_hi:[0,0]
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: canon_neg_swap:
++; GFX90A:       ; %bb.0:
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x8
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    s_load_dwordx2 s[0:1], s[8:9], 0x0
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[8:9], 0x8
++; GFX90A-NEXT:    s_mov_b32 s4, 0x3ff
++; GFX90A-NEXT:    v_and_b32_e64 v0, v0, s4
++; GFX90A-NEXT:    v_ashrrev_i32_e64 v1, 31, v0
++; GFX90A-NEXT:    s_mov_b32 s4, 3
++; GFX90A-NEXT:    v_lshlrev_b64 v[0:1], s4, v[0:1]
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    v_add_co_u32_e64 v0, s[4:5], s2, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v3, s3
++; GFX90A-NEXT:    v_addc_co_u32_e64 v1, s[2:3], v3, v1, s[4:5]
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v[0:1], off
++; GFX90A-NEXT:    s_waitcnt vmcnt(0)
++; GFX90A-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX90A-NEXT:    s_mov_b32 s2, 0x80000000
++; GFX90A-NEXT:    v_xor_b32_e64 v1, v1, s2
++; GFX90A-NEXT:    v_xor_b32_e64 v0, v0, s2
++; GFX90A-NEXT:    v_max_f32_e64 v1, v1, v1
++; GFX90A-NEXT:    v_max_f32_e64 v0, v0, v0
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %v = load <2 x float>, ptr addrspace(1) %g
++  %s = shufflevector <2 x float> %v, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %n = fneg <2 x float> %s
++  %r = call <2 x float> @llvm.canonicalize.v2f32(<2 x float> %n)
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++; fadd(fneg(swap(a)), swap(b)) to make sure there is no stray copy issue
++define amdgpu_kernel void @add_neg_swap_both(ptr addrspace(1) %out, ptr addrspace(1) %in) {
++; GFX950-LABEL: add_neg_swap_both:
++; GFX950:       ; %bb.0:
++; GFX950-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] neg_lo:[0,1] neg_hi:[0,1]
++; GFX950-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX950-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-NEXT:    s_endpgm
++;
++; GFX950-GISEL-LABEL: add_neg_swap_both:
++; GFX950-GISEL:       ; %bb.0:
++; GFX950-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x0
++; GFX950-GISEL-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX950-GISEL-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX950-GISEL-NEXT:    v_mov_b32_e32 v2, 0
++; GFX950-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX950-GISEL-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX950-GISEL-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX950-GISEL-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX950-GISEL-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] op_sel:[1,1] op_sel_hi:[0,0] neg_lo:[0,1] neg_hi:[0,1]
++; GFX950-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX950-GISEL-NEXT:    s_endpgm
++;
++; GFX90A-LABEL: add_neg_swap_both:
++; GFX90A:       ; %bb.0:
++; GFX90A-NEXT:    s_load_dwordx4 s[0:3], s[8:9], 0x0
++; GFX90A-NEXT:    v_and_b32_e32 v0, 0x3ff, v0
++; GFX90A-NEXT:    v_lshlrev_b32_e32 v0, 3, v0
++; GFX90A-NEXT:    v_mov_b32_e32 v2, 0
++; GFX90A-NEXT:    s_waitcnt lgkmcnt(0)
++; GFX90A-NEXT:    global_load_dwordx2 v[0:1], v0, s[2:3]
++; GFX90A-NEXT:    s_load_dwordx2 s[2:3], s[2:3], 0x8000
++; GFX90A-NEXT:    s_waitcnt vmcnt(0) lgkmcnt(0)
++; GFX90A-NEXT:    v_pk_add_f32 v[0:1], s[2:3], v[0:1] neg_lo:[0,1] neg_hi:[0,1]
++; GFX90A-NEXT:    v_pk_mov_b32 v[0:1], v[0:1], v[0:1] op_sel:[1,0]
++; GFX90A-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
++; GFX90A-NEXT:    s_endpgm
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %g = getelementptr <2 x float>, ptr addrspace(1) %in, i32 %tid
++  %a = load <2 x float>, ptr addrspace(1) %g
++  %g1 = getelementptr <2 x float>, ptr addrspace(1) %in, i32 4096
++  %b = load <2 x float>, ptr addrspace(1) %g1
++  %sa = shufflevector <2 x float> %a, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %na = fneg <2 x float> %sa
++  %sb = shufflevector <2 x float> %b, <2 x float> poison, <2 x i32> <i32 1, i32 0>
++  %r = fadd <2 x float> %na, %sb
++  store <2 x float> %r, ptr addrspace(1) %out
++  ret void
++}
++
++attributes #0 = { noinline optnone }
+diff --git a/llvm/test/CodeGen/AMDGPU/packed-fp32.ll b/llvm/test/CodeGen/AMDGPU/packed-fp32.ll
+index 597868474d..3f52c78352 100644
+--- a/llvm/test/CodeGen/AMDGPU/packed-fp32.ll
++++ b/llvm/test/CodeGen/AMDGPU/packed-fp32.ll
+@@ -3688,7 +3688,7 @@ define amdgpu_kernel void @fma_vector_vector_neg_scalar_lo_scalar_hi(ptr addrspa
+ ; PACKED-GISEL-NEXT:    ds_read_b32 v4, v5
+ ; PACKED-GISEL-NEXT:    ds_read_b32 v5, v5 offset:8
+ ; PACKED-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+-; PACKED-GISEL-NEXT:    v_pk_mul_f32 v[4:5], 1.0, v[4:5] op_sel_hi:[0,1]
++; PACKED-GISEL-NEXT:    v_pk_mul_f32 v[4:5], v[4:5], 1.0 op_sel_hi:[1,0]
+ ; PACKED-GISEL-NEXT:    v_pk_fma_f32 v[0:1], v[0:1], v[2:3], v[4:5] neg_lo:[0,0,1] neg_hi:[0,0,1]
+ ; PACKED-GISEL-NEXT:    v_mov_b32_e32 v2, 0
+ ; PACKED-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
+@@ -3909,7 +3909,7 @@ define amdgpu_kernel void @shuffle_neg_add_f32(ptr addrspace(1) %out, ptr addrsp
+ ; GFX90A-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+ ; GFX90A-GISEL-NEXT:    ds_read_b64 v[2:3], v2 offset:8
+ ; GFX90A-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+-; GFX90A-GISEL-NEXT:    v_pk_mul_f32 v[2:3], -1.0, v[2:3] op_sel_hi:[0,1]
++; GFX90A-GISEL-NEXT:    v_pk_mul_f32 v[2:3], v[2:3], -1.0 op_sel_hi:[1,0]
+ ; GFX90A-GISEL-NEXT:    v_readfirstlane_b32 s3, v2
+ ; GFX90A-GISEL-NEXT:    v_readfirstlane_b32 s2, v3
+ ; GFX90A-GISEL-NEXT:    v_pk_add_f32 v[0:1], v[0:1], s[2:3]
+@@ -3929,7 +3929,7 @@ define amdgpu_kernel void @shuffle_neg_add_f32(ptr addrspace(1) %out, ptr addrsp
+ ; GFX942-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+ ; GFX942-GISEL-NEXT:    ds_read_b64 v[2:3], v2 offset:8
+ ; GFX942-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+-; GFX942-GISEL-NEXT:    v_pk_mul_f32 v[2:3], -1.0, v[2:3] op_sel_hi:[0,1]
++; GFX942-GISEL-NEXT:    v_pk_mul_f32 v[2:3], v[2:3], -1.0 op_sel_hi:[1,0]
+ ; GFX942-GISEL-NEXT:    s_nop 0
+ ; GFX942-GISEL-NEXT:    v_readfirstlane_b32 s3, v2
+ ; GFX942-GISEL-NEXT:    v_readfirstlane_b32 s2, v3
+@@ -4335,7 +4335,7 @@ define amdgpu_kernel void @fneg_v2f32_vec(ptr addrspace(1) %a) {
+ ; PACKED-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+ ; PACKED-GISEL-NEXT:    global_load_dwordx2 v[0:1], v2, s[0:1]
+ ; PACKED-GISEL-NEXT:    s_waitcnt vmcnt(0)
+-; PACKED-GISEL-NEXT:    v_pk_mul_f32 v[0:1], -1.0, v[0:1] op_sel_hi:[0,1]
++; PACKED-GISEL-NEXT:    v_pk_mul_f32 v[0:1], v[0:1], -1.0 op_sel_hi:[1,0]
+ ; PACKED-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
+ ; PACKED-GISEL-NEXT:    s_endpgm
+ ;
+@@ -4407,7 +4407,7 @@ define amdgpu_kernel void @fneg_v2f32_scalar(ptr addrspace(1) %a, <2 x float> %x
+ ; PACKED-GISEL-NEXT:    s_load_dwordx4 s[0:3], s[4:5], 0x24
+ ; PACKED-GISEL-NEXT:    v_mov_b32_e32 v2, 0
+ ; PACKED-GISEL-NEXT:    s_waitcnt lgkmcnt(0)
+-; PACKED-GISEL-NEXT:    v_pk_mul_f32 v[0:1], -1.0, s[2:3] op_sel_hi:[0,1]
++; PACKED-GISEL-NEXT:    v_pk_mul_f32 v[0:1], s[2:3], -1.0 op_sel_hi:[1,0]
+ ; PACKED-GISEL-NEXT:    global_store_dwordx2 v2, v[0:1], s[0:1]
+ ; PACKED-GISEL-NEXT:    s_endpgm
+ ;
+diff --git a/llvm/test/CodeGen/AMDGPU/sched-handleMoveUp-dead-def-join.mir b/llvm/test/CodeGen/AMDGPU/sched-handleMoveUp-dead-def-join.mir
+index 19400a782f..aaf9a45f67 100644
+--- a/llvm/test/CodeGen/AMDGPU/sched-handleMoveUp-dead-def-join.mir
++++ b/llvm/test/CodeGen/AMDGPU/sched-handleMoveUp-dead-def-join.mir
+@@ -2891,8 +2891,8 @@ body:             |
+     %1249:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1169, %1232.sub0_sub1_sub2_sub3, %1248, 0, 0, 0, implicit $mode, implicit $exec
+     %1250:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1170, %1187.sub2_sub3_sub4_sub5, %1249, 0, 0, 0, implicit $mode, implicit $exec
+     %175:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1171, %1217.sub2_sub3_sub4_sub5, %1250, 0, 0, 0, implicit $mode, implicit $exec
+-    undef %1251.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %176.sub2_sub3, 12, %1180.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %1251.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %176.sub0_sub1, 12, %1180.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    undef %1251.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1180.sub0_sub1, 8, %176.sub2_sub3, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %1251.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1180.sub0_sub1, 8, %176.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %1252:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1168, %1204.sub0_sub1_sub2_sub3, %1251, 0, 0, 0, implicit $mode, implicit $exec
+     %1253:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1169, %1234.sub0_sub1_sub2_sub3, %1252, 0, 0, 0, implicit $mode, implicit $exec
+     %1254:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1170, %1189.sub2_sub3_sub4_sub5, %1253, 0, 0, 0, implicit $mode, implicit $exec
+@@ -2916,8 +2916,8 @@ body:             |
+     %1266:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1169, %1240.sub0_sub1_sub2_sub3, %1265, 0, 0, 0, implicit $mode, implicit $exec
+     %1267:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1170, %1195.sub2_sub3_sub4_sub5, %1266, 0, 0, 0, implicit $mode, implicit $exec
+     %179:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1171, %1225.sub2_sub3_sub4_sub5, %1267, 0, 0, 0, implicit $mode, implicit $exec
+-    undef %1268.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %180.sub2_sub3, 12, %1184.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %1268.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %180.sub0_sub1, 12, %1184.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    undef %1268.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1184.sub0_sub1, 8, %180.sub2_sub3, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %1268.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1184.sub0_sub1, 8, %180.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %1269:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1168, %1212.sub0_sub1_sub2_sub3, %1268, 0, 0, 0, implicit $mode, implicit $exec
+     %1270:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1169, %1242.sub0_sub1_sub2_sub3, %1269, 0, 0, 0, implicit $mode, implicit $exec
+     %1271:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1170, %1197.sub2_sub3_sub4_sub5, %1270, 0, 0, 0, implicit $mode, implicit $exec
+@@ -3515,7 +3515,7 @@ body:             |
+     %1554:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %1543, 8, %1544, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %1555:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %1545, 8, %1546, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %1556:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %1551, 8, %1552, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %1557:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %1553, 4, %1553, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %1557:vreg_64_align2 = nofpexcept V_PK_ADD_F32 4, %1553, 8, %1553, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %1558:vgpr_32 = nofpexcept V_ADD_F32_e32 %1555.sub0, %1555.sub1, implicit $mode, implicit $exec
+     %1559:vgpr_32 = nofpexcept V_ADD_F32_e32 %1556.sub0, %1556.sub1, implicit $mode, implicit $exec
+     undef %1560.sub0:vreg_64_align2 = DS_BPERMUTE_B32 %1468, %1557.sub0, 0, implicit $exec
+@@ -4264,10 +4264,10 @@ body:             |
+     %2100:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2060, 8, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2101:vgpr_32 = nofpexcept V_ADD_F32_e32 %2061, %2055.sub1, implicit $mode, implicit $exec
+     %2102:vgpr_32 = nofpexcept V_ADD_F32_e32 %2062, %2055.sub1, implicit $mode, implicit $exec
+-    %2103:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2064, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2104:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2066, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2105:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2068, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2106:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2070, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2103:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2064, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2104:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2066, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2105:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2068, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2106:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2070, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2107:vgpr_32 = nofpexcept V_ADD_F32_e32 %2071, %2055.sub1, implicit $mode, implicit $exec
+     %2108:vgpr_32 = nofpexcept V_ADD_F32_e32 %2072, %2055.sub1, implicit $mode, implicit $exec
+     %2109:vgpr_32 = nofpexcept V_ADD_F32_e32 %2073, %2055.sub1, implicit $mode, implicit $exec
+@@ -4282,9 +4282,9 @@ body:             |
+     %2118:vgpr_32 = nofpexcept V_ADD_F32_e32 %2082, %2055.sub1, implicit $mode, implicit $exec
+     %2119:vgpr_32 = nofpexcept V_ADD_F32_e32 %2083, %2055.sub1, implicit $mode, implicit $exec
+     %2120:vgpr_32 = nofpexcept V_ADD_F32_e32 %2084, %2055.sub1, implicit $mode, implicit $exec
+-    %2121:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2086, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2122:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2088, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2123:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2090, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2121:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2086, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2122:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2088, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2123:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2090, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2124:vgpr_32 = nofpexcept V_ADD_F32_e32 %2091, %2055.sub1, implicit $mode, implicit $exec
+     %2125:vgpr_32 = nofpexcept V_ADD_F32_e32 %2092, %2055.sub1, implicit $mode, implicit $exec
+     %2126:vgpr_32 = nofpexcept V_ADD_F32_e32 %2093, %2055.sub1, implicit $mode, implicit $exec
+@@ -4322,8 +4322,8 @@ body:             |
+     %2130:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1621, %1970.sub0_sub1_sub2_sub3, %2129, 0, 0, 0, implicit $mode, implicit $exec
+     %2131:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1626, %1925.sub2_sub3_sub4_sub5, %2130, 0, 0, 0, implicit $mode, implicit $exec
+     %2132:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1631, %1955.sub2_sub3_sub4_sub5, %2131, 0, 0, 0, implicit $mode, implicit $exec
+-    undef %2133.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %176.sub2_sub3, 12, %1922.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2133.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %176.sub0_sub1, 12, %1922.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    undef %2133.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1922.sub0_sub1, 8, %176.sub2_sub3, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2133.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1922.sub0_sub1, 8, %176.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2134:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1616, %1942.sub0_sub1_sub2_sub3, %2133, 0, 0, 0, implicit $mode, implicit $exec
+     %2135:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1621, %1972.sub0_sub1_sub2_sub3, %2134, 0, 0, 0, implicit $mode, implicit $exec
+     %2136:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1626, %1927.sub2_sub3_sub4_sub5, %2135, 0, 0, 0, implicit $mode, implicit $exec
+@@ -4347,8 +4347,8 @@ body:             |
+     %2151:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1621, %1978.sub0_sub1_sub2_sub3, %2150, 0, 0, 0, implicit $mode, implicit $exec
+     %2152:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1626, %1933.sub2_sub3_sub4_sub5, %2151, 0, 0, 0, implicit $mode, implicit $exec
+     %2153:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1631, %1963.sub2_sub3_sub4_sub5, %2152, 0, 0, 0, implicit $mode, implicit $exec
+-    undef %2154.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %180.sub2_sub3, 12, %1923.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2154.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 8, %180.sub0_sub1, 12, %1923.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    undef %2154.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1923.sub0_sub1, 8, %180.sub2_sub3, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2154.sub0_sub1:vreg_128_align2 = nofpexcept V_PK_MUL_F32 12, %1923.sub0_sub1, 8, %180.sub0_sub1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2155:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1616, %1950.sub0_sub1_sub2_sub3, %2154, 0, 0, 0, implicit $mode, implicit $exec
+     %2156:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1621, %1980.sub0_sub1_sub2_sub3, %2155, 0, 0, 0, implicit $mode, implicit $exec
+     %2157:vreg_128_align2 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 %1626, %1935.sub2_sub3_sub4_sub5, %2156, 0, 0, 0, implicit $mode, implicit $exec
+@@ -5020,12 +5020,12 @@ body:             |
+     undef %2670.sub0:vreg_64_align2 = COPY %307.sub0
+     %2670.sub1:vreg_64_align2 = COPY %303.sub0
+     %2671:vreg_64_align2 = nofpexcept V_PK_MUL_F32 8, %1596.sub2_sub3, 8, %2670, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2672:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2671, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2672:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2671, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2673:vreg_64_align2 = nofpexcept V_PK_MUL_F32 8, %2600.sub2_sub3, 8, %2672, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2660.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2673, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %303.sub0:vreg_64_align2 = COPY %307.sub1
+     %2674:vreg_64_align2 = nofpexcept V_PK_MUL_F32 8, %1597.sub2_sub3, 8, %303, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+-    %2675:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %2674, 12, %2055, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    %2675:vreg_64_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2674, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2676:vreg_64_align2 = nofpexcept V_PK_MUL_F32 8, %2601.sub2_sub3, 8, %2675, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2664.sub2_sub3:vreg_128_align2 = nofpexcept V_PK_ADD_F32 12, %2055, 8, %2676, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     %2654.sub3:vreg_128_align2 = nofpexcept V_ADD_F32_e32 %2055.sub1, %2637, implicit $mode, implicit $exec
+diff --git a/llvm/test/CodeGen/AMDGPU/unpack-non-coissue-insts-post-ra-scheduler.mir b/llvm/test/CodeGen/AMDGPU/unpack-non-coissue-insts-post-ra-scheduler.mir
+index 5685df559b..0042c6acb7 100644
+--- a/llvm/test/CodeGen/AMDGPU/unpack-non-coissue-insts-post-ra-scheduler.mir
++++ b/llvm/test/CodeGen/AMDGPU/unpack-non-coissue-insts-post-ra-scheduler.mir
+@@ -124,8 +124,8 @@ body:             |
+     ; GFX950-NEXT: early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX950-NEXT: $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX950-NEXT: $vgpr16 = nofpexcept V_MUL_F32_e64 0, killed $sgpr30, 0, $vgpr5, 0, 0, implicit $mode, implicit $exec
+-    ; GFX950-NEXT: $vgpr17 = nofpexcept V_MUL_F32_e64 0, killed $sgpr31, 0, killed $vgpr5, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: $vgpr16 = nofpexcept V_MUL_F32_e64 0, $vgpr5, 0, killed $sgpr30, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: $vgpr17 = nofpexcept V_MUL_F32_e64 0, killed $vgpr5, 0, killed $sgpr31, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: S_ENDPGM 0
+     ;
+     ; GFX942-LABEL: name: test_op_sel_selection_unpacking_f32
+@@ -146,8 +146,8 @@ body:             |
+     ; GFX942-NEXT: early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX942-NEXT: $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX942-NEXT: $vgpr16 = nofpexcept V_MUL_F32_e64 0, killed $sgpr30, 0, $vgpr5, 0, 0, implicit $mode, implicit $exec
+-    ; GFX942-NEXT: $vgpr17 = nofpexcept V_MUL_F32_e64 0, killed $sgpr31, 0, killed $vgpr5, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: $vgpr16 = nofpexcept V_MUL_F32_e64 0, $vgpr5, 0, killed $sgpr30, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: $vgpr17 = nofpexcept V_MUL_F32_e64 0, killed $vgpr5, 0, killed $sgpr31, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: S_ENDPGM 0
+     ;
+     ; GFX90A-LABEL: name: test_op_sel_selection_unpacking_f32
+@@ -168,7 +168,7 @@ body:             |
+     ; GFX90A-NEXT: early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX90A-NEXT: $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX90A-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_MUL_F32 8, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; GFX90A-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_MUL_F32 12, killed $vgpr4_vgpr5, 8, killed $sgpr30_sgpr31, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: S_ENDPGM 0
+     early-clobber renamable $sgpr36_sgpr37_sgpr38_sgpr39_sgpr40_sgpr41_sgpr42_sgpr43 = S_LOAD_DWORDX8_IMM_ec killed renamable $sgpr4_sgpr5, 0, 0
+     renamable $vgpr18 = V_MOV_B32_e32 0, implicit $exec
+@@ -185,7 +185,7 @@ body:             |
+     renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    renamable $vgpr16_vgpr17 = nofpexcept V_PK_MUL_F32 8, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    renamable $vgpr16_vgpr17 = nofpexcept V_PK_MUL_F32 12, killed $vgpr4_vgpr5, 8, killed $sgpr30_sgpr31, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     S_ENDPGM 0
+ 
+ ...
+@@ -550,8 +550,8 @@ body:             |
+     ; GFX950-NEXT: early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX950-NEXT: $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX950-NEXT: $vgpr4 = nofpexcept V_MUL_F32_e64 0, $sgpr30, 0, $vgpr5, 0, 0, implicit $mode, implicit $exec
+-    ; GFX950-NEXT: $vgpr5 = nofpexcept V_MUL_F32_e64 0, $sgpr31, 0, $vgpr5, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: $vgpr4 = nofpexcept V_MUL_F32_e64 0, $vgpr5, 0, $sgpr30, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: $vgpr5 = nofpexcept V_MUL_F32_e64 0, $vgpr5, 0, $sgpr31, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: renamable $vgpr4_vgpr5 = nofpexcept V_PK_FMA_F32 8, killed $sgpr30_sgpr31, 8, $vgpr4_vgpr5, 0, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: S_ENDPGM 0
+     ;
+@@ -571,8 +571,8 @@ body:             |
+     ; GFX942-NEXT: early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX942-NEXT: $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX942-NEXT: $vgpr4 = nofpexcept V_MUL_F32_e64 0, $sgpr30, 0, $vgpr5, 0, 0, implicit $mode, implicit $exec
+-    ; GFX942-NEXT: $vgpr5 = nofpexcept V_MUL_F32_e64 0, $sgpr31, 0, $vgpr5, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: $vgpr4 = nofpexcept V_MUL_F32_e64 0, $vgpr5, 0, $sgpr30, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: $vgpr5 = nofpexcept V_MUL_F32_e64 0, $vgpr5, 0, $sgpr31, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: renamable $vgpr4_vgpr5 = nofpexcept V_PK_FMA_F32 8, killed $sgpr30_sgpr31, 8, $vgpr4_vgpr5, 0, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: S_ENDPGM 0
+     ;
+@@ -592,7 +592,7 @@ body:             |
+     ; GFX90A-NEXT: early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX90A-NEXT: $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX90A-NEXT: renamable $vgpr4_vgpr5 = nofpexcept V_PK_MUL_F32 8, $sgpr30_sgpr31, 12, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; GFX90A-NEXT: renamable $vgpr4_vgpr5 = nofpexcept V_PK_MUL_F32 12, $vgpr4_vgpr5, 8, $sgpr30_sgpr31, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: renamable $vgpr4_vgpr5 = nofpexcept V_PK_FMA_F32 8, killed $sgpr30_sgpr31, 8, $vgpr4_vgpr5, 0, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: S_ENDPGM 0
+     early-clobber renamable $sgpr36_sgpr37_sgpr38_sgpr39_sgpr40_sgpr41_sgpr42_sgpr43 = S_LOAD_DWORDX8_IMM_ec killed renamable $sgpr4_sgpr5, 0, 0
+@@ -608,7 +608,7 @@ body:             |
+     early-clobber renamable $agpr0_agpr1_agpr2_agpr3_agpr4_agpr5_agpr6_agpr7_agpr8_agpr9_agpr10_agpr11_agpr12_agpr13_agpr14_agpr15 = V_MFMA_F32_32X32X16_F16_e64 killed $vgpr0_vgpr1_vgpr2_vgpr3, killed $vgpr4_vgpr5_vgpr6_vgpr7, 0, 0, 0, 0, implicit $mode, implicit $exec
+     $vgpr4 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     $vgpr5 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    renamable $vgpr4_vgpr5 = nofpexcept V_PK_MUL_F32 8, $sgpr30_sgpr31, 12, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    renamable $vgpr4_vgpr5 = nofpexcept V_PK_MUL_F32 12, $vgpr4_vgpr5, 8, $sgpr30_sgpr31, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     renamable $vgpr4_vgpr5 = nofpexcept V_PK_FMA_F32 8, killed $sgpr30_sgpr31, 8, $vgpr4_vgpr5, 0, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     S_ENDPGM 0
+ 
+@@ -740,8 +740,8 @@ body:             |
+     ; GFX950-NEXT: $vgpr5 = V_MOV_B32_e32 $sgpr15, implicit $exec, implicit $exec
+     ; GFX950-NEXT: $vgpr6 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX950-NEXT: $vgpr7 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX950-NEXT: $vgpr16 = nofpexcept V_FMA_F32_e64 0, $sgpr30, 0, $vgpr5, 0, killed $vgpr6, 0, 0, implicit $mode, implicit $exec
+-    ; GFX950-NEXT: $vgpr17 = nofpexcept V_FMA_F32_e64 0, killed $sgpr30, 0, killed $vgpr5, 0, killed $vgpr7, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: $vgpr16 = nofpexcept V_FMA_F32_e64 0, $vgpr5, 0, $sgpr30, 0, killed $vgpr6, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: $vgpr17 = nofpexcept V_FMA_F32_e64 0, killed $vgpr5, 0, killed $sgpr30, 0, killed $vgpr7, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: S_ENDPGM 0
+     ;
+     ; GFX942-LABEL: name: test_opsel_register_is_correctly_marked_as_killed
+@@ -762,8 +762,8 @@ body:             |
+     ; GFX942-NEXT: $vgpr5 = V_MOV_B32_e32 $sgpr15, implicit $exec, implicit $exec
+     ; GFX942-NEXT: $vgpr6 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX942-NEXT: $vgpr7 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX942-NEXT: $vgpr16 = nofpexcept V_FMA_F32_e64 0, $sgpr30, 0, $vgpr5, 0, killed $vgpr6, 0, 0, implicit $mode, implicit $exec
+-    ; GFX942-NEXT: $vgpr17 = nofpexcept V_FMA_F32_e64 0, killed $sgpr30, 0, killed $vgpr5, 0, killed $vgpr7, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: $vgpr16 = nofpexcept V_FMA_F32_e64 0, $vgpr5, 0, $sgpr30, 0, killed $vgpr6, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: $vgpr17 = nofpexcept V_FMA_F32_e64 0, killed $vgpr5, 0, killed $sgpr30, 0, killed $vgpr7, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: S_ENDPGM 0
+     ;
+     ; GFX90A-LABEL: name: test_opsel_register_is_correctly_marked_as_killed
+@@ -784,7 +784,7 @@ body:             |
+     ; GFX90A-NEXT: $vgpr5 = V_MOV_B32_e32 $sgpr15, implicit $exec, implicit $exec
+     ; GFX90A-NEXT: $vgpr6 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     ; GFX90A-NEXT: $vgpr7 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    ; GFX90A-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 0, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; GFX90A-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 12, killed $vgpr4_vgpr5, 0, killed $sgpr30_sgpr31, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: S_ENDPGM 0
+     early-clobber renamable $sgpr36_sgpr37_sgpr38_sgpr39_sgpr40_sgpr41_sgpr42_sgpr43 = S_LOAD_DWORDX8_IMM_ec killed renamable $sgpr4_sgpr5, 0, 0
+     renamable $vgpr18 = V_MOV_B32_e32 0, implicit $exec
+@@ -801,7 +801,7 @@ body:             |
+     $vgpr5 = V_MOV_B32_e32 $sgpr15, implicit $exec, implicit $exec
+     $vgpr6 = V_MOV_B32_e32 killed $sgpr14, implicit $exec, implicit $exec
+     $vgpr7 = V_MOV_B32_e32 killed $sgpr15, implicit $exec, implicit $exec
+-    renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 0, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 12, killed $vgpr4_vgpr5, 0, killed $sgpr30_sgpr31, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     S_ENDPGM 0
+ 
+ ...
+@@ -833,7 +833,7 @@ body:             |
+     ; GFX950-NEXT: $vgpr5 = V_ACCVGPR_READ_B32_e64 $agpr1, implicit $exec
+     ; GFX950-NEXT: $vgpr6 = V_ACCVGPR_READ_B32_e64 $agpr2, implicit $exec
+     ; GFX950-NEXT: $vgpr7 = V_ACCVGPR_READ_B32_e64 $agpr3, implicit $exec
+-    ; GFX950-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 0, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; GFX950-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 12, killed $vgpr4_vgpr5, 0, killed $sgpr30_sgpr31, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX950-NEXT: S_ENDPGM 0
+     ;
+     ; GFX942-LABEL: name: test_inst_dependent_on_mfma_are_not_unpacked
+@@ -854,7 +854,7 @@ body:             |
+     ; GFX942-NEXT: $vgpr5 = V_ACCVGPR_READ_B32_e64 $agpr1, implicit $exec
+     ; GFX942-NEXT: $vgpr6 = V_ACCVGPR_READ_B32_e64 $agpr2, implicit $exec
+     ; GFX942-NEXT: $vgpr7 = V_ACCVGPR_READ_B32_e64 $agpr3, implicit $exec
+-    ; GFX942-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 0, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; GFX942-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 12, killed $vgpr4_vgpr5, 0, killed $sgpr30_sgpr31, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX942-NEXT: S_ENDPGM 0
+     ;
+     ; GFX90A-LABEL: name: test_inst_dependent_on_mfma_are_not_unpacked
+@@ -875,7 +875,7 @@ body:             |
+     ; GFX90A-NEXT: $vgpr5 = V_ACCVGPR_READ_B32_e64 $agpr1, implicit $exec
+     ; GFX90A-NEXT: $vgpr6 = V_ACCVGPR_READ_B32_e64 $agpr2, implicit $exec
+     ; GFX90A-NEXT: $vgpr7 = V_ACCVGPR_READ_B32_e64 $agpr3, implicit $exec
+-    ; GFX90A-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 0, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; GFX90A-NEXT: renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 12, killed $vgpr4_vgpr5, 0, killed $sgpr30_sgpr31, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     ; GFX90A-NEXT: S_ENDPGM 0
+     early-clobber renamable $sgpr36_sgpr37_sgpr38_sgpr39_sgpr40_sgpr41_sgpr42_sgpr43 = S_LOAD_DWORDX8_IMM_ec killed renamable $sgpr4_sgpr5, 0, 0
+     renamable $vgpr18 = V_MOV_B32_e32 0, implicit $exec
+@@ -892,7 +892,7 @@ body:             |
+     $vgpr5 = V_ACCVGPR_READ_B32_e64 $agpr1, implicit $exec
+     $vgpr6 = V_ACCVGPR_READ_B32_e64 $agpr2, implicit $exec
+     $vgpr7 = V_ACCVGPR_READ_B32_e64 $agpr3, implicit $exec
+-    renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 0, killed $sgpr30_sgpr31, 12, killed $vgpr4_vgpr5, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    renamable $vgpr16_vgpr17 = nofpexcept V_PK_FMA_F32 12, killed $vgpr4_vgpr5, 0, killed $sgpr30_sgpr31, 8, killed $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
+     S_ENDPGM 0
+ 
+ ...
+diff --git a/llvm/test/MC/AMDGPU/gfx950_err.s b/llvm/test/MC/AMDGPU/gfx950_err.s
+index 41bf59cac5..4eba422dc7 100644
+--- a/llvm/test/MC/AMDGPU/gfx950_err.s
++++ b/llvm/test/MC/AMDGPU/gfx950_err.s
+@@ -486,3 +486,27 @@ v_pk_maximum3_f16 v0, s1, s2, v3
+ 
+ v_pk_minimum3_f16 v0, s1, s2, v3
+ // GFX950: :[[@LINE-1]]:27: error: invalid operand (violates constant bus restrictions)
++
++v_pk_add_f32 v[4:5], v[8:9], v[16:17] op_sel:[0,1]
++// GFX950: :[[@LINE-1]]:39: error: invalid op_sel operand
++
++v_pk_mul_f32 v[4:5], v[8:9], v[16:17] op_sel:[0,1]
++// GFX950: :[[@LINE-1]]:39: error: invalid op_sel operand
++
++v_pk_fma_f32 v[8:9], v[0:1], v[2:3], v[4:5] op_sel:[0,1,0]
++// GFX950: :[[@LINE-1]]:45: error: invalid op_sel operand
++
++v_pk_fma_f32 v[8:9], v[0:1], v[2:3], v[4:5] op_sel:[0,0,1]
++// GFX950: :[[@LINE-1]]:45: error: invalid op_sel operand
++
++v_pk_fma_f32 v[8:9], v[0:1], v[2:3], v[4:5] op_sel:[0,1,1]
++// GFX950: :[[@LINE-1]]:45: error: invalid op_sel operand
++
++v_pk_fma_f32 v[8:9], v[0:1], v[2:3], v[4:5] op_sel:[1,1,0]
++// GFX950: :[[@LINE-1]]:45: error: invalid op_sel operand
++
++v_pk_fma_f32 v[8:9], v[0:1], v[2:3], v[4:5] op_sel:[1,0,1]
++// GFX950: :[[@LINE-1]]:45: error: invalid op_sel operand
++
++v_pk_fma_f32 v[8:9], v[0:1], v[2:3], v[4:5] op_sel:[1,1,1]
++// GFX950: :[[@LINE-1]]:45: error: invalid op_sel operand
+diff --git a/llvm/test/MachineVerifier/AMDGPU/verifier-gfx950-pk-f32-invalid-op-sel.mir b/llvm/test/MachineVerifier/AMDGPU/verifier-gfx950-pk-f32-invalid-op-sel.mir
+new file mode 100644
+index 0000000000..9788123743
+--- /dev/null
++++ b/llvm/test/MachineVerifier/AMDGPU/verifier-gfx950-pk-f32-invalid-op-sel.mir
+@@ -0,0 +1,27 @@
++# RUN: not --crash llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=none -filetype=null %s 2>&1 | FileCheck %s
++
++# CHECK-COUNT-4: *** Bad machine code: GFX950 v_pk_{add,mul,fma}_f32 has an invalid op_sel. ***
++# CHECK-NOT: Bad machine code
++---
++name: test
++tracksRegLiveness: false
++body: |
++  bb.0:
++    ; Valid: opsel[1:0] == 2'b00, 2'b01 and 2'b11.
++    $vgpr0_vgpr1 = V_PK_ADD_F32 8, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_ADD_F32 4, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_MUL_F32 4, $vgpr2_vgpr3, 4, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    ; Valid fma: OP_SEL_0 only on src0.
++    $vgpr0_vgpr1 = V_PK_FMA_F32 4, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 8, $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; Invalid: opsel[1:0] == 2'b10.
++    $vgpr0_vgpr1 = V_PK_ADD_F32 8, $vgpr2_vgpr3, 4, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_MUL_F32 8, $vgpr2_vgpr3, 4, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; Invalid: OP_SEL_0 on src1.
++    $vgpr0_vgpr1 = V_PK_FMA_F32 8, $vgpr2_vgpr3, 4, $vgpr4_vgpr5, 8, $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; Invalid: OP_SEL_0 on src2.
++    $vgpr0_vgpr1 = V_PK_FMA_F32 8, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 4, $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    S_ENDPGM 0
++...
+diff --git a/llvm/unittests/Target/AMDGPU/CMakeLists.txt b/llvm/unittests/Target/AMDGPU/CMakeLists.txt
+index 2bb9b6dedb..df70cc493e 100644
+--- a/llvm/unittests/Target/AMDGPU/CMakeLists.txt
++++ b/llvm/unittests/Target/AMDGPU/CMakeLists.txt
+@@ -35,4 +35,5 @@ add_llvm_target_unittest(AMDGPUTests
+   RCIUpdateReservedRegsTest.cpp
+   UniformityAnalysisTest.cpp
+   MFMACoExecRules.cpp
++  PkF32OpSelCommute.cpp
+   )
+diff --git a/llvm/unittests/Target/AMDGPU/PkF32OpSelCommute.cpp b/llvm/unittests/Target/AMDGPU/PkF32OpSelCommute.cpp
+new file mode 100644
+index 0000000000..b448f59216
+--- /dev/null
++++ b/llvm/unittests/Target/AMDGPU/PkF32OpSelCommute.cpp
+@@ -0,0 +1,139 @@
++//===- llvm/unittests/Target/AMDGPU/PkF32OpSelCommute.cpp -----------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "AMDGPUUnitTests.h"
++#include "GCNSubtarget.h"
++#include "SIDefines.h"
++#include "SIInstrInfo.h"
++#include "llvm/CodeGen/MachineFunction.h"
++#include "gtest/gtest.h"
++
++using namespace llvm;
++
++namespace {
++
++// GFX950 v_pk_{add,mul,fma}_f32 must not get opsel[1:0] == 2'b10 (add/mul) or
++// OP_SEL_0 on src1/src2 (fma). Swapping src0 and src1 swaps their modifiers, so
++// a swap that would create such an encoding has to be refused. In the MIR
++// below, src modifier 8 is OP_SEL_1 only (the identity swizzle) and 4 is
++// OP_SEL_0 only (the swapped swizzle).
++const char *PkF32MIR = R"MIR(
++name: pk_f32
++tracksRegLiveness: false
++body: |
++  bb.0:
++    $vgpr0_vgpr1 = V_PK_ADD_F32 8, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_ADD_F32 4, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_ADD_F32 4, $vgpr2_vgpr3, 4, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_MUL_F32 4, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_MUL_F32 8, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_FMA_F32 8, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 8, $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    $vgpr0_vgpr1 = V_PK_FMA_F32 4, $vgpr2_vgpr3, 8, $vgpr4_vgpr5, 8, $vgpr6_vgpr7, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    S_ENDPGM 0
++...
++)MIR";
++
++struct CommuteResult {
++  bool Commuted;
++  unsigned Src0Mods, Src1Mods;
++  Register Src0, Src1;
++};
++
++CommuteResult tryCommute(const SIInstrInfo &TII, MachineInstr &MI) {
++  bool Commuted = TII.commuteInstruction(MI) != nullptr;
++  return {Commuted,
++          (unsigned)TII.getNamedOperand(MI, AMDGPU::OpName::src0_modifiers)
++              ->getImm(),
++          (unsigned)TII.getNamedOperand(MI, AMDGPU::OpName::src1_modifiers)
++              ->getImm(),
++          TII.getNamedOperand(MI, AMDGPU::OpName::src0)->getReg(),
++          TII.getNamedOperand(MI, AMDGPU::OpName::src1)->getReg()};
++}
++
++class PkF32OpSelCommuteGFX950Test : public AMDGPUCodeGenTestBase {
++public:
++  void SetUp() override { setUpImpl("amdgpu9.50-amd-amdhsa", "", ""); }
++};
++
++class PkF32OpSelCommuteGFX90ATest : public AMDGPUCodeGenTestBase {
++public:
++  void SetUp() override { setUpImpl("amdgcn-amd-amdhsa", "gfx90a", ""); }
++};
++
++TEST_F(PkF32OpSelCommuteGFX950Test, RefusesSwapsThatCreateInvalidOpSel) {
++  ASSERT_TRUE(parseMIR(PkF32MIR));
++  MachineFunction &MF = getMF("pk_f32");
++  const SIInstrInfo *TII = MF.getSubtarget<GCNSubtarget>().getInstrInfo();
++  auto I = MF.getBlockNumbered(0)->begin();
++  Register V23 = TII->getNamedOperand(*I, AMDGPU::OpName::src0)->getReg();
++  Register V45 = TII->getNamedOperand(*I, AMDGPU::OpName::src1)->getReg();
++
++  // add, identity/identity (opsel[1:0] == 2'b00): the swap is harmless.
++  CommuteResult R = tryCommute(*TII, *I);
++  EXPECT_TRUE(R.Commuted);
++  EXPECT_EQ(8u, R.Src0Mods);
++  EXPECT_EQ(8u, R.Src1Mods);
++  EXPECT_EQ(V45, R.Src0);
++  EXPECT_EQ(V23, R.Src1);
++
++  // add, src0 swapped only (opsel[1:0] == 2'b01): a swap would give 2'b10.
++  ++I;
++  R = tryCommute(*TII, *I);
++  EXPECT_FALSE(R.Commuted);
++  EXPECT_EQ(4u, R.Src0Mods);
++  EXPECT_EQ(8u, R.Src1Mods);
++  EXPECT_EQ(V23, R.Src0);
++  EXPECT_EQ(V45, R.Src1);
++
++  // add, both swapped (opsel[1:0] == 2'b11): the swap is harmless.
++  ++I;
++  R = tryCommute(*TII, *I);
++  EXPECT_TRUE(R.Commuted);
++  EXPECT_EQ(4u, R.Src0Mods);
++  EXPECT_EQ(4u, R.Src1Mods);
++
++  // mul follows the same rule as add.
++  ++I;
++  EXPECT_EQ(AMDGPU::V_PK_MUL_F32, I->getOpcode());
++  R = tryCommute(*TII, *I);
++  EXPECT_FALSE(R.Commuted);
++  EXPECT_EQ(4u, R.Src0Mods);
++  EXPECT_EQ(8u, R.Src1Mods);
++
++  ++I;
++  R = tryCommute(*TII, *I);
++  EXPECT_TRUE(R.Commuted);
++
++  // fma, no OP_SEL_0 anywhere: the swap is harmless.
++  ++I;
++  EXPECT_EQ(AMDGPU::V_PK_FMA_F32, I->getOpcode());
++  R = tryCommute(*TII, *I);
++  EXPECT_TRUE(R.Commuted);
++
++  // fma, OP_SEL_0 on src0: a swap would move it to src1, which is invalid.
++  ++I;
++  R = tryCommute(*TII, *I);
++  EXPECT_FALSE(R.Commuted);
++  EXPECT_EQ(4u, R.Src0Mods);
++  EXPECT_EQ(8u, R.Src1Mods);
++}
++
++// gfx90a has v_pk_{add,mul,fma}_f32 without the op_sel restriction, so every
++// swap stays allowed.
++TEST_F(PkF32OpSelCommuteGFX90ATest, AllowsAllSwaps) {
++  ASSERT_TRUE(parseMIR(PkF32MIR));
++  MachineFunction &MF = getMF("pk_f32");
++  const SIInstrInfo *TII = MF.getSubtarget<GCNSubtarget>().getInstrInfo();
++  for (MachineInstr &MI : *MF.getBlockNumbered(0)) {
++    if (MI.getOpcode() == AMDGPU::S_ENDPGM)
++      continue;
++    EXPECT_TRUE(tryCommute(*TII, MI).Commuted) << MI;
++  }
++}
++
++} // end anonymous namespace

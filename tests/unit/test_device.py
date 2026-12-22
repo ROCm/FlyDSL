@@ -249,3 +249,15 @@ def test_arch_detection_does_not_initialize_torch(monkeypatch, hip, initialized)
     monkeypatch.setattr(subprocess, "check_output", lambda command, **_k: "gfx950:sramecc+:xnack-\n")
 
     assert device.get_rocm_arch() == "gfx950"
+
+
+@pytest.mark.parametrize(
+    "arch",
+    ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"],
+)
+def test_gfx11_gfx12_lds_capacity(arch):
+    """RDNA3/3.5/4 (gfx11/gfx120x) have 64 KiB of LDS per workgroup; the overflow check must cover every target."""
+    assert device.SMEM_CAPACITY_MAP[arch] == 65536
+    device.check_smem_capacity(65536, arch)
+    with pytest.raises(RuntimeError, match="Shared Memory Overflow"):
+        device.check_smem_capacity(65537, arch)

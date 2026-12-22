@@ -29,7 +29,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
           # Keep checkout independent of runner-local git-cache rewrites.
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/flydsl-gitconfig
@@ -38,12 +38,14 @@ jobs:
           path: flydsl
 
       - name: Download wheel artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flydsl-wheels
           path: dist
 
       - name: Start GPU test container
+        env:
+          DOCKER_IMAGE: ${{ inputs.docker_image }}
         run: |
           docker ps -aq -f name=flydsl_test | xargs -r docker stop | xargs -r docker rm || true
 
@@ -62,7 +64,7 @@ jobs:
             --security-opt seccomp=unconfined \
             -w /flydsl \
             --name flydsl_test \
-            ${{ inputs.docker_image }}
+            "${DOCKER_IMAGE}"
 
       - name: Install wheels and dependencies
         id: install

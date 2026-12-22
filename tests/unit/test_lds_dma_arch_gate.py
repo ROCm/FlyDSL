@@ -18,7 +18,7 @@ from flydsl.expr.rocdl.utils import require_lds_dma_support
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
-NO_LDS_DMA = ["gfx1100", "gfx1101", "gfx1151"]
+NO_LDS_DMA = ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"]
 HAS_LDS_DMA = ["gfx942", "gfx950", "gfx1030"]
 
 

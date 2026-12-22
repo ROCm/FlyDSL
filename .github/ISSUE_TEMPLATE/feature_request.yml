@@ -1,0 +1,27 @@
+name: Feature request
+description: A new kernel, DSL feature, or improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Changes to public APIs, the Fly dialect, or the compiler pipeline need an RFC
+        (see GOVERNANCE.md); use the RFC template for those.
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: The problem or workload this is for.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What you would like FlyDSL to do. Sketch the API if you have one in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
