@@ -1,8 +1,42 @@
 {
  "schema": 1,
- "updated": "2026-12-22T15:25:28Z",
+ "updated": "2026-12-22T16:41:38Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51102534753,
+   "pr": 1645,
+   "commit": "5d7e21346deacce45d6e9bc0ba88c324723676a4",
+   "branch": "convolution-gfx950",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Optimize BF16 forward convolutions on gfx950",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51102534753",
+   "created_at": "2026-12-22T15:57:05Z",
+   "updated_at": "2026-12-22T16:37:57Z",
+   "actor": "amd-nprotaso",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-22T16:11:45Z",
+     "completed_at": "2026-12-22T16:37:56Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51102534753/job/157812825253"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-22T16:11:43Z",
+     "completed_at": "2026-12-22T16:12:07Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51102534753/job/157812825311"
+    }
+   ]
+  },
   {
    "run_id": 51053251209,
    "pr": null,
@@ -1954,52 +1988,6 @@
      "started_at": "2026-12-17T11:40:33Z",
      "completed_at": "2026-12-17T12:15:31Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50034899597/job/154249532126"
-    }
-   ]
-  },
-  {
-   "run_id": 50020719263,
-   "pr": 1628,
-   "commit": "fbeef8c969b2637f592d37307f49471ac9ac491e",
-   "branch": "pr/fix-concurrent-tracing",
-   "event": "pull_request",
-   "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50020719263",
-   "created_at": "2026-12-17T09:27:56Z",
-   "updated_at": "2026-12-17T12:29:59Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T10:23:48Z",
-     "completed_at": "2026-12-17T10:34:21Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50020719263/job/154220243177"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T10:27:33Z",
-     "completed_at": "2026-12-17T11:00:26Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50020719263/job/154220243191",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T10:49:48Z",
-     "completed_at": "2026-12-17T12:29:58Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50020719263/job/154220243223"
     }
    ]
   }
