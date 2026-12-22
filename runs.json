@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-22T09:25:22Z",
+ "updated": "2026-12-22T09:43:50Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "tools-kperf",
    "event": "pull_request",
    "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466",
    "created_at": "2026-12-22T09:17:12Z",
-   "updated_at": "2026-12-22T09:19:19Z",
+   "updated_at": "2026-12-22T09:36:19Z",
    "actor": "xudoyuan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-22T09:36:19Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594535"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-22T09:36:19Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594585"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-22T09:36:19Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594648"
+    }
+   ]
   },
   {
    "run_id": 51018118318,
