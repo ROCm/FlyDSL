@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-22T10:15:13Z",
+ "updated": "2026-12-22T11:16:34Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51043135570,
+   "pr": 1618,
+   "commit": "8ede94d698062845728e49e5080097b2d156d009",
+   "branch": "tools-kperf",
+   "event": "pull_request",
+   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51043135570",
+   "created_at": "2026-12-22T11:14:08Z",
+   "updated_at": "2026-12-22T11:14:26Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
   {
    "run_id": 51031040110,
    "pr": 1644,
@@ -10,13 +25,32 @@
    "branch": "rdna3-gemm-dtype",
    "event": "pull_request",
    "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110",
    "created_at": "2026-12-22T10:12:37Z",
-   "updated_at": "2026-12-22T10:13:16Z",
+   "updated_at": "2026-12-22T10:43:27Z",
    "actor": "menglcai-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-22T10:43:27Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110/job/157575755235"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-22T10:43:46Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110/job/157575755339"
+    }
+   ]
   },
   {
    "run_id": 51020154466,
@@ -25,38 +59,38 @@
    "branch": "tools-kperf",
    "event": "pull_request",
    "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466",
    "created_at": "2026-12-22T09:17:12Z",
-   "updated_at": "2026-12-22T09:36:19Z",
+   "updated_at": "2026-12-22T11:14:10Z",
    "actor": "xudoyuan",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-22T09:36:19Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-22T10:54:30Z",
+     "completed_at": "2026-12-22T11:02:27Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594535"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "failure",
      "started_at": "2026-12-22T09:49:42Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T11:05:20Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594585"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-22T09:36:19Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T11:14:09Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466/job/157530594648"
     }
    ]
@@ -1920,21 +1954,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50013337374/job/154177202026"
     }
    ]
-  },
-  {
-   "run_id": 50010102799,
-   "pr": null,
-   "commit": "118e615587a695877987fea628d624212c3bc1b7",
-   "branch": "tensor-store-vec-dtype",
-   "event": "pull_request",
-   "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50010102799",
-   "created_at": "2026-12-17T08:26:40Z",
-   "updated_at": "2026-12-17T08:50:42Z",
-   "actor": "menglcai-amd",
-   "jobs": []
   }
  ]
 }
