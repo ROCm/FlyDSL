@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-22T08:30:06Z",
+ "updated": "2026-12-22T08:46:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51013623133,
+   "pr": 1618,
+   "commit": "217978826aa2e01ef82a014f5f924cda3b20c02a",
+   "branch": "tools-kperf",
+   "event": "pull_request",
+   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51013623133",
+   "created_at": "2026-12-22T08:43:08Z",
+   "updated_at": "2026-12-22T08:43:41Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
+  {
+   "run_id": 51012082233,
+   "pr": 1618,
+   "commit": "b75d77f8928174f5b9294defce1df84eee930291",
+   "branch": "tools-kperf",
+   "event": "pull_request",
+   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51012082233",
+   "created_at": "2026-12-22T08:34:52Z",
+   "updated_at": "2026-12-22T08:43:25Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
   {
    "run_id": 51010511525,
    "pr": 1618,
@@ -1889,64 +1919,6 @@
    "updated_at": "2026-12-17T07:52:44Z",
    "actor": "jli-melchior",
    "jobs": []
-  },
-  {
-   "run_id": 49997785496,
-   "pr": 1624,
-   "commit": "412be75fbd7dc390043d51be2d1140705d0825ec",
-   "branch": "llvm-update-coexec-scheduler",
-   "event": "pull_request",
-   "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49997785496",
-   "created_at": "2026-12-17T07:06:58Z",
-   "updated_at": "2026-12-17T07:08:45Z",
-   "actor": "jli-melchior",
-   "jobs": []
-  },
-  {
-   "run_id": 49968652052,
-   "pr": 1624,
-   "commit": "483b95c76218bed930ca99a4de606b21641dfca9",
-   "branch": "llvm-update-coexec-scheduler",
-   "event": "pull_request",
-   "title": "[LLVM] Update pin to CoExecScheduler base 1cc8189160",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052",
-   "created_at": "2026-12-17T03:33:42Z",
-   "updated_at": "2026-12-17T06:26:25Z",
-   "actor": "jli-melchior",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-17T03:59:29Z",
-     "completed_at": "2026-12-17T04:16:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059545"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T04:19:06Z",
-     "completed_at": "2026-12-17T06:16:19Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059593"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T04:14:56Z",
-     "completed_at": "2026-12-17T04:24:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49968652052/job/154032059615"
-    }
-   ]
   }
  ]
 }
