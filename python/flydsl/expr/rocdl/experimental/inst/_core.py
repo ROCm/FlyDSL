@@ -20,11 +20,12 @@ from enum import IntEnum
 
 from ....._mlir import ir
 from ....._mlir.dialects import _rocdl_ops_gen as _ods_gen
-from ....._mlir.dialects import llvm
+from ....._mlir.dialects import arith, vector
 from ....meta import dsl_loc_tracing
-from ....numeric import Numeric
+from ....numeric import Int32, Integer, Numeric
 from ....typing import Pointer, Tensor, Vector, as_ir_value
 from ....utils.arith import constant, unwrap
+from ...utils import _buffer_address
 from . import _sched
 
 REQUIRED = inspect.Parameter.empty
@@ -91,7 +92,17 @@ def bit_width(ty: ir.Type) -> int | None:
 
 
 def _bitcast(value, ty):
-    return value if value.type == ty else llvm.bitcast(ty, value)
+    if value.type == ty:
+        return value
+    # LLVM cannot translate narrow floats such as FP8, even inside a vector.
+    if not isinstance(value.type, ir.VectorType):
+        if not isinstance(ty, ir.VectorType):
+            return arith.bitcast(ty, value)
+        value = vector.from_elements(ir.VectorType.get([1], value.type), [value])
+    if isinstance(ty, ir.VectorType):
+        return vector.bitcast(ty, value)
+    packed = vector.bitcast(ir.VectorType.get([1], ty), value)
+    return vector.extract(packed, static_position=[0], dynamic_position=[])
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -241,7 +252,11 @@ def _immediate(spec: Imm, value, what):
     """The Python value or attribute to pass to the ODS builder for an immediate."""
     value = _static(value, what)
     if isinstance(value, ir.Attribute):
-        return value
+        if spec.kind not in ("i16", "i32"):
+            return value
+        if not isinstance(value, ir.IntegerAttr):
+            raise TypeError(f"{what} must be an integer, got {value}")
+        value = value.value
     if spec.kind in ENUMS:
         if isinstance(value, int) and spec.values is not None and value not in spec.values:
             raise ValueError(f"{what} must be one of {sorted(spec.values)}, got {value}")
@@ -253,6 +268,8 @@ def _immediate(spec: Imm, value, what):
     if spec.kind == "bool":
         return bool(value)
     if spec.values is not None and value not in spec.values:
+        if isinstance(spec.values, range) and spec.values.step == 1:
+            raise ValueError(f"{what} must be in [{spec.values.start}, {spec.values.stop - 1}], got {value}")
         raise ValueError(f"{what} must be one of {sorted(spec.values)}, got {value}")
     if spec.operand:
         return unwrap(constant(int(value), type=ir.IntegerType.get_signless(32)))
@@ -270,27 +287,29 @@ def _operand(value, types, what, *, exact=False):
     bitcast. Returns ``(value, type before any bitcast)``.
     """
     if isinstance(value, Pointer):
-        if types is not None and any(str(t) == "!llvm.ptr<8>" for t in types):
-            from ...universal import get_buffer_rsrc
-
-            value = get_buffer_rsrc(value)
-        else:
-            value = value.llvm_ptr
+        value = value.llvm_ptr
     if isinstance(value, (bool, int, float)) and not isinstance(value, IntEnum):
         if types is None or len(types) != 1 or bit_width(types[0]) is None or isinstance(types[0], ir.VectorType):
             raise TypeError(f"{what}: cannot infer the type of Python literal {value!r}; pass a DSL value")
         value = constant(value, type=types[0])
-    value = unwrap(as_ir_value(value))
-    if not isinstance(value, ir.Value):
-        raise TypeError(f"{what}: expected a DSL value or ir.Value, got {type(value).__name__}")
-    if types is None or value.type in types:
-        return value, value.type
-    width = bit_width(value.type)
+    raw = unwrap(as_ir_value(value))
+    if not isinstance(raw, ir.Value):
+        raise TypeError(f"{what}: expected a DSL value or ir.Value, got {type(raw).__name__}")
+    if types is None:
+        return raw, raw.type
+    if raw.type in types:
+        # Signed and unsigned integer vectors have the same signless MLIR type.
+        if exact and isinstance(value, Vector):
+            dtype = value.dtype
+            if issubclass(dtype, Integer) and not dtype.signed:
+                raise TypeError(f"{what} must be signed, got {dtype.__name__}")
+        return raw, raw.type
+    width = bit_width(raw.type)
     same = [] if exact else [t for t in types if width is not None and bit_width(t) == width]
     if len(same) == 1:
-        return _bitcast(value, same[0]), value.type
+        return _bitcast(raw, same[0]), raw.type
     expected = " | ".join(str(t) for t in types)
-    raise TypeError(f"{what}: expected {expected}, got {value.type}")
+    raise TypeError(f"{what}: expected {expected}, got {raw.type}")
 
 
 def _dsl_class(value):
@@ -430,6 +449,9 @@ class Instruction:
         ods_kwargs, given = {}, {}
         by_name = {a.name: a for a in self.args}
         for a in sorted(self.args, key=lambda a: a.like is not None):
+            if a.type == "ptr8" and isinstance(values[a.name], Pointer):
+                ods_kwargs[a.ods] = values[a.name]
+                continue
             what = f"{self.__name__}: operand '{a.name}'"
             raw, types = values[a.name], a.types()
             if a.like is not None:
@@ -437,6 +459,11 @@ class Instruction:
             value, src_ty = _operand(raw, types, what, exact=self.exact_operands)
             ods_kwargs[a.ods] = a.to_op(value)
             given[a.name] = (_dsl_class(values[a.name]), src_ty)
+        if isinstance(ods_kwargs.get("rsrc"), Pointer):
+            # DMA's immediate offset also shifts the LDS destination. Only adjust voffset there.
+            key = "voffset" if "voffset" in ods_kwargs else "offset"
+            ods_kwargs["rsrc"], byte_offset = _buffer_address(ods_kwargs["rsrc"], Int32(ods_kwargs[key]))
+            ods_kwargs[key] = byte_offset.ir_value()
         for i in self.imms:
             value = values[i.name] if i.fixed is None else i.fixed(values) if callable(i.fixed) else i.fixed
             v = _immediate(i, value, f"{self.__name__}: '{i.name}'")
@@ -499,9 +526,9 @@ class IrInstruction(Instruction):
 class MatrixInstruction(Instruction):
     """A matrix instruction (MFMA, scaled MFMA), typically called on register fragments.
 
-    Operands are declared in the types the instruction computes in (``vector<4xbf16>`` for a BF16 MFMA, even where
-    the MLIR op takes the bits as ``vector<4xi16>``) and must have exactly those types: data of another type is not
-    reinterpreted, neither as an operand nor through ``out``.
+    Operands and ``out`` must match the compute types (``vector<4xbf16>`` for a BF16 MFMA even when the MLIR op
+    takes ``vector<4xi16>``). Integer MFMA rejects unsigned ``fx.Vector`` operands. Register tensors (including
+    ``out``) and raw MLIR values carry signless integer types, so their signedness cannot be checked.
     """
 
     exact_operands = True

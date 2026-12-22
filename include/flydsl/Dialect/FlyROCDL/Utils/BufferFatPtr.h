@@ -12,6 +12,8 @@
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/FlyROCDL/IR/Dialect.h"
 
+#include <numeric>
+
 namespace mlir::fly_rocdl {
 
 class BufferFatPtr {
@@ -53,26 +55,30 @@ public:
     return LLVM::ExtractValueOp::create(b, loc, fatPtr, ArrayRef<int64_t>{1});
   }
 
-  // The carrier holds an element offset; it becomes a byte offset at the access.
-  // i1 is stored in a whole byte, so its byte offset is its element offset.
-  Value byteOffset(OpBuilder &b, Location loc) const {
-    int64_t bits = ptrTy.getRef().storageElementBitWidth();
+  Value offsetInUnits(OpBuilder &b, Location loc, int64_t unitBits) const {
+    int64_t elemBits = ptrTy.getRef().storageElementBitWidth();
+    int64_t common = std::gcd(elemBits, unitBits);
+    int64_t mul = elemBits / common, div = unitBits / common;
     Value off = valOffset(b, loc);
-    if (bits == 8)
-      return off;
-    if (bits > 8 && bits % 8 == 0) {
-      int64_t elemBytes = bits / 8;
-      Value scale = arith::ConstantIntOp::create(b, loc, elemBytes, kOffsetBitWidth);
-      return arith::MulIOp::create(b, loc, off, scale);
-    }
-    Value scale = arith::ConstantIntOp::create(b, loc, bits, kOffsetBitWidth);
-    off = arith::MulIOp::create(b, loc, off, scale);
-    Value const8 = arith::ConstantIntOp::create(b, loc, 8, kOffsetBitWidth);
-    return arith::DivUIOp::create(b, loc, off, const8);
+    Type offsetType = off.getType();
+    // A fractional scale such as 6/8 can overflow i32 before the division.
+    bool widen = mul != 1 && div != 1;
+    if (widen)
+      off = arith::ExtUIOp::create(b, loc, b.getI64Type(), off);
+    auto constant = [&](int64_t value) {
+      return arith::ConstantIntOp::create(b, loc, off.getType(), value);
+    };
+    if (mul != 1)
+      off = arith::MulIOp::create(b, loc, off, constant(mul));
+    if (div != 1)
+      off = arith::DivUIOp::create(b, loc, off, constant(div));
+    if (widen)
+      off = arith::TruncIOp::create(b, loc, offsetType, off);
+    return off;
   }
 
   Value swizzleByteOffset(OpBuilder &b, Location loc) const {
-    Value off = byteOffset(b, loc);
+    Value off = offsetInUnits(b, loc, 8);
     fly::SwizzleAttr swizzle = ptrTy.getSwizzle();
     if (swizzle.isTrivialSwizzle())
       return off;

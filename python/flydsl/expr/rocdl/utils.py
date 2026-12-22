@@ -2,8 +2,19 @@
 # Copyright (c) 2026 FlyDSL Project Contributors
 
 from ..._mlir import ir
+from ..._mlir.dialects import fly_rocdl
 from ...runtime.device import get_rocm_arch
-from ..numeric import Numeric
+from ..numeric import Int32, Numeric
+from ..typing import Pointer
+
+
+def _buffer_address(ptr: Pointer, byte_offset: Int32) -> tuple[ir.Value, Int32]:
+    """Return the raw resource and checked byte offset relative to its base."""
+    from .universal import get_buffer_rsrc
+
+    rsrc = get_buffer_rsrc(ptr)
+    displacement = Int32(fly_rocdl.get_buffer_byte_offset(ptr))
+    return rsrc, byte_offset + displacement
 
 
 def _check_numeric_type(what, ty, supported):
