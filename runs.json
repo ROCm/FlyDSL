@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-22T12:55:26Z",
+ "updated": "2026-12-22T12:57:56Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -99,11 +99,11 @@
    "branch": "pr/docs-slim-claude-md",
    "event": "pull_request",
    "title": "[Docs] Slim CLAUDE.md and move task-specific guidance into skills",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388",
    "created_at": "2026-12-22T11:23:44Z",
-   "updated_at": "2026-12-22T12:07:03Z",
+   "updated_at": "2026-12-22T12:56:18Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -130,10 +130,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-22T11:55:45Z",
-     "completed_at": null,
+     "completed_at": "2026-12-22T12:56:17Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949788"
     }
    ]
