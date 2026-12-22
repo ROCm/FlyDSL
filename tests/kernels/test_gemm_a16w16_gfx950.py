@@ -36,7 +36,7 @@ if _ARCH != "gfx950" and not (_IS_CLI and _ARCH == "gfx942"):
 from torch.profiler import ProfilerActivity, profile  # noqa: E402
 
 from kernels.gemm.gemm_a16w16_gfx950 import gemm_a16w16  # noqa: E402
-from kernels.gemm.gemm_a16w16_gfx950_utils import GFX950_DMA_BYTES  # noqa: E402
+from kernels.gemm.gemm_a16w16_gfx950_utils import GFX950_DMA_BYTES, Im2colRows  # noqa: E402
 
 DEFAULT_BENCH_ITERS = 50
 DEFAULT_BENCH_WARMUP = 3
@@ -911,6 +911,137 @@ def test_gemm_a16w16_host_bias_contiguity_fallback():
 
     assert not bias.is_contiguous()
     torch.testing.assert_close(out, ref, atol=3e-2, rtol=2e-1)
+
+
+@pytest.mark.parametrize("operand", ["A", "B"])
+@pytest.mark.parametrize("invalid", ["stride", "shape"])
+def test_gemm_a16w16_rejects_unpacked_im2col(operand, invalid):
+    rows = Im2colRows(1, 64, 1, 1, 128, 1, 1, 128, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1)
+    good = torch.ones((128, 64), device="cuda", dtype=torch.bfloat16)
+    bad = good.new_ones((128, 72))[:, :64] if invalid == "stride" else good[:-1]
+    with pytest.raises(ValueError, match=f"im2col {operand} requires packed NDHWC"):
+        if operand == "A":
+            gemm_a16w16(bad, good.t(), im2col_a=rows)
+        else:
+            gemm_a16w16(good, bad.t(), im2col_b=rows)
+
+
+@pytest.mark.parametrize("layout", ["nn", "nt"])
+@pytest.mark.parametrize("n", [4, 132, 260])
+def test_gemm_a16w16_four_element_tail(layout, n):
+    torch.manual_seed(n)
+    m, k = 35, 128
+    a = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
+    b = empty_layout_matrix(k, n, a.dtype, is_t=layout == "nt").normal_()
+    bias = torch.randn(m, device="cuda")
+    # A whole vector beyond the output detects any store past the last four values.
+    buf = a.new_full((m * n + 8,), 123)
+    out = buf[:-8].view(m, n)
+    gemm_a16w16(a, b, out=out, bias=bias, bias_on_m=True, layout=layout)
+    ref = a.float() @ b.float() + bias[:, None]
+    torch.testing.assert_close(out.float(), ref, atol=3e-2, rtol=2e-2)
+    assert (buf[-8:] == 123).all()
+
+
+def test_gemm_a16w16_hti_four_element_tail():
+    # Four-wide stores shuffle rows across the two staggered wave groups.
+    m, n, k = 256, 1028, 128
+    a = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
+    b = a.new_empty((n, k)).normal_().t()
+    bias = torch.randn(m, device="cuda")
+    cfg = dict(block_m=256, block_n=256, block_k=64, m_waves=2, n_waves=4, use_half_tile_interleaved=True)
+    ref = a.float() @ b.float() + bias[:, None]
+    for _ in range(3):
+        out = gemm_a16w16(a, b, bias=bias, bias_on_m=True, layout="nt", user_kwargs=cfg)
+        torch.testing.assert_close(out.float(), ref, atol=3e-2, rtol=2e-2)
+
+
+def test_gemm_a16w16_four_element_stride_and_cache():
+    m, k, n = 37, 128, 128
+    a = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
+    cfg = dict(block_m=128, block_n=128, m_waves=2, n_waves=2, use_half_tile_interleaved=False)
+    # Same logical shape and tile, different row strides, offsets and DMA widths.
+    for pad, offset in [(0, 0), (4, 0), (8, 4), (0, 0)]:
+        b = a.new_empty((k, n + pad)).normal_()[:, offset : offset + n]
+        y = gemm_a16w16(a, b, layout="nn", user_kwargs=cfg)
+        torch.testing.assert_close(y.float(), a.float() @ b.float(), atol=3e-2, rtol=2e-2)
+
+
+def test_gemm_a16w16_four_element_rejections():
+    a = torch.randn((32, 128), device="cuda", dtype=torch.bfloat16)
+    b = a.new_ones((128, 132))
+    with pytest.raises(ValueError, match="half-tile"):
+        gemm_a16w16(a, b, layout="nn", user_kwargs={"use_half_tile_interleaved": True})
+    with pytest.raises(ValueError, match="8-byte-aligned"):
+        gemm_a16w16(a, b[:, 2:130], layout="nn")
+
+
+# b_k_zero_fill: B has fewer K rows than A has columns; the rest read as zeros.
+@pytest.mark.parametrize("use_half_tile_interleaved", [False, True])
+@pytest.mark.parametrize("b_rows", [96, 200])
+def test_gemm_a16w16_b_k_zero_fill(use_half_tile_interleaved: bool, b_rows: int):
+    torch.manual_seed(b_rows)
+    dtype = torch.bfloat16
+    m, n, k = 256, 1024, 256
+    a = torch.randn((m, k), dtype=dtype, device="cuda")
+    # Columns of A past B's rows hold garbage: the zero-filled rows must cancel them.
+    b = torch.randn((b_rows, n), dtype=dtype, device="cuda")
+    cfg = {"block_k": 64, "stages": 2, "group_m": 0, "use_half_tile_interleaved": use_half_tile_interleaved}
+    if use_half_tile_interleaved:
+        cfg.update(block_m=256, block_n=256, m_waves=2, n_waves=4)
+    else:
+        cfg.update(block_m=128, block_n=128, m_waves=2, n_waves=2)
+
+    out = gemm_a16w16(a, b, user_kwargs=cfg, layout="nn", b_k_zero_fill=True)
+    ref = torch.mm(a[:, :b_rows].float(), b.float())
+
+    torch.testing.assert_close(out.float(), ref, atol=3e-2, rtol=2e-2)
+
+
+@pytest.mark.parametrize("row_stride", [0, 8])
+def test_gemm_a16w16_zero_fill_singleton_stride(row_stride):
+    a = torch.ones((128, 128), device="cuda", dtype=torch.bfloat16)
+    b = a.new_ones((1, 128)).as_strided((1, 128), (row_stride, 1))
+    assert b.is_contiguous()
+    out = gemm_a16w16(a, b, layout="nn", b_k_zero_fill=True)
+    torch.testing.assert_close(out, torch.ones_like(out), rtol=0, atol=0)
+
+
+def test_gemm_a16w16_zero_fill_invalid_rows():
+    a = torch.ones((128, 128), device="cuda", dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="row count"):
+        gemm_a16w16(a, a[:0], layout="nn", b_k_zero_fill=True)
+    with pytest.raises(ValueError, match="overlapping"):
+        gemm_a16w16(a, a[:1].expand(2, -1), layout="nn", b_k_zero_fill=True)
+
+
+# bias_on_m: one bias per output row, the layout a 1x1 conv's NCHW output needs.
+@pytest.mark.parametrize("layout", ["nn", "nt"])
+@pytest.mark.parametrize(
+    "m,n,k,kwargs",
+    [
+        (200, 1000, 192, {"block_m": 128, "block_n": 128, "m_waves": 2, "n_waves": 2}),
+        (
+            576,
+            1024,
+            256,
+            {"block_m": 256, "block_n": 256, "m_waves": 2, "n_waves": 4, "use_half_tile_interleaved": True},
+        ),
+    ],
+)
+def test_gemm_a16w16_bias_on_m(layout: str, m: int, n: int, k: int, kwargs: dict):
+    torch.manual_seed(m + n + k)
+    dtype = torch.bfloat16
+    a = torch.randn((m, k), dtype=dtype, device="cuda")
+    b = empty_layout_matrix(k, n, dtype, is_t=layout[1] == "t")
+    b.normal_()
+    bias = torch.empty((m,), dtype=dtype, device="cuda").uniform_(10, 20)
+    cfg = {"block_k": 64, "stages": 2, "group_m": 0, "use_half_tile_interleaved": False, **kwargs}
+
+    out = gemm_a16w16(a, b, bias=bias, bias_on_m=True, user_kwargs=cfg, layout=layout)
+    ref = torch.mm(a.float(), b.float()) + bias.float()[:, None]
+
+    torch.testing.assert_close(out.float(), ref, atol=3e-2, rtol=2e-2)
 
 
 @pytest.mark.parametrize("n", [4096, 4032])

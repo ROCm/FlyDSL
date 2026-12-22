@@ -17,6 +17,8 @@ from .gemm_a16w16_gfx950_utils import (
     GFX950_WAVE_SIZE,
     SPLIT_K_SEMAPHORE_MAX_LEN,
     BlockSwizzle,
+    Im2colLoads,
+    Im2colRows,
     SplitKProtocol,
     get_wave_lds_offset,
     make_lds_layout,
@@ -49,10 +51,21 @@ class GemmA16W16Gfx950Param:
     a_is_transposed: fx.Constexpr[bool]
     b_is_transposed: fx.Constexpr[bool]
     has_bias: fx.Constexpr[bool]
+    bias_on_m: fx.Constexpr[bool]
+    # The dispatch cache must distinguish fp32 bias loads from 16-bit loads.
+    bias_fp32: fx.Constexpr[bool]
+    # An ``Im2colRows`` as a plain tuple, or () when that operand is a matrix.
+    gather_a: fx.Constexpr[tuple]
+    gather_b: fx.Constexpr[tuple]
+    # K rows B actually has (row-major B only), 0 when it has all of them: the
+    # rest read as zeros through an exact-size buffer, so K can be padded to whole
+    # tiles on A's side alone.
+    b_k_rows: fx.Constexpr[int]
     mma_m: fx.Constexpr[int]
     mma_n: fx.Constexpr[int]
     mma_k: fx.Constexpr[int]
     async_load_bytes: fx.Constexpr[int]
+    b_async_load_bytes: fx.Constexpr[int]
     in_data_bytes: fx.Constexpr[int]
     out_data_bytes: fx.Constexpr[int]
     cshuffle_r2g_vec_size: fx.Constexpr[int]
@@ -85,6 +98,8 @@ class AsyncLoadTile:
     global_outer_offset: Any
     leading_stride: Any
     k_tile: Any
+    # Im2colLoads when the rows are gathered from a convolution's input.
+    gather: Any = None
 
 
 def make_gemm_a16w16_gfx950_param(
@@ -103,9 +118,15 @@ def make_gemm_a16w16_gfx950_param(
     a_is_transposed: bool = False,
     b_is_transposed: bool = True,
     has_bias: bool = False,
+    bias_on_m: bool = False,
+    gather_a: tuple = (),
+    gather_b: tuple = (),
+    b_k_rows: int = 0,
     mma_m: int = 16,
     mma_n: int = 16,
     mma_k: int = 32,
+    bias_fp32: bool = False,
+    narrow_n: bool = False,
 ) -> GemmA16W16Gfx950Param:
     if in_dtype_id not in (GEMM_A16W16_DTYPE_BF16, GEMM_A16W16_DTYPE_FP16):
         raise ValueError(f"unsupported in_dtype_id={in_dtype_id}")
@@ -123,10 +144,28 @@ def make_gemm_a16w16_gfx950_param(
         raise ValueError("the workgroup cannot contain more than 16 waves")
     if group_m < 0:
         raise ValueError("group_m must be non-negative")
+    if bias_fp32 and split_k > 1:
+        raise ValueError("fp32 bias is not supported with split-K")
+    if bias_on_m and split_k > 1:
+        raise ValueError("a per-row (M) bias is not supported with split-K")
+    if b_k_rows and (b_is_transposed or gather_b):
+        raise ValueError("zero-filled K rows need a row-major (layout 'n'), non-gathered B")
+    if gather_a and gather_b:
+        raise ValueError("only one operand can be gathered")
+    if (gather_a and a_is_transposed) or (gather_b and not b_is_transposed):
+        raise ValueError("a gathered operand must be K-contiguous: layout 'n' for A, 't' for B")
+    for gather in (gather_a, gather_b):
+        if gather and Im2colRows(*gather).c % block_k != 0:
+            raise ValueError(f"a gathered operand needs C % block_k == 0, got C={Im2colRows(*gather).c}")
     in_dbytes = 2  # Shared C remains in the 16-bit input dtype.
     out_dbytes = 4 if out_dtype_id == GEMM_A16W16_DTYPE_FP32 else 2
     block_threads = m_waves * n_waves * k_waves * GFX950_WAVE_SIZE
-    max_cshuffle_r2g_vec_size = 16 // out_dbytes
+    # Row-major B shares its contiguous axis with the output. gfx950 has
+    # no 64-bit direct-to-LDS load, so use dword DMAs for four-element rows.
+    b_async_load_bytes = 4 if narrow_n and not b_is_transposed else GFX950_DMA_BYTES
+    if use_half_tile_interleaved and b_async_load_bytes != GFX950_DMA_BYTES:
+        raise ValueError("the half-tile pipeline requires 128-bit B loads")
+    max_cshuffle_r2g_vec_size = 4 if narrow_n else 16 // out_dbytes
     if use_half_tile_interleaved:
         if k_waves != 1:
             raise ValueError("half-tile interleaved does not support slice-K")
@@ -178,10 +217,11 @@ def make_gemm_a16w16_gfx950_param(
             f"block_threads={block_threads}"
         )
     ldg_a_iters = (block_m * block_k) // (block_threads * async_load_vec_size)
-    ldg_b_iters = (block_n * block_k) // (block_threads * async_load_vec_size)
+    b_vec_size = b_async_load_bytes // in_dbytes
+    ldg_b_iters = (block_n * block_k) // (block_threads * b_vec_size)
     if use_half_tile_interleaved:
         half_ldg_a_iters = ((block_m // 2) * block_k) // (block_threads * async_load_vec_size)
-        half_ldg_b_iters = ((block_n // 2) * block_k) // (block_threads * async_load_vec_size)
+        half_ldg_b_iters = ((block_n // 2) * block_k) // (block_threads * b_vec_size)
         if half_ldg_a_iters * block_threads * async_load_vec_size != (block_m // 2) * block_k:
             raise ValueError(
                 "Half-tile A async load tile must be exactly covered by whole-thread vector loads: "
@@ -189,11 +229,11 @@ def make_gemm_a16w16_gfx950_param(
                 f"block_threads={block_threads}, async_load_vec_size={async_load_vec_size}, "
                 f"half_ldg_a_iters={half_ldg_a_iters}"
             )
-        if half_ldg_b_iters * block_threads * async_load_vec_size != (block_n // 2) * block_k:
+        if half_ldg_b_iters * block_threads * b_vec_size != (block_n // 2) * block_k:
             raise ValueError(
                 "Half-tile B async load tile must be exactly covered by whole-thread vector loads: "
                 f"half_block_n={block_n // 2}, block_k={block_k}, "
-                f"block_threads={block_threads}, async_load_vec_size={async_load_vec_size}, "
+                f"block_threads={block_threads}, b_vec_size={b_vec_size}, "
                 f"half_ldg_b_iters={half_ldg_b_iters}"
             )
     if ldg_a_iters * block_threads * async_load_vec_size != block_m * block_k:
@@ -205,13 +245,13 @@ def make_gemm_a16w16_gfx950_param(
             f"covered={ldg_a_iters * block_threads * async_load_vec_size}, "
             f"required={block_m * block_k}"
         )
-    if ldg_b_iters * block_threads * async_load_vec_size != block_n * block_k:
+    if ldg_b_iters * block_threads * b_vec_size != block_n * block_k:
         raise ValueError(
             "B async load tile must be exactly covered by whole-thread vector loads: "
             f"block_n={block_n}, block_k={block_k}, "
-            f"block_threads={block_threads}, async_load_vec_size={async_load_vec_size}, "
+            f"block_threads={block_threads}, b_vec_size={b_vec_size}, "
             f"ldg_b_iters={ldg_b_iters}, "
-            f"covered={ldg_b_iters * block_threads * async_load_vec_size}, "
+            f"covered={ldg_b_iters * block_threads * b_vec_size}, "
             f"required={block_n * block_k}"
         )
     assert (stages - 2) * (ldg_a_iters + ldg_b_iters) < 63
@@ -253,7 +293,13 @@ def make_gemm_a16w16_gfx950_param(
         a_is_transposed=a_is_transposed,
         b_is_transposed=b_is_transposed,
         has_bias=has_bias,
+        bias_on_m=has_bias and bias_on_m,
+        bias_fp32=has_bias and bias_fp32,
+        gather_a=tuple(gather_a),
+        gather_b=tuple(gather_b),
+        b_k_rows=b_k_rows,
         async_load_bytes=GFX950_DMA_BYTES,
+        b_async_load_bytes=b_async_load_bytes,
         in_data_bytes=in_dbytes,
         out_data_bytes=out_dbytes,
         cshuffle_r2g_vec_size=cshuffle_r2g_vec_size,
@@ -274,11 +320,19 @@ def make_gemm_a16w16_gfx950_kernel_name(param: GemmA16W16Gfx950Param):
     name += "_ksd" if param.is_split_k else "_ks1"
     name += f"_w{param.m_waves}x{param.n_waves}x{param.k_waves}"
     name += f"_gm{param.group_m}"
-    name += f"_bias{int(param.has_bias)}"
+    name += f"_bias{int(param.has_bias)}" + ("m" if param.bias_on_m else "")
+    if param.bias_fp32:
+        name += "_biasfp32"
     a_layout = "t" if param.a_is_transposed else "n"
     b_layout = "t" if param.b_is_transposed else "n"
     name += f"_l{a_layout}{b_layout}"
     name += "_phti" if param.use_half_tile_interleaved else "_pft"
+    if param.b_async_load_bytes != GFX950_DMA_BYTES:
+        name += "_b32"
+    if param.cshuffle_r2g_vec_size == 4:
+        name += "_v4"
+    if param.gather_a or param.gather_b:
+        name += "_im2col" + ("a" if param.gather_a else "b")
     return name
 
 
@@ -330,21 +384,65 @@ def make_gemm_ab_load_context(
     )
 
 
+def _operand_buffer(tensor, gather, k_rows=0, leading_stride=None):
+    """The operand's buffer view, and its ``Im2colRows`` if it is gathered.
+
+    A gathered operand is the convolution's input and is sized exactly, so the
+    sentinel offset a padding tap is routed to reads zeros. So is a row-major
+    operand with only ``k_rows`` K rows: the rows past them read as zeros.
+    """
+    if const_expr(k_rows):
+        return fx.rocdl.make_buffer_tensor(tensor, num_records_bytes=leading_stride * (k_rows * 2)), None
+    if const_expr(not gather):
+        return fx.rocdl.make_buffer_tensor(tensor, max_size=True), None
+    rows = Im2colRows(*gather)
+    return fx.rocdl.make_buffer_tensor(tensor, num_records_bytes=rows.x_elems * 2), rows
+
+
+def make_im2col_loads(rows, context: GemmABLoadContext, load_iters, global_outer_offset, lds_layout):
+    """``Im2colLoads`` for the rows ``async_load_to_lds`` gives this thread, or None.
+
+    Must mirror the K-contiguous branch there: same rows, same swizzled columns.
+    """
+    if const_expr(rows is None):
+        return None
+    param = context.param
+    vec = param.async_load_bytes // param.in_data_bytes
+    outer_rows, k_locals = [], []
+    for i in range_constexpr(load_iters):
+        global_tid = param.block_threads * i + context.tid
+        outer_local_idx = global_tid // param.ldg_x_threads
+        k_local_idx = global_tid % param.ldg_x_threads * vec
+        outer_rows.append(global_outer_offset + outer_local_idx)
+        k_locals.append(swizzled_col_idx(outer_local_idx, k_local_idx, lds_layout, param.block_k))
+    return Im2colLoads(rows, outer_rows, k_locals)
+
+
 def async_load_to_lds(
     tile: AsyncLoadTile,
     context: GemmABLoadContext,
     load_iters,
     is_k_major,
+    is_b=False,
 ):
     param = context.param
     tid = context.tid
     block_threads = param.block_threads
-    async_load_vec_size = param.async_load_bytes // param.in_data_bytes
+    if const_expr(is_b and param.b_async_load_bytes != param.async_load_bytes):
+        async_load_vec_size = param.b_async_load_bytes // param.in_data_bytes
+        wave_offset = get_wave_lds_offset(tid, param.b_async_load_bytes)
+        copy_atom = fx.make_copy_atom(fx.rocdl.cdna4.BufferLoadAsyncLDS32b(), 32)
+    else:
+        async_load_vec_size = param.async_load_bytes // param.in_data_bytes
+        wave_offset = context.wave_offset
+        copy_atom = context.async_g2s_copy_atom
     ldg_x_threads = param.ldg_x_threads
     block_k = param.block_k
     elem_bytes = tile.src_base.dtype.width // 8
-    lds_ptr = tile.lds_base + fx.Int32(context.wave_offset) // elem_bytes
+    lds_ptr = tile.lds_base + fx.Int32(wave_offset) // elem_bytes
     g2s_copy_layout = fx.make_layout(async_load_vec_size, 1)
+    if const_expr(tile.gather is not None):
+        gather_offsets = tile.gather.offsets(context.ks_begin + tile.k_tile * block_k)
     for i in range_constexpr(load_iters):
         global_tid = block_threads * i + tid
         if const_expr(is_k_major):
@@ -373,14 +471,16 @@ def async_load_to_lds(
             )
         global_outer_idx = tile.global_outer_offset + outer_local_idx
         safe_global_outer_idx = (global_outer_idx < tile.outer_bound).select(global_outer_idx, 0)
-        if const_expr(is_k_major):
+        if const_expr(tile.gather is not None):
+            global_offset = gather_offsets[i]
+        elif const_expr(is_k_major):
             global_offset = global_k_idx * tile.leading_stride + safe_global_outer_idx
         else:
             global_offset = safe_global_outer_idx * tile.leading_stride + global_k_idx
         src = fx.make_view(tile.src_base + global_offset, g2s_copy_layout)
         dst = fx.make_view(lds_ptr, g2s_copy_layout)
         rocdl.sched_barrier(0)
-        fx.copy_atom_call(context.async_g2s_copy_atom, src, dst)
+        fx.copy_atom_call(copy_atom, src, dst)
         rocdl.sched_barrier(0)
         if i < load_iters - 1:
             lds_ptr = lds_ptr + block_threads * async_load_vec_size
@@ -512,8 +612,8 @@ def gemm_a16w16_gfx950_kernel(
     smem_b = storage.ab.b.peek().ptr
     smem_c = storage.c.peek().ptr
 
-    a_buf = fx.rocdl.make_buffer_tensor(a, max_size=True)
-    b_buf = fx.rocdl.make_buffer_tensor(b, max_size=True)
+    a_buf, gather_a = _operand_buffer(a, param.gather_a)
+    b_buf, gather_b = _operand_buffer(b, param.gather_b, param.b_k_rows, b_leading_stride)
     out_buf = fx.rocdl.make_buffer_tensor(out, max_size=True)
     if const_expr(param.has_bias):
         bias_buf = fx.rocdl.make_buffer_tensor(bias, max_size=True)
@@ -562,6 +662,9 @@ def gemm_a16w16_gfx950_kernel(
         param.b_is_transposed,
     )
     c_lds_layout = fx.make_layout((block_m, block_n), (block_n, 1))
+    # Decoded once here, ahead of the K loop, rather than per tile inside it.
+    gather_a_loads = make_im2col_loads(gather_a, ab_load_context, ldg_a_iters, block_m_offset, a_lds_layout)
+    gather_b_loads = make_im2col_loads(gather_b, ab_load_context, ldg_b_iters, block_n_offset, b_lds_layout)
 
     sA = fx.make_view(smem_a, a_lds_layout)
     sB = fx.make_view(smem_b, b_lds_layout)
@@ -586,10 +689,13 @@ def gemm_a16w16_gfx950_kernel(
         splitk_protocol.zero_c()
     elif const_expr(param.has_bias):
         for i in range_constexpr(fx.size(frag_C.shape).unpack()):
-            col_idx = fx.get_scalar(thr_mma_cCol[i])
-            global_n_idx = block_n_offset + col_idx
-            safe_global_n_idx = (global_n_idx < n).select(global_n_idx, 0)
-            bias_val = bias_buf[safe_global_n_idx].to(fx.Float32)
+            if const_expr(param.bias_on_m):
+                global_m_idx = block_m_offset + fx.get_scalar(thr_mma_cRow[i])
+                bias_idx = (global_m_idx < m).select(global_m_idx, 0)
+            else:
+                global_n_idx = block_n_offset + fx.get_scalar(thr_mma_cCol[i])
+                bias_idx = (global_n_idx < n).select(global_n_idx, 0)
+            bias_val = bias_buf[bias_idx].to(fx.Float32)
             if const_expr(is_slice_k):
                 is_first_k_slice = k_wave_idx == 0
                 bias_val = is_first_k_slice.select(bias_val, fx.Float32(0.0))
@@ -608,6 +714,7 @@ def gemm_a16w16_gfx950_kernel(
                 global_outer_offset=block_m_offset,
                 leading_stride=a_leading_stride,
                 k_tile=k_tile,
+                gather=gather_a_loads,
             ),
             context=ab_load_context,
             load_iters=ldg_a_iters,
@@ -625,10 +732,12 @@ def gemm_a16w16_gfx950_kernel(
                 global_outer_offset=block_n_offset,
                 leading_stride=b_leading_stride,
                 k_tile=k_tile,
+                gather=gather_b_loads,
             ),
             context=ab_load_context,
             load_iters=ldg_b_iters,
             is_k_major=not param.b_is_transposed,
+            is_b=True,
         )
 
     def compute_stage(read_stage, k_tile):
@@ -808,8 +917,8 @@ def gemm_a16w16_hti_gfx950_kernel(
     smem_b = storage.ab.b.peek().ptr
     smem_c = storage.c.peek().ptr
 
-    a_buf = fx.rocdl.make_buffer_tensor(a, max_size=True)
-    b_buf = fx.rocdl.make_buffer_tensor(b, max_size=True)
+    a_buf, gather_a = _operand_buffer(a, param.gather_a)
+    b_buf, gather_b = _operand_buffer(b, param.gather_b, param.b_k_rows, b_leading_stride)
     out_buf = fx.rocdl.make_buffer_tensor(out, max_size=True)
     if const_expr(param.has_bias):
         bias_buf = fx.rocdl.make_buffer_tensor(bias, max_size=True)
@@ -855,6 +964,15 @@ def gemm_a16w16_hti_gfx950_kernel(
         param.b_is_transposed,
     )
     c_lds_layout = fx.make_layout((half_block_m, half_block_n), (half_block_n, 1))
+    # Decoded once here, ahead of the K loop, rather than per tile inside it.
+    gather_a_loads = [
+        make_im2col_loads(gather_a, ab_load_context, half_ldg_a_iters, block_m_offset + p * half_block_m, a_lds_layout)
+        for p in range_constexpr(2)
+    ]
+    gather_b_loads = [
+        make_im2col_loads(gather_b, ab_load_context, half_ldg_b_iters, block_n_offset + p * half_block_n, b_lds_layout)
+        for p in range_constexpr(2)
+    ]
 
     def half_a_base(stage, m_part):
         return smem_a + (stage * block_m + m_part * half_block_m) * block_k
@@ -873,6 +991,7 @@ def gemm_a16w16_hti_gfx950_kernel(
                 global_outer_offset=block_m_offset + m_part * half_block_m,
                 leading_stride=a_leading_stride,
                 k_tile=k_tile,
+                gather=gather_a_loads[m_part],
             ),
             context=ab_load_context,
             load_iters=half_ldg_a_iters,
@@ -890,10 +1009,12 @@ def gemm_a16w16_hti_gfx950_kernel(
                 global_outer_offset=block_n_offset + n_part * half_block_n,
                 leading_stride=b_leading_stride,
                 k_tile=k_tile,
+                gather=gather_b_loads[n_part],
             ),
             context=ab_load_context,
             load_iters=half_ldg_b_iters,
             is_k_major=not param.b_is_transposed,
+            is_b=True,
         )
 
     def make_gC(m_part, n_part):
@@ -1001,6 +1122,18 @@ def gemm_a16w16_hti_gfx950_kernel(
         c10.fill(0.0)
         c11.fill(0.0)
         splitk_protocol.zero_c()
+    elif const_expr(param.has_bias and param.bias_on_m):
+        for i in range_constexpr(fx.size(c00.shape).unpack()):
+            global_m0_idx = block_m_offset + fx.get_scalar(thr_mma_cRow[i])
+            global_m1_idx = global_m0_idx + half_block_m
+            safe_global_m0_idx = (global_m0_idx < m).select(global_m0_idx, 0)
+            safe_global_m1_idx = (global_m1_idx < m).select(global_m1_idx, 0)
+            bias0 = bias_buf[safe_global_m0_idx].to(fx.Float32)
+            bias1 = bias_buf[safe_global_m1_idx].to(fx.Float32)
+            c00[i] = bias0
+            c01[i] = bias0
+            c10[i] = bias1
+            c11[i] = bias1
     elif const_expr(param.has_bias):
         for i in range_constexpr(fx.size(c00.shape).unpack()):
             col_idx = fx.get_scalar(thr_mma_cCol[i])
@@ -1141,9 +1274,13 @@ def gemm_a16w16_hti_gfx950_kernel(
     store_half_tile_to_lds(0, 1, c01)
     consume(c11, a1, b1, False)
     rocdl.sched_barrier(0)
-    if const_expr(is_split_k):
+    # The prologue staggers the two wave groups by one barrier. With four-wide
+    # stores a group reads rows written by the other group, so restore lockstep
+    # before the LDS shuffle, just as for the split-K protocol.
+    if const_expr(is_split_k or cshuffle_r2g_vec_size == 4):
         if wid // n_waves == 0:
             rocdl.s_barrier()
+    if const_expr(is_split_k):
         rocdl.s_barrier()
         store_half_tile_to_lds(1, 0, c10)
         store_half_tile_to_lds(1, 1, c11)
@@ -1177,9 +1314,18 @@ def gemm_a16w16_gfx950(
     param: GemmA16W16Gfx950Param,
     stream: fx.Stream = fx.Stream(None),
 ):
-    m = fx.Int32(fx.get_scalar(a.shape[0]))
-    n = fx.Int32(fx.get_scalar(b.shape[1]))
-    k = fx.Int32(fx.get_scalar(a.shape[1]))
+    # A gathered operand is the convolution's input: its GEMM extents are the
+    # output pixels and the filter taps, not the input tensor's shape.
+    if const_expr(param.gather_a):
+        m = fx.Int32(Im2colRows(*param.gather_a).rows)
+        k = fx.Int32(Im2colRows(*param.gather_a).cols)
+    else:
+        m = fx.Int32(fx.get_scalar(a.shape[0]))
+        k = fx.Int32(fx.get_scalar(a.shape[1]))
+    if const_expr(param.gather_b):
+        n = fx.Int32(Im2colRows(*param.gather_b).rows)
+    else:
+        n = fx.Int32(fx.get_scalar(b.shape[1]))
     a_leading_stride = fx.Int32(fx.get_scalar(a.stride[1] if const_expr(param.a_is_transposed) else a.stride[0]))
     b_leading_stride = fx.Int32(fx.get_scalar(b.stride[1] if const_expr(param.b_is_transposed) else b.stride[0]))
     elem_dtype = fx.Float16 if const_expr(param.in_dtype_id == GEMM_A16W16_DTYPE_FP16) else fx.BFloat16
@@ -1236,6 +1382,9 @@ def gemm_a16w16_gfx950(
 def make_gemm_a16w16_param_and_validate(m, n, k, kwargs):
     result = None
     try:
+        # The vector width is constexpr and part of the compiled-kernel cache key.
+        if n % 8:
+            kwargs = dict(kwargs, narrow_n=True)
         result = make_gemm_a16w16_gfx950_param(**kwargs)
     except Exception:
         return None
@@ -1249,8 +1398,6 @@ def make_gemm_a16w16_param_and_validate(m, n, k, kwargs):
         return None
     async_load_vec_size = GFX950_DMA_BYTES // result.in_data_bytes
     if result.a_is_transposed and m % async_load_vec_size != 0:
-        return None
-    if not result.b_is_transposed and n % async_load_vec_size != 0:
         return None
     if result.b_is_transposed and k % async_load_vec_size != 0:
         return None
@@ -1313,6 +1460,16 @@ def _dynamic_tensor_arg(tensor, leading_dim):
     return flyc.from_dlpack(tensor).mark_layout_dynamic(leading_dim=leading_dim)
 
 
+def _validate_im2col_input(x, rows, operand):
+    # The gather computes packed NDHWC offsets and sizes its descriptor from rows.
+    expected = (rows.n * rows.d * rows.h * rows.w, rows.c)
+    if x.shape != expected or x.stride() != (rows.c, 1):
+        raise ValueError(
+            f"im2col {operand} requires packed NDHWC input with shape {expected} and stride {(rows.c, 1)} "
+            f"before transposition, got shape {tuple(x.shape)} and stride {x.stride()}"
+        )
+
+
 def gemm_a16w16(
     a: torch.Tensor,
     b: torch.Tensor,
@@ -1322,15 +1479,28 @@ def gemm_a16w16(
     stream: Optional[torch.cuda.Stream] = None,
     layout: str = "nt",
     out_dtype: Optional[torch.dtype] = None,
+    bias_on_m: bool = False,
+    im2col_a: Optional[Im2colRows] = None,
+    im2col_b: Optional[Im2colRows] = None,
+    b_k_zero_fill: bool = False,
 ) -> torch.Tensor:
     """Compute C[M, N] = A[M, K] @ B[K, N].
 
     Each layout character controls only the corresponding tensor stride:
     N is row-major and T is column-major. Logical tensor shapes never change.
-    Inputs that violate the selected layout or DMA alignment are rejected.
+    N must be a multiple of four. Row-major B permits 8-byte alignment.
+    Other operands retain their 16-byte DMA alignment requirements.
     Set ``user_kwargs["split_k"]`` above 1 to atomically reduce K partitions.
     Set ``user_kwargs["k_waves"]`` above 1 for full-tile workgroup-local slice-K.
     ``out_dtype`` may be the input dtype or ``torch.float32``.
+    ``bias`` has N elements, one per column, or M, one per row, with ``bias_on_m``
+    (not with split-K). Without split-K, bias may also be float32.
+    ``im2col_a`` / ``im2col_b`` make that operand an implicit-GEMM convolution
+    operand: the tensor passed is the NDHWC input viewed as ``(N*D*H*W, C)`` (``.t()``
+    of that for B), and its rows (M for A, N for B) are gathered from it, one per
+    output pixel. The input must be tightly packed; see ``Im2colRows``.
+    ``b_k_zero_fill`` accepts a nonempty row-major B with up to K non-overlapping
+    rows. Missing rows read as zeros, so only A needs padding to whole K tiles.
     """
     if stream is None:
         stream = torch.cuda.current_stream()
@@ -1342,9 +1512,30 @@ def gemm_a16w16(
     device = a.device
     assert a.device == b.device
     assert a.ndim == 2 and b.ndim == 2
-    m, k = a.shape
-    assert b.shape[0] == k
-    n = b.shape[1]
+    if im2col_a is not None:
+        _validate_im2col_input(a, im2col_a, "A")
+        m, k = im2col_a.rows, im2col_a.cols
+    else:
+        m, k = a.shape
+    if b_k_zero_fill:
+        if b_is_transposed or im2col_b is not None:
+            raise ValueError("b_k_zero_fill requires a row-major, non-gathered B")
+        b_rows, n = b.shape
+        if not 1 <= b_rows <= k:
+            raise ValueError(f"b_k_zero_fill requires a B row count in [1, {k}], got {b_rows}")
+        # The descriptor ends at b_rows * stride(0). A singleton row can have
+        # any leading stride, so give it the logical row width without a copy.
+        if b_rows == 1:
+            b = b.as_strided(b.shape, (n, b.stride(1)))
+        elif b.stride(0) < n:
+            raise ValueError("b_k_zero_fill does not support overlapping B rows")
+    elif im2col_b is not None:
+        _validate_im2col_input(b.t(), im2col_b, "B")
+        assert k == im2col_b.cols
+        n = im2col_b.rows
+    else:
+        assert b.shape[0] == k
+        n = b.shape[1]
     assert a.dtype == b.dtype
     assert a.dtype in (torch.float16, torch.bfloat16)
     if a_is_transposed:
@@ -1387,15 +1578,11 @@ def gemm_a16w16(
                 f"stride; got shape={tuple(b.shape)} and stride={b.stride()}"
             )
     else:
-        if (
-            b.stride(1) != 1
-            or b.data_ptr() % GFX950_DMA_BYTES != 0
-            or b.stride(0) * b.element_size() % GFX950_DMA_BYTES != 0
-        ):
+        if b.stride(1) != 1 or b.data_ptr() % 8 != 0 or b.stride(0) * b.element_size() % 8 != 0:
             raise ValueError(
                 "B does not satisfy the GFX950 DMA requirements for a "
-                "row-major input: expected stride(1) == 1 and a "
-                f"{GFX950_DMA_BYTES}-byte-aligned data pointer and leading "
+                "row-major input: expected stride(1) == 1 and an "
+                "8-byte-aligned data pointer and leading "
                 f"stride; got shape={tuple(b.shape)} and stride={b.stride()}"
             )
     if out_dtype is None:
@@ -1415,31 +1602,40 @@ def gemm_a16w16(
     if bias is not None and not bias.is_contiguous():
         bias = bias.contiguous()
 
+    narrow_b = not b_is_transposed and (n % 8 != 0 or b.data_ptr() % GFX950_DMA_BYTES != 0 or b.stride(0) % 8 != 0)
+    if narrow_b and user_kwargs.get("use_half_tile_interleaved"):
+        raise ValueError("the half-tile pipeline requires 128-bit B loads")
     kwargs = {
-        "block_m": 256,
-        "block_n": 256,
+        "block_m": 128 if narrow_b else 256,
+        "block_n": 128 if narrow_b else 256,
         "block_k": 64,
         "stages": 2,
         "split_k": 1,
         "m_waves": 2,
-        "n_waves": 4,
+        "n_waves": 2 if narrow_b else 4,
         "k_waves": 1,
         "group_m": 0,
-        "use_half_tile_interleaved": True,
+        "use_half_tile_interleaved": not narrow_b,
     }
 
     kwargs.update(user_kwargs)
     kwargs["a_is_transposed"] = a_is_transposed
     kwargs["b_is_transposed"] = b_is_transposed
+    kwargs["narrow_n"] = narrow_b
     kwargs["in_dtype_id"] = GEMM_A16W16_DTYPE_FP16 if a.dtype is torch.float16 else GEMM_A16W16_DTYPE_BF16
     kwargs["out_dtype_id"] = GEMM_A16W16_DTYPE_FP32 if out.dtype is torch.float32 else kwargs["in_dtype_id"]
     kwargs["has_bias"] = False if bias is None else True
+    kwargs["bias_on_m"] = bias_on_m
+    kwargs["bias_fp32"] = bias is not None and bias.dtype == torch.float32
+    kwargs["gather_a"] = () if im2col_a is None else tuple(im2col_a)
+    kwargs["gather_b"] = () if im2col_b is None else tuple(im2col_b)
+    kwargs["b_k_rows"] = b.shape[0] if b_k_zero_fill and b.shape[0] < k else 0
     split_k = kwargs["split_k"]
     assert_no_k_tail(k, kwargs)
 
     if bias is not None:
-        assert bias.shape[0] == n
-        assert bias.dtype == a.dtype
+        assert bias.shape[0] == (m if bias_on_m else n)
+        assert bias.dtype == a.dtype or (bias.dtype == torch.float32 and split_k == 1)
 
     param = make_gemm_a16w16_param_and_validate(m, n, k, kwargs)
     assert param is not None, "unsupported gemm_a16w16_gfx950 shape/config"

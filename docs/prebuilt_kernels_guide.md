@@ -390,7 +390,7 @@ y = flydsl_conv_implicit(
     padding_mode="zeros",                        # zeros / reflect / replicate / circular
     input_layout="NCDHW", output_layout="NCDHW", # or NDHWC; NCHW/NHWC, NCW/NWC below 3D
     tile=None, wgm=None, splitk=None,            # None = heuristic
-    autotune=None,                               # True = sweep tiles x WGM once per shape
+    autotune=None,                               # True = tune eligible kernels once per shape
     stream=None,
 )
 ```
@@ -402,24 +402,47 @@ y = flydsl_conv_implicit(
 | Dtypes | `x` and `weight` bf16; `bias` 1-D with `K` elements, added in fp32; output bf16 |
 | Layouts | Input and output layouts are independent. NDHWC input skips the NCDHW→NDHWC transpose kernel; weight is always `(K, C/groups, kT, kH, kW)` |
 | `padding` | int, per-axis tuple, `"valid"`, or `"same"` (stride 1) |
-| Pointwise | 1×1×1, unit stride, no padding, `groups=1` is answered by `torch.matmul` without a FlyDSL kernel |
-| Weight cache | The packed weight is cached per weight tensor and rebuilt when its `_version` changes. A write through `.data` (`w.data.copy_(...)`) does not bump it: call `clear_weight_cache()` from the same module afterwards |
+| Pointwise | 1×1×1, unit stride, no padding, `groups=1` is a plain GEMM. With a bias, the same input and output layout, an output row divisible by four bf16 elements and operands under 2 GiB, it runs as `gemm_a16w16` with the bias fused in its epilogue (`bias_on_m` for NC(D)HW). NDHWC needs `C % 64 == 0`; NC(D)HW takes any C, padding K to whole 64-wide tiles on the weight side while the input's missing rows read as zeros (`b_k_zero_fill`). Otherwise `torch.matmul` plus a bias add |
+| Depthwise | `C/groups == 1` (any `K/groups` multiplier, 1/2/3-D, either layout) runs the direct stencil kernel in `kernels/conv/conv_depthwise.py` instead of the implicit GEMM |
+| Large convolutions | `groups=1`, `C % 64 == 0`, zero padding, no explicit `tile`/`splitk`/`wgm`, and a GEMM grid that fills the device qualify for the default `gemm_a16w16` path. It gathers input im2col-style from NDHWC (`im2col_a` for NDHWC output, `im2col_b` for single-sample NC(D)HW output) in 64-deep K tiles. Autotuning can also select this path on smaller grids |
+| Patchify | `groups=1`, stride equal to the filter, no padding or dilation, and `C % 8 != 0` is a reshape plus one `torch.matmul` over the patches, without channel padding |
+| Single channel 1-D | `C == 1`, `groups=1`, no dilation: the windows are a strided view of the input, answered by `torch.matmul` |
+| Bias | FP32 bias is added before rounding to bf16. GEMM also accepts native bf16 bias. Converted biases are cached like weights |
+| Weight cache | Packed weights and converted biases are cached per tensor and stream and rebuilt when the source tensor’s `_version` changes. A write through `.data` (`w.data.copy_(...)`) does not bump it: call `clear_weight_cache()` from the same module afterwards |
 
 **Pipeline:** the A operand is gathered im2col-style straight into LDS with
 `buffer_load ... lds` DMA, B is the weight read as a `(K, CRS)` matrix, and the
 MMA is `mfma_f32_16x16x32_bf16` (`TILE_K = 32`) issued through `fx.gemm`. LDS holds
 4 stages of `(tile_m + tile_n) × 32` bf16. The epilogue adds bias and scatters to
-either layout; split-K accumulates fp32 partials with buffer atomics.
+either layout. Under split-K each split instead writes its fp32 partial, already
+in the output layout, to its own slice of a `(splitk, *y.shape)` workspace, and
+`kernels/conv/conv3d_splitk_reduce.py` sums the slices, adds the bias and writes
+bf16 y in one pass: no zeroed staging buffer and no atomics.
 
 **Tile selection.** Without an explicit `tile`, a heuristic picks the launch config
 from the problem shape and the CU count (`CU_NUM` overrides the probed value):
-the 256×256 tile when `K/groups` fills one N tile, else the largest rung of
-`TILE_LADDER` that still puts `TILE_MIN_WAVES_PER_CU` waves on every CU; WGM 8
-(L2 swizzle) when there is more than one N tile and enough blocks in flight;
-split-K only when the base grid underfills the device. `autotune=True` (or
-`FLYDSL_CONV3D_AUTOTUNE=1`) instead sweeps `conv3d_autotune.BF16_CANDIDATES` ×
-`WGM_VALUES` once per shape and caches the winner under `FLYDSL_AUTOTUNE_CACHE_DIR`.
-Explicit `tile` / `wgm` / `splitk` arguments override both.
+the largest tile (256×256 when `K/groups` is 192–256 or a multiple of 256, then
+the rungs of `TILE_LADDER`) that puts `TILE_MIN_WAVES_PER_CU` waves on every CU.
+If that tile leaves fewer than `TILE_KEEP_BLOCKS_PER_CU` blocks per CU, a larger
+tile split over K takes its place when each split still runs
+`SPLITK_PROMOTE_MIN_TILES_PER_SPLIT` K tiles. If no tile fills the device alone,
+the largest one that split-K makes fill it is used. Split-K picks the fewest
+power-of-two splits that reach the wave target, at most `SPLITK_AUTO_MAX`, each at
+least `SPLITK_MIN_TILES_PER_SPLIT` K tiles; tile tails are masked, so the split does
+not need a tile that divides the problem. WGM 8 (L2 swizzle) applies when there is
+more than one N tile and enough blocks in flight. `autotune=True` (or
+`FLYDSL_CONV3D_AUTOTUNE=1`) sweeps `conv3d_autotune.BF16_CANDIDATES` ×
+`WGM_VALUES`, including the cost of any split-K reduction. Eligible gathered
+GEMMs compete in the same sweep, even on grids below the heuristic threshold.
+For eligible 1×1 convolutions, the tuner compares FlyDSL GEMM tiles with
+PyTorch matmul, with or without bias. It includes 16- and 32-row tiles for
+small channel counts and rectangular 64×128 and 128×64 tiles for large grids.
+NC(D)HW rows with four bf16 elements left over use 32-bit direct-to-LDS
+loads for B and four-element output stores. This path uses the full-tile
+pipeline. The winning backend and configuration
+are cached in memory and under `FLYDSL_AUTOTUNE_CACHE_DIR`.
+An explicit `tile` disables tuning. Explicit `wgm` or `splitk` settings exclude
+the GEMM sweep and constrain the implicit kernel search.
 
 | Environment variable | Effect |
 |---|---|
@@ -547,6 +570,8 @@ What operation do you need?
 | `kernels/attention/fused_rope_cache_kernel.py` | Fused RoPE + KV cache |
 | `kernels/conv/conv3d_implicit.py` | bf16 implicit-GEMM convolution host entry (dispatch, tile heuristic) |
 | `kernels/conv/conv3d_implicit_gfx950.py` | bf16 implicit-GEMM conv kernel (gfx950) |
+| `kernels/conv/conv_depthwise.py` | bf16 direct depthwise conv kernel (C/groups == 1) |
+| `kernels/conv/conv3d_splitk_reduce.py` | Split-K reduction: workspace slices + bias -> bf16 output |
 | `kernels/conv/conv3d_autotune.py` | Conv opt-in autotune adopter (bf16 tiles x WGM, fp8 WGM) |
 | `kernels/conv/conv3d_implicit_fp8.py` | FP8 implicit-GEMM convolution (gfx95x) |
 | `kernels/comm/custom_all_reduce.py` | Multi-GPU all-reduce |

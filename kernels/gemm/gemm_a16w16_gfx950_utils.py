@@ -2,7 +2,7 @@
 # Copyright (c) 2025 FlyDSL Project Contributors
 
 from threading import Lock
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
@@ -19,6 +19,138 @@ from kernels.common.mem_ops import get_llvm_ptr
 GFX950_DMA_BYTES = 16
 GFX950_WAVE_SIZE = 64
 SPLIT_K_SEMAPHORE_MAX_LEN = 256
+
+
+class Im2colRows(NamedTuple):
+    """An implicit-GEMM operand gathered from a zero-padded convolution's NDHWC input.
+
+    Row ``r`` is output pixel ``r`` (``n, od, oh, ow`` row-major), column ``kk`` is
+    filter tap ``kk // c`` (``t, r, s`` row-major) at channel ``kk % c``: the
+    ``(K, T*R*S*C)`` packing of the weight it is multiplied with. ``c`` must be a
+    multiple of ``block_k`` so that a K tile never straddles two taps.
+    """
+
+    n: int
+    c: int
+    d: int
+    h: int
+    w: int
+    do: int
+    ho: int
+    wo: int
+    kt: int
+    kh: int
+    kw: int
+    st: int
+    sh: int
+    sw: int
+    pt: int
+    ph: int
+    pw: int
+    dt: int
+    dh: int
+    dw: int
+
+    @property
+    def rows(self):
+        return self.n * self.do * self.ho * self.wo
+
+    @property
+    def cols(self):
+        return self.kt * self.kh * self.kw * self.c
+
+    @property
+    def x_elems(self):
+        return self.n * self.d * self.h * self.w * self.c
+
+
+# Element offset a padding tap or a row past the last pixel is routed to: past the
+# input's exact-size buffer descriptor, so the load returns zeros.
+IM2COL_OOB_ELEM = 0x7FFFFF80
+
+
+def _always_in(extent, out_extent, stride, pad, filt, dil):
+    """Whether every output position's every tap lands inside ``extent`` on this axis."""
+    return pad == 0 and (out_extent - 1) * stride + (filt - 1) * dil <= extent - 1
+
+
+# Filters with at most this many taps keep, per row, a bitmask of the taps that
+# land inside the input, so a K tile's bounds check is one shift and test.
+IM2COL_MASK_TAPS = 32
+
+
+class Im2colLoads:
+    """One thread's async loads of a gathered operand tile, addressed into NDHWC x.
+
+    The rows a thread loads never change over the K loop, so they are decoded
+    once, here, ahead of it: their offset at tap (0, 0, 0) and which taps land
+    inside the input. A K tile lies in a single tap (``c % block_k == 0``), so all
+    ``offsets`` adds per tile is that tap's shift.
+    """
+
+    def __init__(self, g: Im2colRows, outer_rows, k_locals):
+        self._g = g
+        taps = g.kt * g.kh * g.kw
+        # Axes whose taps can never leave the input are not checked at all.
+        chk = (
+            not _always_in(g.d, g.do, g.st, g.pt, g.kt, g.dt),
+            not _always_in(g.h, g.ho, g.sh, g.ph, g.kh, g.dh),
+            not _always_in(g.w, g.wo, g.sw, g.pw, g.kw, g.dw),
+        )
+        self._use_mask = taps <= IM2COL_MASK_TAPS
+        self._chk = chk
+        self._k_locals = k_locals
+        self._rows = []
+        for row in outer_rows:
+            row_u = fx.Uint32(row)
+            ow = fx.Int32(row_u % g.wo)
+            rest = row_u // g.wo
+            oh = fx.Int32(rest % g.ho)
+            rest = rest // g.ho
+            od = fx.Int32(rest % g.do)
+            nb = fx.Int32(rest // g.do)
+            pos = (od * g.st - g.pt, oh * g.sh - g.ph, ow * g.sw - g.pw)
+            pix = ((nb * g.d + pos[0]) * g.h + pos[1]) * g.w + pos[2]
+            valid = nb < g.n
+            if const_expr(self._use_mask):
+                # Per axis, the filter positions inside the input; a tap is in when all three are.
+                axis_in = []
+                for c_, p, extent, filt, dil in zip(chk, pos, (g.d, g.h, g.w), (g.kt, g.kh, g.kw), (g.dt, g.dh, g.dw)):
+                    axis_in.append([((p + f * dil >= 0) & (p + f * dil < extent)) if c_ else None for f in range(filt)])
+                mask = fx.Int32(0)
+                for t in range_constexpr(taps):
+                    ft, fr, fs = t // (g.kh * g.kw), t // g.kw % g.kh, t % g.kw
+                    tap_in = valid
+                    for ins in (axis_in[0][ft], axis_in[1][fr], axis_in[2][fs]):
+                        if const_expr(ins is not None):
+                            tap_in = tap_in & ins
+                    mask = mask | tap_in.select(fx.Int32(1 << t), fx.Int32(0))
+                self._rows.append((pix * g.c, mask, None))
+            else:
+                self._rows.append((pix * g.c, valid, pos))
+
+    def offsets(self, k_base):
+        """Element offsets for the K tile starting at ``k_base``, one per load, or the sentinel."""
+        g = self._g
+        # Unsigned: k_base is never negative, and a signed floor division would
+        # spend most of the K loop's scalar issue slots on sign corrections.
+        k_u = fx.Uint32(k_base)
+        tap_u = k_u // g.c
+        tap = fx.Int32(tap_u)
+        f_d = fx.Int32(tap_u // (g.kh * g.kw)) * g.dt
+        f_h = fx.Int32(tap_u // g.kw % g.kh) * g.dh
+        f_w = fx.Int32(tap_u % g.kw) * g.dw
+        tap_off = ((f_d * g.h + f_h) * g.w + f_w) * g.c + fx.Int32(k_u % g.c)
+        offs = []
+        for (row_off, valid, pos), k_local in zip(self._rows, self._k_locals):
+            if const_expr(self._use_mask):
+                valid = ((valid >> tap) & 1) != 0
+            else:
+                for chk, p, f, extent in zip(self._chk, pos, (f_d, f_h, f_w), (g.d, g.h, g.w)):
+                    if const_expr(chk):
+                        valid = valid & (p + f >= 0) & (p + f < extent)
+            offs.append(valid.select(row_off + tap_off + k_local, fx.Int32(IM2COL_OOB_ELEM)))
+        return offs
 
 
 def wait_vmcnt_and_barrier(vmcnt=0):
