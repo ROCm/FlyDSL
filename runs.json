@@ -1,8 +1,51 @@
 {
  "schema": 1,
- "updated": "2026-12-22T19:16:58Z",
+ "updated": "2026-12-22T19:53:45Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51150505050,
+   "pr": 1646,
+   "commit": "69ac404035251475d713a21cd707158435033781",
+   "branch": "pr/enh-gpu-bounds",
+   "event": "pull_request",
+   "title": "[Dialect] Annotate GPU IDs and dimensions with target bounds",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51150505050",
+   "created_at": "2026-12-22T19:34:21Z",
+   "updated_at": "2026-12-22T19:48:07Z",
+   "actor": "sjfeng1999",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-22T19:48:32Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51150505050/job/157979519443"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-22T19:49:36Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51150505050/job/157979519453"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-22T19:48:17Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51150505050/job/157979519462"
+    }
+   ]
+  },
   {
    "run_id": 51134773097,
    "pr": null,
@@ -1924,51 +1967,6 @@
      "started_at": "2026-12-17T14:43:03Z",
      "completed_at": "2026-12-17T15:15:51Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50075645901/job/154393989382"
-    }
-   ]
-  },
-  {
-   "run_id": 50059023463,
-   "pr": null,
-   "commit": "e88eb3eba894cc2c44dd5c51c1e142a4aaab26ca",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL] Introduce experimental inst module (#1610)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50059023463",
-   "created_at": "2026-12-17T13:02:11Z",
-   "updated_at": "2026-12-17T14:02:43Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T13:16:41Z",
-     "completed_at": "2026-12-17T14:02:43Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50059023463/job/154333807176"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T13:16:29Z",
-     "completed_at": "2026-12-17T13:27:32Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50059023463/job/154333807277"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-17T13:16:38Z",
-     "completed_at": "2026-12-17T13:49:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50059023463/job/154333807287",
-     "machine": "smci355-ccs-aus-m12-29",
-     "host_model": "MI355"
     }
    ]
   }
