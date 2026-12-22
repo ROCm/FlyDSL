@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-22T00:40:06Z",
+ "updated": "2026-12-22T02:16:12Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 50949101038,
+   "pr": null,
+   "commit": "f9db58273d9ce9ffbfa0aa10b6e1e09e6402f4de",
+   "branch": "main",
+   "event": "push",
+   "title": "[ROCDL] Fix buffer addressing, operand validation and scheduling in e\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50949101038",
+   "created_at": "2026-12-22T01:55:37Z",
+   "updated_at": "2026-12-22T01:57:23Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 50948275296,
+   "pr": 1621,
+   "commit": "7781f78be8706f3ee5481b19e761b48f132937db",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50948275296",
+   "created_at": "2026-12-22T01:50:13Z",
+   "updated_at": "2026-12-22T02:13:36Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 50868048559,
    "pr": null,
@@ -1282,7 +1312,7 @@
   },
   {
    "run_id": 50075645901,
-   "pr": 1630,
+   "pr": null,
    "commit": "47770b73d0d0caf658bdb58739227cfb4988a8f7",
    "branch": "felix/rocdl-inst-correctness",
    "event": "pull_request",
@@ -1886,98 +1916,6 @@
    "updated_at": "2026-12-16T19:46:16Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 49763012515,
-   "pr": null,
-   "commit": "6432469b78337df71e20b6c1220b16549c0313ec",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Avoid MLIR library file name clashes with other packages (#1\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515",
-   "created_at": "2026-12-16T09:22:01Z",
-   "updated_at": "2026-12-16T11:13:24Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T09:42:55Z",
-     "completed_at": "2026-12-16T10:56:30Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799870"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T09:56:33Z",
-     "completed_at": "2026-12-16T10:08:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799897"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T10:31:31Z",
-     "completed_at": "2026-12-16T11:13:24Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49763012515/job/153314799946",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 49740760800,
-   "pr": 1610,
-   "commit": "4faa0b08690aecfd262d42fe1c6d349983ca034e",
-   "branch": "experiment-inst",
-   "event": "pull_request",
-   "title": "[ROCDL] Introduce experimental inst module",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740760800",
-   "created_at": "2026-12-16T07:06:53Z",
-   "updated_at": "2026-12-16T09:27:30Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T08:58:58Z",
-     "completed_at": "2026-12-16T09:27:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740760800/job/153234962553"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T08:15:29Z",
-     "completed_at": "2026-12-16T08:31:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740760800/job/153234962577"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-16T07:41:29Z",
-     "completed_at": "2026-12-16T08:11:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/49740760800/job/153234962604",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
