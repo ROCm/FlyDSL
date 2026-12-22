@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-22T08:48:14Z",
+ "updated": "2026-12-22T09:19:17Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51020154466,
+   "pr": 1618,
+   "commit": "91f911c2aa5cf1183e73144c4735363f8481b228",
+   "branch": "tools-kperf",
+   "event": "pull_request",
+   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51020154466",
+   "created_at": "2026-12-22T09:17:12Z",
+   "updated_at": "2026-12-22T09:17:46Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
+  {
+   "run_id": 51018118318,
+   "pr": 1618,
+   "commit": "9689c8b97caf7384ce7b12b786210feba44058ef",
+   "branch": "tools-kperf",
+   "event": "pull_request",
+   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51018118318",
+   "created_at": "2026-12-22T09:06:52Z",
+   "updated_at": "2026-12-22T09:17:30Z",
+   "actor": "xudoyuan",
+   "jobs": []
+  },
+  {
+   "run_id": 51017680013,
+   "pr": 1644,
+   "commit": "c58d4928bd0ac67f37eeacf175e6fe8f3765217d",
+   "branch": "rdna3-gemm-dtype",
+   "event": "pull_request",
+   "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013",
+   "created_at": "2026-12-22T09:04:38Z",
+   "updated_at": "2026-12-22T09:08:34Z",
+   "actor": "menglcai-amd",
+   "jobs": []
+  },
   {
    "run_id": 51013623133,
    "pr": 1618,
@@ -1874,51 +1919,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008878990/job/154160970989"
     }
    ]
-  },
-  {
-   "run_id": 50008534732,
-   "pr": null,
-   "commit": "89f4a8b32f9e688ecebed3667c47698f5c87d7c8",
-   "branch": "zan/gfx1250/mab-iod-local",
-   "event": "pull_request",
-   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50008534732",
-   "created_at": "2026-12-17T08:17:14Z",
-   "updated_at": "2026-12-17T08:19:25Z",
-   "actor": "Zzz9990",
-   "jobs": []
-  },
-  {
-   "run_id": 50007315206,
-   "pr": null,
-   "commit": "6677075a5a04df3eb46c9463c35529b4bc4126f1",
-   "branch": "zan/gfx1250/mab-iod-local",
-   "event": "pull_request",
-   "title": "[gfx1250] Add opt-in IOD-local BF16 MAB GEMM weights",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50007315206",
-   "created_at": "2026-12-17T08:09:51Z",
-   "updated_at": "2026-12-17T08:17:32Z",
-   "actor": "Zzz9990",
-   "jobs": []
-  },
-  {
-   "run_id": 50001029977,
-   "pr": 1621,
-   "commit": "c24fb77bd642f56b7a4ca66177038b0d66a8ba6c",
-   "branch": "jli/wmma-ram-bank",
-   "event": "pull_request",
-   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50001029977",
-   "created_at": "2026-12-17T07:28:33Z",
-   "updated_at": "2026-12-17T07:52:44Z",
-   "actor": "jli-melchior",
-   "jobs": []
   }
  ]
 }
