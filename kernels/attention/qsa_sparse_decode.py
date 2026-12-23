@@ -22,8 +22,17 @@ Per tile and wave (lane ``l``, ``g = l // 16``, ``s = l % 16``):
 
 * QK uses ``mfma_f32_16x16x32_bf16`` with tokens on M and query heads on N: the
   A operand is K row ``s`` read straight from the pool, the B operand is Q.
-* The QK accumulator holds ``S^T[token 4g+v][head s]``, which is exactly the B
-  operand layout of ``mfma_f32_16x16x16bf16_1k``, so P never leaves registers.
+* The QK accumulator holds ``S^T[token 4g+v][head s]``, which is exactly the
+  token half of the B operand of ``mfma_f32_16x16x32_bf16``, so P never leaves
+  registers.
+* The running maxima (tile, wave, split) stay on the sign-normalized QK
+  (``u = +-QK``, exact): a nearby logit is subtracted exactly and only the
+  difference is multiplied by ``|softmax_scale| * log2(e)``. Scaling every QK
+  first would round a small logit gap against a large common QK.
+* P is carried as two bf16 terms, ``hi = bf16(p)`` and ``lo = bf16(p - hi)``:
+  one bf16 term rounds a probability just below 1 (``exp(-3/2048)``) to 1 and
+  can cancel two V rows of one tile. PV runs both terms in one 32-deep MFMA,
+  ``[V^T, V^T] x [P_hi; P_lo]``.
 * V is written to a wave-private LDS tile ``[32 chunks of 8 dims][16 tokens][16 B]``
   and read back transposed with ``ds_read_tr16_b64`` as the PV A operand.
 """
@@ -106,7 +115,10 @@ def build_sparse_decode_attn(
     G = group_size
     slot_cap = align_up(topk, SPLIT_TOKEN_ALIGN)
     prologue_iters = (slot_cap + BLOCK_THREADS - 1) // BLOCK_THREADS
-    scale_log2e = float(softmax_scale) * LOG2E
+    # Scores are u = +-QK (the sign of softmax_scale folded in, exact); exponents
+    # take (u - max) * |softmax_scale| * log2(e).
+    qk_sign = -1.0 if softmax_scale < 0 else 1.0
+    scale_abs = abs(float(softmax_scale) * LOG2E)
 
     slot_off = 0
     v_off = align_up(slot_cap * 4, 16)
@@ -313,27 +325,40 @@ def build_sparse_decode_attn(
                 _lds_store(wave_v_off + chunk * 256 + s * 16, fx.BFloat16, v_row)
 
             tok_slots = _lds_load_vec(slot_off + (tile_tok + 4 * g) * 4, fx.Int32, 4)
-            scores = [(tok_slots[v] >= 0).select(acc[v] * scale_log2e, neg_inf) for v in range_constexpr(4)]
+            tok_valid = [tok_slots[v] >= 0 for v in range_constexpr(4)]
+            scores = [tok_valid[v].select(acc[v] * qk_sign, neg_inf) for v in range_constexpr(4)]
             tile_max = fx.max(scores[0], scores[1], propagate_nan=False)
             tile_max = fx.max(tile_max, fx.max(scores[2], scores[3], propagate_nan=False), propagate_nan=False)
             tile_max = fx.max(tile_max, tile_max.shuffle_xor(16, WARP_SIZE), propagate_nan=False)
             tile_max = fx.max(tile_max, tile_max.shuffle_xor(32, WARP_SIZE), propagate_nan=False)
             m_new = fx.max(m_old, tile_max, propagate_nan=False)
             m_safe = (m_new > neg_inf).select(m_new, zero_f)
-            alpha = fx.exp2(m_old - m_safe, fastmath="fast")
-            probs = [fx.exp2(scores[v] - m_safe, fastmath="fast") for v in range_constexpr(4)]
+            alpha = (m_old > neg_inf).select(fx.exp2((m_old - m_safe) * scale_abs, fastmath="fast"), zero_f)
+            probs = [
+                tok_valid[v].select(fx.exp2((scores[v] - m_safe) * scale_abs, fastmath="fast"), zero_f)
+                for v in range_constexpr(4)
+            ]
             l_new = l_old * alpha + ((probs[0] + probs[1]) + (probs[2] + probs[3]))
-            p_op = fx.Vector.from_elements(probs, dtype=fx.Float32).to(fx.BFloat16).bitcast(fx.Int16)
+            # hi rounds p to bf16 in integer ops (RNE): the canonicalizer folds
+            # extf(truncf(p)) back to p, which would zero the residual.
+            p_f32 = fx.Vector.from_elements(probs, dtype=fx.Float32)
+            p_u = p_f32.bitcast(fx.Uint32)
+            p_hi_u = (p_u + fx.Uint32(0x7FFF) + ((p_u >> fx.Uint32(16)) & fx.Uint32(1))) & fx.Uint32(0xFFFF0000)
+            p_hi = p_hi_u.bitcast(fx.Float32)
+            p_lo = (p_f32 - p_hi).to(fx.BFloat16)
+            p_hi = p_hi.to(fx.BFloat16)
+            p_op = fx.Vector.from_elements(
+                [p_hi[v] for v in range_constexpr(4)] + [p_lo[v] for v in range_constexpr(4)], dtype=fx.BFloat16
+            )
             new_o = []
             for m in range_constexpr(16):
                 v_op = rocdl.ds_read_tr16_b64(
                     fx.Vector.make_type(4, fx.BFloat16),
                     fx.to_llvm_ptr(_lds_ptr(lds_base, v_read_off + m * 512, fx.BFloat16)),
                 ).result
-                v_op = fx.Vector(v_op).bitcast(fx.Int16)
-                new_o.append(
-                    fx.Vector(rocdl.mfma_f32_16x16x16bf16_1k(T.f32x4, [v_op, p_op, o_acc[m] * alpha, 0, 0, 0]))
-                )
+                v_op = fx.Vector(v_op)
+                v_op = fx.Vector.from_elements([v_op[v] for v in range_constexpr(4)] * 2, dtype=fx.BFloat16)
+                new_o.append(fx.Vector(rocdl.mfma_f32_16x16x32_bf16(T.f32x4, [v_op, p_op, o_acc[m] * alpha, 0, 0, 0])))
             results = yield [m_new, l_new] + new_o + prefetched
 
         m_w = results[0]
@@ -357,7 +382,7 @@ def build_sparse_decode_attn(
         gpu.barrier()
         m_max = _max4(_per_wave(m_off, s))
         m_max_safe = (m_max > neg_inf).select(m_max, zero_f)
-        own_scale = fx.exp2(m_w - m_max_safe, fastmath="fast")
+        own_scale = (m_w > neg_inf).select(fx.exp2((m_w - m_max_safe) * scale_abs, fastmath="fast"), zero_f)
         if s < G:
             for m in range_constexpr(16):
                 _lds_store(
@@ -380,7 +405,9 @@ def build_sparse_decode_attn(
             h_sum = zero_f
             o_sum = zero_f
             for w in range_constexpr(NUM_WAVES):
-                h_sum = h_sum + hl[w] * fx.exp2(hm[w] - h_max_safe, fastmath="fast")
+                h_sum = h_sum + (hm[w] > neg_inf).select(
+                    hl[w] * fx.exp2((hm[w] - h_max_safe) * scale_abs, fastmath="fast"), zero_f
+                )
                 o_off = v_off + ((w * G + h) * HEAD_DIM + d) * 4
                 o_sum = o_sum + _lds_load(o_off, fx.Float32)
             o_val = (h_sum > zero_f).select(o_sum / h_sum, zero_f)
@@ -442,20 +469,22 @@ def build_sparse_decode_attn(
 
 
 @functools.cache
-def build_sparse_decode_reduce(*, group_size: int, num_splits: int):
+def build_sparse_decode_reduce(*, group_size: int, num_splits: int, softmax_scale: float):
     """Compile-time specialization of the split-merge kernel and its launcher.
 
-    Partials, per (row, kv head, split, head-in-group): ``part_m`` is the row max
-    in log2 units, ``part_l`` the softmax denominator at that max, and ``part_o``
-    the split's normalized output. One CTA merges one (row, query head); thread
-    ``d`` owns output dim ``d``. The split count is a compile-time constant so
-    every partial load is issued up front instead of one dependent load per loop
-    trip.
+    Partials, per (row, kv head, split, head-in-group): ``part_m`` is the split's
+    max of the sign-normalized QK, ``part_l`` the softmax denominator at that
+    max, and ``part_o`` the split's normalized output. A split weighs
+    ``part_l * exp2((part_m - max) * |softmax_scale| * log2(e))``. One CTA
+    merges one (row, query head); thread ``d`` owns output dim ``d``. The split
+    count is a compile-time constant so every partial load is issued up front
+    instead of one dependent load per loop trip.
     """
     if not _is_gfx950():
         raise RuntimeError(f"QSA sparse decode requires gfx950, got {get_rocm_arch()}")
     G = group_size
     NS = num_splits
+    scale_abs = abs(float(softmax_scale) * LOG2E)
 
     @flyc.kernel(known_block_size=(HEAD_DIM, 1, 1))
     def sparse_decode_reduce_kernel(
@@ -489,7 +518,9 @@ def build_sparse_decode_reduce(*, group_size: int, num_splits: int):
         o_sum = zero_f
         l_sum = zero_f
         for sp in range_constexpr(NS):
-            weight = l_split[sp] * fx.exp2(m_split[sp] - m_safe, fastmath="fast")
+            weight = (m_split[sp] > neg_inf).select(
+                l_split[sp] * fx.exp2((m_split[sp] - m_safe) * scale_abs, fastmath="fast"), zero_f
+            )
             o_sum = o_sum + weight * o_split[sp]
             l_sum = l_sum + weight
         o_val = (l_sum > zero_f).select(o_sum / l_sum, zero_f)
@@ -685,7 +716,9 @@ def flydsl_qsa_sparse_decode(
         )
         if not single_split:
             _run_compiled(
-                build_sparse_decode_reduce(group_size=group_size, num_splits=num_splits),
+                build_sparse_decode_reduce(
+                    group_size=group_size, num_splits=num_splits, softmax_scale=float(softmax_scale)
+                ),
                 _ptr_arg(part_m, fx.Float32),
                 _ptr_arg(part_l, fx.Float32),
                 _ptr_arg(part_o, fx.Float32),

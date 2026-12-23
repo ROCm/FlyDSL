@@ -272,6 +272,139 @@ def test_cuda_graph_replay_tracks_new_inputs():
     _check(out, _reference(*second, SCALE), msg="graph replay")
 
 
+# The precision probes below have exact answers. A probe passes within a few
+# bf16 output ulps; one bf16 P term or a scaled running max misses by far more.
+PROBE_ATOL = 2.0**-10
+PROBE_RTOL = 2.0**-8
+
+
+def _probe_inputs(q_dims, k_rows, v_rows, num_tokens, kv_dtype, order=None):
+    """One row, one query head over one KV head: ``q_dims`` maps dim -> value,
+    ``k_rows``/``v_rows`` map token -> {dim: value} on top of a shared default
+    row (key ``None``). All values are exact in bf16 and fp8 e4m3fn."""
+    q = torch.zeros(1, 1, HEAD_DIM, device="cuda")
+    for d, val in q_dims.items():
+        q[0, 0, d] = val
+    cache = []
+    for rows in (k_rows, v_rows):
+        x = torch.zeros(num_tokens, 1, HEAD_DIM, device="cuda")
+        for tok, dims in sorted(rows.items(), key=lambda kv: kv[0] is not None):
+            for d, val in dims.items():
+                if tok is None:
+                    x[:, 0, d] = val
+                else:
+                    x[tok, 0, d] = val
+        assert torch.equal(x.to(kv_dtype).float(), x), "probe values must be exact in the pool dtype"
+        cache.append(x.to(kv_dtype))
+    req_to_token = torch.arange(num_tokens, dtype=torch.int32, device="cuda")[None]
+    row_req = torch.zeros(1, dtype=torch.int32, device="cuda")
+    indices = torch.arange(num_tokens, dtype=torch.int32, device="cuda")[None] if order is None else order
+    seq_lens = torch.full((1,), num_tokens, dtype=torch.int32, device="cuda")
+    return q.to(torch.bfloat16), cache[0], cache[1], req_to_token, row_req, indices.contiguous(), seq_lens
+
+
+def _run_probe(inputs, num_splits, msg):
+    out = flydsl_qsa_sparse_decode(*inputs, SCALE, num_splits=num_splits)
+    ref = _reference(*inputs, SCALE)
+    assert torch.isfinite(out).all(), f"{msg}: non-finite output"
+    err = (out.double() - ref).abs().max().item()
+    bound = PROBE_ATOL + PROBE_RTOL * ref.abs().max().item()
+    assert (
+        err <= bound
+    ), f"{msg}: out {out[0, 0, 0].item()} ref {ref[0, 0, 0].item():.7f} (error {err:.3e} > {bound:.3e})"
+    return ref
+
+
+@pytest.mark.parametrize(
+    "num_tokens, j, num_splits",
+    [(2, 1, 1), (33, 32, 1), (256, 128, 2)],
+    ids=["one-tile", "two-waves", "two-splits"],
+)
+@pytest.mark.parametrize("kv_dtype", [torch.bfloat16, torch.float8_e4m3fn])
+def test_small_logit_gap_behind_common_qk(kv_dtype, num_tokens, j, num_splits):
+    """Tokens 0 and j have QK 122880 and 122880 - 1/16 (logits 7680 and
+    7680 - 1/256) and V[0] = +448 / -448; every other token has QK -448. The
+    answer is 0.875. Scaling each QK by softmax_scale * log2(e) before the max
+    subtraction rounds the 1/256 gap (ulp 2^-10 at 11080) and returns 0.758
+    when the two tokens meet in a wave or split merge."""
+    k_rows = {None: {1: -448.0}, 0: {0: 384.0, 1: 0.0}, j: {0: 384.0, 1: -1.0 / 16.0}}
+    v_rows = {0: {0: 448.0}, j: {0: -448.0}}
+    inputs = _probe_inputs({0: 320.0, 1: 1.0}, k_rows, v_rows, num_tokens, kv_dtype)
+    ref = _run_probe(inputs, num_splits, f"common QK {num_tokens} tokens, j={j}, {num_splits} splits")
+    assert abs(ref[0, 0, 0].item() - 0.875) < 1e-5
+
+
+@pytest.mark.parametrize("j", [1, 15, 16])
+@pytest.mark.parametrize("kv_dtype", [torch.bfloat16, torch.float8_e4m3fn])
+def test_probability_near_one_in_one_tile(kv_dtype, j):
+    """Two live tokens with logits 0 and -3/2048 and V[0] = +128 / -128; the
+    answer is 0.09375. Only the order of the index list changes: index entry j
+    holds the second token, so j < 16 keeps both tokens in one 16-token tile,
+    where one bf16 P term rounds exp(-3/2048) = 0.99854 to 1 and the two V rows
+    cancel. Entries 3 and 4 of the same tile are masked (-1 and seq_len)."""
+    num_tokens = 33
+    k_rows = {None: {0: -448.0}, 0: {0: 0.0}, 1: {0: -3.0 / 128.0}}
+    v_rows = {0: {0: 128.0}, 1: {0: -128.0}}
+    order = torch.arange(num_tokens, dtype=torch.int32, device="cuda")
+    order[[1, j]] = order[[j, 1]]
+    order[3 if j != 3 else 5] = -1
+    order[4 if j != 4 else 6] = num_tokens
+    inputs = _probe_inputs({0: 1.0}, k_rows, v_rows, num_tokens, kv_dtype, order=order[None])
+    ref = _run_probe(inputs, 1, f"P near one, second token at index entry {j}")
+    assert abs(ref[0, 0, 0].item() - 0.09375) < 1e-5
+
+
+@pytest.mark.parametrize(
+    "num_tokens, positions, num_splits, common_offset",
+    [
+        (3, (0, 1, 2), 1, True),
+        (48, (0, 16, 32), 1, True),
+        (256, (0, 128, 144), 2, True),
+        (3, (0, 1, 2), 1, False),
+    ],
+    ids=["one-tile", "three-waves", "two-splits", "control"],
+)
+@pytest.mark.parametrize("kv_dtype", [torch.bfloat16, torch.float8_e4m3fn])
+def test_three_tokens_behind_common_qk(kv_dtype, num_tokens, positions, num_splits, common_offset):
+    """Three live tokens with QK 2896 - [0, 1/32, 3/32] (2896 is the common QK;
+    the control drops it) and V rows -24, +12, +12; every other token has QK
+    -2896. The answer is -0.031255. The second token's P, 0.9980488, sits just
+    above the bf16 midpoint 0.998046875: one bf16 P term rounds it to 1 and
+    returns -0.015625."""
+    q_dims = {255: 1.0}
+    k_rows = {None: {d: -4.0 for d in range(181)}}
+    if common_offset:
+        q_dims.update({d: 4.0 for d in range(181)})
+    else:
+        k_rows = {}
+    v_rows = {}
+    for pos, k255, val in zip(positions, (0.0, -1.0 / 32.0, -3.0 / 32.0), (-24.0, 12.0, 12.0)):
+        k_rows[pos] = {**({d: 4.0 for d in range(181)} if common_offset else {}), 255: k255}
+        v_rows[pos] = {d: val for d in range(HEAD_DIM)}
+    inputs = _probe_inputs(q_dims, k_rows, v_rows, num_tokens, kv_dtype)
+    ref = _run_probe(inputs, num_splits, f"three tokens at {positions}, {num_splits} splits, offset {common_offset}")
+    assert abs(ref[0, 0, 0].item() + 0.031255) < 1e-5
+
+
+@pytest.mark.parametrize("kv_dtype", [torch.bfloat16, torch.float8_e4m3fn])
+def test_group16_two_splits_two_live_tokens(kv_dtype):
+    """16 query heads over one KV head, 256 selections in two 128-token splits;
+    only entries 0 and 128 are live, one per split, the rest masked by -1 or a
+    position at seq_len. Each split's partial carries one token."""
+    import kernels.attention.qsa_sparse_decode as kq
+
+    q, k, v, req_to_token, row_req, indices, seq_lens = _make_inputs(
+        1, 16, 1, 256, kv_dtype, 4096, 1024, seed=16, rows_per_req=1
+    )
+    seq_len = int(seq_lens[0])
+    indices = torch.full_like(indices, -1)
+    indices[0, 1::2] = seq_len
+    indices[0, 0], indices[0, 128] = 5, seq_len - 1
+    assert kq._split_layout(256, 2) == (128, 2)
+    out = _run((q, k, v, req_to_token, row_req, indices, seq_lens), 2)
+    assert torch.count_nonzero(out) > 0
+
+
 def test_non_gfx950_refused(monkeypatch):
     import kernels.attention.qsa_sparse_decode as kq
 
@@ -287,7 +420,7 @@ def test_non_gfx950_refused(monkeypatch):
             kv_fp8=False,
         )
     with pytest.raises(RuntimeError, match="requires gfx950"):
-        kq.build_sparse_decode_reduce(group_size=15, num_splits=1)
+        kq.build_sparse_decode_reduce(group_size=15, num_splits=1, softmax_scale=SCALE)
     q, k, v, req_to_token, row_req, indices, seq_lens = _make_inputs(
         4, 15, 1, 128, torch.bfloat16, 4096, 1024, seed=5, rows_per_req=2
     )
