@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-23T11:07:42Z",
+ "updated": "2026-12-23T11:46:18Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51323858199,
+   "pr": null,
+   "commit": "d48112c04e80482e02b15c4137653473f1437e37",
+   "branch": "main",
+   "event": "push",
+   "title": "[Bugfix] Preserve full benchmark keys in the table parsed by CI (#1615)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51323858199",
+   "created_at": "2026-12-23T11:43:48Z",
+   "updated_at": "2026-12-23T11:44:01Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51308167190,
    "pr": 1648,
@@ -1934,43 +1949,6 @@
      "completed_at": "2026-12-19T11:47:50Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759750027",
      "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 50476346332,
-   "pr": null,
-   "commit": "70e93fccf43042bfa6059f0b77485801df710841",
-   "branch": "qsa-sparse-decode-reference",
-   "event": "pull_request",
-   "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476346332",
-   "created_at": "2026-12-19T10:28:44Z",
-   "updated_at": "2026-12-19T11:16:15Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T10:42:43Z",
-     "completed_at": "2026-12-19T11:06:51Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476346332/job/155752144428"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T10:42:11Z",
-     "completed_at": "2026-12-19T11:16:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476346332/job/155752144452",
-     "machine": "gbt350-odcdh1-b04-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
