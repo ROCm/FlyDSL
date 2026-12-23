@@ -28,6 +28,17 @@ BUNDLED_ROCM_PATH = Path(__file__).parents[2] / "_mlir" / "_rocm"
 #: Device libraries ``appendStandardLibs()`` can pull out of a toolkit path.
 _DEVICE_BITCODE_FILES = ("ocml.bc", "ockl.bc", "hip.bc", "opencl.bc")
 
+#: Region attributes are per function. The switch is for standalone LLVM tools.
+REGION_MODE_ATTR = "amdgpu-fly-region-mode"
+REGION_MODES_LLVM_SWITCH = "amdgpu-fly-region-modes"
+#: Function attribute of a kernel that has region markers: "manual" when one of
+#: its regions is manual-mode code, else "auto".
+REGIONS_ATTR = "amdgpu-fly-regions"
+#: Standalone switches and the corresponding JIT controls.
+#: ``RocmBackend.check_llvm_options`` refuses them, and every other ``amdgpu-fly-`` name, in the
+#: compile hint ``llvm_options``.
+FLY_LLVM_PREFIX = "amdgpu-fly-"
+
 
 def _mlir_capi_lib_name() -> str:
     return "FlyPythonCAPI.dll" if os.name == "nt" else "libFlyPythonCAPI.so"
@@ -341,8 +352,8 @@ class RocmBackend(BaseBackend):
         # the full arch (e.g. gfx1250-strict) so LLVM codegen sees it.
         chipset = self.target.arch.split("-", 1)[0]
 
-        # ROCDL never reads gpu-module-to-binary's opts=, so nothing may be
-        # routed through it.
+        # Ordinary LLVM options do not go through opts=. Only a compile with
+        # regions adds its serializer option, after the cache key is built.
         bin_cli_opts = []
 
         ktrace_fragments = []
@@ -417,7 +428,7 @@ class RocmBackend(BaseBackend):
         return f"{self.target}:{toolkit}:{_device_bitcode_fingerprint(toolkit)}"
 
     def lower_compile_hints(self, module, *, compile_hints: dict) -> None:
-        """Materialize a scalar waves-per-EU override on kernel entries."""
+        """Materialize a scalar waves-per-EU override and the region mode on kernel entries."""
         if compile_hints.get("maxnreg") is not None:
             raise ValueError(
                 "maxnreg is not supported. It only ever reached LLVM through "
@@ -431,14 +442,113 @@ class RocmBackend(BaseBackend):
 
         waves_per_eu = compile_hints.get("waves_per_eu")
         wpe_str = None if waves_per_eu is None else _normalize_waves_per_eu(waves_per_eu)
-        if wpe_str is None:
-            return
+        manual_order = kernel_region_mode(compile_hints) == "manual"
 
         with module.context:
             from ..._mlir import ir as _ir
+            from ...expr.region import kernel_regions
 
             for func_op in _iter_gpu_kernel_funcs(module):
-                func_op.attributes["rocdl.waves_per_eu"] = _ir.StringAttr.get(wpe_str)
+                if wpe_str is not None:
+                    func_op.attributes["rocdl.waves_per_eu"] = _ir.StringAttr.get(wpe_str)
+                if manual_order:
+                    _add_passthrough_default(func_op, REGION_MODE_ATTR, "manual")
+                regions = kernel_regions(func_op)
+                if manual_order or regions:
+                    _add_passthrough_default(func_op, "amdgpu-fly-region-enabled", "true")
+                if regions:
+                    # Tells LLVM to look for region markers, and whether one of them is manual-mode code.
+                    manual = any(entry["mode"] != "auto" for entry in regions)
+                    _add_passthrough_default(func_op, REGIONS_ATTR, "manual" if manual else "auto")
+
+    @staticmethod
+    def region_report_option(prefix: str) -> str:
+        """One serializer's output prefix, safe in the quoted MLIR pass pipeline."""
+        return "-amdgpu-fly-region-report-hex=" + os.fsencode(prefix).hex()
+
+    def region_kernels(self, module, *, compile_hints: dict) -> dict:
+        """Kernels LLVM must write a region report for: ``{symbol: {"mode", "regions"}}``.
+
+        A kernel is in it when its default mode is ``"manual"`` or it declares
+        a region.
+        """
+        from ...expr.region import kernel_regions
+
+        mode = kernel_region_mode(compile_hints)
+        kernels = {}
+        for symbol, func_op, _lds in _kernel_funcs(module):
+            regions = kernel_regions(func_op)
+            if mode == "manual" or regions:
+                kernels[symbol] = {"mode": mode, "regions": regions}
+        return kernels
+
+    def region_accesses(self, module) -> dict:
+        """The loads and stores written in each kernel, per region: ``{symbol: {region id: {kind: count}}}``.
+
+        For the module right behind ``convert-fly-to-rocdl``: a pointer access
+        is an ``llvm.load`` or an ``llvm.store`` there and control flow is
+        still structured, so a region is the ops between its two markers.
+        Region 0 is the code outside every region. A pointer access's kind is
+        ``load.as<address space>`` or ``store.as<n>``, the name the code
+        generator's report uses; stack variables are left out. A target read
+        (a buffer load, a transposing read) is counted under its op name. The
+        passes behind this point merge two identical loads and delete a load
+        nothing reads before the code generator sees either, so its report
+        cannot name them: ``region_report._written_problems`` compares these
+        counts with it. Target reads are counted also in the origin module, in
+        the module the conversion gets and in the module handed to LLVM.
+        """
+        counts = {}
+        for symbol, func_op, _lds in _kernel_funcs(module):
+            found: list = []
+            _collect_ops(func_op.regions, [], _pick_access, found)
+            per_region: dict = {}
+            for region_id, kind in found:
+                kinds = per_region.setdefault(region_id, {})
+                kinds[kind] = kinds.get(kind, 0) + 1
+            counts[symbol] = per_region
+        return counts
+
+    def region_lds_loads(self, module) -> dict:
+        """The loads into LDS of each kernel that the compiler waits for.
+
+        ``{symbol: {"loads": [(region id, location, cause), ...]}}`` for the module right behind
+        ``convert-fly-to-rocdl``, where control flow is still structured; ``lds_variables`` is added from
+        :meth:`region_lds_variables`. ``cause`` is ``None`` when LLVM can tell which LDS the load writes: the
+        author gave it alias scopes, or its LDS address is an offset of an LDS variable, whose scope LLVM
+        gives it. Otherwise it says why it has none: ``"integer"`` (an address made from an integer); a
+        read that has a scope does not wait for such a load (``region_report.check_lds_loads``). Not
+        listed: a load the compiler never waits for (an asynchronous one).
+        """
+        found = {}
+        for symbol, func_op, lds in _kernel_funcs(module):
+            loads: list = []
+            _collect_ops(func_op.regions, [], lambda op, name: _pick_lds_load(op, name, lds), loads)
+            if loads:
+                found[symbol] = {"loads": loads}
+        return found
+
+    def region_lds_variables(self, module) -> dict:
+        """``{symbol: n}``: how many LDS variables each kernel uses in the module handed to LLVM.
+
+        Counted there and not behind ``convert-fly-to-rocdl``: a variable whose address is taken but never
+        used (a field of a shared struct the kernel does not touch) is deleted before LLVM gives the LDS
+        variables their scopes, and with one variable left LLVM gives none.
+        """
+        return {symbol: _lds_variables_used(func_op, lds) for symbol, func_op, lds in _kernel_funcs(module)}
+
+    def check_llvm_options(self, llvm_options: dict) -> None:
+        """Refuse the ``amdgpu-fly-`` names in the compile hint ``llvm_options`` with a ``ValueError``.
+
+        These are standalone LLVM options. JIT compilations use kernel
+        attributes and the binary pass's own target options instead.
+        """
+        names = sorted(str(name) for name in llvm_options if str(name).startswith(FLY_LLVM_PREFIX))
+        if names:
+            raise ValueError(
+                f"compile hint llvm_options: reserved FlyDSL options: {', '.join(names)}. "
+                "Use region_mode or ScheduleRegion for scheduling."
+            )
 
     def gpu_module_targets(self, *, compile_hints: dict, link_libs: Sequence[str] = ()) -> List[str]:
         # The one #rocdl.target, carrying every compile option
@@ -495,6 +605,18 @@ class RocmBackend(BaseBackend):
         )
 
 
+def kernel_region_mode(compile_hints: dict) -> str:
+    """A kernel's default mode, ``"auto"`` when unset: the ``region_mode`` hint and its override.
+
+    ``"auto"`` leaves instruction order and registers to the compiler.
+    ``"manual"`` keeps the written instruction order within each basic block.
+    The override is ``FLYDSL_REGION_MODE`` (:mod:`flydsl.expr.region`).
+    """
+    from ...expr.region import kernel_mode
+
+    return kernel_mode(compile_hints)
+
+
 def _normalize_waves_per_eu(waves_per_eu) -> "str | None":
     """Validate and normalize ``waves_per_eu`` to a ``"min,max"`` string.
 
@@ -542,6 +664,134 @@ def _normalize_waves_per_eu(waves_per_eu) -> "str | None":
     raise TypeError(f"waves_per_eu must be an int, tuple(int, int), or str, got {type(waves_per_eu).__name__}")
 
 
+#: Which operand of a memory access op is its pointer.
+_ACCESS_POINTER = {"llvm.load": 0, "llvm.store": 1}
+#: Address space of stack variables: not an access the author wrote.
+_PRIVATE_ADDRESS_SPACE = 5
+
+
+#: Target reads that write no memory, made by a copy atom in the conversion or written as a ROCDL op: the passes
+#: merge two identical ones and delete one whose value nothing reads, as they do a pointer load. Kind: the op name.
+_READ_ONLY_OPS = ("rocdl.raw.ptr.buffer.load", "rocdl.ptr.s.buffer.load")
+_READ_ONLY_FAMILIES = ("rocdl.ds.read.tr", "rocdl.ds.load.tr", "rocdl.global.load.tr")
+
+
+def _pick_access(op, name):
+    """``(kind,)`` of a load or store through a pointer, or of a target read; a stack variable's is not taken."""
+    if name in _READ_ONLY_OPS or name.startswith(_READ_ONLY_FAMILIES):
+        return (name,)
+    if name not in _ACCESS_POINTER:
+        return None
+    pointer = str(op.operands[_ACCESS_POINTER[name]].type)
+    space = int(pointer[pointer.index("<") + 1 : -1]) if "<" in pointer else 0
+    return None if space == _PRIVATE_ADDRESS_SPACE else (f"{name[len('llvm.'):]}.as{space}",)
+
+
+def _collect_ops(regions, open_regions: list, pick, found: list) -> None:
+    for region in regions:
+        for block in region.blocks:
+            for op in block.operations:
+                name = op.operation.name
+                if name == "rocdl.fly.region.begin":
+                    open_regions.append(int(op.attributes["id"].value))
+                elif name == "rocdl.fly.region.end":
+                    # Unstructured control flow can list an end before its begin: the id is not read there.
+                    if open_regions:
+                        open_regions.pop()
+                else:
+                    picked = pick(op, name)
+                    if picked is not None:
+                        found.append((open_regions[-1] if open_regions else 0, *picked))
+                if not _never_runs(op, name):
+                    _collect_ops(op.regions, open_regions, pick, found)
+
+
+def _never_runs(op, name) -> bool:
+    """An ``scf.for`` whose constant bounds leave no iteration: canonicalization deletes it with its body."""
+    bounds = [operand.owner for operand in list(op.operands)[:2]] if name == "scf.for" else []
+    if not bounds or any(getattr(owner, "name", "") != "arith.constant" for owner in bounds):
+        return False
+    return bounds[0].attributes["value"].value >= bounds[1].attributes["value"].value
+
+
+#: Loads into LDS the compiler waits for, by the operand that is their LDS address. The asynchronous ones
+#: (``*.async.*``) are waited for by the author's ``wait_asyncmark``, never by the compiler.
+_LDS_LOAD_ADDRESS = {"rocdl.raw.ptr.buffer.load.lds": 1, "rocdl.global.load.lds": 1, "rocdl.load.to.lds": 1}
+#: Ops through which a pointer stays an offset of the LDS variable it starts at.
+_POINTER_OFFSET_OPS = ("llvm.getelementptr", "llvm.bitcast", "llvm.addrspacecast")
+
+
+def _lds_globals(gpu_module) -> set:
+    """Names of the LDS variables (``llvm.mlir.global`` of address space 3) of a ``gpu.module``."""
+    from ..._mlir import ir as _ir
+
+    names = set()
+    for op in gpu_module.regions[0].blocks[0].operations:
+        if op.operation.name == "llvm.mlir.global" and "addr_space" in op.attributes:
+            if _ir.IntegerAttr(op.attributes["addr_space"]).value == 3:
+                names.add(_ir.StringAttr(op.attributes["sym_name"]).value)
+    return names
+
+
+def _kernel_funcs(module):
+    """``(symbol, function, names of the LDS variables of its module)`` of each kernel of the module."""
+    from ..._mlir import ir as _ir
+
+    with module.context:
+        for top in module.body.operations:
+            if top.operation.name != "gpu.module":
+                continue
+            lds = _lds_globals(top)
+            for func_op in top.regions[0].blocks[0].operations:
+                kernel = any(key in func_op.attributes for key in ("kernel", "gpu.kernel", "rocdl.kernel"))
+                if func_op.operation.name in ("gpu.func", "llvm.func") and kernel:
+                    yield _ir.StringAttr(func_op.attributes["sym_name"]).value, func_op, lds
+
+
+def _lds_variables_used(func_op, lds: set) -> int:
+    """How many LDS variables the function takes the address of."""
+    from ..._mlir import ir as _ir
+
+    def pick(op, name):
+        return (_ir.FlatSymbolRefAttr(op.attributes["global_name"]).value,) if name == "llvm.mlir.addressof" else None
+
+    found: list = []
+    _collect_ops(func_op.regions, [], pick, found)
+    return len({symbol for _rid, symbol in found if symbol in lds})
+
+
+def _is_variable_offset(value, lds: set) -> bool:
+    """Whether a pointer is an LDS variable or an offset of one (not an address made from an integer)."""
+    from ..._mlir import ir as _ir
+
+    while True:
+        owner = value.owner
+        if isinstance(owner, _ir.Block):
+            return False
+        name = owner.operation.name
+        if name == "llvm.mlir.addressof":
+            return _ir.FlatSymbolRefAttr(owner.attributes["global_name"]).value in lds
+        if name == "llvm.inttoptr":
+            # LLVM folds inttoptr(ptrtoint(p)) with nothing between back to p, which keeps p's scope.
+            source = owner.operands[0].owner
+            if isinstance(source, _ir.Block) or source.operation.name != "llvm.ptrtoint":
+                return False
+            value = source.operands[0]
+            continue
+        if name not in _POINTER_OFFSET_OPS:
+            return False
+        value = owner.operands[0]
+
+
+def _pick_lds_load(op, name, lds: set):
+    if name in _LDS_LOAD_ADDRESS:
+        address = op.operands[_LDS_LOAD_ADDRESS[name]]
+        if "alias_scopes" in op.attributes or _is_variable_offset(address, lds):
+            return str(op.location), None
+        return str(op.location), "integer"
+    return None
+
+
 def _iter_gpu_kernel_funcs(module):
     """Yield entry ``gpu.func`` ops, excluding device helpers."""
     for top in module.body.operations:
@@ -550,6 +800,28 @@ def _iter_gpu_kernel_funcs(module):
         for op in top.regions[0].blocks[0].operations:
             if op.operation.name == "gpu.func" and ("kernel" in op.attributes or "gpu.kernel" in op.attributes):
                 yield op
+
+
+def _add_passthrough_default(func_op, key: str, value: str) -> None:
+    """Append ``[key, value]`` to ``llvm.passthrough`` unless the kernel already sets ``key``.
+
+    convert-gpu-to-rocdl drops an unprefixed ``passthrough`` attribute, so only
+    ``llvm.passthrough`` reaches LLVM.
+    """
+    from ..._mlir import ir
+
+    def _entry_key(entry):
+        try:
+            return ir.StringAttr(entry).value
+        except (TypeError, ValueError):
+            return ir.StringAttr(ir.ArrayAttr(entry)[0]).value
+
+    name = "llvm.passthrough"
+    existing = list(ir.ArrayAttr(func_op.attributes[name])) if name in func_op.attributes else []
+    if any(_entry_key(entry) == key for entry in existing):
+        return
+    new_entry = ir.ArrayAttr.get([ir.StringAttr.get(key), ir.StringAttr.get(value)])
+    func_op.attributes[name] = ir.ArrayAttr.get([*existing, new_entry])
 
 
 def _set_passthrough(func_op, key: str, value: str) -> None:
