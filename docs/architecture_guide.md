@@ -169,6 +169,7 @@ Python Function (@flyc.kernel / @flyc.jit)
         ▼  MlirCompiler.compile()
    ┌────────────────────────────────────────────────────────┐
    │ Stage A — pre_binary_fragments  (Fly → ROCDL)          │
+   │   gpu.module(fly-annotate-gpu-bounds)                  │
    │   fly-canonicalize                                     │
    │   fly-rocdl-expand-ops                                 │
    │   fly-layout-lowering                                  │
@@ -213,11 +214,9 @@ assemble+link with the same in-process LLD path as `fly-emit-gpu-binary`, so
 external mode does not need `<toolkit>/llvm/bin/ld.lld`. Builds without
 in-process LLD fall back to `format=fatbin` and still require `ld.lld`.
 
-**Stage A — `pre_binary_fragments`** (Fly dialect → ROCDL lowering)
-
-The tables explain the stages conceptually. The following excerpt is included
-directly from the backend at documentation build time, so it is the exact pass
-definition for this checkout:
+The following excerpt comes directly from the backend. The lists below describe
+the fragments in execution order within each stage. Optional fragments run only
+when their corresponding options are enabled.
 
 ```{literalinclude} ../python/flydsl/compiler/backends/rocm.py
 :language: python
@@ -226,39 +225,60 @@ definition for this checkout:
 :dedent: 8
 ```
 
-| # | Pass | Description |
-|---|---|---|
-| 1 | `fly-canonicalize` | FlyDSL-specific canonicalization (rebuilds every static-typed result as `fly.static`, so static layout algebra folds away; producers with side effects stay). |
-| 2 | `fly-rocdl-expand-ops` | Expands target-specific FlyROCDL operations while Core layout profiles are available. |
-| 3 | `fly-layout-lowering` | Lowers layout algebra (`fly.crd2idx`, partitions, divides) to concrete `arith` + `vector` ops. |
-| 4 | `fly-int-swizzle-simplify` | Algebraically simplifies the swizzle-shaped arith sequences emitted by `applySwizzle`. |
-| 5 | `canonicalize` | Standard MLIR canonicalization (constant folding, etc.). |
-| 6 | `fly-convert-atom-call-to-ssa-form` | Converts `copy_atom_call` / `mma_atom_call` to their SSA counterparts; promotes register tensors to vector SSA values. |
-| 7 | `fly-promote-regmem-to-vectorssa` | Promotes `fly.make_ptr(register)` memory semantics to vector SSA values (requires #6). |
-| 8 | `convert-fly-to-rocdl` | Converts Fly values everywhere, including function arguments, results, calls, kernel launches and SCF/CF values, to the nested packed ABI, omitting static fields. Lowers remaining Fly ops to MLIR upstream + ROCDL dialects (copy atoms → ROCDL buffer load/store operations, or gfx1250 TDM → `rocdl.tensor.load.to.lds` / `store.from.lds`; MMA atoms → `rocdl.mfma.*` on CDNA, `rocdl.wmma.*` on gfx11/gfx1250). |
-| 9 | `canonicalize` | Second canonicalization round after ROCDL lowering. |
-| 10 | `gpu.module(convert-scf-to-cf, cse, convert-rocdl-math-ops, convert-gpu-to-rocdl{chipset=gfxNNN ...}, fly-rocdl-cluster-attr)` | Inside the GPU module: SCF→CF, CSE, ROCDL math ops lowering (`afn` ops → native instructions; math ops that MathToLLVM lowers wrongly → OCML), GPU intrinsics→ROCDL, then `fly-rocdl-cluster-attr` injects `amdgpu-cluster-dims` into the `llvm.func` `passthrough`. |
+**Stage A — `pre_binary_fragments`** (Fly dialect → ROCDL lowering)
 
-With the `check_resource_limits` compile hint, `gpu.module(fly-check-resource-limits)` also runs after #5 (`canonicalize`) and rejects a kernel whose statically known allocations hold more of a resource at once than its `gpu.module` target allows (`GPUTargetInfoAttrInterface`). Ops report what they allocate and free through `ResourceUsageOpInterface`; shared `fly.make_ptr` allocations are never freed, so they add up. Usage only known at run time, such as a launch's dynamic shared memory, is not counted. An allocation counts whether or not the kernel uses it.
+1. `gpu.module(fly-annotate-gpu-bounds)` adds target bounds to GPU IDs and
+   dimensions unless their sizes are already known. Grid bounds require a known
+   block size on the same axis. Layout lowering can use these bounds to remove
+   lossless round trips through i32. GPU lowering propagates them to LLVM ranges.
+1. `fly-canonicalize` rebuilds static-typed results as `fly.static` so static
+   layout algebra folds away. Producers with side effects stay in the IR.
+1. `fly-rocdl-expand-ops` expands target-specific FlyROCDL operations while
+   Core layout profiles are available.
+1. `fly-layout-lowering` lowers layout algebra such as `fly.crd2idx`, partitions
+   and divides to `arith` and `vector` operations.
+1. `fly-int-swizzle-simplify` simplifies arithmetic sequences emitted by
+   `applySwizzle`.
+1. `canonicalize` applies standard MLIR rewrites, including constant folding.
+1. `gpu.module(fly-check-resource-limits)` runs when the `check_resource_limits`
+   compile hint is set. It checks peak static allocations reported through
+   `ResourceUsageOpInterface` against each target's limits. Shared `fly.make_ptr`
+   allocations accumulate even if unused. The check excludes dynamic shared
+   memory whose size is known only at launch.
+1. `fly-convert-atom-call-to-ssa-form` converts `copy_atom_call` and
+   `mma_atom_call` to their SSA forms and promotes register tensors to vector SSA values.
+1. `fly-promote-regmem-to-vectorssa` promotes eligible `fly.make_ptr(register)`
+   allocations to vector SSA values. It requires `fly-convert-atom-call-to-ssa-form`.
+1. `convert-ktrace-to-rocdl` lowers tracing operations when kernel tracing is enabled.
+1. `convert-fly-to-rocdl` converts Fly values in function signatures, calls,
+   launches and control flow to the nested packed ABI, omitting static fields.
+   It lowers copy atoms to ROCDL buffer loads and stores or gfx1250 TDM operations,
+   and MMA atoms to `rocdl.mfma.*` on CDNA or `rocdl.wmma.*` on gfx11 and gfx1250.
+1. `canonicalize` simplifies the IR again after ROCDL lowering.
+1. Inside `gpu.module`, `convert-scf-to-cf` and `cse` lower structured control
+   flow and eliminate common subexpressions. `convert-rocdl-math-ops` handles
+   math operations that need native instructions or OCML calls. Then
+   `convert-gpu-to-rocdl` lowers GPU intrinsics.
+   Finally, `fly-rocdl-cluster-attr` adds `amdgpu-cluster-dims` to the
+   `llvm.func` passthrough attributes.
 
 **Stage B — `binary_prep_fragments`** (LLVM lowering, host + kernel)
 
-| # | Pass | Description |
-|---|---|---|
-| 11 | `func.func(convert-scf-to-cf)` | Host-side SCF → ControlFlow (GPU module bodies were already converted in #10). |
-| 12 | `convert-vector-to-llvm` | Vector rewrites (e.g. n-D `shape_cast` into insert chains seeded with `ub.poison`) and Vector → LLVM. |
-| 13 | `gpu-to-llvm{use-bare-pointers-for-host=true use-bare-pointers-for-kernels=true}` | Host launcher → LLVM, plus every loaded dialect's `ConvertToLLVMPatternInterface` patterns (arith, cf, func, ub, ...) for whatever is left, including the ops #12 creates. |
-| 14 | `reconcile-unrealized-casts` | Final cast cleanup. |
-
-When `FLYDSL_DEBUG_ENABLE_DEBUG_INFO=1`, Stage B appends
-`ensure-debug-info-scope-on-llvm-func{emission-kind=LineTablesOnly}` after
-`reconcile-unrealized-casts` and before Stage C.
+1. `func.func(convert-scf-to-cf)` lowers host-side structured control flow.
+   Stage A already lowered control flow inside GPU modules.
+1. `convert-vector-to-llvm` rewrites vector operations and lowers them to LLVM.
+   For example, it expands multidimensional `shape_cast` operations into insert
+   chains seeded with `ub.poison`.
+1. `gpu-to-llvm` lowers the host launcher using bare pointers for host and
+   kernel arguments. It applies the loaded dialects' `ConvertToLLVMPatternInterface`
+   patterns to remaining operations, including those created by `convert-vector-to-llvm`.
+1. `reconcile-unrealized-casts` cleans up remaining casts.
+1. `ensure-debug-info-scope-on-llvm-func{emission-kind=LineTablesOnly}` adds
+   debug scopes when `FLYDSL_DEBUG_ENABLE_DEBUG_INFO=1`.
 
 **Stage C — `binary_fragment`**
 
-| # | Pass | Description |
-|---|---|---|
-| 15 | `fly-emit-gpu-binary{opts="..."}` | Invokes the LLVM AMDGPU backend and emits an HSA fatbin. |
+`fly-emit-gpu-binary` invokes the LLVM AMDGPU backend and emits an HSA fatbin.
 
 Stage C wraps the upstream `gpu-module-to-binary` pass
 (`lib/Conversion/FlyToROCDL/FlyEmitGPUBinary.cpp`): it runs upstream only as far
@@ -563,31 +583,20 @@ Enable with `FLYDSL_DUMP_IR=1`:
 FLYDSL_DUMP_IR=1 FLYDSL_DUMP_DIR=./dumps python test_my_kernel.py
 ```
 
-This produces numbered dump files (exact pass count tracks `RocmBackend._pipeline_parts()`):
-```text
-dumps/my_func_name/
-├── 00_origin.mlir
-├── 01_fly_canonicalize.mlir
-├── 02_fly_rocdl_expand_ops.mlir
-├── 03_fly_layout_lowering.mlir
-├── 04_fly_int_swizzle_simplify.mlir
-├── 05_canonicalize.mlir
-├── 06_fly_convert_atom_call_to_ssa_form.mlir
-├── 07_fly_promote_regmem_to_vectorssa.mlir
-├── 08_convert_fly_to_rocdl.mlir
-├── 09_canonicalize.mlir
-├── 10_convert_scf_to_cf_cse_convert_gpu_to_rocdl.mlir
-│                                      # also runs fly-rocdl-cluster-attr
-├── 11_func_func_convert_scf_to_cf.mlir
-├── 12_convert_vector_to_llvm.mlir
-├── 13_gpu_to_llvm.mlir
-├── 14_reconcile_unrealized_casts.mlir
-├── 15_gpu_module_to_binary.mlir
-├── 16_llvm_ir.ll
-└── 17_final_isa.s                    # AMD ISA assembly (best-effort)
+The compiler writes `00_origin.mlir` before running the pipeline, then numbers
+each pipeline fragment in execution order across all stages. Optional passes
+can shift the numbers. Use the fragment label to find a dump, for example
+`*_fly_annotate_gpu_bounds.mlir` or `*_fly_layout_lowering.mlir`.
+
+To inspect the IR right after layout lowering across all dumped kernels, run
+
+```bash
+cat ./dumps/*/*_fly_layout_lowering.mlir
 ```
 
-If `FLYDSL_DEBUG_ENABLE_DEBUG_INFO=1`, the debug-info pass adds an extra numbered dump before `gpu_module_to_binary`.
+With the bundled toolchain, look for `*_fly_emit_gpu_binary.mlir` after binary
+emission, `*_llvm_ir.ll` for the LLVM IR and `*_final_isa.s` for the AMD ISA
+when available.
 
 ---
 
