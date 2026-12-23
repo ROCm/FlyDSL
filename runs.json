@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-23T10:15:28Z",
+ "updated": "2026-12-23T10:29:55Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51308167190,
+   "pr": 1648,
+   "commit": "95f92e4401dcaf8a4c34f95e804ffcc5f2dc8a62",
+   "branch": "pr/enh-tensor-ref-view",
+   "event": "pull_request",
+   "title": "[DSL] Add Tensor.ref and Tensor.view for zero-copy tensor views",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51308167190",
+   "created_at": "2026-12-23T10:21:12Z",
+   "updated_at": "2026-12-23T10:23:21Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 51294090806,
    "pr": 1600,
@@ -56,11 +71,11 @@
    "branch": "jli/wmma-ram-bank",
    "event": "pull_request",
    "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51293321699",
    "created_at": "2026-12-23T09:03:52Z",
-   "updated_at": "2026-12-23T10:01:53Z",
+   "updated_at": "2026-12-23T10:27:37Z",
    "actor": "jli-melchior",
    "jobs": [
     {
@@ -75,20 +90,23 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-23T09:39:30Z",
-     "completed_at": null,
+     "completed_at": "2026-12-23T10:26:37Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51293321699/job/158472664984"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-23T09:39:33Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51293321699/job/158472665020"
+     "completed_at": "2026-12-23T10:27:35Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51293321699/job/158472665020",
+     "machine": "gbt350-odcdh1-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -1926,21 +1944,6 @@
      "bench_skipped": "host MI350 != MI355"
     }
    ]
-  },
-  {
-   "run_id": 50475424462,
-   "pr": null,
-   "commit": "f9941c1bd8575dd5cdb12fa60f1f4ceb941b9212",
-   "branch": "qsa-sparse-decode-reference",
-   "event": "pull_request",
-   "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50475424462",
-   "created_at": "2026-12-19T10:18:35Z",
-   "updated_at": "2026-12-19T10:29:02Z",
-   "actor": "Arist12",
-   "jobs": []
   }
  ]
 }
