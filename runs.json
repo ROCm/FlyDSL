@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-23T15:34:54Z",
+ "updated": "2026-12-23T16:09:43Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51374260344,
+   "pr": 1649,
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "branch": "pr/mxfp4-moe-stage1-scale-stride",
+   "event": "pull_request",
+   "title": "[Bugfix] Round up the shuffled scale stride in MXFP4 MoE stage 1",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51374260344",
+   "created_at": "2026-12-23T15:52:49Z",
+   "updated_at": "2026-12-23T15:55:03Z",
+   "actor": "Arist12",
+   "jobs": []
+  },
   {
    "run_id": 51369927422,
    "pr": 1608,
@@ -25,38 +40,41 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51366732172",
    "created_at": "2026-12-23T15:17:54Z",
-   "updated_at": "2026-12-23T15:32:51Z",
+   "updated_at": "2026-12-23T16:07:19Z",
    "actor": "Phil-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-23T15:32:51Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T15:42:55Z",
+     "completed_at": "2026-12-23T15:50:45Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51366732172/job/158711978988"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-23T15:32:51Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51366732172/job/158711979075"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T15:36:20Z",
+     "completed_at": "2026-12-23T16:01:58Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51366732172/job/158711979075",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-23T15:32:51Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T15:33:27Z",
+     "completed_at": "2026-12-23T16:00:07Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51366732172/job/158711979304"
     }
    ]
@@ -1922,21 +1940,6 @@
    "created_at": "2026-12-20T03:44:15Z",
    "updated_at": "2026-12-20T03:44:15Z",
    "actor": "benenzhu",
-   "jobs": []
-  },
-  {
-   "run_id": 50522700740,
-   "pr": null,
-   "commit": "c6eef71e4d9814a1d284ebe23fdfcfd2caeba6a8",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50522700740",
-   "created_at": "2026-12-19T18:19:09Z",
-   "updated_at": "2026-12-19T19:08:31Z",
-   "actor": "coderfeli",
    "jobs": []
   }
  ]
