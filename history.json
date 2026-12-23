@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-23T16:09:43Z",
+ "updated": "2026-12-23T17:13:02Z",
  "repo": "ROCm/FlyDSL",
  "records": [
   {
@@ -255024,6 +255024,847 @@
    "commit": "0e120f5e35bf71595a429dedad77392a3109d050",
    "pr": 1600,
    "run_id": 51366732172,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "flash_attn",
+   "shape": "B16S8192H16Hkv16D128_causal",
+   "dtype": "bf16",
+   "metric": "TFLOPS",
+   "value": 287.6,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 288.1,
+    "ratio": 0.998,
+    "delta_pct": -0.2
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 281.3,
+    "ratio": 1.022,
+    "delta_pct": 2.2
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "flash_attn",
+   "shape": "B32S8192H8Hkv8D128_causal",
+   "dtype": "bf16",
+   "metric": "TFLOPS",
+   "value": 293.4,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 293.8,
+    "ratio": 0.999,
+    "delta_pct": -0.1
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 286.8,
+    "ratio": 1.023,
+    "delta_pct": 2.3
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "flash_attn",
+   "shape": "B4S8192H64Hkv64D128_causal",
+   "dtype": "bf16",
+   "metric": "TFLOPS",
+   "value": 384.7,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 384.4,
+    "ratio": 1.001,
+    "delta_pct": 0.1
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 385.6,
+    "ratio": 0.998,
+    "delta_pct": -0.2
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "flash_attn",
+   "shape": "B4S8192H64Hkv8D128_causal",
+   "dtype": "bf16",
+   "metric": "TFLOPS",
+   "value": 400.1,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 400.8,
+    "ratio": 0.998,
+    "delta_pct": -0.2
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 400.9,
+    "ratio": 0.998,
+    "delta_pct": -0.2
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "16x40960x5120_tile16x128x256",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 116.97,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 117.54,
+    "ratio": 0.995,
+    "delta_pct": -0.5
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 117.16,
+    "ratio": 0.998,
+    "delta_pct": -0.2
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "16x77824x5120_tile16x128x256",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 134.74,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 135.2,
+    "ratio": 0.997,
+    "delta_pct": -0.3
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 135.57,
+    "ratio": 0.994,
+    "delta_pct": -0.6
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "256x2112x7168_tile64x64x256",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 282.14,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 281.16,
+    "ratio": 1.003,
+    "delta_pct": 0.3
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 285.16,
+    "ratio": 0.989,
+    "delta_pct": -1.1
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "5120x5120x8320_tile64x256x128",
+   "dtype": "bf16",
+   "metric": "TFLOPS",
+   "value": 683.59,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 673.56,
+    "ratio": 1.015,
+    "delta_pct": 1.5
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 670.46,
+    "ratio": 1.02,
+    "delta_pct": 2.0
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "5120x5120x8320_tile64x256x128",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 1244.33,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 1250.21,
+    "ratio": 0.995,
+    "delta_pct": -0.5
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 1268.57,
+    "ratio": 0.981,
+    "delta_pct": -1.9
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "512x2112x7168_tile64x64x256",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 491.82,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 459.58,
+    "ratio": 1.07,
+    "delta_pct": 7.0
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 463.06,
+    "ratio": 1.062,
+    "delta_pct": 6.2
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "8192x8192x8192_tile128x256x128",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 1397.7,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 1399.85,
+    "ratio": 0.998,
+    "delta_pct": -0.2
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 1396.16,
+    "ratio": 1.001,
+    "delta_pct": 0.1
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "9728x8192x8320_tile64x256x128",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 1294.75,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 1289.0,
+    "ratio": 1.004,
+    "delta_pct": 0.4
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 1287.9,
+    "ratio": 1.005,
+    "delta_pct": 0.5
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "gemm",
+   "shape": "9728x8192x8320_tile64x256x128",
+   "dtype": "int8",
+   "metric": "TFLOPS",
+   "value": 1292.66,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 1286.8,
+    "ratio": 1.005,
+    "delta_pct": 0.5
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 1285.08,
+    "ratio": 1.006,
+    "delta_pct": 0.6
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_gemm1",
+   "shape": "t32768-d8192x8192-e16k4",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 662.36,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 661.93,
+    "ratio": 1.001,
+    "delta_pct": 0.1
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 662.62,
+    "ratio": 1.0,
+    "delta_pct": -0.0
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_gemm1",
+   "shape": "t64-d6144x1024-e128k8",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 35.75,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 35.64,
+    "ratio": 1.003,
+    "delta_pct": 0.3
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 35.44,
+    "ratio": 1.009,
+    "delta_pct": 0.9
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_gemm2_atomic",
+   "shape": "t32768-d8192x8192-e16k4",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 1003.48,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 997.35,
+    "ratio": 1.006,
+    "delta_pct": 0.6
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 1000.45,
+    "ratio": 1.003,
+    "delta_pct": 0.3
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_gemm2_atomic",
+   "shape": "t64-d6144x1024-e128k8",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 34.3,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 33.14,
+    "ratio": 1.035,
+    "delta_pct": 3.5
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 32.96,
+    "ratio": 1.041,
+    "delta_pct": 4.1
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_gemm2_reduce",
+   "shape": "t32768-d8192x8192-e16k4",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 1026.53,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 1014.2,
+    "ratio": 1.012,
+    "delta_pct": 1.2
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 1021.15,
+    "ratio": 1.005,
+    "delta_pct": 0.5
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_gemm2_reduce",
+   "shape": "t64-d6144x1024-e128k8",
+   "dtype": "fp8",
+   "metric": "TFLOPS",
+   "value": 32.91,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 32.92,
+    "ratio": 1.0,
+    "delta_pct": -0.0
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 32.93,
+    "ratio": 0.999,
+    "delta_pct": -0.1
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_w4a16_s1",
+   "shape": "t128-d7168x256-e384k8",
+   "dtype": "int4_bf16",
+   "metric": "TFLOPS",
+   "value": 32.43,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 32.59,
+    "ratio": 0.995,
+    "delta_pct": -0.5
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 32.58,
+    "ratio": 0.995,
+    "delta_pct": -0.5
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_w4a16_s1",
+   "shape": "t256-d7168x256-e384k8",
+   "dtype": "int4_bf16",
+   "metric": "TFLOPS",
+   "value": 61.03,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 62.31,
+    "ratio": 0.979,
+    "delta_pct": -2.1
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 61.25,
+    "ratio": 0.996,
+    "delta_pct": -0.4
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_w4a16_s1",
+   "shape": "t512-d7168x256-e384k8",
+   "dtype": "int4_bf16",
+   "metric": "TFLOPS",
+   "value": 113.88,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 115.79,
+    "ratio": 0.984,
+    "delta_pct": -1.6
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 116.19,
+    "ratio": 0.98,
+    "delta_pct": -2.0
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_w4a16_s2_atomic",
+   "shape": "t128-d7168x256-e384k8",
+   "dtype": "int4_bf16",
+   "metric": "TFLOPS",
+   "value": 31.32,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 31.57,
+    "ratio": 0.992,
+    "delta_pct": -0.8
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 31.81,
+    "ratio": 0.985,
+    "delta_pct": -1.5
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_w4a16_s2_atomic",
+   "shape": "t256-d7168x256-e384k8",
+   "dtype": "int4_bf16",
+   "metric": "TFLOPS",
+   "value": 57.76,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 57.91,
+    "ratio": 0.997,
+    "delta_pct": -0.3
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 56.62,
+    "ratio": 1.02,
+    "delta_pct": 2.0
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "moe_w4a16_s2_atomic",
+   "shape": "t512-d7168x256-e384k8",
+   "dtype": "int4_bf16",
+   "metric": "TFLOPS",
+   "value": 100.82,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 104.95,
+    "ratio": 0.961,
+    "delta_pct": -3.9
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 99.24,
+    "ratio": 1.016,
+    "delta_pct": 1.6
+   },
+   "regression": true,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": "32768x8192",
+   "dtype": "bf16",
+   "metric": "TB/s",
+   "value": 4.445,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 4.446,
+    "ratio": 1.0,
+    "delta_pct": -0.0
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 4.415,
+    "ratio": 1.007,
+    "delta_pct": 0.7
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "softmax",
+   "shape": "32768x8192",
+   "dtype": "bf16",
+   "metric": "TB/s",
+   "value": 4.068,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 4.073,
+    "ratio": 0.999,
+    "delta_pct": -0.1
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 4.187,
+    "ratio": 0.972,
+    "delta_pct": -2.8
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "softmax_bwd",
+   "shape": "1024x65536",
+   "dtype": "bf16",
+   "metric": "TB/s",
+   "value": 2.595,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 2.343,
+    "ratio": 1.108,
+    "delta_pct": 10.8
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 2.564,
+    "ratio": 1.012,
+    "delta_pct": 1.2
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
+   "source": "ci",
+   "runner": "linux-flydsl-mi325-1",
+   "arch": "gfx942"
+  },
+  {
+   "op": "softmax_bwd",
+   "shape": "1024x8192",
+   "dtype": "bf16",
+   "metric": "TB/s",
+   "value": 3.902,
+   "status": "ok",
+   "vs_main": {
+    "label": "main@d48112c0",
+    "baseline": 3.901,
+    "ratio": 1.0,
+    "delta_pct": 0.0
+   },
+   "vs_tag": {
+    "tag": "v0.6.0.dev1129",
+    "baseline": 3.788,
+    "ratio": 1.03,
+    "delta_pct": 3.0
+   },
+   "regression": false,
+   "extra": null,
+   "ts": "2026-12-23T16:40:40Z",
+   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
+   "pr": 1649,
+   "run_id": 51374260344,
    "source": "ci",
    "runner": "linux-flydsl-mi325-1",
    "arch": "gfx942"
