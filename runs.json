@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-23T18:26:53Z",
+ "updated": "2026-12-23T19:12:32Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,35 @@
    "branch": "qsa-sparse-decode-reference",
    "event": "pull_request",
    "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51406017908",
    "created_at": "2026-12-23T18:23:56Z",
-   "updated_at": "2026-12-23T18:24:10Z",
+   "updated_at": "2026-12-23T19:10:58Z",
    "actor": "Arist12",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T18:38:06Z",
+     "completed_at": "2026-12-23T19:05:02Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51406017908/job/158846925246"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T18:37:30Z",
+     "completed_at": "2026-12-23T19:10:57Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51406017908/job/158846925518",
+     "machine": "gbt350-odcdh1-b13-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 51405644084,
@@ -25,11 +47,11 @@
    "branch": "main",
    "event": "schedule",
    "title": "Fly DSL test",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51405644084",
    "created_at": "2026-12-23T18:22:07Z",
-   "updated_at": "2026-12-23T18:22:45Z",
+   "updated_at": "2026-12-23T18:37:10Z",
    "actor": "coderfeli",
    "jobs": []
   },
