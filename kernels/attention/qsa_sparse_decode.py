@@ -25,10 +25,9 @@ Per tile and wave (lane ``l``, ``g = l // 16``, ``s = l % 16``):
 * The QK accumulator holds ``S^T[token 4g+v][head s]``, which is exactly the
   token half of the B operand of ``mfma_f32_16x16x32_bf16``, so P never leaves
   registers.
-* The running maxima (tile, wave, split) stay on the sign-normalized QK
-  (``u = +-QK``, exact): a nearby logit is subtracted exactly and only the
-  difference is multiplied by ``|softmax_scale| * log2(e)``. Scaling every QK
-  first would round a small logit gap against a large common QK.
+* The running maxima (tile, wave, split) track sign-normalized QK,
+  shifted by a power of two for tiny scales. Only the difference is
+  converted to log2 units to preserve small gaps behind a common offset.
 * P is carried as two bf16 terms, ``hi = bf16(p)`` and ``lo = bf16(p - hi)``:
   one bf16 term rounds a probability just below 1 (``exp(-3/2048)``) to 1 and
   can cancel two V rows of one tile. PV runs both terms in one 32-deep MFMA,
@@ -97,6 +96,15 @@ def _lds_ptr(lds_base, byte_off, elem_ty):
     return fx.recast_iter(ptr_ty, fx.add_offset(lds_base, fx.make_int_tuple(byte_off)))
 
 
+def _softmax_factors(scale: float) -> tuple[float, float]:
+    # Opposite finite QK can overflow on subtraction. Shift tiny scales
+    # by 23 bits so even the smallest fp32 subnormal becomes normal.
+    # For |scale| >= 2^-120 any overflowing gap exceeds 255 after scaling,
+    # and its exponential already rounds to zero.
+    factor = 2.0**-23 if abs(scale) < 2.0**-120 else 1.0
+    return (-factor if scale < 0 else factor), abs(scale * LOG2E) / factor
+
+
 @functools.cache
 def build_sparse_decode_attn(
     *,
@@ -115,10 +123,7 @@ def build_sparse_decode_attn(
     G = group_size
     slot_cap = align_up(topk, SPLIT_TOKEN_ALIGN)
     prologue_iters = (slot_cap + BLOCK_THREADS - 1) // BLOCK_THREADS
-    # Scores are u = +-QK (the sign of softmax_scale folded in, exact); exponents
-    # take (u - max) * |softmax_scale| * log2(e).
-    qk_sign = -1.0 if softmax_scale < 0 else 1.0
-    scale_abs = abs(float(softmax_scale) * LOG2E)
+    qk_factor, scale_abs = _softmax_factors(float(softmax_scale))
 
     slot_off = 0
     v_off = align_up(slot_cap * 4, 16)
@@ -326,7 +331,7 @@ def build_sparse_decode_attn(
 
             tok_slots = _lds_load_vec(slot_off + (tile_tok + 4 * g) * 4, fx.Int32, 4)
             tok_valid = [tok_slots[v] >= 0 for v in range_constexpr(4)]
-            scores = [tok_valid[v].select(acc[v] * qk_sign, neg_inf) for v in range_constexpr(4)]
+            scores = [tok_valid[v].select(acc[v] * qk_factor, neg_inf) for v in range_constexpr(4)]
             tile_max = fx.max(scores[0], scores[1], propagate_nan=False)
             tile_max = fx.max(tile_max, fx.max(scores[2], scores[3], propagate_nan=False), propagate_nan=False)
             tile_max = fx.max(tile_max, tile_max.shuffle_xor(16, WARP_SIZE), propagate_nan=False)
@@ -473,9 +478,9 @@ def build_sparse_decode_reduce(*, group_size: int, num_splits: int, softmax_scal
     """Compile-time specialization of the split-merge kernel and its launcher.
 
     Partials, per (row, kv head, split, head-in-group): ``part_m`` is the split's
-    max of the sign-normalized QK, ``part_l`` the softmax denominator at that
+    max in the same domain as the first kernel, ``part_l`` the softmax denominator at that
     max, and ``part_o`` the split's normalized output. A split weighs
-    ``part_l * exp2((part_m - max) * |softmax_scale| * log2(e))``. One CTA
+    ``part_l * exp2((part_m - max) * scale_abs)``. One CTA
     merges one (row, query head); thread ``d`` owns output dim ``d``. The split
     count is a compile-time constant so every partial load is issued up front
     instead of one dependent load per loop trip.
@@ -484,7 +489,7 @@ def build_sparse_decode_reduce(*, group_size: int, num_splits: int, softmax_scal
         raise RuntimeError(f"QSA sparse decode requires gfx950, got {get_rocm_arch()}")
     G = group_size
     NS = num_splits
-    scale_abs = abs(float(softmax_scale) * LOG2E)
+    _, scale_abs = _softmax_factors(float(softmax_scale))
 
     @flyc.kernel(known_block_size=(HEAD_DIM, 1, 1))
     def sparse_decode_reduce_kernel(

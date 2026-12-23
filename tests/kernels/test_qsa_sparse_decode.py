@@ -303,9 +303,9 @@ def _probe_inputs(q_dims, k_rows, v_rows, num_tokens, kv_dtype, order=None):
     return q.to(torch.bfloat16), cache[0], cache[1], req_to_token, row_req, indices.contiguous(), seq_lens
 
 
-def _run_probe(inputs, num_splits, msg):
-    out = flydsl_qsa_sparse_decode(*inputs, SCALE, num_splits=num_splits)
-    ref = _reference(*inputs, SCALE)
+def _run_probe(inputs, num_splits, msg, scale=SCALE):
+    out = flydsl_qsa_sparse_decode(*inputs, scale, num_splits=num_splits)
+    ref = _reference(*inputs, scale)
     assert torch.isfinite(out).all(), f"{msg}: non-finite output"
     err = (out.double() - ref).abs().max().item()
     bound = PROBE_ATOL + PROBE_RTOL * ref.abs().max().item()
@@ -313,6 +313,20 @@ def _run_probe(inputs, num_splits, msg):
         err <= bound
     ), f"{msg}: out {out[0, 0, 0].item()} ref {ref[0, 0, 0].item():.7f} (error {err:.3e} > {bound:.3e})"
     return ref
+
+
+@pytest.mark.parametrize("kv_dtype", [torch.bfloat16, torch.float8_e4m3fn])
+@pytest.mark.parametrize("scale", [2.0**-126, -(2.0**-126), 2.0**-129, 0.0])
+def test_opposite_finite_logits(kv_dtype, scale):
+    # Both QK values are finite (+/-1.86e38), but their difference overflows.
+    q = {0: (-1.25 if scale < 0 else 1.25) * 2**118}
+    k = {0: {0: 448.0}, 1: {0: -448.0}}
+    v = {1: {0: 448.0}}
+    for j in (1, 16, 64, 128):
+        order = torch.full((1, 129), -1, dtype=torch.int32, device="cuda")
+        order[0, 0], order[0, j] = 0, 1
+        inputs = _probe_inputs(q, k, v, 2, kv_dtype, order=order)
+        _run_probe(inputs, 2, f"opposite logits {j=}", scale=scale)
 
 
 @pytest.mark.parametrize(
