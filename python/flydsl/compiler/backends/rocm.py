@@ -18,6 +18,7 @@ from .base import AOTRuntimeConfig, BaseBackend, GPUTarget
 #: with the in-process LLD library instead of spawning ``ld.lld`` from the ROCm
 #: toolkit path.  See ``lib/Conversion/FlyToROCDL/FlyEmitGPUBinary.cpp``.
 FLY_GPU_BINARY_PASS = "fly-emit-gpu-binary"
+MACHINE_OP_LLVM_SWITCH = "amdgpu-fly-machine-op"
 
 #: ROCm toolkit root bundled with the package; holds ``amdgcn/bitcode/*.bc``
 #: copied in at build time.  Lives under ``_mlir`` because that subtree is the
@@ -415,6 +416,27 @@ class RocmBackend(BaseBackend):
         """
         toolkit = rocm_toolkit_path()
         return f"{self.target}:{toolkit}:{_device_bitcode_fingerprint(toolkit)}"
+
+    def llvm_options(self, module, asm: str, *, compile_hints: dict):
+        options = super().llvm_options(module, asm, compile_hints=compile_hints)
+        # Avoid a Python walk on ordinary kernels. A string or debug location
+        # containing the mnemonic alone must not enable the extension.
+        if "rocdl.fly.mir" not in asm:
+            return options
+
+        from ..._mlir import ir
+
+        found = False
+
+        def visit(op):
+            nonlocal found
+            if op.name in ("rocdl.fly.mir", "rocdl.fly.mir.se"):
+                found = True
+                return ir.WalkResult.INTERRUPT
+            return ir.WalkResult.ADVANCE
+
+        module.operation.walk(visit, ir.WalkOrder.PRE_ORDER)
+        return {MACHINE_OP_LLVM_SWITCH: True, **(options or {})} if found else options
 
     def lower_compile_hints(self, module, *, compile_hints: dict) -> None:
         """Materialize a scalar waves-per-EU override on kernel entries."""

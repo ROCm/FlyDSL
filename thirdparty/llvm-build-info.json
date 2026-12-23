@@ -104,6 +104,12 @@
         "file": "inst-trace.patch",
         "description": "Attach source sites before register allocation and emit local symbols for explicit instruction tracing.",
         "upstream_status": "FlyDSL-specific. Uses the marker infrastructure in inst-control-flow.patch. Includes integration tests for the series."
+      },
+      {
+        "file": "fly-machine-op.patch",
+        "switch": ["-amdgpu-fly-machine-op"],
+        "description": "Select rocdl.fly.mir and rocdl.fly.mir.se as named AMDGPU machine instructions. The optional keep property preserves the requested encoding. Enabled by FlyDSL for modules using these operations.",
+        "upstream_status": "FlyDSL-specific experimental instruction selection interface"
       }
     ]
   }
