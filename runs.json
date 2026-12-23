@@ -1,8 +1,66 @@
 {
  "schema": 1,
- "updated": "2026-12-23T14:39:21Z",
+ "updated": "2026-12-23T15:20:42Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51366732172,
+   "pr": 1600,
+   "commit": "0e120f5e35bf71595a429dedad77392a3109d050",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51366732172",
+   "created_at": "2026-12-23T15:17:54Z",
+   "updated_at": "2026-12-23T15:18:27Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 51362968683,
+   "pr": 1600,
+   "commit": "fdf8e0a7864d08ea439fab78595cf2d79ae376fe",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51362968683",
+   "created_at": "2026-12-23T15:00:41Z",
+   "updated_at": "2026-12-23T15:18:12Z",
+   "actor": "Phil-amd",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-23T15:13:13Z",
+     "completed_at": "2026-12-23T15:17:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51362968683/job/158697208181"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-23T15:13:32Z",
+     "completed_at": "2026-12-23T15:18:11Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51362968683/job/158697208259"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-23T15:13:23Z",
+     "completed_at": "2026-12-23T15:18:05Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51362968683/job/158697208284"
+    }
+   ]
+  },
   {
    "run_id": 51348824144,
    "pr": 1645,
@@ -1881,98 +1939,6 @@
      "started_at": "2026-12-19T15:16:10Z",
      "completed_at": "2026-12-19T16:09:09Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50502156556/job/155832431240"
-    }
-   ]
-  },
-  {
-   "run_id": 50476676515,
-   "pr": 1634,
-   "commit": "9f90d35c15df420065b744ebe3255a1c33c8bfcf",
-   "branch": "jhinpan/fix-inst-narrow-float-bitcast",
-   "event": "pull_request",
-   "title": "[DSL][Bugfix] Use arith and vector bitcasts for narrow-float experimental.inst operands",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515",
-   "created_at": "2026-12-19T10:32:17Z",
-   "updated_at": "2026-12-19T14:15:34Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:08:54Z",
-     "completed_at": "2026-12-19T12:05:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701380"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:43:15Z",
-     "completed_at": "2026-12-19T12:15:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701390",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T13:40:00Z",
-     "completed_at": "2026-12-19T14:15:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476676515/job/155759701401"
-    }
-   ]
-  },
-  {
-   "run_id": 50476667655,
-   "pr": 1633,
-   "commit": "e62a86160a67c9f088f01f0683c4eeb1dac9ab20",
-   "branch": "jhinpan/fix-flash-attn-bm256-guard-1595",
-   "event": "pull_request",
-   "title": "[Kernel][Bugfix] Lower block_m=256 FlashAttention K/V row guards to scf.if",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655",
-   "created_at": "2026-12-19T10:32:11Z",
-   "updated_at": "2026-12-19T12:19:35Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:08:33Z",
-     "completed_at": "2026-12-19T11:37:20Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662199"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:08:46Z",
-     "completed_at": "2026-12-19T11:44:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662202",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:08:40Z",
-     "completed_at": "2026-12-19T12:07:40Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662205"
     }
    ]
   }
