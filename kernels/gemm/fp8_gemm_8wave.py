@@ -149,7 +149,7 @@ def compile_fp8_gemm_8w(*, K: int, BLOCK_M: int = 256, BLOCK_N: int = 256, b_pre
     BLOCK_K = 128
 
     assert BLOCK_M >= 128 and BLOCK_N >= 256 and BLOCK_M % 128 == 0 and BLOCK_N % 256 == 0
-    assert K % BLOCK_K == 0
+    assert K % BLOCK_K == 0 and K >= 2 * BLOCK_K, f"need K >= {2 * BLOCK_K}, got K={K}"
 
     K_ITERS = K // BLOCK_K
 
