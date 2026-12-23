@@ -154,9 +154,15 @@ other registers, its result is copied into the requested ones. In particular, pl
 from an MMA fragment (`frag.load()`) does not make the MMAs accumulate there: place the fragment
 itself with `register_place` for that.
 
-The limitations below apply to every entry point.
+## Placement in manual-mode code
+
+In manual-mode code of [region modes](region_modes.md) (`ScheduleRegion(name, mode="manual")`), a placement
+stays where it is written, in the written order of the region. It is still a hint, as described
+above; see [What the compiler still does in manual-mode code](region_modes.md#what-the-compiler-still-does-in-manual-mode-code).
 
 ## Limitations
+
+The limitations below apply to every entry point.
 
 Placement does not change which instructions compute a value. The list below describes behavior
 observed so far; it is not exhaustive, and other kernels may show other gaps between the request and
