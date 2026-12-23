@@ -1,0 +1,2828 @@
+diff --git a/llvm/include/llvm/CodeGen/TargetInstrInfo.h b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+index e1fb7ef33..33a42e7b7 100644
+--- a/llvm/include/llvm/CodeGen/TargetInstrInfo.h
++++ b/llvm/include/llvm/CodeGen/TargetInstrInfo.h
+@@ -488,6 +488,11 @@ public:
+     return true;
+   }
+
++  /// Return false if dead machine instruction elimination should leave
++  /// \p MI in place although nothing reads a result of it and its
++  /// description names no effect.
++  virtual bool shouldEraseDead(const MachineInstr &MI) const { return true; }
++
+   /// Re-issue the specified 'original' instruction at the
+   /// specific location targeting a new destination register.
+   /// The register in Orig->getOperand(0).getReg() will be substituted by
+diff --git a/llvm/include/llvm/IR/Intrinsics.td b/llvm/include/llvm/IR/Intrinsics.td
+index 4494bf1e2..f314ca388 100644
+--- a/llvm/include/llvm/IR/Intrinsics.td
++++ b/llvm/include/llvm/IR/Intrinsics.td
+@@ -2950,6 +2950,7 @@ include "llvm/IR/IntrinsicsNVVM.td"
+ include "llvm/IR/IntrinsicsMips.td"
+ include "llvm/IR/IntrinsicsAVR.td"
+ include "llvm/IR/IntrinsicsAMDGPU.td"
++include "llvm/IR/IntrinsicsAMDGPUFlyMachineOp.td"
+ include "llvm/IR/IntrinsicsBPF.td"
+ include "llvm/IR/IntrinsicsSystemZ.td"
+ include "llvm/IR/IntrinsicsWebAssembly.td"
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPUFlyMachineOp.td b/llvm/include/llvm/IR/IntrinsicsAMDGPUFlyMachineOp.td
+new file mode 100644
+index 000000000..69449e598
+--- /dev/null
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPUFlyMachineOp.td
+@@ -0,0 +1,55 @@
++//===- IntrinsicsAMDGPUFlyMachineOp.td - Named machine ops -*- tablegen -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// Intrinsics that name one AMDGPU machine instruction (FlyDSL extension).
++//
++//   %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(
++//            metadata !"V_BFM_B32_e64", i32 %a, i32 %b)
++//
++// The first argument names a code generation instruction, as a metadata
++// string or as a node of that string and property strings; the remaining
++// arguments are its explicit use operands and the results its explicit
++// definitions. Selection is enabled by -amdgpu-fly-machine-op; without it a
++// call is an error. The file comment of AMDGPUISelFlyMachineOp.cpp says what
++// a call may pass, what is checked and what the properties mean.
++//
++// All of them are convergent: the named instruction may read other lanes (DPP,
++// lane permutes), and nothing in the call says so.
++//
++//===----------------------------------------------------------------------===//
++
++let TargetPrefix = "amdgcn" in {
++
++// One result, no memory access and no side effect: may be merged with an
++// identical call or removed when unused.
++def int_amdgcn_fly_mir : DefaultAttrsIntrinsic<
++  [llvm_any_ty], [llvm_metadata_ty, llvm_vararg_ty],
++  [IntrNoMem, IntrConvergent]>;
++
++// Two results (for example a sum and its carry out).
++def int_amdgcn_fly_mir2 : DefaultAttrsIntrinsic<
++  [llvm_any_ty, llvm_any_ty], [llvm_metadata_ty, llvm_vararg_ty],
++  [IntrNoMem, IntrConvergent]>;
++
++// The same with side effects: required for an instruction that loads, stores or
++// has side effects, and usable for any other to keep it from being merged or
++// removed. Calls stay in order with each other and with memory accesses.
++def int_amdgcn_fly_mir_se : Intrinsic<
++  [llvm_any_ty], [llvm_metadata_ty, llvm_vararg_ty],
++  [IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
++
++def int_amdgcn_fly_mir2_se : Intrinsic<
++  [llvm_any_ty, llvm_any_ty], [llvm_metadata_ty, llvm_vararg_ty],
++  [IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
++
++// No result; always with side effects.
++def int_amdgcn_fly_mir_void : Intrinsic<
++  [], [llvm_metadata_ty, llvm_vararg_ty],
++  [IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
++
++} // TargetPrefix = "amdgcn"
+diff --git a/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp b/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
+index 67f924816..8da4d8853 100644
+--- a/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
++++ b/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
+@@ -16,6 +16,7 @@
+ #include "llvm/CodeGen/LiveRegUnits.h"
+ #include "llvm/CodeGen/MachineFunctionPass.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
++#include "llvm/CodeGen/TargetInstrInfo.h"
+ #include "llvm/CodeGen/TargetSubtargetInfo.h"
+ #include "llvm/InitializePasses.h"
+ #include "llvm/Pass.h"
+@@ -108,7 +109,7 @@ bool DeadMachineInstructionElimImpl::eliminateDeadMI(
+       if (MI.isDebugInstr())
+         continue;
+       // If the instruction is dead, delete it!
+-      if (MI.isDead(*MRI, &LivePhysRegs)) {
++      if (MI.isDead(*MRI, &LivePhysRegs) && TII->shouldEraseDead(MI)) {
+         if (MI.isPHI()) {
+           for (MachineBasicBlock *P : MBB->predecessors())
+             NeedsProcessing.insert(P);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUAsmPrinter.cpp b/llvm/lib/Target/AMDGPU/AMDGPUAsmPrinter.cpp
+index 06acc7613..f919059ec 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUAsmPrinter.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUAsmPrinter.cpp
+@@ -897,6 +897,9 @@ bool AMDGPUAsmPrinter::runOnMachineFunction(MachineFunction &MF) {
+   if (!IsTargetStreamerInitialized)
+     initTargetStreamer(*MF.getFunction().getParent());
+
++  // FlyDSL: every instruction that was to be kept as written is still there.
++  SIInstrInfo::checkKeptAsWritten(MF);
++
+   ResourceUsage = GetResourceUsage(MF);
+   CurrentProgramInfo.reset(MF);
+
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+index b185ff0f6..da5c490b8 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+@@ -19,6 +19,7 @@
+ #include "R600RegisterInfo.h"
+ #include "SIISelLowering.h"
+ #include "SIMachineFunctionInfo.h"
++#include "AMDGPUISelFlyMachineOp.h"
+ #include "llvm/Analysis/UniformityAnalysis.h"
+ #include "llvm/CodeGen/FunctionLoweringInfo.h"
+ #include "llvm/CodeGen/SelectionDAG.h"
+@@ -181,7 +182,13 @@ bool AMDGPUDAGToDAGISel::runOnMachineFunction(MachineFunction &MF) {
+   Subtarget = &MF.getSubtarget<GCNSubtarget>();
+   Subtarget->checkSubtargetFeatures(MF.getFunction());
+   Mode = SIModeRegisterDefaults(MF.getFunction(), *Subtarget);
+-  return SelectionDAGISel::runOnMachineFunction(MF);
++  // Before any DAG is built: a malformed llvm.amdgcn.fly.mir.* call must not
++  // reach the type legalizer.
++  bool Finish = AMDGPU::validateFlyMachineOps(MF.getFunction(), *Subtarget);
++  bool Changed = SelectionDAGISel::runOnMachineFunction(MF);
++  if (Finish)
++    AMDGPU::finishFlyMachineOps(MF, *Subtarget);
++  return Changed;
+ }
+
+ bool AMDGPUDAGToDAGISel::fp16SrcZerosHighBits(unsigned Opc) const {
+@@ -378,6 +385,9 @@ bool AMDGPUDAGToDAGISel::widenRegionLoad16(SDNode *N) const {
+ }
+
+ void AMDGPUDAGToDAGISel::PreprocessISelDAG() {
++  // The DAG of a new block: forget the nodes of named instructions selected
++  // in the previous one.
++  AMDGPU::resetFlyMachineNodes();
+   SelectionDAG::allnodes_iterator Position = CurDAG->allnodes_end();
+
+   bool MadeChange = false;
+@@ -723,6 +733,11 @@ void AMDGPUDAGToDAGISel::Select(SDNode *N) {
+     return;   // Already selected.
+   }
+
++  if (MachineSDNode *MI = AMDGPU::selectFlyMachineOp(N, *CurDAG, *Subtarget)) {
++    ReplaceNode(N, MI);
++    return;
++  }
++
+   // isa<MemSDNode> almost works but is slightly too permissive for some DS
+   // intrinsics.
+   if (Opc == ISD::LOAD || Opc == ISD::STORE || isa<AtomicSDNode>(N)) {
+@@ -2889,6 +2904,11 @@ bool AMDGPUDAGToDAGISel::isCBranchSCC(const SDNode *N) const {
+   if (Cond.getOpcode() == ISD::CopyToReg)
+     Cond = Cond.getOperand(2);
+
++  // The SCC a named instruction writes (llvm.amdgcn.fly.mir.*, S_CMP_LG_U32),
++  // taken as a result: one bit for the wave, already in SCC.
++  if (AMDGPU::isFlyMachineOpSCCResult(Cond, *Subtarget))
++    return true;
++
+   if (Cond.getOpcode() != ISD::SETCC || !Cond.hasOneUse())
+     return false;
+
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+new file mode 100644
+index 000000000..1cd005759
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
+@@ -0,0 +1,1911 @@
++//===- AMDGPUISelFlyMachineOp.cpp - Named machine-instruction ops ---------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++/// \file
++/// Selection of the llvm.amdgcn.fly.mir.* intrinsics (FlyDSL extension).
++///
++/// A call names one code generation instruction and passes its explicit use
++/// operands. It is selected to exactly that instruction: register operands
++/// become virtual registers and implicit operands come from the instruction
++/// description, so shrinking, folding, scheduling, register allocation, hazard
++/// padding and wait insertion treat it like an instruction a pattern selected.
++///
++/// Nothing malformed may get as far as the assembler, so a call is checked
++/// twice. validateFlyMachineOps() runs on the IR before any DAG exists and
++/// checks what the IR shows: the name, the subtarget, the operand and result
++/// counts, that each type fits the register class of its operand, and that a
++/// constant fits the immediate field it is for where the width of the field is
++/// known here. It has to be that early because the type legalizer aborts on an
++/// intrinsic operand of an illegal type. selectFlyMachineOp() then checks what
++/// only the DAG knows: a per-lane value must not feed a scalar register
++/// operand, because the copy that would be inserted makes a later pass replace
++/// the instruction.
++///
++/// The name argument is a metadata string, or a node of that string and
++/// property strings: !{!"NAME", !"keep", !"scc"}.
++///
++/// SCC and VCC. An instruction that reads one of them implicitly takes its
++/// value as one more call argument, after the explicit operands, and the
++/// property "scc" or "vcc" says which register the argument is for; an
++/// instruction that writes SCC or VCC implicitly gives it as one more result
++/// if the call has one. Selection copies the value into the register right in
++/// front of the reader. finishFlyMachineOps() removes that copy where the
++/// register already holds the value: the value is the implicit result of an
++/// earlier instruction of the block and nothing in between writes the
++/// register (S_ADD_U32 then S_ADDC_U32, a compare then S_CSELECT_B32 or
++/// V_CNDMASK_B32_e32), or the value is the result of a named instruction that
++/// can have the register as its destination, which then writes it directly
++/// (V_CMP_*_e64 into VCC). Where neither holds the copy stays and becomes an
++/// instruction, which an instruction that is kept as written does not allow.
++///
++/// A buffer resource is passed as the ptr addrspace(8) it is where the
++/// instruction takes the four scalar registers of one.
++///
++/// Memory. A load or store gets a memory operand with an unknown pointer, so
++/// alias queries are conservative. A call of an LDS instruction can carry
++/// !alias.scope and !noalias like a load or a buffer intrinsic: its memory
++/// operand then has those scopes and a placeholder pointer, so that alias
++/// queries are answered from the scopes alone, and a load into LDS is waited
++/// for only by an LDS access that may alias it by its scopes or that has
++/// none.
++///
++/// Branches, calls, pseudos and implicit M0 reads are unsupported.
++///
++/// Kept as written. An instruction named like any other is still an ordinary
++/// instruction afterwards: it is shrunk, commuted, gets constants folded in,
++/// is merged with an identical one or with a neighbouring LDS access. A call
++/// whose name argument is the node !{!"NAME", !"keep"} asks for the
++/// instruction exactly as written. Its constants are emitted as immediates at
++/// selection instead of being materialized and folded, and the instruction
++/// carries a mark (SIInstrInfo::isKeptAsWritten) that the rewriting passes
++/// test before they touch it. Where the written form is not an encoding the
++/// target has, the call is rejected: nothing repairs it behind the author's
++/// back. One thing is not fenced, dead instruction elimination, so an
++/// instruction that is gone at emission is reported. A call with no result is
++/// the exception: nothing can read a result of its instruction, so "nothing
++/// reads it" says nothing about it, and it is not removed as dead
++/// (SIInstrInfo::shouldEraseDead). Where the description of its instruction
++/// names no effect either (a delay, a pad), the call is kept as written
++/// without "keep": it would be removed wherever it stands otherwise, and its
++/// author wrote it to be in the code.
++//===----------------------------------------------------------------------===//
++
++#include "AMDGPUISelFlyMachineOp.h"
++#include "GCNSubtarget.h"
++#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
++#include "SIInstrInfo.h"
++#include "SIRegisterInfo.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/STLExtras.h"
++#include "llvm/ADT/StringExtras.h"
++#include "llvm/ADT/StringMap.h"
++#include "llvm/CodeGen/MachineFunction.h"
++#include "llvm/CodeGen/MachineInstrBuilder.h"
++#include "llvm/CodeGen/MachineMemOperand.h"
++#include "llvm/CodeGen/SelectionDAG.h"
++#include "llvm/CodeGen/SelectionDAGNodes.h"
++#include "llvm/CodeGen/TargetOpcodes.h"
++#include "llvm/IR/DiagnosticInfo.h"
++#include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/InstIterator.h"
++#include "llvm/IR/IntrinsicInst.h"
++#include "llvm/IR/IntrinsicsAMDGPU.h"
++#include "llvm/IR/MemoryModelRelaxationAnnotations.h"
++#include "llvm/IR/Metadata.h"
++#include "llvm/MC/MCContext.h"
++#include "llvm/Support/AMDGPUAddrSpace.h"
++#include "llvm/Support/CommandLine.h"
++#include "llvm/Support/raw_ostream.h"
++
++using namespace llvm;
++
++// The generated check of an opcode against the subtarget features that its
++// predicates require; nothing else in the target instantiates it.
++namespace llvm::AMDGPU_MC {
++bool isOpcodeAvailable(unsigned Opcode, const FeatureBitset &Features);
++} // namespace llvm::AMDGPU_MC
++#define GET_AVAILABLE_OPCODE_CHECKER
++#include "AMDGPUGenInstrInfo.inc"
++
++static cl::opt<bool> EnableFlyMachineOp(
++    "amdgpu-fly-machine-op",
++    cl::desc("Select llvm.amdgcn.fly.mir.* calls to the machine instruction "
++             "they name; when off, such a call is an error"),
++    cl::init(false), cl::Hidden);
++
++namespace {
++
++/// Result count and chaining of one of the intrinsics.
++struct Flavour {
++  unsigned NumResults;
++  bool SideEffects;
++};
++
++/// A named instruction, resolved on one subtarget.
++struct NamedInst {
++  unsigned Opc = 0;
++  const MCInstrDesc *Desc = nullptr;
++  /// Operand indices of the immediates that are 0 when a call leaves them out.
++  SmallVector<unsigned, 5> Defaulted;
++  /// The registers among SCC and VCC that the instruction reads
++  /// implicitly, in the order of its description. A call passes a value for
++  /// each of them after the explicit operands.
++  SmallVector<MCPhysReg, 2> ImplicitUses;
++  /// The registers among SCC and VCC that the instruction writes implicitly
++  /// and a call can take as further results. Results beyond the explicit
++  /// definitions are the implicit ones in the order of the description, so
++  /// these are its leading ones.
++  SmallVector<MCPhysReg, 2> ImplicitDefs;
++
++  /// Number of explicit use operands.
++  unsigned numUses() const {
++    return Desc->getNumOperands() - Desc->getNumDefs();
++  }
++};
++
++/// The first argument of a call: the instruction name and the properties
++/// behind it.
++struct NameArg {
++  StringRef Name;
++  /// "keep": the instruction is kept as written.
++  bool Keep = false;
++  /// "scc", "vcc": the registers whose values the call passes behind the
++  /// operands, in the order of those arguments.
++  SmallVector<MCPhysReg, 2> Reads;
++  /// The alias scopes of the access and the scopes it does not alias, which
++  /// validateFlyMachineOps() takes from the alias metadata of the call.
++  MDNode *Scope = nullptr;
++  MDNode *NoAlias = nullptr;
++  /// A property that is none of these, if there is one.
++  StringRef Unknown;
++};
++
++} // end anonymous namespace
++
++/// Prefix of the annotation that marks an instruction as kept as written; its
++/// suffix is the instruction name.
++static const char KeptTag[] = "fly-mir-keep";
++
++/// Prefix of the annotation on a named instruction that is not kept as
++/// written, in a function where a call connects SCC or VCC.
++/// finishFlyMachineOps() needs to tell the named instructions from those a
++/// pattern selected, and drops the annotation when it is done.
++static const char NamedTag[] = "fly-mir";
++
++/// Prefix of the annotation behind KeptTag on an instruction that was
++/// selected from a call with no result; its suffix is the instruction name.
++static const char NoResultTag[] = "fly-mir-no-result";
++
++/// Function attribute that says a call of the function passes the value of a
++/// register its instruction reads implicitly. Selection then marks every
++/// named instruction.
++static const char ConnectAttr[] = "amdgpu-fly-mir-connect";
++
++/// Whether \p Reg is a register a call can connect: pass a value for where an
++/// instruction reads it implicitly, or take as a result where an instruction
++/// writes it implicitly.
++static bool isConnectedReg(MCRegister Reg) {
++  return Reg == AMDGPU::SCC || Reg == AMDGPU::VCC;
++}
++
++/// Function attribute that lists the kept instructions selection emitted, so
++/// that emission can tell if one is gone.
++static const char KeptAttr[] = "amdgpu-fly-mir-kept";
++
++/// Whether a call of the flavour \p Fl of the instruction \p Desc is kept
++/// as written without "keep": it has no result, and the description names no
++/// effect, so it would be removed as dead wherever it stands.
++static bool isKeptWithoutWord(const Flavour &Fl, const MCInstrDesc &Desc) {
++  return !Fl.NumResults && !Desc.mayLoad() && !Desc.mayStore() &&
++         !Desc.hasUnmodeledSideEffects();
++}
++
++static std::optional<Flavour> getFlavour(unsigned IID) {
++  switch (IID) {
++  case Intrinsic::amdgcn_fly_mir:
++    return Flavour{1, false};
++  case Intrinsic::amdgcn_fly_mir2:
++    return Flavour{2, false};
++  case Intrinsic::amdgcn_fly_mir_se:
++    return Flavour{1, true};
++  case Intrinsic::amdgcn_fly_mir2_se:
++    return Flavour{2, true};
++  case Intrinsic::amdgcn_fly_mir_void:
++    return Flavour{0, true};
++  default:
++    return std::nullopt;
++  }
++}
++
++/// Report a rejected call. The caller replaces what it rejected, so code
++/// generation goes on and one run reports every rejected call.
++static void reportRejected(const Function &F, const DebugLoc &Loc,
++                           const Twine &Why) {
++  std::string Msg = ("fly.mir: " + Why).str();
++  F.getContext().diagnose(DiagnosticInfoUnsupported(F, Msg, Loc, DS_Error));
++}
++
++/// Opcode of every instruction name. The names are the same on all subtargets.
++static const StringMap<unsigned> &getOpcodeNames(const SIInstrInfo &TII) {
++  static const StringMap<unsigned> Names = [&TII] {
++    StringMap<unsigned> Map;
++    for (unsigned Opc = 0, E = TII.getNumOpcodes(); Opc != E; ++Opc)
++      Map.try_emplace(TII.getName(Opc), Opc);
++    return Map;
++  }();
++  return Names;
++}
++
++/// What the first argument of a call says: the instruction name and its
++/// properties. The argument is a metadata string, or a node that holds one
++/// and then property strings; the name is empty for anything else.
++static NameArg parseNameArg(const Metadata *MD) {
++  NameArg Arg;
++  const auto *Node = dyn_cast<MDNode>(MD);
++  if (Node && Node->getNumOperands())
++    MD = Node->getOperand(0).get();
++  const auto *Str = dyn_cast_or_null<MDString>(MD);
++  if (!Str)
++    return Arg;
++  Arg.Name = Str->getString();
++  for (unsigned I = 1, E = Node ? Node->getNumOperands() : 0; I < E; ++I) {
++    Metadata *Op = Node->getOperand(I).get();
++    if (auto *AA = dyn_cast_or_null<MDNode>(Op)) {
++      // The alias scopes, as validateFlyMachineOps() appended them.
++      if (AA->getNumOperands() == 2) {
++        Arg.Scope = dyn_cast_or_null<MDNode>(AA->getOperand(0).get());
++        Arg.NoAlias = dyn_cast_or_null<MDNode>(AA->getOperand(1).get());
++      }
++      continue;
++    }
++    const auto *PropStr = dyn_cast_or_null<MDString>(Op);
++    StringRef Prop = PropStr ? PropStr->getString() : StringRef();
++    if (Prop == "keep")
++      Arg.Keep = true;
++    else if (Prop == "scc")
++      Arg.Reads.push_back(AMDGPU::SCC);
++    else if (Prop == "vcc")
++      Arg.Reads.push_back(AMDGPU::VCC);
++    else
++      Arg.Unknown = Prop.empty() ? StringRef("(not a string)") : Prop;
++  }
++  return Arg;
++}
++
++/// The property that a call uses to pass the value of \p Reg.
++static const char *readsProp(MCRegister Reg) {
++  return Reg == AMDGPU::SCC ? "scc" : "vcc";
++}
++
++/// The name on a machine instruction that selection marked for a call, or an
++/// empty string: one with the "keep" property (\p Kept is set) or one that
++/// finishFlyMachineOps() has to look at. The mark is a memory model relaxation
++/// annotation, the one piece of per-instruction information that selection
++/// carries from a node to the instructions emitted for it. Other passes parse
++/// the annotation of an instruction as a whole before they look for the tags
++/// they know (SIMemoryLegalizer, on every memory access), so the mark is
++/// always a well-formed set of tags, built by MMRAMetadata: one tag with the
++/// name and an optional tag for a call with no results.
++static StringRef getMarkedName(const MachineInstr &MI, bool &Kept) {
++  MDNode *MD = MI.getMMRAMetadata();
++  if (!MD)
++    return {};
++  for (const auto &[Prefix, Suffix] : MMRAMetadata(MD)) {
++    if (Prefix != KeptTag && Prefix != NamedTag)
++      continue;
++    Kept = Prefix == KeptTag;
++    return Suffix;
++  }
++  return {};
++}
++
++/// The name on a machine instruction that was selected from a call with the
++/// "keep" property, or an empty string.
++static StringRef getKeptName(const MachineInstr &MI) {
++  bool Kept = false;
++  StringRef Name = getMarkedName(MI, Kept);
++  return Kept ? Name : StringRef();
++}
++
++/// Why \p Opc cannot be named on \p ST, or an empty string if it can.
++static std::string getUnavailableReason(unsigned Opc, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  const MCInstrDesc &Desc = TII.get(Opc);
++
++  if (!isTargetSpecificOpcode(Opc))
++    return "is not an AMDGPU instruction";
++  if (Desc.isTerminator() || Desc.isBranch() || Desc.isReturn() ||
++      Desc.isCall() || Desc.isBarrier())
++    return "is a branch, call, return or terminator";
++  if (Desc.isVariadic())
++    return "takes a variable number of operands";
++  if (SIInstrInfo::getNonSoftWaitcntOpcode(Opc) != Opc)
++    return "is a soft wait, which only the compiler inserts";
++
++  // Instructions are selected in their code generation form, which maps to a
++  // different opcode per encoding family. An opcode that maps to itself is
++  // either a pseudo that is expanded later or one of those encodings.
++  int MCOpc = TII.pseudoToMCOpcode(Opc);
++  if (MCOpc == static_cast<int>(Opc))
++    return Desc.isPseudo()
++               ? "is a pseudo with no encoding"
++               : "is an encoding, not a code generation instruction";
++  // An encoding for the family of the subtarget does not make the instruction
++  // available: the predicates of that encoding decide (V_CVT_PK_BF16_F32 has a
++  // GFX9 encoding, but of the GFX9 targets only gfx950 has the instruction).
++  if (MCOpc == -1 || !AMDGPU_MC::isOpcodeAvailable(MCOpc, ST.getFeatureBits()))
++    return ("is not available on " + ST.getCPU()).str();
++
++  // EXEC and MODE are whatever they are where the instruction stands. A call
++  // passes the value of SCC or VCC.
++  static const MCPhysReg SuppliedUses[] = {AMDGPU::EXEC, AMDGPU::EXEC_LO,
++                                           AMDGPU::EXEC_HI, AMDGPU::MODE};
++  for (MCPhysReg Reg : Desc.implicit_uses()) {
++    if (is_contained(SuppliedUses, Reg))
++      continue;
++    if (!isConnectedReg(Reg))
++      return ("reads " + Twine(TRI.getName(Reg)) +
++              " implicitly, which a call cannot supply")
++          .str();
++  }
++
++  static const MCPhysReg DeadDefs[] = {AMDGPU::SCC, AMDGPU::VCC, AMDGPU::VCC_LO,
++                                       AMDGPU::VCC_HI};
++  for (MCPhysReg Reg : Desc.implicit_defs())
++    if (!is_contained(DeadDefs, Reg))
++      return ("writes " + Twine(TRI.getName(Reg)) + " implicitly").str();
++
++  return {};
++}
++
++/// The immediates that are 0 when a call leaves them out, and how a message
++/// shows them.
++static const std::pair<AMDGPU::OpName, const char *> DefaultedNames[] = {
++    {AMDGPU::OpName::src0_modifiers, "src0_modifiers=0"},
++    {AMDGPU::OpName::src1_modifiers, "src1_modifiers=0"},
++    {AMDGPU::OpName::src2_modifiers, "src2_modifiers=0"},
++    {AMDGPU::OpName::clamp, "clamp=0"},
++    {AMDGPU::OpName::omod, "omod=0"}};
++
++/// Resolve \p Name on \p ST into \p Inst. Returns the error text on failure.
++static std::string resolveInst(StringRef Name, const GCNSubtarget &ST,
++                               NamedInst &Inst) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const StringMap<unsigned> &Names = getOpcodeNames(TII);
++  auto It = Names.find(Name);
++  if (It == Names.end()) {
++    std::string Msg = ("unknown machine instruction '" + Name + "'").str();
++    // The usual slip is leaving the form out of the name.
++    SmallVector<std::string, 4> Forms;
++    for (StringRef Suffix : {"_e32", "_e64", "_sdwa", "_dpp"})
++      if (Names.contains((Name + Suffix).str()))
++        Forms.push_back((Name + Suffix).str());
++    if (!Forms.empty())
++      Msg += "; the name includes the form: " + join(Forms, ", ");
++    return Msg;
++  }
++
++  std::string Reason = getUnavailableReason(It->second, ST);
++  if (!Reason.empty()) {
++    std::string Msg = ("'" + Name + "' " + Reason).str();
++    // GFX9 and later have their own form of the LDS instructions.
++    auto GFX9 = Names.find((Name + "_gfx9").str());
++    if (GFX9 != Names.end() && getUnavailableReason(GFX9->second, ST).empty())
++      Msg += ("; '" + Name + "_gfx9' is available").str();
++    return Msg;
++  }
++
++  Inst.Opc = It->second;
++  Inst.Desc = &TII.get(Inst.Opc);
++  Inst.Defaulted.clear();
++  for (const auto &Defaulted : DefaultedNames) {
++    int Idx = AMDGPU::getNamedOperandIdx(Inst.Opc, Defaulted.first);
++    if (Idx >= 0)
++      Inst.Defaulted.push_back(Idx);
++  }
++
++  Inst.ImplicitUses.clear();
++  for (MCPhysReg Reg : Inst.Desc->implicit_uses())
++    if (isConnectedReg(Reg))
++      Inst.ImplicitUses.push_back(Reg);
++  Inst.ImplicitDefs.clear();
++  for (MCPhysReg Reg : Inst.Desc->implicit_defs()) {
++    if (!isConnectedReg(Reg))
++      break;
++    Inst.ImplicitDefs.push_back(Reg);
++  }
++  return {};
++}
++
++/// Whether a value of type \p VT can be an operand of class \p RC as it is.
++static bool fitsRegClass(MVT VT, const TargetRegisterClass &RC,
++                         const GCNSubtarget &ST) {
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  unsigned RegBits = TRI.getRegSizeInBits(RC);
++  // An i1 is a lane mask: one bit per lane of the wave, in scalar registers.
++  if (VT == MVT::i1)
++    return SIRegisterInfo::isSGPRClass(&RC) && RegBits == ST.getWavefrontSize();
++  unsigned Bits = VT.getSizeInBits();
++  return Bits == RegBits || (Bits < RegBits && TRI.isTypeLegalForClass(RC, VT));
++}
++
++static std::string typeName(const Type *Ty) {
++  std::string Str;
++  raw_string_ostream OS(Str);
++  Ty->print(OS);
++  return Str;
++}
++
++/// The names of \p Regs, separated by commas.
++static std::string regNames(ArrayRef<MCPhysReg> Regs, const GCNSubtarget &ST) {
++  std::string Str;
++  for (MCPhysReg Reg : Regs)
++    Str += (Str.empty() ? "" : ", ") +
++           std::string(ST.getRegisterInfo()->getName(Reg));
++  return Str;
++}
++
++/// Whether \p Ty is a buffer resource pointer and \p RC the four scalar
++/// registers that hold one. Such an operand is passed as the pointer.
++static bool isBufferResource(const Type *Ty, const TargetRegisterClass &RC,
++                             const GCNSubtarget &ST) {
++  const auto *PtrTy = dyn_cast<PointerType>(Ty);
++  return PtrTy && PtrTy->getAddressSpace() == AMDGPUAS::BUFFER_RESOURCE &&
++         SIRegisterInfo::isSGPRClass(&RC) &&
++         ST.getRegisterInfo()->getRegSizeInBits(RC) == 128;
++}
++
++/// The operands of \p Inst as a call passes them: for each explicit use the
++/// register class of a register, "imm" for an immediate field, or the name of
++/// an immediate that may be left out.
++static std::string describeOperands(const NamedInst &Inst,
++                                    const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  const MCInstrDesc &Desc = *Inst.Desc;
++  std::string Str = "(";
++  for (unsigned OpIdx = Desc.getNumDefs(), E = Desc.getNumOperands();
++       OpIdx != E; ++OpIdx) {
++    if (OpIdx != Desc.getNumDefs())
++      Str += ", ";
++    const char *Defaulted = nullptr;
++    for (const auto &[OpName, Text] : DefaultedNames)
++      if (AMDGPU::getNamedOperandIdx(Inst.Opc, OpName) ==
++          static_cast<int>(OpIdx))
++        Defaulted = Text;
++    if (Defaulted)
++      Str += Defaulted;
++    else if (const TargetRegisterClass *RC = TII.getRegClass(Desc, OpIdx))
++      Str += TRI.getRegClassName(RC);
++    else
++      Str += "imm";
++  }
++  return Str + ")";
++}
++
++/// Check that a value of type \p Ty can be \p What ("operand 2", "result 1")
++/// of class \p RC. Returns the error text on failure.
++static std::string checkRegType(const Type *Ty, const TargetRegisterClass &RC,
++                                const Twine &What, StringRef Name,
++                                const DataLayout &DL, const GCNSubtarget &ST) {
++  const SITargetLowering &TLI = *ST.getTargetLowering();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  EVT VT = TLI.getValueType(DL, const_cast<Type *>(Ty), /*AllowUnknown=*/true);
++  if (VT.isSimple() && TLI.isTypeLegal(VT) &&
++      fitsRegClass(VT.getSimpleVT(), RC, ST))
++    return {};
++  return (What + " of '" + Name + "' is a " +
++          Twine(TRI.getRegSizeInBits(RC).getFixedValue()) +
++          "-bit register of class " + TRI.getRegClassName(&RC) + ", got " +
++          typeName(Ty))
++      .str();
++}
++
++/// Check the value of an immediate field whose width is known here. One that
++/// does not fit would be truncated when the instruction is printed or encoded,
++/// without a diagnostic. Returns the error text on failure; a field that is
++/// not listed is not checked.
++static std::string checkImmRange(const NamedInst &Inst, unsigned OpIdx,
++                                 const APInt &Imm, const Twine &What,
++                                 StringRef Name, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const MCInstrDesc &Desc = *Inst.Desc;
++  auto IsField = [&](AMDGPU::OpName OpName) {
++    return AMDGPU::getNamedOperandIdx(Inst.Opc, OpName) ==
++           static_cast<int>(OpIdx);
++  };
++  auto Reject = [&](const Twine &Field) {
++    return (What + " of '" + Name + "' is the " + Field + ", got " +
++            toString(Imm, 10, /*Signed=*/true))
++        .str();
++  };
++
++  static const struct {
++    AMDGPU::OpName Name;
++    const char *Field;
++    unsigned Bits;
++  } Unsigned[] = {{AMDGPU::OpName::offset0, "8-bit field offset0", 8},
++                  {AMDGPU::OpName::offset1, "8-bit field offset1", 8},
++                  {AMDGPU::OpName::gds, "1-bit field gds", 1},
++                  {AMDGPU::OpName::clamp, "1-bit field clamp", 1},
++                  {AMDGPU::OpName::omod, "2-bit field omod", 2},
++                  {AMDGPU::OpName::dst_sel, "3-bit field dst_sel", 3},
++                  {AMDGPU::OpName::dst_unused, "2-bit field dst_unused", 2},
++                  {AMDGPU::OpName::src0_sel, "3-bit field src0_sel", 3},
++                  {AMDGPU::OpName::src1_sel, "3-bit field src1_sel", 3},
++                  {AMDGPU::OpName::dpp_ctrl, "9-bit field dpp_ctrl", 9},
++                  {AMDGPU::OpName::row_mask, "4-bit field row_mask", 4},
++                  {AMDGPU::OpName::bank_mask, "4-bit field bank_mask", 4},
++                  {AMDGPU::OpName::bound_ctrl, "1-bit field bound_ctrl", 1},
++                  {AMDGPU::OpName::cbsz, "3-bit field cbsz", 3},
++                  {AMDGPU::OpName::abid, "4-bit field abid", 4},
++                  {AMDGPU::OpName::blgp, "3-bit field blgp", 3}};
++  for (const auto &F : Unsigned)
++    if (IsField(F.Name))
++      return Imm.getActiveBits() <= F.Bits ? std::string() : Reject(F.Field);
++
++  // The op_sel, op_sel_hi, neg_lo and neg_hi fields of a code generation
++  // instruction are not encoded: the encoding takes these bits from the
++  // source modifiers, and so do the printer and every pass. A value given
++  // there would be dropped without a diagnostic (for V_CVT_PK_FP8_F32_e64 the
++  // destination half is bit 3 of src0_modifiers, not op_sel).
++  static const struct {
++    AMDGPU::OpName Name;
++    const char *Field;
++    const char *Where;
++  } NotEncoded[] = {
++      {AMDGPU::OpName::op_sel, "op_sel",
++       "bit 2 (4) of srcN_modifiers selects the high half of source N, bit "
++       "3 (8) of src0_modifiers the high half of the destination"},
++      {AMDGPU::OpName::op_sel_hi, "op_sel_hi",
++       "it is bit 3 (8) of srcN_modifiers"},
++      {AMDGPU::OpName::neg_lo, "neg_lo", "it is bit 0 (1) of srcN_modifiers"},
++      {AMDGPU::OpName::neg_hi, "neg_hi", "it is bit 1 (2) of srcN_modifiers"}};
++  for (const auto &F : NotEncoded)
++    if (IsField(F.Name))
++      return Imm.isZero()
++                 ? std::string()
++                 : (What + " of '" + Name + "' is the " + F.Field +
++                    " field, which the instruction does not encode: give "
++                    "it in the source modifiers (" +
++                    F.Where + "), and 0 here; got " +
++                    toString(Imm, 10, /*Signed=*/true))
++                       .str();
++
++  if (IsField(AMDGPU::OpName::simm16))
++    return Imm.getActiveBits() <= 16 || Imm.getSignificantBits() <= 16
++               ? std::string()
++               : Reject("16-bit field simm16");
++
++  if (IsField(AMDGPU::OpName::offset)) {
++    if (SIInstrFlags::isDS(Desc))
++      return Imm.getActiveBits() <= 16 ? std::string()
++                                       : Reject("16-bit LDS offset");
++    if (Imm.getSignificantBits() > 64)
++      return Reject("memory offset");
++    int64_t Offset = Imm.getSExtValue();
++    if (SIInstrFlags::isBuffer(Desc))
++      return Offset >= 0 && isUInt<32>(Offset) &&
++                     TII.isLegalMUBUFImmOffset(Offset)
++                 ? std::string()
++                 : Reject("buffer offset field");
++    if (SIInstrFlags::isFLAT(Desc)) {
++      bool Scratch = SIInstrFlags::isFlatScratch(Desc);
++      bool Global = SIInstrFlags::isFlatGlobal(Desc);
++      AMDGPU::FlatAddrSpace Variant =
++          Scratch  ? AMDGPU::FlatAddrSpace::FlatScratch
++          : Global ? AMDGPU::FlatAddrSpace::FlatGlobal
++                   : AMDGPU::FlatAddrSpace::FLAT;
++      unsigned AS = Scratch  ? AMDGPUAS::PRIVATE_ADDRESS
++                    : Global ? AMDGPUAS::GLOBAL_ADDRESS
++                             : AMDGPUAS::FLAT_ADDRESS;
++      return Offset == 0 || TII.isLegalFLATOffset(Offset, AS, Variant)
++                 ? std::string()
++                 : Reject("flat offset field");
++    }
++  }
++  return {};
++}
++
++/// The immediate a constant is as a machine operand: an integer sign-extended
++/// (one bit: 0 or 1), a floating-point value as its bits, zero for any null
++/// value. Nothing for any other constant.
++static std::optional<int64_t> getImmOf(const Constant *C) {
++  if (const auto *CI = dyn_cast<ConstantInt>(C)) {
++    const APInt &Val = CI->getValue();
++    if (Val.getBitWidth() == 1)
++      return Val.getZExtValue();
++    if (Val.getSignificantBits() <= 64)
++      return Val.getSExtValue();
++    return std::nullopt;
++  }
++  if (const auto *CFP = dyn_cast<ConstantFP>(C)) {
++    APInt Bits = CFP->getValueAPF().bitcastToAPInt();
++    if (Bits.getBitWidth() <= 64)
++      return Bits.getSExtValue();
++    return std::nullopt;
++  }
++  if (C->isNullValue())
++    return 0;
++  return std::nullopt;
++}
++
++/// A constant in a register operand of an instruction that is kept as written
++/// is emitted as the immediate it is; nothing materializes it in a register
++/// and folds it later. Check that the encoding can hold it there. Returns the
++/// error text on failure.
++static std::string checkKeptConstant(const NamedInst &Inst, unsigned OpIdx,
++                                     const Value *Arg, StringRef What,
++                                     const GCNSubtarget &ST) {
++  const auto *C = dyn_cast<Constant>(Arg);
++  if (!C || isa<UndefValue>(C))
++    return {};
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const MCInstrDesc &Desc = *Inst.Desc;
++  std::optional<int64_t> Imm = getImmOf(C);
++  if (Imm && TII.isImmOperandLegal(Desc, OpIdx, *Imm))
++    return {};
++
++  std::string Text;
++  raw_string_ostream OS(Text);
++  C->printAsOperand(OS, /*PrintType=*/true);
++  uint8_t OpType = Desc.operands()[OpIdx].OperandType;
++  bool TakesInline = TII.getRegisterInfo().opCanUseInlineConstant(OpType);
++  return (What + " of '" + TII.getName(Inst.Opc) +
++          "' is kept as written and cannot be the constant " + Text +
++          ": in this encoding the operand takes a register" +
++          (TakesInline ? " or an inline constant" : ""))
++      .str();
++}
++
++/// Whether \p MD, a list of alias scopes on an instruction of \p F, has a
++/// scope that the author of the function gave. The others are the scopes
++/// kernel-argument lowering makes for the noalias pointer arguments: it puts
++/// them on every instruction that may access memory, which a call of a
++/// side-effect flavour is whatever its instruction does. They are in the one
++/// domain that lowering creates, which it names after the function.
++static bool hasAuthorScope(const MDNode *MD, const Function &F) {
++  if (!MD)
++    return false;
++  return any_of(MD->operands(), [&](const MDOperand &Op) {
++    const auto *Scope = dyn_cast<MDNode>(Op);
++    const auto *Domain = Scope && Scope->getNumOperands() > 1
++                             ? dyn_cast<MDNode>(Scope->getOperand(1))
++                             : nullptr;
++    // A domain is {itself, whether its scopes are disjoint, description}.
++    const auto *Name = Domain && Domain->getNumOperands() > 2
++                           ? dyn_cast<MDString>(Domain->getOperand(2))
++                           : nullptr;
++    return !Name || Name->getString() != F.getName();
++  });
++}
++
++/// Check one call against the instruction it names. Returns the error text,
++/// or an empty string if the call can be selected; \p Connects then says
++/// whether the call passes the value of a register its instruction reads
++/// implicitly, \p TakesVCC whether it takes the VCC its instruction writes
++/// implicitly as a result, and \p TakesScopes whether its instruction is one
++/// that alias scopes are for.
++static std::string checkCall(const IntrinsicInst &II, const GCNSubtarget &ST,
++                             bool &Connects, bool &TakesVCC,
++                             bool &TakesScopes) {
++  Connects = false;
++  TakesVCC = false;
++  TakesScopes = false;
++  if (!EnableFlyMachineOp)
++    return "machine-instruction ops are disabled; enable them with "
++           "-amdgpu-fly-machine-op";
++
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SITargetLowering &TLI = *ST.getTargetLowering();
++  const DataLayout &DL = II.getDataLayout();
++  Flavour Fl = *getFlavour(II.getIntrinsicID());
++
++  NameArg NameAndKeep =
++      parseNameArg(cast<MetadataAsValue>(II.getArgOperand(0))->getMetadata());
++  StringRef Name = NameAndKeep.Name;
++  if (Name.empty())
++    return "the first argument must be a metadata string that names an "
++           "instruction, or a node of that string and property strings";
++  if (!NameAndKeep.Unknown.empty())
++    return ("unknown property '" + NameAndKeep.Unknown + "' behind the name '" +
++            Name +
++            "': expected \"keep\", \"scc\" or \"vcc\"")
++        .str();
++
++  NamedInst Inst;
++  if (std::string Err = resolveInst(Name, ST, Inst); !Err.empty())
++    return Err;
++  const MCInstrDesc &Desc = *Inst.Desc;
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++
++  // A result beyond the explicit definitions takes a status register that the
++  // instruction writes implicitly.
++  unsigned NumDefs = Desc.getNumDefs();
++  if (Fl.NumResults < NumDefs ||
++      Fl.NumResults > NumDefs + Inst.ImplicitDefs.size()) {
++    std::string Msg =
++        ("'" + Name + "' defines " + Twine(NumDefs) + " register(s)").str();
++    if (!Inst.ImplicitDefs.empty())
++      Msg += " and writes " + regNames(Inst.ImplicitDefs, ST) +
++             ", which a further result can take";
++    return Msg +
++           (", the call has " + Twine(Fl.NumResults) + " result(s)").str();
++  }
++
++  if (!Fl.SideEffects &&
++      (Desc.mayLoad() || Desc.mayStore() || Desc.hasUnmodeledSideEffects()))
++    return ("'" + Name +
++            "' loads, stores or has side effects: call it through the "
++            "side-effect flavour (llvm.amdgcn.fly.mir.se, .mir2.se or .mir.void)")
++        .str();
++
++  NameAndKeep.Keep |= isKeptWithoutWord(Fl, Desc);
++
++  // The plain flavour may be merged with an identical call or removed before
++  // selection, which is what "keep" rules out.
++  if (NameAndKeep.Keep && !Fl.SideEffects)
++    return ("'" + Name +
++            "' is to be kept as written: call it through the side-effect "
++            "flavour (llvm.amdgcn.fly.mir.se, .mir2.se or .mir.void)")
++        .str();
++
++  // The explicit operands. The value of a register among SCC and VCC that
++  // the instruction reads implicitly follows them and is named by a property;
++  // a value that no property names counts as an operand.
++  ArrayRef<MCPhysReg> Named = NameAndKeep.Reads;
++  for (unsigned I = 0, E = Named.size(); I != E; ++I) {
++    if (!is_contained(Inst.ImplicitUses, Named[I]))
++      return ("'" + Name + "' does not read " + TRI.getName(Named[I]) +
++              " implicitly, but " + readsProp(Named[I]) +
++              "= passes a value for it")
++          .str();
++    if (is_contained(Named.take_front(I), Named[I]))
++      return ("'" + Name + "' is given " + readsProp(Named[I]) + "= twice")
++          .str();
++  }
++  // What a call has to add to pass the registers it does not name.
++  auto Unnamed = [&](const char *Sep) {
++    std::string Str;
++    for (MCPhysReg Reg : Inst.ImplicitUses)
++      if (!is_contained(Named, Reg))
++        Str += (Sep + Twine("it reads ") + TRI.getName(Reg) +
++                " implicitly: pass the value as " + readsProp(Reg) + "=")
++                   .str();
++    return Str;
++  };
++  unsigned NumArgs = II.arg_size() - 1;
++  unsigned NumNamed = Named.size();
++  unsigned NumUses = Inst.numUses();
++  unsigned NumRequired = NumUses - Inst.Defaulted.size();
++  unsigned NumGiven = NumArgs < NumNamed ? 0 : NumArgs - NumNamed;
++  if (NumArgs < NumNamed || (NumGiven != NumUses && NumGiven != NumRequired)) {
++    std::string Msg =
++        ("'" + Name + "' takes " + Twine(NumUses) + " operand(s)").str();
++    if (NumRequired != NumUses)
++      Msg += (", or " + Twine(NumRequired) +
++              " without its modifier, clamp and omod immediates")
++                 .str();
++    return Msg +
++           (", got " + Twine(NumGiven) + "; its operands are " +
++            describeOperands(Inst, ST))
++               .str() +
++           Unnamed("; ");
++  }
++  if (std::string Missing = Unnamed(""); !Missing.empty())
++    return ("'" + Name + "': " + Missing).str();
++  bool FillDefaults = NumGiven != NumUses;
++  Connects = NumNamed != 0;
++
++  // Alias scopes are for an access of LDS. Only what the author gave is
++  // judged: the scopes of kernel-argument lowering say nothing about LDS, and
++  // on an instruction that takes no scopes they are left out
++  // (validateFlyMachineOps()).
++  TakesScopes = SIInstrFlags::isDS(Desc);
++  const Function &Fn = *II.getFunction();
++  if (!TakesScopes &&
++      (hasAuthorScope(II.getMetadata(LLVMContext::MD_alias_scope), Fn) ||
++       hasAuthorScope(II.getMetadata(LLVMContext::MD_noalias), Fn)))
++    return ("'" + Name +
++            "' takes no alias scopes: they are for an instruction that "
++            "reads or writes LDS")
++        .str();
++
++  for (unsigned I = 0; I != Fl.NumResults; ++I) {
++    const Type *Ty = Fl.NumResults == 1 ? II.getType()
++                                        : II.getType()->getStructElementType(I);
++    if (I >= NumDefs) {
++      MCPhysReg Reg = Inst.ImplicitDefs[I - NumDefs];
++      if (!Ty->isIntegerTy(1))
++        return ("result " + Twine(I + 1) + " of '" + Name + "' is " +
++                ST.getRegisterInfo()->getName(Reg) +
++                ", which is one bit (i1), got " + typeName(Ty))
++            .str();
++      TakesVCC |= Reg == AMDGPU::VCC;
++      continue;
++    }
++    const TargetRegisterClass *RC = TII.getRegClass(Desc, I);
++    if (!RC)
++      return ("result " + Twine(I + 1) + " of '" + Name +
++              "' has no register class")
++          .str();
++    if (std::string Err =
++            checkRegType(Ty, *RC, "result " + Twine(I + 1), Name, DL, ST);
++        !Err.empty())
++      return Err;
++  }
++
++  // Operands are numbered as the call passes them, from 1, without the name.
++  unsigned ArgNo = 1;
++  for (unsigned OpIdx = Desc.getNumDefs(), E = Desc.getNumOperands();
++       OpIdx != E; ++OpIdx) {
++    if (FillDefaults && is_contained(Inst.Defaulted, OpIdx))
++      continue;
++    const Value *Arg = II.getArgOperand(ArgNo);
++    std::string What = ("operand " + Twine(ArgNo)).str();
++    ++ArgNo;
++
++    const TargetRegisterClass *RC = TII.getRegClass(Desc, OpIdx);
++    if (RC) {
++      // validateFlyMachineOps() turns a buffer resource pointer into the
++      // four words it is.
++      if (isBufferResource(Arg->getType(), *RC, ST))
++        continue;
++      if (std::string Err =
++              checkRegType(Arg->getType(), *RC, What, Name, DL, ST);
++          !Err.empty())
++        return Err;
++      if (NameAndKeep.Keep)
++        if (std::string Err = checkKeptConstant(Inst, OpIdx, Arg, What, ST);
++            !Err.empty())
++          return Err;
++      continue;
++    }
++
++    // An immediate field. Its type is not part of the instruction, but an
++    // illegal one would not survive type legalization as a call operand.
++    EVT VT = TLI.getValueType(DL, Arg->getType(), /*AllowUnknown=*/true);
++    if (!isa<ConstantInt, ConstantFP>(Arg) || !VT.isSimple() ||
++        !TLI.isTypeLegal(VT))
++      return (What + " of '" + Name +
++              "' is an immediate field and takes an integer or floating-point "
++              "constant of a legal type, got " +
++              typeName(Arg->getType()) + (isa<Constant>(Arg) ? "" : " value"))
++          .str();
++    if (const auto *CI = dyn_cast<ConstantInt>(Arg))
++      if (std::string Err =
++              checkImmRange(Inst, OpIdx, CI->getValue(), What, Name, ST);
++          !Err.empty())
++        return Err;
++  }
++
++  for (MCPhysReg Reg : Named) {
++    const Type *Ty = II.getArgOperand(ArgNo)->getType();
++    if (!Ty->isIntegerTy(1))
++      return (Twine(readsProp(Reg)) + "= of '" + Name + "' is the value of " +
++              TRI.getName(Reg) + ", which is one bit (i1), got " + typeName(Ty))
++          .str();
++    ++ArgNo;
++  }
++  return {};
++}
++
++bool AMDGPU::validateFlyMachineOps(Function &F, const GCNSubtarget &ST) {
++  LLVMContext &Ctx = F.getContext();
++  SmallVector<IntrinsicInst *, 4> Invalid;
++  // One report per call site. A helper that is traced sixteen times leaves
++  // sixteen identical calls at one location, or at none without debug info.
++  struct Rejection {
++    DebugLoc Loc;
++    std::string Why;
++    unsigned Count;
++  };
++  SmallVector<Rejection, 4> Rejections;
++  bool Finish = false;
++  bool AnyConnects = false;
++  for (Instruction &I : instructions(F)) {
++    auto *II = dyn_cast<IntrinsicInst>(&I);
++    if (!II || !getFlavour(II->getIntrinsicID()))
++      continue;
++
++    bool Connects = false, TakesVCC = false, TakesScopes = false;
++    std::string Err = checkCall(*II, ST, Connects, TakesVCC, TakesScopes);
++    if (!Err.empty()) {
++      auto *Same = find_if(Rejections, [&](const Rejection &R) {
++        return R.Loc == II->getDebugLoc() && R.Why == Err;
++      });
++      if (Same != Rejections.end())
++        ++Same->Count;
++      else
++        Rejections.push_back({II->getDebugLoc(), Err, 1});
++      Invalid.push_back(II);
++      continue;
++    }
++
++    // The DAG builder only takes a metadata node.
++    Metadata *MD = cast<MetadataAsValue>(II->getArgOperand(0))->getMetadata();
++    if (isa<MDString>(MD))
++      II->setArgOperand(0, MetadataAsValue::get(Ctx, MDNode::get(Ctx, MD)));
++    NameArg Parsed = parseNameArg(MD);
++    NamedInst Inst;
++    Finish |= Connects || TakesVCC || Parsed.Keep ||
++              (resolveInst(Parsed.Name, ST, Inst).empty() &&
++               isKeptWithoutWord(*getFlavour(II->getIntrinsicID()),
++                                 *Inst.Desc));
++    // A VCC result may be read from VCC by a named instruction, which needs
++    // the mark that tells a named instruction from one a pattern selected.
++    AnyConnects |= Connects || TakesVCC;
++
++    // Selection sees the call as a node without its metadata: the alias
++    // scopes go into the name node, for the memory operand.
++    // An instruction that takes none has only the ones kernel-argument
++    // lowering put there (checkCall()), and its memory operand, if it has
++    // one, is not built from scopes.
++    // One that takes them gets them only where its author gave one: with
++    // the scopes of lowering alone it is selected as in a function without
++    // noalias arguments.
++    MDNode *Scope = II->getMetadata(LLVMContext::MD_alias_scope);
++    MDNode *NoAlias = II->getMetadata(LLVMContext::MD_noalias);
++    if (TakesScopes &&
++        (hasAuthorScope(Scope, F) || hasAuthorScope(NoAlias, F))) {
++      const auto *Node = cast<MDNode>(
++          cast<MetadataAsValue>(II->getArgOperand(0))->getMetadata());
++      SmallVector<Metadata *, 4> Ops(Node->op_begin(), Node->op_end());
++      Ops.push_back(MDNode::get(Ctx, {Scope, NoAlias}));
++      II->setArgOperand(0, MetadataAsValue::get(Ctx, MDNode::get(Ctx, Ops)));
++    }
++
++    // A buffer resource is passed as its pointer, which is 128 bits that no
++    // operand of a call can have. Pass the four words: the same bits, and what
++    // the lowering of the buffer intrinsics does with the pointer.
++    for (unsigned ArgNo = 1, E = II->arg_size(); ArgNo != E; ++ArgNo) {
++      Value *Arg = II->getArgOperand(ArgNo);
++      const auto *PtrTy = dyn_cast<PointerType>(Arg->getType());
++      if (!PtrTy || PtrTy->getAddressSpace() != AMDGPUAS::BUFFER_RESOURCE)
++        continue;
++      IRBuilder<> Builder(II);
++      Value *Bits = Builder.CreatePtrToInt(Arg, Builder.getInt128Ty());
++      II->setArgOperand(
++          ArgNo, Builder.CreateBitCast(
++                     Bits, FixedVectorType::get(Builder.getInt32Ty(), 4)));
++    }
++  }
++
++  if (AnyConnects)
++    F.addFnAttr(ConnectAttr);
++  for (const Rejection &R : Rejections)
++    reportRejected(F, R.Loc,
++                   R.Count == 1 ? R.Why
++                                : R.Why + " (" + utostr(R.Count) + " calls)");
++  for (IntrinsicInst *II : Invalid) {
++    if (!II->getType()->isVoidTy())
++      II->replaceAllUsesWith(PoisonValue::get(II->getType()));
++    II->eraseFromParent();
++  }
++  return Finish;
++}
++
++/// The memory operands of a named load or store: one, or none if the size of
++/// the access is not known. Without one the memory legalizer has to assume a
++/// sequentially consistent atomic access and adds cache control instructions,
++/// waits and cache policy bits; with a plain one it leaves the instruction as
++/// written. The pointer stays unknown.
++///
++/// For an instruction that is kept as written the operand is ordered
++/// (monotonic, single thread): the load/store optimizer then treats the
++/// instruction as a barrier instead of merging it with a neighbour, and for
++/// that scope the memory legalizer still has nothing to add.
++///
++/// With alias scopes from the call (\p Scope, \p NoAlias) the access of LDS
++/// carries those, and a pointer for alias queries to compare: a query with an
++/// unknown pointer answers "may alias" whatever the scopes say. The address is
++/// in a register, not in the IR, so the pointer is a placeholder of unknown
++/// provenance; the scopes then decide, and the author answers for them.
++static void createMemOperands(const NamedInst &Inst, MachineFunction &MF,
++                              const GCNSubtarget &ST, bool Keep, MDNode *Scope,
++                              MDNode *NoAlias,
++                              SmallVectorImpl<MachineMemOperand *> &MMOs) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  const MCInstrDesc &Desc = *Inst.Desc;
++
++  // The data register gives the size: the result of a load, else the stored
++  // value (two of them for the two-address LDS writes).
++  int DataIdx = -1;
++  if (Desc.mayLoad() && Desc.getNumDefs())
++    DataIdx = 0;
++  else if (Desc.mayStore())
++    for (AMDGPU::OpName OpName : {AMDGPU::OpName::vdata, AMDGPU::OpName::data0})
++      if (DataIdx < 0)
++        DataIdx = AMDGPU::getNamedOperandIdx(Inst.Opc, OpName);
++  const TargetRegisterClass *RC =
++      DataIdx >= 0 ? TII.getRegClass(Desc, DataIdx) : nullptr;
++  if (!RC && !Keep)
++    return;
++  uint64_t Size = RC ? TRI.getRegSizeInBits(*RC) / 8 : 0;
++  if (AMDGPU::getNamedOperandIdx(Inst.Opc, AMDGPU::OpName::data1) >= 0)
++    Size *= 2;
++
++  unsigned AS = AMDGPUAS::FLAT_ADDRESS;
++  if (SIInstrFlags::isDS(Desc))
++    AS = AMDGPUAS::LOCAL_ADDRESS;
++  else if (SIInstrFlags::isFlatScratch(Desc))
++    AS = AMDGPUAS::PRIVATE_ADDRESS;
++  else if (SIInstrFlags::isFlatGlobal(Desc) || SIInstrFlags::isBuffer(Desc))
++    AS = AMDGPUAS::GLOBAL_ADDRESS;
++  else if (SIInstrFlags::isSMRD(Desc))
++    AS = AMDGPUAS::CONSTANT_ADDRESS;
++
++  // An access of unknown size is not merged with a neighbour, and an ordered
++  // one never is.
++  LocationSize LocSize =
++      Size ? LocationSize::precise(Size) : LocationSize::beforeOrAfterPointer();
++  LLVMContext &Ctx = MF.getFunction().getContext();
++  auto Create = [&](unsigned AddrSpace, MachineMemOperand::Flags Flags,
++                    const AAMDNodes &AAInfo, unsigned Placeholder = 0) {
++    MachinePointerInfo PtrInfo(AddrSpace);
++    if (Placeholder)
++      PtrInfo = MachinePointerInfo(ConstantExpr::getIntToPtr(
++          ConstantInt::get(Type::getInt32Ty(Ctx), Placeholder),
++          PointerType::get(Ctx, AddrSpace)));
++    return MF.getMachineMemOperand(
++        PtrInfo, Flags, LocSize, Align(1), MMOMetadata(AAInfo),
++        Keep ? SyncScope::SingleThread : SyncScope::System,
++        Keep ? AtomicOrdering::Monotonic : AtomicOrdering::NotAtomic);
++  };
++  AAMDNodes Given;
++  Given.Scope = Scope;
++  Given.NoAlias = NoAlias;
++  bool HasGiven = Scope || NoAlias;
++
++  MachineMemOperand::Flags Flags = MachineMemOperand::MONone;
++  if (Desc.mayLoad())
++    Flags |= MachineMemOperand::MOLoad;
++  if (Desc.mayStore())
++    Flags |= MachineMemOperand::MOStore;
++  // A scalar load reads memory the kernel does not write (the kernel
++  // arguments, a constant table), as its address space says. Without that,
++  // wait insertion keeps the load's unknown pointer as an address a later
++  // store may overwrite while the load is in flight, and every store or LDS
++  // write behind it, whose pointer is just as unknown, waits for all scalar
++  // loads (s_waitcnt lgkmcnt(0)) until a store post-dominates the load. Only
++  // invariant, not dereferenceable: nothing may hoist or rematerialize it.
++  if (SIInstrFlags::isSMRD(Desc) && Desc.mayLoad() && !Desc.mayStore())
++    Flags |= MachineMemOperand::MOInvariant;
++  if (HasGiven && SIInstrFlags::isDS(Desc))
++    MMOs.push_back(Create(AS, Flags, Given, 2));
++  else
++    MMOs.push_back(Create(AS, Flags, AAMDNodes()));
++}
++
++/// The machine nodes selected on this thread for calls that were divergent,
++/// with their opcodes, in the DAG of the block being selected. A machine node
++/// is not a source of divergence of its own, so the DAG would compute its
++/// divergence from its operands alone (isFlyMachineOpSourceOfDivergence()
++/// answers for these). Cleared before each block (resetFlyMachineNodes()),
++/// because the DAG recycles the memory of its nodes; the opcode guards a node
++/// made at the address of one that was deleted in the same block.
++static DenseMap<const SDNode *, unsigned> &perLaneNodes() {
++  static thread_local DenseMap<const SDNode *, unsigned> Nodes;
++  return Nodes;
++}
++
++void AMDGPU::resetFlyMachineNodes() {
++  if (!perLaneNodes().empty())
++    perLaneNodes().clear();
++}
++
++/// The index of the intrinsic ID among the operands of \p N, an intrinsic
++/// node with a result.
++static std::optional<unsigned> getIntrinsicIDIdx(const SDNode *N) {
++  switch (N->getOpcode()) {
++  case ISD::INTRINSIC_WO_CHAIN:
++    return 0;
++  case ISD::INTRINSIC_W_CHAIN:
++    return 1;
++  default:
++    return std::nullopt;
++  }
++}
++
++/// The immediate a constant node is as a machine operand, as getImmOf().
++static std::optional<int64_t> getImmOf(SDValue V) {
++  if (const auto *C = dyn_cast<ConstantSDNode>(V)) {
++    const APInt &Val = C->getAPIntValue();
++    return Val.getBitWidth() == 1 ? static_cast<int64_t>(Val.getZExtValue())
++                                  : Val.getSExtValue();
++  }
++  if (const auto *CFP = dyn_cast<ConstantFPSDNode>(V))
++    return CFP->getValueAPF().bitcastToAPInt().getSExtValue();
++  if (ISD::isBuildVectorAllZeros(V.getNode()))
++    return 0;
++  return std::nullopt;
++}
++
++MachineSDNode *AMDGPU::selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
++                                          const GCNSubtarget &ST) {
++  unsigned NodeOpc = N->getOpcode();
++  if (NodeOpc != ISD::INTRINSIC_WO_CHAIN && NodeOpc != ISD::INTRINSIC_W_CHAIN &&
++      NodeOpc != ISD::INTRINSIC_VOID)
++    return nullptr;
++  bool HasChain = NodeOpc != ISD::INTRINSIC_WO_CHAIN;
++  unsigned IDIdx = HasChain ? 1 : 0;
++  std::optional<Flavour> Fl = getFlavour(N->getConstantOperandVal(IDIdx));
++  if (!Fl)
++    return nullptr;
++
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  SDLoc DL(N);
++
++  NameArg NameAndKeep =
++      parseNameArg(cast<MDNodeSDNode>(N->getOperand(IDIdx + 1))->getMD());
++  StringRef Name = NameAndKeep.Name;
++  bool Keep = NameAndKeep.Keep;
++  NamedInst Inst;
++  [[maybe_unused]] std::string Err = resolveInst(Name, ST, Inst);
++  assert(Err.empty() && "validateFlyMachineOps lets no unresolved name pass");
++  const MCInstrDesc &Desc = *Inst.Desc;
++  const Function &F = DAG.getMachineFunction().getFunction();
++
++  Keep |= isKeptWithoutWord(*Fl, Desc);
++
++  // An instruction none of whose results is used is removed after selection,
++  // whatever its flavour. Kept as written, that has to be said instead. The
++  // results are the explicit definitions and the status registers taken.
++  if (Keep && Fl->NumResults) {
++    bool AnyUsed = false;
++    for (unsigned I = 0; I != Fl->NumResults; ++I)
++      AnyUsed |= N->hasAnyUseOfValue(I);
++    if (!AnyUsed) {
++      reportRejected(F, DL.getDebugLoc(),
++                     "'" + Name +
++                         "' is kept as written, but no result of it is used "
++                         "and the instruction would be removed");
++      Keep = false;
++    }
++  }
++
++  unsigned ArgNo = IDIdx + 2;
++  unsigned ArgEnd = N->getNumOperands();
++  SDValue Glue;
++  if (N->getOperand(ArgEnd - 1).getValueType() == MVT::Glue)
++    Glue = N->getOperand(--ArgEnd);
++  // The values of the registers that the name node lists come last.
++  ArrayRef<MCPhysReg> Named = NameAndKeep.Reads;
++  unsigned NumNamed = Named.size();
++  bool FillDefaults = ArgEnd - ArgNo != Inst.numUses() + NumNamed;
++  assert((!FillDefaults || ArgEnd - ArgNo == Inst.numUses() + NumNamed -
++                                                 Inst.Defaulted.size()) &&
++         "validateFlyMachineOps lets no wrong operand count pass");
++
++  SmallVector<SDValue, 8> Ops;
++  for (unsigned OpIdx = Desc.getNumDefs(), E = Desc.getNumOperands();
++       OpIdx != E; ++OpIdx) {
++    if (FillDefaults && is_contained(Inst.Defaulted, OpIdx)) {
++      Ops.push_back(DAG.getTargetConstant(0, DL, MVT::i32));
++      continue;
++    }
++    SDValue Arg = N->getOperand(ArgNo);
++    unsigned Pos = ArgNo - (IDIdx + 1);
++    ++ArgNo;
++
++    const TargetRegisterClass *RC = TII.getRegClass(Desc, OpIdx);
++    if (!RC) {
++      if (const auto *C = dyn_cast<ConstantSDNode>(Arg)) {
++        // A one-bit field is 0 or 1, not the sign-extended -1.
++        if (Arg.getValueType() == MVT::i1)
++          Ops.push_back(DAG.getTargetConstant(C->getZExtValue(), DL, MVT::i32));
++        else
++          Ops.push_back(DAG.getTargetConstant(C->getAPIntValue(), DL,
++                                              Arg.getValueType()));
++      } else {
++        const APInt Bits =
++            cast<ConstantFPSDNode>(Arg)->getValueAPF().bitcastToAPInt();
++        Ops.push_back(DAG.getTargetConstant(
++            Bits, DL, MVT::getIntegerVT(Bits.getBitWidth())));
++      }
++      continue;
++    }
++
++    // Kept as written, a constant is the immediate the author put there.
++    // validateFlyMachineOps checked that the encoding can hold it.
++    if (Keep) {
++      if (std::optional<int64_t> Imm = getImmOf(Arg)) {
++        Ops.push_back(DAG.getSignedTargetConstant(*Imm, DL, MVT::i64));
++        continue;
++      }
++    }
++
++    // A per-lane value in a scalar register operand would get a copy from a
++    // vector register, and SIFixSGPRCopies resolves such a copy by replacing
++    // the instruction with its vector form or by reading the first lane:
++    // neither is the instruction that was named. A lane mask is exempt, it
++    // lives in scalar registers by construction.
++    if (SIRegisterInfo::isSGPRClass(RC) && Arg.getValueType() != MVT::i1 &&
++        Arg->isDivergent()) {
++      reportRejected(F, DL.getDebugLoc(),
++                     "operand " + Twine(Pos) + " of '" + Name +
++                         "' is a scalar register of class " +
++                         ST.getRegisterInfo()->getRegClassName(RC) +
++                         ", got a per-lane value");
++      Arg = SDValue(DAG.getMachineNode(TargetOpcode::IMPLICIT_DEF, DL,
++                                       Arg.getValueType()),
++                    0);
++    }
++    // A per-lane value put together from words by a two-word insertion or a
++    // pair is selected into scalar registers whatever its divergence (the
++    // patterns of insertelt into v2i32 and of build_pair), and only
++    // SIFixSGPRCopies moves it to vector registers, after selection. In
++    // between, the operand legalization of the instruction takes it as a
++    // scalar source and copies another scalar source into vector registers:
++    // V_LSHL_ADD_U64_e64 reading a 64-bit value made of a new low word and
++    // an old high word, and a scalar pair, would be refused as "needs a copy
++    // between register files". Such a value goes into vector registers here.
++    if (!SIRegisterInfo::isSGPRClass(RC) && Arg->isDivergent() &&
++        (Arg.getOpcode() == ISD::INSERT_VECTOR_ELT ||
++         Arg.getOpcode() == ISD::BUILD_PAIR)) {
++      const TargetRegisterClass *VRC =
++          TRI.getVGPRClassForBitWidth(TRI.getRegSizeInBits(*RC));
++      if (VRC)
++        Arg = SDValue(
++            DAG.getMachineNode(
++                TargetOpcode::COPY_TO_REGCLASS, DL, Arg.getValueType(), Arg,
++                DAG.getTargetConstant(VRC->getID(), DL, MVT::i32)),
++            0);
++    }
++    Ops.push_back(Arg);
++  }
++
++  // The value of each register the instruction reads implicitly is copied
++  // into the register right in front of the instruction: the copy is glued to
++  // it. finishFlyMachineOps() removes the copy where the register can carry
++  // the value itself.
++  SDValue Chain = HasChain ? N->getOperand(0) : DAG.getEntryNode();
++  for (MCPhysReg Reg : Inst.ImplicitUses) {
++    SDValue Arg = N->getOperand(ArgNo + (find(Named, Reg) - Named.begin()));
++    // SCC is one bit for the wave. VCC has a bit per lane.
++    if (Reg != AMDGPU::VCC && Arg->isDivergent()) {
++      reportRejected(F, DL.getDebugLoc(),
++                     Twine(readsProp(Reg)) + "= of '" + Name +
++                         "' is the value of " + TRI.getName(Reg) +
++                         ", got a per-lane value");
++      Arg = SDValue(DAG.getMachineNode(TargetOpcode::IMPLICIT_DEF, DL,
++                                       Arg.getValueType()),
++                    0);
++    }
++    // TableGen describes VCC for both wave sizes.
++    MCRegister Phys = Reg == AMDGPU::VCC ? TRI.getVCC() : MCRegister(Reg);
++    Chain = DAG.getCopyToReg(Chain, DL, Phys, Arg, Glue);
++    Glue = Chain.getValue(1);
++  }
++
++  if (HasChain)
++    Ops.push_back(Chain);
++  if (Glue)
++    Ops.push_back(Glue);
++  // A result beyond the explicit definitions is the status register that the
++  // instruction writes implicitly: the emitter copies it out of the register
++  // right behind the instruction.
++  MachineSDNode *MI = DAG.getMachineNode(Inst.Opc, DL, N->getVTList(), Ops);
++  // The new node takes the divergence of the call. Its own would be computed
++  // from its operands only, and replacing the call by it would then make the
++  // nodes already selected for its users uniform: the words of a per-lane load
++  // from one address for all lanes would be copied into scalar registers.
++  if (N->isDivergent() && !MI->isDivergent()) {
++    perLaneNodes()[MI] = Inst.Opc;
++    DAG.updateDivergence(MI);
++  }
++  if (Desc.mayLoad() || Desc.mayStore()) {
++    SmallVector<MachineMemOperand *, 2> MMOs;
++    createMemOperands(Inst, DAG.getMachineFunction(), ST, Keep,
++                      NameAndKeep.Scope, NameAndKeep.NoAlias, MMOs);
++    if (!MMOs.empty())
++      DAG.setNodeMemRefs(MI, MMOs);
++  }
++
++  // Mark an instruction that is kept as written, every named instruction of a
++  // function in which registers are connected.
++  if (Keep || F.hasFnAttribute(ConnectAttr)) {
++    SmallVector<MMRAMetadata::TagT, 4> Mark = {
++        {Keep ? KeptTag : NamedTag, Name}};
++    if (Keep && !Fl->NumResults)
++      Mark.push_back({NoResultTag, Name});
++    MDNode *Annotation = MMRAMetadata::getMD(*DAG.getContext(), Mark);
++    DAG.addMMRAMetadata(MI, Annotation);
++    // Replacing the call by the instruction copies what the call node carries
++    // over what the instruction carries, so the call node gets the same.
++    DAG.addMMRAMetadata(N, Annotation);
++  }
++  return MI;
++}
++
++bool SIInstrInfo::isKeptAsWritten(const MachineInstr &MI) {
++  return !getKeptName(MI).empty();
++}
++
++bool SIInstrInfo::shouldEraseDead(const MachineInstr &MI) const {
++  MDNode *MD = MI.getMMRAMetadata();
++  return !MD || !MMRAMetadata(MD).hasTagWithPrefix(NoResultTag);
++}
++
++/// Whether \p MI is a copy between register files, which becomes an
++/// instruction, as opposed to one that register coalescing removes.
++static bool isCopyAcrossFiles(const MachineInstr &MI,
++                              const MachineRegisterInfo &MRI,
++                              const SIRegisterInfo &TRI) {
++  if (!MI.isCopy())
++    return true;
++  Register Dst = MI.getOperand(0).getReg();
++  Register Src = MI.getOperand(1).getReg();
++  if (!Dst.isVirtual() || !Src.isVirtual())
++    return false;
++  const TargetRegisterClass *DstRC = MRI.getRegClass(Dst);
++  const TargetRegisterClass *SrcRC = MRI.getRegClass(Src);
++  return SIRegisterInfo::isSGPRClass(DstRC) !=
++             SIRegisterInfo::isSGPRClass(SrcRC) ||
++         TRI.hasAGPRs(DstRC) != TRI.hasAGPRs(SrcRC);
++}
++
++/// The copy that puts the value \p MI reads into \p Reg, or null if the
++/// nearest instruction in front of \p MI that writes \p Reg is not a copy: the
++/// register then reaches \p MI as that instruction left it. The copy is the
++/// one selection glued in front of \p MI, or, for SCC, one the scheduler of
++/// selection added because something in between writes SCC.
++static MachineInstr *findCopyInto(MachineInstr &MI, MCRegister Reg,
++                                  const SIRegisterInfo &TRI) {
++  MachineBasicBlock &MBB = *MI.getParent();
++  for (MachineBasicBlock::iterator I = MI.getIterator(); I != MBB.begin();) {
++    --I;
++    if (I->modifiesRegister(Reg, &TRI))
++      return I->isCopy() && I->getOperand(0).getReg() == Reg ? &*I : nullptr;
++  }
++  return nullptr;
++}
++
++/// Whether the instruction copies Value into Reg.
++static bool isCopyOfValueInto(const MachineInstr &MI, Register Value,
++                              MCRegister Reg) {
++  return MI.isCopy() && MI.getOperand(0).getReg() == Reg &&
++         MI.getOperand(1).getReg() == Value;
++}
++
++/// Why \p Reg does not carry a value past \p MI, which reads or writes it
++/// (\p What).
++static std::string describeBetween(const MachineInstr &MI, const char *What,
++                                   StringRef RegName, const SIInstrInfo &TII) {
++  std::string Who =
++      MI.isCopy()
++          ? "another value is put into " + RegName.str()
++          : ("'" + TII.getName(MI.getOpcode()) + "' " + What + " " + RegName)
++                .str();
++  return Who + " between the instruction that computes the value and the "
++               "one that reads it";
++}
++
++static std::string writeResultTo(MachineInstr &DefMI, Register Value,
++                                 MCRegister Reg, const GCNSubtarget &ST);
++
++/// \p Copy puts a value into \p Reg in front of a named instruction that reads
++/// the register implicitly. Remove it if the register can carry the value from
++/// the instruction that computes it:
++///  - the value is the register, copied out behind the instruction that wrote
++///    it, and nothing in between writes the register again; or
++///  - the value is the result of a named instruction of the block that can
++///    have the register as its destination, the value has no other use, and
++///    the register is free from there on. That instruction then writes the
++///    register, for every reader of the value.
++/// Returns an empty string if the copy is gone, else why it has to stay.
++static std::string connectRegister(MachineInstr &Copy, MCRegister Reg,
++                                   const GCNSubtarget &ST) {
++  MachineBasicBlock &MBB = *Copy.getParent();
++  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  StringRef RegName = TRI.getName(Reg);
++
++  Register Value = Copy.getOperand(1).getReg();
++  MachineInstr *Def = Value.isVirtual() && !Copy.getOperand(1).getSubReg()
++                          ? MRI.getUniqueVRegDef(Value)
++                          : nullptr;
++  if (!Def || Def->getParent() != &MBB)
++    return "the value is not computed in the block that reads it";
++
++  if (Def->isCopy() && Def->getOperand(1).getReg() == Reg) {
++    for (MachineBasicBlock::iterator I = std::next(Def->getIterator());
++         &*I != &Copy; ++I) {
++      if (isCopyOfValueInto(*I, Value, Reg) || !I->modifiesRegister(Reg, &TRI))
++        continue;
++      // The value is saved in front of that instruction and put back behind
++      // it. SCC is saved as a wave mask; the scheduler of selection gives the
++      // copy a 32-bit register on a wave64 target, which the lowering of the
++      // copy does not expect.
++      const TargetRegisterClass *MaskRC = TRI.getWaveMaskRegClass();
++      if (Reg == AMDGPU::SCC && TRI.getRegSizeInBits(*MRI.getRegClass(Value)) !=
++                                    TRI.getRegSizeInBits(*MaskRC))
++        MRI.setRegClass(Value, MaskRC);
++      return describeBetween(*I, "writes", RegName, TII);
++    }
++    Copy.eraseFromParent();
++    if (MRI.use_nodbg_empty(Value))
++      Def->eraseFromParent();
++    return {};
++  }
++
++  return writeResultTo(*Def, Value, Reg, ST);
++}
++
++/// \p Value is a result of \p Def. If \p Def is a named instruction that can
++/// have \p Reg as the destination of that result, every use of the value is in
++/// its block and can read \p Reg instead (a copy into it in front of a reader,
++/// or an operand of a named instruction whose class has it), and nothing
++/// writes \p Reg from \p Def to the last use, \p Def writes \p Reg and the uses
++/// read it there. Returns an empty string if so, else why not.
++static std::string writeResultTo(MachineInstr &DefMI, Register Value,
++                                 MCRegister Reg, const GCNSubtarget &ST) {
++  MachineInstr *Def = &DefMI;
++  MachineBasicBlock &MBB = *Def->getParent();
++  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  StringRef RegName = TRI.getName(Reg);
++  auto IsCopyOfValue = [&](const MachineInstr &MI) {
++    return isCopyOfValueInto(MI, Value, Reg);
++  };
++
++  bool Kept = false;
++  StringRef DefName = getMarkedName(*Def, Kept);
++  if (DefName.empty() || TII.getName(Def->getOpcode()) != DefName)
++    return ("the value is not " + RegName +
++            " as an earlier instruction of "
++            "the block wrote it, nor the result of a named instruction")
++        .str();
++  int DefIdx = Def->findRegisterDefOperandIdx(Value, /*TRI=*/nullptr);
++  const TargetRegisterClass *RC =
++      DefIdx >= 0 && static_cast<unsigned>(DefIdx) < Def->getDesc().getNumDefs()
++          ? TII.getRegClass(Def->getDesc(), DefIdx)
++          : nullptr;
++  if (!RC || !RC->contains(Reg) || Def->isRegTiedToUseOperand(DefIdx))
++    return ("'" + DefName + "', which computes the value, cannot have " +
++            RegName + " as its destination")
++        .str();
++
++  // Every use of the value has to be able to read the register instead: a
++  // copy into it in front of a reader, or an operand of a named instruction
++  // that can read it directly.
++  SmallPtrSet<MachineInstr *, 4> Users;
++  for (MachineOperand &Use : MRI.use_nodbg_operands(Value)) {
++    MachineInstr &User = *Use.getParent();
++    bool UserKept = false;
++    StringRef UserName = getMarkedName(User, UserKept);
++    unsigned OpNo = User.getOperandNo(&Use);
++    const TargetRegisterClass *UseRC =
++        UserName.empty() || TII.getName(User.getOpcode()) != UserName ||
++                Use.isImplicit() || Use.getSubReg() ||
++                User.isRegTiedToDefOperand(OpNo)
++            ? nullptr
++            : TII.getRegClass(User.getDesc(), OpNo);
++    if (User.getParent() != &MBB ||
++        (!IsCopyOfValue(User) && !(UseRC && UseRC->contains(Reg))))
++      return ("the result of '" + DefName +
++              "' has a use that cannot read it from " + RegName +
++              ", so it needs a register of its own")
++          .str();
++    Users.insert(&User);
++  }
++  // Up to the first of them the register still holds what it held before,
++  // and up to the last one nothing else may write it. The last one may: it
++  // reads the value first.
++  unsigned NumSeen = 0;
++  for (MachineBasicBlock::iterator I = std::next(Def->getIterator());
++       NumSeen != Users.size(); ++I) {
++    bool IsUser = Users.count(&*I);
++    if (!IsUser && !NumSeen && I->readsRegister(Reg, &TRI))
++      return describeBetween(*I, "reads", RegName, TII);
++    NumSeen += IsUser;
++    if (!IsCopyOfValue(*I) && NumSeen != Users.size() &&
++        I->modifiesRegister(Reg, &TRI))
++      return describeBetween(*I, "writes", RegName, TII);
++  }
++
++  Def->getOperand(DefIdx).setReg(Reg);
++  for (MachineOperand &Use : make_early_inc_range(MRI.use_operands(Value))) {
++    MachineInstr &User = *Use.getParent();
++    if (IsCopyOfValue(User)) {
++      User.eraseFromParent();
++      continue;
++    }
++    Use.setReg(Reg);
++    Use.setIsKill(false);
++  }
++  return {};
++}
++
++/// Connect SCC and VCC for the instructions that read them (see the file
++/// comment), and report what an instruction that is kept as written does
++/// not allow: a copy that has to stay.
++static void connectRegisters(MachineFunction &MF, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  Function &F = MF.getFunction();
++
++  // The named instructions themselves; the mark is also on the copies that
++  // selection emitted for their nodes.
++  SmallVector<MachineInstr *, 16> Named;
++  for (MachineBasicBlock &MBB : MF)
++    for (MachineInstr &MI : MBB) {
++      bool Kept = false;
++      StringRef Name = getMarkedName(MI, Kept);
++      if (Name.empty())
++        continue;
++      // InstrEmitter copies implicit results from the descriptor's full VCC.
++      // On wave32 the matching physical use is VCC_LO, just as in
++      // SIInstrInfo::fixImplicitOperands. Only adjust copies from these calls.
++      if (ST.isWave32() && MI.isCopy() && !MI.getOperand(1).getSubReg() &&
++          MI.getOperand(1).getReg() == AMDGPU::VCC)
++        MI.getOperand(1).setReg(TRI.getVCC());
++      if (TII.getName(MI.getOpcode()) == Name)
++        Named.push_back(&MI);
++    }
++
++  for (MachineInstr *MI : Named) {
++    bool Kept = false;
++    StringRef Name = getMarkedName(*MI, Kept);
++    for (MCPhysReg Reg : MI->getDesc().implicit_uses()) {
++      if (!isConnectedReg(Reg))
++        continue;
++      if (Reg == AMDGPU::VCC)
++        Reg = TRI.getVCC();
++      MachineInstr *Copy = findCopyInto(*MI, Reg, TRI);
++      if (!Copy)
++        continue;
++      std::string Why = connectRegister(*Copy, Reg, ST);
++      if (!Why.empty() && Kept)
++        reportRejected(F, MI->getDebugLoc(),
++                       "'" + Name + "' is kept as written, but the value of " +
++                           TRI.getName(Reg) +
++                           " needs an instruction in front of it that is not "
++                           "written: " +
++                           Why);
++    }
++  }
++
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++
++  // A lane mask an earlier named instruction wrote to VCC implicitly, taken
++  // as a result (V_CMP_LT_I32_e32), read by a named instruction as an
++  // explicit operand whose class has VCC (S_AND_B64, V_CNDMASK_B32_e64): the
++  // operand reads VCC, where nothing in between writes it, as the assembly
++  // line "s_and_b64 s[0:1], vcc, exec" does, and the copy out of VCC goes.
++  // Otherwise the copy stays.
++  SmallPtrSet<MachineInstr *, 8> FlagCopies;
++  for (MachineInstr *MI : Named) {
++    for (unsigned OpNo = MI->getNumExplicitDefs(),
++                  E = MI->getNumExplicitOperands();
++         OpNo != E; ++OpNo) {
++      MachineOperand &MO = MI->getOperand(OpNo);
++      if (!MO.isReg() || !MO.getReg().isVirtual() || MO.getSubReg() ||
++          MI->isRegTiedToDefOperand(OpNo))
++        continue;
++      const TargetRegisterClass *RC = TII.getRegClass(MI->getDesc(), OpNo);
++      if (!RC || !RC->contains(TRI.getVCC()))
++        continue;
++      // Through the full copies selection put in between for a class.
++      SmallVector<MachineInstr *, 2> Chain;
++      MachineInstr *Def = MRI.getUniqueVRegDef(MO.getReg());
++      while (Def && Def->isCopy() && Def->getParent() == MI->getParent() &&
++             !Def->getOperand(1).getSubReg() &&
++             Def->getOperand(1).getReg().isVirtual()) {
++        Chain.push_back(Def);
++        Def = MRI.getUniqueVRegDef(Def->getOperand(1).getReg());
++      }
++      if (!Def || !Def->isCopy() || Def->getParent() != MI->getParent() ||
++          Def->getOperand(1).getReg() != TRI.getVCC() ||
++          Def->getOperand(1).getSubReg())
++        continue;
++      bool Written = false;
++      for (MachineBasicBlock::iterator I = std::next(Def->getIterator());
++           &*I != MI && !Written; ++I)
++        Written = I->modifiesRegister(TRI.getVCC(), &TRI);
++      if (Written)
++        continue;
++      MO.setReg(TRI.getVCC());
++      MO.setIsKill(false);
++      FlagCopies.insert(Chain.begin(), Chain.end());
++      FlagCopies.insert(Def);
++    }
++  }
++  // The copies nothing reads any more, users first.
++  SmallVector<MachineInstr *, 8> Pending(FlagCopies.begin(), FlagCopies.end());
++  for (bool Erased = true; Erased;) {
++    Erased = false;
++    for (MachineInstr *&Copy : Pending) {
++      if (!Copy || !MRI.use_nodbg_empty(Copy->getOperand(0).getReg()))
++        continue;
++      Copy->eraseFromParent();
++      Copy = nullptr;
++      Erased = true;
++    }
++  }
++
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : MBB) {
++      bool Kept = false;
++      StringRef Name = getMarkedName(MI, Kept);
++      if (Name.empty())
++        continue;
++      if (!Kept) {
++        MI.setMMRAMetadata(MF, nullptr);
++        continue;
++      }
++      // SCC taken as a result and used for anything but SCC again is copied
++      // out of the register, which takes an instruction.
++      if (MI.isCopy() && MI.getOperand(1).getReg() == AMDGPU::SCC)
++        reportRejected(F, MI.getDebugLoc(),
++                       "'" + Name +
++                           "' is kept as written, but the SCC it writes is "
++                           "used as an ordinary value, which needs an "
++                           "instruction behind it that is not written");
++    }
++  }
++}
++
++/// A lane mask that a named instruction writes to VCC implicitly and that a
++/// call takes as an i1 result is copied out of VCC behind the instruction.
++/// Where the i1 is per lane, selection copies it into a register of the class
++/// of a per-lane i1 (VReg_1), and SILowerI1Copies lowers a copy into one only
++/// from a virtual register: from a 64-bit physical register it stops on an
++/// assertion (a compare of a named instruction as the condition of a per-lane
++/// branch). The copy gets a virtual lane-mask register in between, which the
++/// lowering takes as the mask it is and register coalescing removes again.
++static void copyMasksOutOfVCC(MachineFunction &MF, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : MBB) {
++      if (!MI.isCopy() || MI.getOperand(1).getReg() != TRI.getVCC() ||
++          MI.getOperand(1).getSubReg())
++        continue;
++      Register Dst = MI.getOperand(0).getReg();
++      if (!Dst.isVirtual() ||
++          MRI.getRegClass(Dst) != &AMDGPU::VReg_1RegClass)
++        continue;
++      Register Mask = MRI.createVirtualRegister(TRI.getWaveMaskRegClass());
++      BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(AMDGPU::COPY), Mask)
++          .addReg(TRI.getVCC());
++      MI.getOperand(1).setReg(Mask);
++      MI.getOperand(1).setIsKill();
++    }
++  }
++}
++
++void AMDGPU::finishFlyMachineOps(MachineFunction &MF, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
++  const MachineRegisterInfo &MRI = MF.getRegInfo();
++  Function &F = MF.getFunction();
++
++  connectRegisters(MF, ST);
++
++  // Selection puts the mark on every instruction it emits for a marked node.
++  // That includes the copies it adds for an operand whose register file does
++  // not fit the encoding, and for a scalar source beyond what the constant
++  // bus takes: the instruction as written cannot be encoded.
++  SmallVector<std::string, 8> Kept;
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : make_early_inc_range(MBB)) {
++      StringRef Name = getKeptName(MI);
++      if (Name.empty())
++        continue;
++      auto CannotEncode = [&]() {
++        return ("'" + Name + "' cannot be encoded as written on " +
++                ST.getCPU() + ": ")
++            .str();
++      };
++
++      if (TII.getName(MI.getOpcode()) != Name) {
++        MI.setMMRAMetadata(MF, nullptr);
++        if (isCopyAcrossFiles(MI, MRI, TRI))
++          reportRejected(F, MI.getDebugLoc(),
++                         CannotEncode() +
++                             "it needs a copy between register files in "
++                             "front of it (a scalar register in an operand "
++                             "that takes a vector register, or more scalar "
++                             "sources than the instruction can read)");
++        continue;
++      }
++
++      StringRef Reason;
++      if (!TII.verifyInstruction(MI, Reason)) {
++        reportRejected(F, MI.getDebugLoc(), CannotEncode() + Reason);
++        for (const MachineOperand &Def : MI.defs())
++          BuildMI(MBB, MI, MI.getDebugLoc(),
++                  TII.get(TargetOpcode::IMPLICIT_DEF), Def.getReg());
++        MI.eraseFromParent();
++        continue;
++      }
++
++      // Two identical instructions are still two instructions: a symbol of
++      // its own keeps each from being recognized as a copy of another. The
++      // symbols are dropped again before emission.
++      MI.setPreInstrSymbol(MF, MF.getContext().createTempSymbol());
++      Kept.push_back(Name.str());
++    }
++  }
++  if (!Kept.empty())
++    F.addFnAttr(KeptAttr, join(Kept, ","));
++
++  // Last: connectRegisters() recognizes the copy out of VCC as the definition
++  // of a value it connects, and the check of kept instructions above takes a
++  // copy from a physical register as one that needs no instruction.
++  copyMasksOutOfVCC(MF, ST);
++}
++
++void SIInstrInfo::checkKeptAsWritten(MachineFunction &MF) {
++  const Function &F = MF.getFunction();
++  Attribute Attr = F.getFnAttribute(KeptAttr);
++  if (!Attr.isValid())
++    return;
++
++  StringMap<unsigned> Emitted;
++  for (MachineBasicBlock &MBB : MF) {
++    for (MachineInstr &MI : MBB.instrs()) {
++      StringRef Name = getKeptName(MI);
++      if (Name.empty())
++        continue;
++      MI.setPreInstrSymbol(MF, nullptr);
++      ++Emitted[Name];
++    }
++  }
++
++  // Nothing fences dead instruction elimination: an instruction whose results
++  // all became unused is removed. It must not go unnoticed.
++  SmallVector<StringRef, 8> Kept;
++  Attr.getValueAsString().split(Kept, ',');
++  for (StringRef Name : Kept) {
++    unsigned &Count = Emitted[Name];
++    if (Count) {
++      --Count;
++      continue;
++    }
++    reportRejected(F, DebugLoc(),
++                   "'" + Name +
++                       "' is kept as written but is not in the emitted code: "
++                       "nothing uses a result of it, so it was removed");
++  }
++}
++
++/// Whether the instruction called \p Name defines a register that holds one
++/// value per lane. An unknown name counts as one; it is an error anyway.
++static bool definesPerLaneValue(StringRef Name, const GCNSubtarget &ST) {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const StringMap<unsigned> &Names = getOpcodeNames(TII);
++  auto It = Names.find(Name);
++  if (It == Names.end())
++    return true;
++  const MCInstrDesc &Desc = TII.get(It->second);
++  for (unsigned I = 0, E = Desc.getNumDefs(); I != E; ++I) {
++    const TargetRegisterClass *RC = TII.getRegClass(Desc, I);
++    if (!RC || !SIRegisterInfo::isSGPRClass(RC))
++      return true;
++  }
++  return false;
++}
++
++/// Whether a call of the instruction called \p Name with \p NumResults
++/// results gives one value for the wave whatever its operands are: every
++/// result is in a scalar register and none is a lane mask. \p IsMask says
++/// whether a result is an i1. A scalar register holds one value for the wave
++/// by construction (V_READFIRSTLANE_B32, or the mask of V_CMP_LT_I32_e64 taken
++/// as the 64-bit integer it is); an i1 in one has a bit per lane, except SCC.
++static bool givesWaveValue(StringRef Name, unsigned NumResults,
++                           function_ref<bool(unsigned)> IsMask,
++                           const GCNSubtarget &ST) {
++  NamedInst Inst;
++  if (!NumResults || !resolveInst(Name, ST, Inst).empty())
++    return false;
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  unsigned NumDefs = Inst.Desc->getNumDefs();
++  for (unsigned I = 0; I != NumResults; ++I) {
++    if (I >= NumDefs) {
++      if (I - NumDefs >= Inst.ImplicitDefs.size() ||
++          Inst.ImplicitDefs[I - NumDefs] != AMDGPU::SCC)
++        return false;
++      continue;
++    }
++    const TargetRegisterClass *RC = TII.getRegClass(*Inst.Desc, I);
++    if (!RC || !SIRegisterInfo::isSGPRClass(RC) || IsMask(I))
++      return false;
++  }
++  return true;
++}
++
++std::optional<bool>
++AMDGPU::isFlyMachineOpAlwaysUniform(const IntrinsicInst &II,
++                                    const GCNSubtarget &ST) {
++  std::optional<Flavour> Fl = getFlavour(II.getIntrinsicID());
++  if (!Fl)
++    return std::nullopt;
++  const auto *MD = dyn_cast<MetadataAsValue>(II.getArgOperand(0));
++  if (!MD)
++    return false;
++  auto IsMask = [&](unsigned I) {
++    const Type *Ty = II.getType();
++    if (Fl->NumResults != 1)
++      Ty = Ty->getStructElementType(I);
++    return Ty->isIntegerTy(1);
++  };
++  return givesWaveValue(parseNameArg(MD->getMetadata()).Name, Fl->NumResults,
++                        IsMask, ST);
++}
++
++std::optional<bool>
++AMDGPU::isFlyMachineOpAlwaysUniform(const SDNode *N, const GCNSubtarget &ST) {
++  std::optional<unsigned> Idx = getIntrinsicIDIdx(N);
++  if (!Idx)
++    return std::nullopt;
++  unsigned IDIdx = *Idx;
++  std::optional<Flavour> Fl = getFlavour(N->getConstantOperandVal(IDIdx));
++  if (!Fl)
++    return std::nullopt;
++  const auto *MD = dyn_cast<MDNodeSDNode>(N->getOperand(IDIdx + 1));
++  if (!MD)
++    return false;
++  auto IsMask = [&](unsigned I) { return N->getValueType(I) == MVT::i1; };
++  return givesWaveValue(parseNameArg(MD->getMD()).Name, Fl->NumResults, IsMask,
++                        ST);
++}
++
++bool AMDGPU::isFlyMachineOpSCCResult(SDValue V, const GCNSubtarget &ST) {
++  const SDNode *N = V.getNode();
++  std::optional<unsigned> Idx = getIntrinsicIDIdx(N);
++  if (!Idx)
++    return false;
++  unsigned IDIdx = *Idx;
++  // Any other intrinsic may have no operand behind its ID (llvm.amdgcn.ps.live).
++  if (!getFlavour(N->getConstantOperandVal(IDIdx)) ||
++      V.getValueType() != MVT::i1 || N->getNumOperands() <= IDIdx + 1)
++    return false;
++  const auto *MD = dyn_cast<MDNodeSDNode>(N->getOperand(IDIdx + 1));
++  NamedInst Inst;
++  if (!MD || !resolveInst(parseNameArg(MD->getMD()).Name, ST, Inst).empty())
++    return false;
++  unsigned NumDefs = Inst.Desc->getNumDefs();
++  unsigned ResNo = V.getResNo();
++  return ResNo >= NumDefs && ResNo - NumDefs < Inst.ImplicitDefs.size() &&
++         Inst.ImplicitDefs[ResNo - NumDefs] == AMDGPU::SCC;
++}
++
++std::optional<bool>
++AMDGPU::isFlyMachineOpSourceOfDivergence(const IntrinsicInst &II,
++                                         const GCNSubtarget &ST) {
++  if (!getFlavour(II.getIntrinsicID()))
++    return std::nullopt;
++  const auto *MD = dyn_cast<MetadataAsValue>(II.getArgOperand(0));
++  return !MD || definesPerLaneValue(parseNameArg(MD->getMetadata()).Name, ST);
++}
++
++std::optional<bool>
++AMDGPU::isFlyMachineOpSourceOfDivergence(const SDNode *N,
++                                         const GCNSubtarget &ST) {
++  if (N->isMachineOpcode()) {
++    auto It = perLaneNodes().find(N);
++    if (It != perLaneNodes().end() && It->second == N->getMachineOpcode())
++      return true;
++    return std::nullopt;
++  }
++  std::optional<unsigned> Idx = getIntrinsicIDIdx(N);
++  if (!Idx)
++    return std::nullopt;
++  unsigned IDIdx = *Idx;
++  if (!getFlavour(N->getConstantOperandVal(IDIdx)))
++    return std::nullopt;
++  const auto *MD = dyn_cast<MDNodeSDNode>(N->getOperand(IDIdx + 1));
++  return !MD || definesPerLaneValue(parseNameArg(MD->getMD()).Name, ST);
++}
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h
+new file mode 100644
+index 000000000..1f700f06f
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h
+@@ -0,0 +1,87 @@
++//===- AMDGPUISelFlyMachineOp.h - Named machine-instruction ops -*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++/// \file
++/// Selection of the llvm.amdgcn.fly.mir.* intrinsics, each of which names one
++/// machine instruction (FlyDSL extension, -amdgpu-fly-machine-op).
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUISELFLYMACHINEOP_H
++#define LLVM_LIB_TARGET_AMDGPU_AMDGPUISELFLYMACHINEOP_H
++
++#include <optional>
++
++namespace llvm {
++
++class Function;
++class GCNSubtarget;
++class IntrinsicInst;
++class MachineFunction;
++class MachineSDNode;
++class SDNode;
++class SDValue;
++class SelectionDAG;
++
++namespace AMDGPU {
++
++/// Check every llvm.amdgcn.fly.mir.* call of \p F against the instruction it
++/// names on \p ST. A call that does not fit is reported as an error, once per
++/// call site, and replaced by poison, so that nothing malformed reaches the
++/// DAG. Returns true if finishFlyMachineOps() has work after selection: a call
++/// that passed asks for its instruction to be kept as written, passes the
++/// value of an implicit register or takes VCC as a result. Must run before
++/// the DAG of any block is built.
++bool validateFlyMachineOps(Function &F, const GCNSubtarget &ST);
++
++/// If \p N is a llvm.amdgcn.fly.mir.* call, returns the machine node of the
++/// named instruction, with the results of \p N; otherwise returns null.
++MachineSDNode *selectFlyMachineOp(SDNode *N, SelectionDAG &DAG,
++                                  const GCNSubtarget &ST);
++
++/// After selection of a function for which validateFlyMachineOps() returned
++/// true. Where a named instruction reads SCC or VCC and the register
++/// already holds the value the call passed, or the named instruction that
++/// computes the value can write it there, the copy selection put in front of
++/// the reader is removed and the register carries the value itself. Then each
++/// instruction that is kept as written (SIInstrInfo::isKeptAsWritten) is
++/// rejected if selection could only emit it with a copy in front of it or the
++/// target does not accept it as it stands; the others are recorded for
++/// SIInstrInfo::checkKeptAsWritten.
++void finishFlyMachineOps(MachineFunction &MF, const GCNSubtarget &ST);
++
++/// Whether \p V is the SCC that the instruction of a llvm.amdgcn.fly.mir.*
++/// call writes implicitly, taken as a result: one bit for the wave, which a
++/// branch on it reads from SCC.
++bool isFlyMachineOpSCCResult(SDValue V, const GCNSubtarget &ST);
++
++/// Forget the machine nodes selectFlyMachineOp() made for divergent calls.
++/// Called before the DAG of each block is selected.
++void resetFlyMachineNodes();
++
++/// Whether a llvm.amdgcn.fly.mir.* call is a source of divergence: it is unless
++/// every register the named instruction defines is a scalar register. For a
++/// machine node, true if selectFlyMachineOp() made it for a divergent call,
++/// which it replaces with the divergence of the call. Returns nothing for any
++/// other intrinsic or node.
++std::optional<bool> isFlyMachineOpSourceOfDivergence(const IntrinsicInst &II,
++                                                     const GCNSubtarget &ST);
++std::optional<bool> isFlyMachineOpSourceOfDivergence(const SDNode *N,
++                                                     const GCNSubtarget &ST);
++
++/// Whether a llvm.amdgcn.fly.mir.* call gives one value for the wave whatever
++/// its operands are: every result is in a scalar register and none is a lane
++/// mask (an i1 other than SCC). Returns nothing for any other intrinsic or
++/// node.
++std::optional<bool> isFlyMachineOpAlwaysUniform(const IntrinsicInst &II,
++                                                const GCNSubtarget &ST);
++std::optional<bool> isFlyMachineOpAlwaysUniform(const SDNode *N,
++                                                const GCNSubtarget &ST);
++
++} // end namespace AMDGPU
++} // end namespace llvm
++
++#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUISELFLYMACHINEOP_H
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+index 13c62bb07..39efaa99c 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+@@ -19,6 +19,7 @@
+ #include "AMDGPUTargetMachine.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+ #include "SIModeRegisterDefaults.h"
++#include "AMDGPUISelFlyMachineOp.h"
+ #include "llvm/ADT/SmallBitVector.h"
+ #include "llvm/Analysis/InlineCost.h"
+ #include "llvm/Analysis/LoopInfo.h"
+@@ -1445,6 +1446,9 @@ bool GCNTTIImpl::isSourceOfDivergence(const Value *V) const {
+     return true;
+
+   if (const IntrinsicInst *Intrinsic = dyn_cast<IntrinsicInst>(V)) {
++    if (std::optional<bool> FlyMIR =
++            AMDGPU::isFlyMachineOpSourceOfDivergence(*Intrinsic, *ST))
++      return *FlyMIR;
+     Intrinsic::ID IID = Intrinsic->getIntrinsicID();
+     switch (IID) {
+     case Intrinsic::read_register:
+@@ -1487,8 +1491,12 @@ bool GCNTTIImpl::isSourceOfDivergence(const Value *V) const {
+ }
+
+ bool GCNTTIImpl::isAlwaysUniform(const Value *V) const {
+-  if (const IntrinsicInst *Intrinsic = dyn_cast<IntrinsicInst>(V))
++  if (const IntrinsicInst *Intrinsic = dyn_cast<IntrinsicInst>(V)) {
++    if (std::optional<bool> FlyMIR =
++            AMDGPU::isFlyMachineOpAlwaysUniform(*Intrinsic, *ST))
++      return *FlyMIR;
+     return AMDGPU::isIntrinsicAlwaysUniform(Intrinsic->getIntrinsicID());
++  }
+
+   if (const CallInst *CI = dyn_cast<CallInst>(V)) {
+     if (CI->isInlineAsm())
+diff --git a/llvm/lib/Target/AMDGPU/CMakeLists.txt b/llvm/lib/Target/AMDGPU/CMakeLists.txt
+index 5d2931f56..60d3a2656 100644
+--- a/llvm/lib/Target/AMDGPU/CMakeLists.txt
++++ b/llvm/lib/Target/AMDGPU/CMakeLists.txt
+@@ -68,6 +68,7 @@ add_llvm_target(AMDGPUCodeGen
+   AMDGPUInstrInfo.cpp
+   AMDGPUInstructionSelector.cpp
+   AMDGPUISelDAGToDAG.cpp
++  AMDGPUISelFlyMachineOp.cpp
+   AMDGPUISelLowering.cpp
+   AMDGPULateCodeGenPrepare.cpp
+   AMDGPULegalizerInfo.cpp
+diff --git a/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp b/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp
+index ca7256d94..9e15ec02e 100644
+--- a/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp
++++ b/llvm/lib/Target/AMDGPU/SIFixSGPRCopies.cpp
+@@ -479,7 +479,10 @@ static bool hoistAndMergeSGPRInits(unsigned Reg,
+       if (MO.isImm())
+         Imm = &MO;
+     }
+-    if (Imm)
++    // An initialization that is kept as written (a named instruction that
++    // writes the register where its author put it) stays where it is and is
++    // no candidate; to the others it is one more write of the register.
++    if (Imm && !SIInstrInfo::isKeptAsWritten(MI))
+       Inits[Imm->getImm()].push_front(&MI);
+     else
+       Clobbers.push_back(&MI);
+diff --git a/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp b/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
+index 0d2698d73..39b2b51c5 100644
+--- a/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
++++ b/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
+@@ -1034,6 +1034,10 @@ bool SIFoldOperandsImpl::tryAddToFoldList(
+
+ bool SIFoldOperandsImpl::isUseSafeToFold(const MachineInstr &MI,
+                                          const MachineOperand &UseMO) const {
++  // FlyDSL: an operand that was written as a register stays one.
++  if (SIInstrInfo::isKeptAsWritten(MI))
++    return false;
++
+   // Operands of SDWA instructions must be registers.
+   return !TII->isSDWA(MI);
+ }
+@@ -1691,6 +1695,11 @@ static unsigned getMovOpc(bool IsScalar) {
+ // selection.
+ // TODO: See if a frame index with a fixed offset can fold.
+ bool SIFoldOperandsImpl::tryConstantFoldOp(MachineInstr *MI) const {
++  // FlyDSL: it stays the instruction that was written, constant operands or
++  // not.
++  if (SIInstrInfo::isKeptAsWritten(*MI))
++    return false;
++
+   if (!MI->allImplicitDefsAreDead())
+     return false;
+
+@@ -2388,6 +2397,10 @@ bool SIFoldOperandsImpl::tryFoldClamp(MachineInstr &MI) {
+   MachineInstr *Def =
+       MRI->getVRegDef(DefSrcReg.isVirtual() ? DefSrcReg : ClampSrc->getReg());
+
++  // FlyDSL: its clamp bit is the one that was written.
++  if (SIInstrInfo::isKeptAsWritten(*Def))
++    return false;
++
+   // The type of clamp must be compatible.
+   if (!SIInstrInfo::hasSameClamp(*Def, MI))
+     return false;
+@@ -2655,6 +2668,10 @@ bool SIFoldOperandsImpl::tryFoldOMod(MachineInstr &MI) {
+     }
+   }
+
++  // FlyDSL: its output modifier is the one that was written.
++  if (SIInstrInfo::isKeptAsWritten(*Def))
++    return false;
++
+   MachineOperand *DefOMod = TII->getNamedOperand(*Def, AMDGPU::OpName::omod);
+   if (!DefOMod || DefOMod->getImm() != SIOutMods::NONE)
+     return false;
+@@ -3188,6 +3205,15 @@ bool SIFoldOperandsImpl::run(MachineFunction &MF, const MachineLoopInfo *MLI) {
+   for (MachineBasicBlock *MBB : depth_first(&MF)) {
+     MachineOperand *CurrentKnownM0Val = nullptr;
+     for (auto &MI : make_early_inc_range(*MBB)) {
++      // FlyDSL: it is neither rewritten nor folded into its users. Where it
++      // writes m0, a copy into m0 behind it is not a repeat of the one in
++      // front of it.
++      if (SIInstrInfo::isKeptAsWritten(MI)) {
++        if (CurrentKnownM0Val && MI.modifiesRegister(AMDGPU::M0, TRI))
++          CurrentKnownM0Val = nullptr;
++        continue;
++      }
++
+       Changed |= tryFoldCndMask(MI);
+
+       // PeepholeOptimizer may have folded an inline immediate directly onto an
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+index 7be36bf8f..554ecb93a 100644
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -14,6 +14,7 @@
+ #include "SIISelLowering.h"
+ #include "AMDGPU.h"
+ #include "AMDGPUIGroupLP.h"
++#include "AMDGPUISelFlyMachineOp.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
+ #include "AMDGPUMemoryUtils.h"
+@@ -20706,9 +20707,21 @@ static bool isCopyFromRegOfInlineAsm(const SDNode *N) {
+   return false;
+ }
+
++bool SITargetLowering::isSDNodeAlwaysUniform(const SDNode *N) const {
++  // A llvm.amdgcn.fly.mir.* call whose results are all in scalar registers.
++  if (std::optional<bool> FlyMIR =
++          AMDGPU::isFlyMachineOpAlwaysUniform(N, *Subtarget))
++    return *FlyMIR;
++  return AMDGPUTargetLowering::isSDNodeAlwaysUniform(N);
++}
++
+ bool SITargetLowering::isSDNodeSourceOfDivergence(const SDNode *N,
+                                                   FunctionLoweringInfo *FLI,
+                                                   UniformityInfo *UA) const {
++  if (std::optional<bool> FlyMIR =
++          AMDGPU::isFlyMachineOpSourceOfDivergence(N, *Subtarget))
++    return *FlyMIR;
++
+   switch (N->getOpcode()) {
+   case ISD::CopyFromReg: {
+     const RegisterSDNode *R = cast<RegisterSDNode>(N->getOperand(1));
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.h b/llvm/lib/Target/AMDGPU/SIISelLowering.h
+index 30e58f560..786646c9a 100644
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.h
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.h
+@@ -584,6 +584,7 @@ public:
+                                         unsigned Depth = 0) const override;
+   bool isSDNodeSourceOfDivergence(const SDNode *N, FunctionLoweringInfo *FLI,
+                                   UniformityInfo *UA) const override;
++  bool isSDNodeAlwaysUniform(const SDNode *N) const override;
+
+   bool hasMemSDNodeUser(SDNode *N) const;
+
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index 9c0828ca9..9356a366b 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -178,6 +178,9 @@ splitGlobalAddressRelocFlags(const GCNSubtarget &ST,
+
+ bool SIInstrInfo::isReMaterializableImpl(
+     const MachineInstr &MI) const {
++  // FlyDSL: a second copy of it elsewhere is not what was written.
++  if (isKeptAsWritten(MI))
++    return false;
+
+   if (canRemat(MI)) {
+     // Normally VALU use of exec would block the rematerialization, but that
+@@ -3066,6 +3069,10 @@ MachineInstr *SIInstrInfo::commuteInstructionImpl(MachineInstr &MI, bool NewMI,
+                                                   unsigned Src1Idx) const {
+   assert(!NewMI && "this should never be used");
+
++  // FlyDSL: the written operand order, and with it the opcode, stays.
++  if (isKeptAsWritten(MI))
++    return nullptr;
++
+   if (isNonCommutableDPP(MI))
+     return nullptr;
+
+@@ -3965,6 +3972,10 @@ static unsigned getNewFMAMKInst(const GCNSubtarget &ST, unsigned Opc) {
+
+ bool SIInstrInfo::foldImmediate(MachineInstr &UseMI, MachineInstr &DefMI,
+                                 Register Reg, MachineRegisterInfo *MRI) const {
++  // FlyDSL: neither an operand of the one changes nor does the other go away.
++  if (isKeptAsWritten(UseMI) || isKeptAsWritten(DefMI))
++    return false;
++
+   int64_t Imm;
+   if (!getConstValDefinedInReg(DefMI, Reg, Imm))
+     return false;
+@@ -4459,6 +4470,10 @@ struct SIInstrInfo::ThreeAddressUpdates {
+
+ MachineInstr *SIInstrInfo::convertToThreeAddress(MachineInstr &MI,
+                                                  LiveIntervals *LIS) const {
++  // FlyDSL: the two-address form that was written stays.
++  if (isKeptAsWritten(MI))
++    return nullptr;
++
+   MachineBasicBlock &MBB = *MI.getParent();
+   MachineInstr *CandidateMI = &MI;
+
+@@ -11746,6 +11761,11 @@ bool SIInstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
+                                        Register SrcReg2, int64_t CmpMask,
+                                        int64_t CmpValue,
+                                        const MachineRegisterInfo *MRI) const {
++  // FlyDSL: the compare stays, it is not absorbed into the instruction that
++  // computes its operand.
++  if (isKeptAsWritten(CmpInstr))
++    return false;
++
+   if (!SrcReg || SrcReg.isPhysical())
+     return false;
+
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+index 145772122..739942a43 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -491,6 +491,11 @@ public:
+                             const MachineBasicBlock *MBB,
+                             const MachineFunction &MF) const override;
+
++  /// FlyDSL: false for an instruction that is kept as written and was
++  /// selected from a llvm.amdgcn.fly.mir.* call with no result. Defined in
++  /// AMDGPUISelFlyMachineOp.cpp.
++  bool shouldEraseDead(const MachineInstr &MI) const override;
++
+   static bool isSALU(const MachineInstr &MI) {
+     return SIInstrFlags::isSALU(MI);
+   }
+@@ -1767,6 +1772,17 @@ public:
+
+   bool isLegalMUBUFImmOffset(unsigned Imm) const;
+
++  /// FlyDSL: whether \p MI was selected from a llvm.amdgcn.fly.mir.* call that
++  /// asks for the instruction exactly as written. A pass must not shrink,
++  /// commute, fold into, merge or replace such an instruction. Defined in
++  /// AMDGPUISelFlyMachineOp.cpp.
++  static bool isKeptAsWritten(const MachineInstr &MI);
++
++  /// FlyDSL: before emission, report every instruction of \p MF that was to be
++  /// kept as written and is gone, and drop the marks that have no place in the
++  /// output.
++  static void checkKeptAsWritten(MachineFunction &MF);
++
+   static unsigned getMaxMUBUFImmOffset(const GCNSubtarget &ST);
+
+   bool splitMUBUFOffset(uint32_t Imm, uint32_t &SOffset, uint32_t &ImmOffset,
+diff --git a/llvm/lib/Target/AMDGPU/SIPeepholeSDWA.cpp b/llvm/lib/Target/AMDGPU/SIPeepholeSDWA.cpp
+index 6e9ee0dea..44d1d41ba 100644
+--- a/llvm/lib/Target/AMDGPU/SIPeepholeSDWA.cpp
++++ b/llvm/lib/Target/AMDGPU/SIPeepholeSDWA.cpp
+@@ -696,6 +696,11 @@ bool SIPeepholeSDWA::isSDWAWithDstSel(const MachineInstr &Inst) const {
+
+ std::unique_ptr<SDWAOperand>
+ SIPeepholeSDWA::matchSDWAOperand(MachineInstr &MI) {
++  // FlyDSL: it is not folded into the selects of its users, which would leave
++  // it without a use.
++  if (SIInstrInfo::isKeptAsWritten(MI))
++    return std::unique_ptr<SDWAOperand>(nullptr);
++
+   unsigned Opcode = MI.getOpcode();
+   switch (Opcode) {
+   case AMDGPU::V_LSHRREV_B32_e32:
+@@ -1129,6 +1134,10 @@ namespace {
+ bool isConvertibleToSDWA(MachineInstr &MI,
+                          const GCNSubtarget &ST,
+                          const SIInstrInfo* TII) {
++  // FlyDSL: it keeps the form that was written.
++  if (SIInstrInfo::isKeptAsWritten(MI))
++    return false;
++
+   // Check if this is already an SDWA instruction
+   unsigned Opc = MI.getOpcode();
+   if (TII->isSDWA(Opc))
+diff --git a/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp b/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
+index 1483fd43a..4ca0d5618 100644
+--- a/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
++++ b/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
+@@ -885,6 +885,10 @@ bool SIShrinkInstructions::run(MachineFunction &MF) {
+       Next = std::next(I);
+       MachineInstr &MI = *I;
+
++      // FlyDSL: the encoding that was written stays, however long it is.
++      if (SIInstrInfo::isKeptAsWritten(MI))
++        continue;
++
+       if (MI.getOpcode() == AMDGPU::V_MOV_B32_e32) {
+         // If this has a literal constant source that is the same as the
+         // reversed bits of an inline immediate, replace with a bitreverse of
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op.ll
+new file mode 100644
+index 000000000..7e5c729e3
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-machine-op.ll
+@@ -0,0 +1,138 @@
++; RUN: split-file %s %t
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-machine-op -verify-machineinstrs < %t/common.ll | FileCheck %s --check-prefixes=GCN,W64
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -amdgpu-fly-machine-op -verify-machineinstrs < %t/common.ll | FileCheck %s --check-prefixes=GCN,W64
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-machine-op -verify-machineinstrs < %t/common.ll | FileCheck %s --check-prefixes=GCN,W32
++; RUN: llc -mtriple=amdgpu12.50s-amd-amdhsa -mcpu=gfx1250-strict -amdgpu-fly-machine-op -verify-machineinstrs < %t/common.ll | FileCheck %s --check-prefixes=GCN,W32
++; RUN: not llc -mtriple=amdgpu12.50-amd-amdhsa -mcpu=gfx1250 -filetype=null < %t/common.ll 2>&1 | FileCheck %s --check-prefix=OFF
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -mcpu=gfx1250 -amdgpu-fly-machine-op -verify-machineinstrs < %t/wmma.ll | FileCheck %s --check-prefix=WMMA
++; RUN: llc -mtriple=amdgpu12.50s-amd-amdhsa -mcpu=gfx1250-strict -amdgpu-fly-machine-op -verify-machineinstrs < %t/wmma.ll | FileCheck %s --check-prefix=WMMA
++; OFF: fly.mir: machine-instruction ops are disabled
++
++;--- common.ll
++; The status register is an implicit def/use. The final add must keep its e64 encoding.
++; GCN-LABEL: predicate:
++; W64: v_cmp_lt_i32_e32 vcc,
++; W32: v_cmp_lt_i32_e32 vcc_lo,
++; W64: v_cndmask_b32_e32 {{.*}}, vcc
++; W32: v_cndmask_b32_e32 {{.*}}, vcc_lo
++; W64: v_add_u32_e64
++; W32: v_add_nc_u32_e64
++define amdgpu_kernel void @predicate(ptr addrspace(1) %out, ptr addrspace(1) %in) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gep = getelementptr i32, ptr addrspace(1) %in, i32 %tid
++  %x = load i32, ptr addrspace(1) %gep
++  %lt = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.i1(metadata !"V_CMP_LT_I32_e32", i32 %x, i32 %tid)
++  %sel = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !38, i32 %x, i32 %tid, i1 %lt)
++  %r = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !39, i32 %sel, i32 %tid)
++  %o = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %r, ptr addrspace(1) %o
++  ret void
++}
++
++; GCN-LABEL: scc_chain:
++; W64: s_addc_u32
++; W32: s_add_co_ci_u32
++define amdgpu_kernel void @scc_chain(ptr addrspace(1) %out, i32 %a, i32 %b, i32 %c, i32 %d) #0 {
++  %p = call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.i32.i1(metadata !"S_ADD_U32", i32 %a, i32 %b)
++  %lo = extractvalue { i32, i1 } %p, 0
++  %cy = extractvalue { i32, i1 } %p, 1
++  %hi = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !30, i32 %c, i32 %d, i1 %cy)
++  store i32 %lo, ptr addrspace(1) %out
++  %o1 = getelementptr i32, ptr addrspace(1) %out, i32 1
++  store i32 %hi, ptr addrspace(1) %o1
++  ret void
++}
++
++; GCN-LABEL: vcc_chain:
++; W64: v_addc_co_u32
++; W32: v_add_co_ci_u32_e32 {{.*}}, vcc_lo
++define amdgpu_kernel void @vcc_chain(ptr addrspace(1) %out, ptr addrspace(1) %in) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %gep = getelementptr i32, ptr addrspace(1) %in, i32 %tid
++  %x = load i32, ptr addrspace(1) %gep
++  %p = call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.i32.i1(metadata !"V_ADD_CO_U32_e64", i32 %x, i32 %tid)
++  %lo = extractvalue { i32, i1 } %p, 0
++  %cy = extractvalue { i32, i1 } %p, 1
++  %hi = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.i32(metadata !33, i32 %x, i32 %tid, i1 %cy)
++  %s = xor i32 %lo, %hi
++  %o = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %o
++  ret void
++}
++
++; GCN-LABEL: mask_across_blocks:
++; GCN: v_cmp_gt_u32_e32
++; W64: s_and_saveexec_b64
++; W32: s_and_saveexec_b32
++define amdgpu_kernel void @mask_across_blocks(ptr addrspace(1) %out, i32 %s) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %f = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !"V_CMP_GT_U32_e32", i32 32, i32 %tid)
++  %u = icmp eq i32 %s, 0
++  br i1 %u, label %a, label %b
++a:
++  store i32 1, ptr addrspace(1) %out
++  br label %join
++b:
++  store i32 2, ptr addrspace(1) %out
++  br label %join
++join:
++  br i1 %f, label %then, label %end
++then:
++  %p = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %s, ptr addrspace(1) %p
++  br label %end
++end:
++  ret void
++}
++
++; GCN-LABEL: lds:
++; W64: ds_read_b32
++; W64: s_waitcnt lgkmcnt(0)
++; W32: ds_load_b32
++; W32: s_wait_dscnt 0x0
++; GCN: v_add
++define amdgpu_kernel void @lds(ptr addrspace(1) %out) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %addr = shl i32 %tid, 2
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !"DS_WRITE_B32_gfx9", i32 %addr, i32 %tid, i32 0, i1 false)
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !"DS_READ_B32_gfx9", i32 %addr, i32 0, i1 false)
++  %w = add i32 %v, 1
++  %o = getelementptr i32, ptr addrspace(1) %out, i32 %tid
++  store i32 %w, ptr addrspace(1) %o
++  ret void
++}
++
++; GCN-LABEL: resource_pointer:
++; W64: buffer_load_dwordx4
++; W32: buffer_load_b128
++define amdgpu_kernel void @resource_pointer(ptr addrspace(1) %out, ptr addrspace(8) %rsrc, i32 %soff) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %voff = shl i32 %tid, 2
++  %v = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !"BUFFER_LOAD_DWORDX4_OFFEN", i32 %voff, ptr addrspace(8) %rsrc, i32 %soff, i32 0, i32 0, i1 false)
++  %o = getelementptr <4 x i32>, ptr addrspace(1) %out, i32 %tid
++  store <4 x i32> %v, ptr addrspace(1) %o
++  ret void
++}
++
++declare i32 @llvm.amdgcn.workitem.id.x()
++attributes #0 = { "amdgpu-flat-work-group-size"="1,256" }
++
++!30 = !{!"S_ADDC_U32", !"scc"}
++!33 = !{!"V_ADDC_U32_e32", !"vcc"}
++!38 = !{!"V_CNDMASK_B32_e32", !"vcc"}
++!39 = !{!"V_ADD_U32_e64", !"keep"}
++
++;--- wmma.ll
++; WMMA-LABEL: wmma:
++; WMMA: v_wmma_f32_16x16x32_f16
++define amdgpu_kernel void @wmma(ptr addrspace(1) %in, ptr addrspace(1) %out) {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr <16 x half>, ptr addrspace(1) %in, i32 %tid
++  %x = load <16 x half>, ptr addrspace(1) %p, align 16
++  %v = call <8 x float> (metadata, ...) @llvm.amdgcn.fly.mir.v8f32(metadata !"V_WMMA_F32_16X16X32_F16_w32_twoaddr", <16 x half> %x, <16 x half> %x, <8 x float> zeroinitializer, i32 0, i32 0, i32 0, i32 0)
++  %o = getelementptr <8 x float>, ptr addrspace(1) %out, i32 %tid
++  store <8 x float> %v, ptr addrspace(1) %o
++  ret void
++}
++declare i32 @llvm.amdgcn.workitem.id.x()
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
+new file mode 100644
+index 000000000..c06b27077
+--- /dev/null
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
+@@ -0,0 +1,160 @@
++//===-- ROCDLFlyMachineOps.td - Named machine ops ----------*- tablegen -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// ROCDL ops that name one AMDGPU machine instruction (FlyDSL extension).
++// Included by ROCDLOps.td.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef ROCDLIR_FLY_MACHINE_OPS
++#define ROCDLIR_FLY_MACHINE_OPS
++
++class ROCDL_FlyMachineInstOpBase<string mnemonic, bit hasSideEffects,
++                                 list<Trait> traits = []>
++    : ROCDL_Op<mnemonic, !listconcat(traits, [
++        PredOpTrait<"has at most two results",
++                    CPred<"$_op.getNumResults() <= 2">>])>,
++      Results<(outs Variadic<LLVM_Type>:$results)> {
++  // One intrinsic per result count and flavour; the opcode travels as the
++  // metadata operand, with the string "keep" after it for an instruction that
++  // is to be kept as written, and then the strings of `props`. Alias scopes
++  // become the alias metadata of the call.
++  string llvmBuilder = [{
++    llvm::LLVMContext &llvmContext = builder.getContext();
++    llvm::StringRef opcode =
++        opInst.getAttrOfType<mlir::StringAttr>("opcode").getValue();
++    llvm::SmallVector<llvm::Metadata *, 2> name;
++    name.push_back(llvm::MDString::get(llvmContext, opcode));
++    if (opInst.hasAttr("keep"))
++      name.push_back(llvm::MDString::get(llvmContext, "keep"));
++    if (auto props = opInst.getAttrOfType<mlir::ArrayAttr>("props"))
++      for (mlir::StringAttr prop : props.getAsRange<mlir::StringAttr>())
++        name.push_back(llvm::MDString::get(llvmContext, prop.getValue()));
++    llvm::SmallVector<llvm::Value *> args;
++    args.push_back(llvm::MetadataAsValue::get(
++        llvmContext, llvm::MDNode::get(llvmContext, name)));
++    for (mlir::Value operand : opInst.getOperands())
++      args.push_back(moduleTranslation.lookupValue(operand));
++    llvm::SmallVector<llvm::Type *, 2> resultTypes;
++    for (mlir::Type type : opInst.getResultTypes())
++      resultTypes.push_back(moduleTranslation.convertType(type));
++
++    bool sideEffects = }] # !if(hasSideEffects, "true", "false") # [{;
++    llvm::Intrinsic::ID id;
++    switch (resultTypes.size()) {
++    case 0:
++      id = llvm::Intrinsic::amdgcn_fly_mir_void;
++      break;
++    case 1:
++      id = sideEffects ? llvm::Intrinsic::amdgcn_fly_mir_se
++                       : llvm::Intrinsic::amdgcn_fly_mir;
++      break;
++    default:
++      id = sideEffects ? llvm::Intrinsic::amdgcn_fly_mir2_se
++                       : llvm::Intrinsic::amdgcn_fly_mir2;
++      break;
++    }
++    llvm::Function *fn = llvm::Intrinsic::getOrInsertDeclaration(
++        moduleTranslation.getLLVMModule(), id, resultTypes);
++    llvm::CallInst *call = builder.CreateCall(fn, args);
++    for (auto [attrName, kind] :
++         {std::pair<const char *, unsigned>{
++              "alias_scopes", llvm::LLVMContext::MD_alias_scope},
++          {"noalias_scopes", llvm::LLVMContext::MD_noalias}})
++      if (auto scopes = opInst.getAttrOfType<mlir::ArrayAttr>(attrName);
++          scopes && !scopes.empty())
++        call->setMetadata(
++            kind, moduleTranslation.getOrCreateAliasScopes(llvm::to_vector(
++                      scopes.getAsRange<mlir::LLVM::AliasScopeAttr>())));
++    if (resultTypes.size() == 1) {
++      moduleTranslation.mapValue(opInst.getResult(0), call);
++    } else {
++      for (unsigned i = 0, e = resultTypes.size(); i != e; ++i)
++        moduleTranslation.mapValue(opInst.getResult(i),
++                                   builder.CreateExtractValue(call, i));
++    }
++  }];
++}
++
++def ROCDL_FlyMachineInstOp
++    : ROCDL_FlyMachineInstOpBase<"fly.mir", 0, [Pure,
++        PredOpTrait<"has a result", CPred<"$_op.getNumResults() >= 1">>]>,
++      Arguments<(ins StrAttr:$opcode, Variadic<LLVM_Type>:$operands,
++                 OptionalAttr<StrArrayAttr>:$props)> {
++  let assemblyFormat = [{
++    $opcode `(` $operands `)` prop-dict attr-dict
++    `:` functional-type($operands, $results)
++  }];
++  let summary = "One named AMDGPU machine instruction without side effects";
++  let description = [{
++    Selected to exactly the code generation instruction `opcode` names
++    (`llvm.amdgcn.fly.mir`, `llvm.amdgcn.fly.mir2`). The operands are the
++    explicit use operands of the instruction in its operand order and the
++    results are its explicit definitions. Source-modifier, clamp and
++    output-modifier immediates may be left out all together and are then 0. An
++    immediate field takes a constant.
++
++    The name, the operand count and the operand types are checked against the
++    instruction on the target when code is generated, with
++    `-amdgpu-fly-machine-op`; a call that does not fit is an error. An
++    instruction that loads, stores or has side effects needs `rocdl.fly.mir.se`.
++
++    `props` are further properties of the call, as strings. `"scc"` and
++    `"vcc"` say that the value of that register, which the instruction reads
++    implicitly, is passed: the values follow the operands, in the order of
++    these strings. A status register that the instruction writes implicitly is
++    one more result if the op has one.
++
++    Example:
++    ```mlir
++    %r = rocdl.fly.mir "V_BFM_B32_e64"(%width, %offset) : (i32, i32) -> i32
++    %s, %c = rocdl.fly.mir "V_ADD_CO_U32_e64"(%a, %b) : (i32, i32) -> (i32, i1)
++    %lo, %cy = rocdl.fly.mir "S_ADD_U32"(%a, %b) : (i32, i32) -> (i32, i1)
++    %hi = rocdl.fly.mir "S_ADDC_U32"(%a, %b, %cy) <props = ["scc"]> : (i32, i32, i1) -> i32
++    ```
++  }];
++}
++
++def ROCDL_FlyMachineInstSEOp
++    : ROCDL_FlyMachineInstOpBase<"fly.mir.se", 1>,
++      Arguments<(ins StrAttr:$opcode, Variadic<LLVM_Type>:$operands,
++                 UnitAttr:$keep, OptionalAttr<StrArrayAttr>:$props,
++                 OptionalAttr<LLVM_AliasScopeArrayAttr>:$alias_scopes,
++                 OptionalAttr<LLVM_AliasScopeArrayAttr>:$noalias_scopes)> {
++  let assemblyFormat = [{
++    $opcode `(` $operands `)` (`keep` $keep^)? prop-dict attr-dict
++    `:` functional-type($operands, $results)
++  }];
++  let summary = "One named AMDGPU machine instruction with side effects";
++  let description = [{
++    The same as `rocdl.fly.mir`, kept in order with memory accesses and never
++    merged or removed before instruction selection (`llvm.amdgcn.fly.mir.se`,
++    `llvm.amdgcn.fly.mir2.se`, `llvm.amdgcn.fly.mir.void`). It may have no result.
++
++    With `keep` the instruction is emitted exactly as written: it is not
++    shrunk to a shorter encoding, not commuted, its constants are the
++    immediates given here and none is folded in later, and it is not merged
++    with an identical instruction or with a neighbouring memory access. A
++    written form that the target cannot encode is an error, as is an
++    instruction none of whose results is used.
++
++    `alias_scopes` and `noalias_scopes` are the alias scopes of an instruction
++    that accesses LDS, as on the buffer intrinsics. A read that has them waits
++    for a load into LDS only where the scopes of the two say they may alias.
++
++    Example:
++    ```mlir
++    %c0 = llvm.mlir.constant(0 : i32) : i32
++    %v = rocdl.fly.mir.se "DS_READ_B32_gfx9"(%addr, %c0, %c0) : (i32, i32, i32) -> i32
++    rocdl.fly.mir.se "DS_WRITE_B32_gfx9"(%addr, %v, %c0, %c0) : (i32, i32, i32, i32) -> ()
++    %lt = rocdl.fly.mir.se "V_CMP_LT_I32_e64"(%v, %c0) keep : (i32, i32) -> i1
++    ```
++  }];
++}
++
++#endif // ROCDLIR_FLY_MACHINE_OPS
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+index c6e68996b..bfea3ceb0 100644
+--- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+@@ -122,6 +122,8 @@ def ROCDL_V32F16Type : ROCDL_ConcreteVector<F16, 32>;
+ def ROCDL_V32BF16Type : ROCDL_ConcreteVector<BF16, 32>;
+ def ROCDL_V32F32Type : ROCDL_ConcreteVector<F32, 32>;
+
++include "mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td"
++
+ //===----------------------------------------------------------------------===//
+ // Wave-level primitives
+ //===----------------------------------------------------------------------===//

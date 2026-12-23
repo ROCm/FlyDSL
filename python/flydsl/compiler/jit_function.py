@@ -475,9 +475,8 @@ class PipelineConfig:
     external: bool
 
 
-def _pipeline_fragments_for_mode(backend, *, compile_hints: dict) -> PipelineConfig:
+def _pipeline_fragments_for_mode(backend, *, compile_hints: dict, llvm_opts: Optional[dict]) -> PipelineConfig:
     """Return pipeline configuration including optional external split."""
-    llvm_opts = compile_hints.get("llvm_options")
     if _use_external_binary_codegen():
         pre_binary_fragments, binary_fragment = backend.external_binary_pipeline_fragments(compile_hints=compile_hints)
         return PipelineConfig(
@@ -578,7 +577,8 @@ class MlirCompiler:
 
         backend.lower_compile_hints(module, compile_hints=compile_hints)
         asm = module.operation.get_asm(enable_debug_info=env.debug.enable_debug_info, assume_verified=True)
-        cfg = _pipeline_fragments_for_mode(backend, compile_hints=compile_hints)
+        llvm_opts = backend.llvm_options(module, asm, compile_hints=compile_hints)
+        cfg = _pipeline_fragments_for_mode(backend, compile_hints=compile_hints, llvm_opts=llvm_opts)
         if cfg.external and link_libs:
             raise RuntimeError(
                 "FLYDSL_COMPILE_LLVM_DIR external codegen does not support extern link_libs yet; "
