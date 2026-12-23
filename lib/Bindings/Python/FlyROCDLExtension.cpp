@@ -368,6 +368,17 @@ PyType tdm_partition_layout(PyType &atomType, PyType &stensorType, PyType &gtens
 NB_MODULE(_mlirDialectsFlyROCDL, m) {
   m.doc() = "MLIR Python FlyROCDL Extension";
 
+  m.def("lookup_mir", [](const std::string &name) {
+    MlirStringRef dst{};
+    bool mask = false, effects = false;
+    auto op =
+        flydsl_lookup_mir(mlirStringRefCreate(name.data(), name.size()), &dst, &mask, &effects);
+    if (!op.length)
+      throw nb::attribute_error(("Unknown AMDGPU machine instruction: " + name).c_str());
+    return nb::make_tuple(std::string(op.data, op.length),
+                          dst.length ? std::string(dst.data, dst.length) : "", mask, effects);
+  });
+
   // clang-format off
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA3_MFMAType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA4_MFMAScaleType::bind(m);

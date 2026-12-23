@@ -87,6 +87,40 @@ index 000000000..69449e598
 +  [IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
 +
 +} // TargetPrefix = "amdgcn"
+diff --git a/llvm/include/llvm/Target/AMDGPUFlyMachineOp.h b/llvm/include/llvm/Target/AMDGPUFlyMachineOp.h
+new file mode 100644
+index 000000000..aba96c2f8
+--- /dev/null
++++ b/llvm/include/llvm/Target/AMDGPUFlyMachineOp.h
+@@ -0,0 +1,28 @@
++//===- AMDGPUFlyMachineOp.h - FlyDSL instruction query ---------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_TARGET_AMDGPUFLYMACHINEOP_H
++#define LLVM_TARGET_AMDGPUFLYMACHINEOP_H
++
++#include "llvm/ADT/StringRef.h"
++#include "llvm/Support/Compiler.h"
++
++namespace llvm::AMDGPU {
++struct FlyMachineOpInfo {
++  StringRef Opcode; // Empty for an unknown name.
++  StringRef DstVT;  // MVT spelling, "void", or empty if a type is required.
++  bool SecondMask;
++  bool SideEffects;
++};
++
++/// Query after AMDGPU target MC initialization. Target legality is checked
++/// later by instruction selection, with the actual function's subtarget.
++LLVM_ABI FlyMachineOpInfo lookupFlyMachineOp(StringRef Name);
++} // namespace llvm::AMDGPU
++
++#endif
 diff --git a/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp b/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
 index 67f924816..8da4d8853 100644
 --- a/llvm/lib/CodeGen/DeadMachineInstructionElim.cpp
@@ -185,10 +219,10 @@ index b185ff0f6..da5c490b8 100644
 
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
 new file mode 100644
-index 000000000..1cd005759
+index 000000000..f39f683c9
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.cpp
-@@ -0,0 +1,1911 @@
+@@ -0,0 +1,1963 @@
 +//===- AMDGPUISelFlyMachineOp.cpp - Named machine-instruction ops ---------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -270,10 +304,12 @@ index 000000000..1cd005759
 +#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
 +#include "SIInstrInfo.h"
 +#include "SIRegisterInfo.h"
++#include "TargetInfo/AMDGPUTargetInfo.h"
 +#include "llvm/ADT/DenseMap.h"
 +#include "llvm/ADT/STLExtras.h"
 +#include "llvm/ADT/StringExtras.h"
 +#include "llvm/ADT/StringMap.h"
++#include "llvm/ADT/StringTable.h"
 +#include "llvm/CodeGen/MachineFunction.h"
 +#include "llvm/CodeGen/MachineInstrBuilder.h"
 +#include "llvm/CodeGen/MachineMemOperand.h"
@@ -288,9 +324,11 @@ index 000000000..1cd005759
 +#include "llvm/IR/MemoryModelRelaxationAnnotations.h"
 +#include "llvm/IR/Metadata.h"
 +#include "llvm/MC/MCContext.h"
++#include "llvm/MC/TargetRegistry.h"
 +#include "llvm/Support/AMDGPUAddrSpace.h"
 +#include "llvm/Support/CommandLine.h"
 +#include "llvm/Support/raw_ostream.h"
++#include "llvm/Target/AMDGPUFlyMachineOp.h"
 +
 +using namespace llvm;
 +
@@ -2100,6 +2138,54 @@ index 000000000..1cd005759
 +  const auto *MD = dyn_cast<MDNodeSDNode>(N->getOperand(IDIdx + 1));
 +  return !MD || definesPerLaneValue(parseNameArg(MD->getMD()).Name, ST);
 +}
++
++namespace llvm::AMDGPU {
++namespace {
++struct FlyVOPInfo {
++  unsigned Opcode;
++  StringTable::Offset DstVT;
++};
++#define GET_FlyVOPTable_IMPL
++#include "AMDGPUGenSearchableTables.inc"
++} // namespace
++
++FlyMachineOpInfo lookupFlyMachineOp(StringRef Name) {
++  static const std::unique_ptr<MCInstrInfo> MII(
++      getTheGCNTarget().createMCInstrInfo());
++  if (!MII)
++    return {};
++  // Preserve TableGen's exact casing, including mixed-case encoding suffixes.
++  static const StringMap<unsigned> Names = [] {
++    StringMap<unsigned> Map;
++    for (unsigned I = 0; I < MII->getNumOpcodes(); ++I)
++      if (isTargetSpecificOpcode(I) && MII->get(I).isPseudo())
++        Map.try_emplace(MII->getName(I).lower(), I);
++    return Map;
++  }();
++  auto It = Names.find(Name);
++  if (It == Names.end())
++    It = Names.find((Name + "_e32").str());
++  if (It == Names.end())
++    return {};
++
++  unsigned Opc = It->second;
++  const MCInstrDesc &D = MII->get(Opc);
++  StringRef VT;
++  bool Mask = false;
++  if (!D.getNumDefs()) {
++    auto Defs = D.implicit_defs();
++    VT = !Defs.empty() && isConnectedReg(Defs.front()) ? "i1" : "void";
++  } else if (const auto *VOP = lookupFlyVOP(Opc)) {
++    // A second VOP destination can be a carry mask or another data
++    // register (swap). Never infer two data types from one DstVT.
++    Mask = D.getNumDefs() == 2 && getNamedOperandIdx(Opc, OpName::sdst) == 1;
++    if (D.getNumDefs() == 1 || Mask)
++      VT = getFlyVOPInfoStr(VOP->DstVT);
++  }
++  return {MII->getName(Opc), VT, Mask,
++          D.mayLoad() || D.mayStore() || D.hasUnmodeledSideEffects()};
++}
++} // namespace llvm::AMDGPU
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h b/llvm/lib/Target/AMDGPU/AMDGPUISelFlyMachineOp.h
 new file mode 100644
 index 000000000..1f700f06f
@@ -2503,6 +2589,32 @@ index 1483fd43a..4ca0d5618 100644
        if (MI.getOpcode() == AMDGPU::V_MOV_B32_e32) {
          // If this has a literal constant source that is the same as the
          // reversed bits of an inline immediate, replace with a bitreverse of
+diff --git a/llvm/lib/Target/AMDGPU/VOPInstructions.td b/llvm/lib/Target/AMDGPU/VOPInstructions.td
+index 4a15c4fd4..d8369d1ab 100644
+--- a/llvm/lib/Target/AMDGPU/VOPInstructions.td
++++ b/llvm/lib/Target/AMDGPU/VOPInstructions.td
+@@ -77,10 +77,21 @@ class VOP_Pseudo <string opName, string suffix, VOPProfile P, dag outs, dag ins,
+   bit IsTrue16 = P.IsTrue16;
+   bit IsDPMACCInstruction = 0;
+   VOPProfile Pfl = P;
++  string FlyDstVT = !cast<string>(Pfl.DstVT);
+
+   string AsmOperands;
+ }
+
++// FlyDSL needs the result representation before SelectionDAG is built.
++// Keep this in the backend's existing -gen-searchable-tables output.
++def FlyVOPTable : GenericTable {
++  let FilterClass = "VOP_Pseudo";
++  let CppTypeName = "FlyVOPInfo";
++  let Fields = ["Opcode", "FlyDstVT"];
++  let PrimaryKey = ["Opcode"];
++  let PrimaryKeyName = "lookupFlyVOP";
++}
++
+ class VOP3Common <dag outs, dag ins, string asm = "",
+                   list<dag> pattern = [], bit HasMods = 0> :
+   VOPAnyCommon <outs, ins, asm, pattern> {
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-machine-op.ll b/llvm/test/CodeGen/AMDGPU/fly-machine-op.ll
 new file mode 100644
 index 000000000..7e5c729e3

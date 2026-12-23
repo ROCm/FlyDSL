@@ -20,10 +20,10 @@ from . import cdna3 as cdna3
 from . import cdna4 as cdna4
 from . import cdna5 as cdna5
 from . import experimental as experimental
+from . import mir as mir
 from . import rdna3 as rdna3
 from . import rdna4 as rdna4
 from .enum import SyncScope as SyncScope
-from .mir import mir as mir
 from .universal import *
 from .utils import require_lds_dma_support
 
