@@ -357,14 +357,15 @@ def _build_moe_gemm1_fp8_gateup(
     _apply_dequant = ASTRewriter.transform(_apply_dequant)
 
     def _apply_doweight(c_gate_frag, c_up_frag, tid, e_idx, arg_sorted_weights):
-        # Per-sorted-row routed weight (one per token_rep n), folded into gate.
-        m_reps = fxh.reps(c_gate_frag, 1)
-        n_reps = fxh.reps(c_gate_frag, 2)
+        # Per-sorted-row routed weight (one per token_rep n), folded into up: the
+        # output is silu(gate) * up * w, and silu is not linear in gate.
+        m_reps = fxh.reps(c_up_frag, 1)
+        n_reps = fxh.reps(c_up_frag, 2)
         tw_frag = fxh.load_sorted_weight_frag(arg_sorted_weights, e_idx, BM, tid)
         for n in range_constexpr(n_reps):
             tw = tw_frag[0, n]
             for m in range_constexpr(m_reps):
-                c_gate_frag[None, m, n].store(c_gate_frag[None, m, n].load() * tw)
+                c_up_frag[None, m, n].store(c_up_frag[None, m, n].load() * tw)
 
     _apply_doweight = ASTRewriter.transform(_apply_doweight)
 
