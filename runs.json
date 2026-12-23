@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-23T09:05:16Z",
+ "updated": "2026-12-23T09:09:39Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51294090806,
+   "pr": 1600,
+   "commit": "217957ec5d4f9442a6e4a5daf0d79a4518d90de1",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51294090806",
+   "created_at": "2026-12-23T09:07:50Z",
+   "updated_at": "2026-12-23T09:08:21Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 51293321699,
+   "pr": 1621,
+   "commit": "4489470ff0d9e15fda849d8be569adfb094887b8",
+   "branch": "jli/wmma-ram-bank",
+   "event": "pull_request",
+   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51293321699",
+   "created_at": "2026-12-23T09:03:52Z",
+   "updated_at": "2026-12-23T09:07:09Z",
+   "actor": "jli-melchior",
+   "jobs": []
+  },
   {
    "run_id": 51292077412,
    "pr": 1600,
@@ -10,11 +40,11 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51292077412",
    "created_at": "2026-12-23T08:57:14Z",
-   "updated_at": "2026-12-23T08:59:24Z",
+   "updated_at": "2026-12-23T09:08:09Z",
    "actor": "Phil-amd",
    "jobs": []
   },
@@ -1852,64 +1882,6 @@
    "updated_at": "2026-12-19T10:29:02Z",
    "actor": "Arist12",
    "jobs": []
-  },
-  {
-   "run_id": 50473507989,
-   "pr": null,
-   "commit": "31137d7927361dd27a159d3a47c73f2c33d35727",
-   "branch": "qsa-sparse-decode-reference",
-   "event": "pull_request",
-   "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50473507989",
-   "created_at": "2026-12-19T09:58:13Z",
-   "updated_at": "2026-12-19T10:00:11Z",
-   "actor": "Arist12",
-   "jobs": []
-  },
-  {
-   "run_id": 50429753730,
-   "pr": null,
-   "commit": "c6eef71e4d9814a1d284ebe23fdfcfd2caeba6a8",
-   "branch": "main",
-   "event": "push",
-   "title": "[Runtime] Cover gfx1100-gfx1153 and gfx1200 in the LDS capacity map (\u2026",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429753730",
-   "created_at": "2026-12-19T02:09:01Z",
-   "updated_at": "2026-12-19T03:31:48Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T02:37:07Z",
-     "completed_at": "2026-12-19T02:59:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429753730/job/155604721262"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-19T02:22:35Z",
-     "completed_at": "2026-12-19T02:23:38Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429753730/job/155604721281"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T02:22:31Z",
-     "completed_at": "2026-12-19T03:31:47Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429753730/job/155604721288"
-    }
-   ]
   }
  ]
 }
