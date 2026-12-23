@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-23T08:16:55Z",
+ "updated": "2026-12-23T08:59:43Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51292077412,
+   "pr": 1600,
+   "commit": "245ceaaba905f09cd22d8c1262d324546f124a36",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51292077412",
+   "created_at": "2026-12-23T08:57:14Z",
+   "updated_at": "2026-12-23T08:57:50Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
   {
    "run_id": 51284297607,
    "pr": 1600,
@@ -10,13 +25,41 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51284297607",
    "created_at": "2026-12-23T08:14:58Z",
-   "updated_at": "2026-12-23T08:15:14Z",
+   "updated_at": "2026-12-23T08:57:38Z",
    "actor": "Phil-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-23T08:51:25Z",
+     "completed_at": "2026-12-23T08:57:37Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51284297607/job/158441701728"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-23T08:51:10Z",
+     "completed_at": "2026-12-23T08:57:24Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51284297607/job/158441701816"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-23T08:52:52Z",
+     "completed_at": "2026-12-23T08:57:35Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51284297607/job/158441701877"
+    }
+   ]
   },
   {
    "run_id": 51282811927,
@@ -40,19 +83,19 @@
    "branch": "pr/enh-gpu-bounds",
    "event": "pull_request",
    "title": "[Dialect] Annotate GPU IDs and dimensions with target bounds",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51266571024",
    "created_at": "2026-12-23T06:31:10Z",
-   "updated_at": "2026-12-23T06:48:52Z",
+   "updated_at": "2026-12-23T08:33:18Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-23T06:48:52Z",
+     "started_at": "2026-12-23T08:33:17Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51266571024/job/158370709780"
     },
@@ -86,11 +129,11 @@
    "branch": "main",
    "event": "push",
    "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml (#\u2026",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51264063083",
    "created_at": "2026-12-23T06:16:02Z",
-   "updated_at": "2026-12-23T06:35:54Z",
+   "updated_at": "2026-12-23T08:33:18Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -108,9 +151,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-23T06:35:54Z",
+     "started_at": "2026-12-23T08:33:17Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51264063083/job/158363618459"
     },
@@ -1867,21 +1910,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429753730/job/155604721288"
     }
    ]
-  },
-  {
-   "run_id": 50429510420,
-   "pr": null,
-   "commit": "ff0fccb75914db36853f10fd02db2236f4bfa619",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Skip invalid expert ids in MoE sorting (#1627)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50429510420",
-   "created_at": "2026-12-19T02:06:39Z",
-   "updated_at": "2026-12-19T02:09:05Z",
-   "actor": "coderfeli",
-   "jobs": []
   }
  ]
 }
