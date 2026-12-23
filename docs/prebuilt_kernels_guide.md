@@ -444,7 +444,7 @@ inside the kernel, so there is no gather pass or packed KV scratch.
 | Arch | gfx950 only (refused elsewhere) |
 | Shapes | `q`/`out` `[rows, Hq, 256]` bf16; K/V pool `[num_slots, Hkv, 256]` bf16 or fp8 e4m3fn (unit scale); GQA group 1..16 |
 | Selection | `indices` `[rows, topk]` int32; an entry is attended iff `0 <= pos < seq_lens[row]`; rows with none produce zeros |
-| Math | `mfma_f32_16x16x32_bf16` QK, `mfma_f32_16x16x16bf16_1k` PV from a transposed LDS V tile, fp32 online softmax, four-wave LDS merge |
+| Math | `mfma_f32_16x16x32_bf16` QK and PV, V from a transposed LDS tile, fp32 online softmax, four-wave LDS merge |
 | Splits | `recommended_num_splits(rows, num_kv_heads, topk, device)` sizes KV splits from the runtime CU count; the entry allocates the split partials |
 
 ```python
