@@ -10,7 +10,7 @@ index 8cd10f156802..d49902630054 100644
 +    "amdgpu-wmma-ram-bank-hint",
 +    cl::desc("On gfx1250, prefer registers for the B and C operands of a "
 +             "16-bit WMMA that start 4 VGPR RAM banks apart"),
-+    cl::Hidden, cl::init(true));
++    cl::Hidden, cl::init(false));
 +
  std::array<std::vector<int16_t>, 32> SIRegisterInfo::RegSplitParts;
  std::array<std::array<uint16_t, 32>, 9> SIRegisterInfo::SubRegFromChannelTable;
