@@ -625,6 +625,7 @@ def compile_fp4_gemm_4w(
     assert K % BLOCK_K == 0
 
     K_ITERS = K // BLOCK_K
+    assert K_ITERS >= 4, f"need K >= {4 * BLOCK_K}, got K={K}"
     # not fully unroll, cause full unroll -> 111KB > 32KB I-cache.
     UNROLL = 4 if (K_ITERS - 4) % 4 == 0 else 2
     assert (K_ITERS - 4) % UNROLL == 0, K_ITERS
