@@ -417,6 +417,9 @@ def compile_gemm1_a16w4_port(
     _INTER = D_INTER
     _N_OUT = 2 * _INTER
     assert _K % TILE_K == 0, f"D_HIDDEN (K) must be a multiple of {TILE_K}, got {_K}"
+    # One A fragment pass reads 128 K (4 sub-lanes x 32) of the BM x TILE_K LDS tile, and
+    # BM*TILE_K*2 < 4096 B stages no A at all (16 B per thread): both read stale LDS.
+    assert TILE_K % 128 == 0, f"TILE_K must be a multiple of 128, got {TILE_K}"
     assert _K % (k_wave * TILE_K) == 0, f"D_HIDDEN (K) must be a multiple of k_wave*TILE_K, got {_K}, k_wave={k_wave}"
     assert _N_OUT % 256 == 0, f"2*D_INTER (N_OUT) must be a multiple of 256, got {_N_OUT}"
     assert _INTER % TILE_N == 0, f"D_INTER must be a multiple of TILE_N={TILE_N}, got {_INTER}"
