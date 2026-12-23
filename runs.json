@@ -1,8 +1,45 @@
 {
  "schema": 1,
- "updated": "2026-12-23T13:09:14Z",
+ "updated": "2026-12-23T14:39:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51348824144,
+   "pr": 1645,
+   "commit": "97392deac9e50410360b9a55346f1d802d8c4e88",
+   "branch": "convolution-gfx950",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Optimize BF16 forward convolutions on gfx950",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51348824144",
+   "created_at": "2026-12-23T13:52:53Z",
+   "updated_at": "2026-12-23T14:37:02Z",
+   "actor": "amd-nprotaso",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T14:06:26Z",
+     "completed_at": "2026-12-23T14:33:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51348824144/job/158648090467",
+     "machine": "smci350-rck-g03-f12-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-23T14:06:35Z",
+     "completed_at": "2026-12-23T14:35:16Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51348824144/job/158648090596"
+    }
+   ]
+  },
   {
    "run_id": 51323858199,
    "pr": null,
@@ -665,7 +702,7 @@
   },
   {
    "run_id": 51102534753,
-   "pr": 1645,
+   "pr": null,
    "commit": "5d7e21346deacce45d6e9bc0ba88c324723676a4",
    "branch": "convolution-gfx950",
    "event": "pull_request",
@@ -1936,52 +1973,6 @@
      "started_at": "2026-12-19T11:08:40Z",
      "completed_at": "2026-12-19T12:07:40Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476667655/job/155759662205"
-    }
-   ]
-  },
-  {
-   "run_id": 50476660517,
-   "pr": 1632,
-   "commit": "c8b0c0875fd2a59836a9f624cc80e94bc7e00bec",
-   "branch": "jhinpan/fix-flash-attn-dma-swizzle-1594",
-   "event": "pull_request",
-   "title": "[Kernel][Bugfix] Use K_SWZ_ROWMASK for FlashAttention K LDS DMA swizzle",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517",
-   "created_at": "2026-12-19T10:32:07Z",
-   "updated_at": "2026-12-19T14:25:12Z",
-   "actor": "jhinpan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T12:20:16Z",
-     "completed_at": "2026-12-19T13:39:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759749978"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:36:16Z",
-     "completed_at": "2026-12-19T11:59:46Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759750025"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-19T11:16:39Z",
-     "completed_at": "2026-12-19T11:47:50Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50476660517/job/155759750027",
-     "machine": "gbt350-odcdh2-b02-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
