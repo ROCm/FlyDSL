@@ -26,6 +26,7 @@ from .cvt import (
     V_CVT_F32_BF8,
     V_CVT_F32_FP8,
     V_CVT_PK_BF8_F32,
+    V_CVT_PK_BF16_F32,
     V_CVT_PK_F32_BF8,
     V_CVT_PK_F32_FP8,
     V_CVT_PK_FP8_F32,
@@ -72,7 +73,7 @@ CDNA3 = (
     V_MBCNT_HI_U32_B32,
 )
 #: gfx950: the gfx942 set plus the gfx950-only instructions.
-CDNA4 = CDNA3 + (V_DOT2_F32_BF16, V_PERMLANE16_SWAP_B32, V_PERMLANE32_SWAP_B32, *SCALEF32)
+CDNA4 = CDNA3 + (V_DOT2_F32_BF16, V_CVT_PK_BF16_F32, V_PERMLANE16_SWAP_B32, V_PERMLANE32_SWAP_B32, *SCALEF32)
 
 for _instr in CDNA4:  # every provisional instruction is a VALU instruction
     _instr.sched = "valu"

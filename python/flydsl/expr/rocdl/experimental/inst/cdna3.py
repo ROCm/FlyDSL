@@ -97,6 +97,13 @@ from ._mma import (
     fp8_mfmas,
 )
 from ._provisional import CDNA3 as _PROVISIONAL
+from ._trans import (
+    V_EXP_F32,
+    V_LOG_F32,
+    V_RCP_F32,
+    V_RSQ_F32,
+    V_SQRT_F32,
+)
 
 # gfx942 reads fp8 / bf8 data in the FNUZ formats.
 _FP8_MFMAS = fp8_mfmas("gfx942")
@@ -204,4 +211,10 @@ __all__ = [
     "DS_PERMUTE_B32",
     "DS_BPERMUTE_B32",
     *(i.__name__ for i in _DS_ATOMICS),
+    # Transcendental instructions
+    "V_EXP_F32",
+    "V_LOG_F32",
+    "V_RCP_F32",
+    "V_RSQ_F32",
+    "V_SQRT_F32",
 ] + PROVISIONAL
