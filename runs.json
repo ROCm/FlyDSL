@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T18:41:42Z",
+ "updated": "2026-12-24T18:43:51Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -609,11 +609,11 @@
    "branch": "fix-generic-fa-n128-pad-mask",
    "event": "pull_request",
    "title": "[Bugfix] Pick the unmasked generic flash attention build by the KV tile width",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712",
    "created_at": "2026-12-23T20:34:52Z",
-   "updated_at": "2026-12-24T17:49:00Z",
+   "updated_at": "2026-12-24T18:40:35Z",
    "actor": "francois141",
    "jobs": [
     {
