@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-24T02:05:34Z",
+ "updated": "2026-12-24T02:08:04Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51488374966,
+   "pr": null,
+   "commit": "1ded56adfaa11a588886ce2f5cbb3e3ab4a2afe4",
+   "branch": "main",
+   "event": "push",
+   "title": "Round up the shuffled scale stride in MXFP4 MoE stage 1 (#1649)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488374966",
+   "created_at": "2026-12-24T02:06:15Z",
+   "updated_at": "2026-12-24T02:06:31Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51488048492,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "push",
    "title": "[ROCDL] Add transcendental and V_CVT_PK_BF16_F32 wrappers to experime\u2026",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488048492",
    "created_at": "2026-12-24T02:04:08Z",
-   "updated_at": "2026-12-24T02:04:27Z",
+   "updated_at": "2026-12-24T02:06:19Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -1670,52 +1685,6 @@
    "updated_at": "2026-12-22T02:55:35Z",
    "actor": "jli-melchior",
    "jobs": []
-  },
-  {
-   "run_id": 50949101038,
-   "pr": null,
-   "commit": "f9db58273d9ce9ffbfa0aa10b6e1e09e6402f4de",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL] Fix buffer addressing, operand validation and scheduling in e\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50949101038",
-   "created_at": "2026-12-22T01:55:37Z",
-   "updated_at": "2026-12-22T03:36:22Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T02:14:47Z",
-     "completed_at": "2026-12-22T02:53:41Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50949101038/job/157293620235"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T02:15:25Z",
-     "completed_at": "2026-12-22T03:36:21Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50949101038/job/157293620248"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T02:15:05Z",
-     "completed_at": "2026-12-22T02:50:11Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50949101038/job/157293620251",
-     "machine": "gbt350-odcdh1-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
