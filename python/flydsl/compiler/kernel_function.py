@@ -4,12 +4,13 @@
 import inspect
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .._mlir import ir
 from .._mlir.dialects import arith, gpu
-from ..expr.meta import capture_user_location, func_def_location, tracing_context
+from ..expr.meta import capture_user_location, func_def_location, tracing_context, tracing_option
 from ..expr.numeric import Index, Integer
 from ..expr.typing import Constexpr, as_ir_value
 from .ast_rewriter import ASTRewriter
@@ -440,6 +441,13 @@ class KernelLauncher:
 # =============================================================================
 
 
+@dataclass
+class _KernelEmission:
+    function: "KernelFunction"
+    name: str
+    shared_allocator: Any = None
+
+
 class KernelFunction:
     """Wrapper for @kernel decorated functions.
 
@@ -448,15 +456,11 @@ class KernelFunction:
     the launch configuration is known.
     """
 
-    _current: Optional["KernelFunction"] = None
-
     def __init__(self, func: Callable, name: Optional[str] = None, known_block_size=None):
         install_excepthook()
         self._func = ASTRewriter.transform(func)
         self._name = name
         self._known_block_size = _validate_known_block_size(known_block_size)
-        self._kernel_name: Optional[str] = None
-        self._shared_allocator = None
 
         full_sig = resolve_signature(self._func)
         params = list(full_sig.parameters.values())
@@ -472,15 +476,17 @@ class KernelFunction:
 
     @classmethod
     def get_current(cls) -> Optional["KernelFunction"]:
-        return cls._current
+        emission = tracing_option("kernel")
+        return emission.function if emission is not None else None
 
     def register_shared_allocator(self, alloc) -> None:
-        if self._shared_allocator is not None:
+        emission = tracing_option("kernel")
+        if emission.shared_allocator is not None:
             raise RuntimeError(
                 "Only one SharedAllocator is allowed per kernel; "
-                f"kernel '{self._kernel_name or self._func.__name__}' already has one"
+                f"kernel '{emission.name or self._func.__name__}' already has one"
             )
-        self._shared_allocator = alloc
+        emission.shared_allocator = alloc
 
     def __get__(self, obj, objtype=None):
         if obj is None:
@@ -530,21 +536,16 @@ class KernelFunction:
             kernel_arg_types.append(ctx.ktrace_buf_arg.type)
 
         kernel_id = ctx.next_kernel_id()
-        if self._name is not None:
-            self._kernel_name = ctx.unique_kernel_name(self._name, kernel_id)
-        else:
-            self._kernel_name = ctx.unique_kernel_name(f"{self._func.__name__}_{kernel_id}", kernel_id)
-
+        base_name = self._name if self._name is not None else f"{self._func.__name__}_{kernel_id}"
+        emission = _KernelEmission(self, ctx.unique_kernel_name(base_name, kernel_id))
         kernel_loc = func_def_location(self._func)
 
-        self._shared_allocator = None
-        KernelFunction._current = self
-        try:
+        with tracing_context(kernel=emission):
             with ir.InsertionPoint(ctx.gpu_module_body):
                 func_type = ir.FunctionType.get(kernel_arg_types, [])
                 with kernel_loc:
                     gpu_func = create_gpu_func(
-                        self._kernel_name,
+                        emission.name,
                         ir.TypeAttr.get(func_type),
                         known_block_size=known_block_size,
                     )
@@ -576,16 +577,10 @@ class KernelFunction:
                         else:
                             self._func(**dsl_args)
                     gpu.ReturnOp([])
-        finally:
-            KernelFunction._current = None
 
-        # The static memory size is handled by compiler.
-        if self._shared_allocator is not None and not self._shared_allocator.is_static:
-            smem_bytes = self._shared_allocator.allocated_bytes
-        else:
-            smem_bytes = None
-
-        return self._kernel_name, tuple(param_values), gpu_func, smem_bytes
+        allocator = emission.shared_allocator
+        smem_bytes = allocator.allocated_bytes if allocator is not None and not allocator.is_static else None
+        return emission.name, tuple(param_values), gpu_func, smem_bytes
 
     def __call__(
         self,
