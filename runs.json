@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T06:32:47Z",
+ "updated": "2026-12-24T07:31:56Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,19 +10,19 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51516593732",
    "created_at": "2026-12-24T05:19:03Z",
-   "updated_at": "2026-12-24T05:33:38Z",
+   "updated_at": "2026-12-24T07:27:25Z",
    "actor": "Phil-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T05:33:38Z",
+     "started_at": "2026-12-24T07:23:47Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51516593732/job/159217133770"
     },
@@ -56,11 +56,11 @@
    "branch": "menglcai/rdna4-gemm-swizzle-rocm",
    "event": "pull_request",
    "title": "[Kernel][Bugfix] Fix the RDNA4 GEMM swizzle for a partial last M group",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51508353893",
    "created_at": "2026-12-24T04:21:40Z",
-   "updated_at": "2026-12-24T04:42:30Z",
+   "updated_at": "2026-12-24T06:50:07Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
@@ -78,9 +78,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T04:42:30Z",
+     "started_at": "2026-12-24T06:50:07Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51508353893/job/159193240570"
     },
@@ -102,20 +102,20 @@
    "branch": "rdna3-gemm-dtype-rocm",
    "event": "pull_request",
    "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51506964237",
    "created_at": "2026-12-24T04:12:06Z",
-   "updated_at": "2026-12-24T04:24:04Z",
+   "updated_at": "2026-12-24T07:29:42Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-24T04:24:04Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-24T06:50:03Z",
+     "completed_at": "2026-12-24T07:29:42Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51506964237/job/159184608670"
     },
     {
