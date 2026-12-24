@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T18:26:34Z",
+ "updated": "2026-12-24T18:41:42Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "main",
    "event": "schedule",
    "title": "Fly DSL test",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51642762428",
    "created_at": "2026-12-24T18:20:55Z",
-   "updated_at": "2026-12-24T18:21:28Z",
+   "updated_at": "2026-12-24T18:36:17Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -25,11 +25,11 @@
    "branch": "pr/fix-concurrent-tracing",
    "event": "pull_request",
    "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620",
    "created_at": "2026-12-24T17:23:28Z",
-   "updated_at": "2026-12-24T17:40:30Z",
+   "updated_at": "2026-12-24T18:31:06Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -44,9 +44,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T17:40:30Z",
+     "started_at": "2026-12-24T18:31:06Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262508"
     },
@@ -499,11 +499,11 @@
    "branch": "fix-fp8-gemm-4wave-a1-refill",
    "event": "pull_request",
    "title": "[Bugfix] Retire LDS reads before the fp8_gemm_4wave 256x256 A1 refill barrier",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445",
    "created_at": "2026-12-23T20:43:38Z",
-   "updated_at": "2026-12-24T18:23:51Z",
+   "updated_at": "2026-12-24T18:40:02Z",
    "actor": "francois141",
    "jobs": [
     {
@@ -520,10 +520,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T17:58:40Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T18:27:47Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445/job/159547321804"
     }
    ]
@@ -619,10 +619,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T17:48:59Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T18:40:35Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712/job/159549976780"
     },
     {
