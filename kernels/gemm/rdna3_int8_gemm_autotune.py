@@ -8,6 +8,7 @@ import math
 import torch
 
 from flydsl.autotune import Config, autotune, do_bench
+from kernels.gemm.rdna3_gemm_dtypes import INT_INPUT_TYPES, INT_OUTPUT_TYPES, check_gemm_dtypes
 from kernels.gemm.rdna3_int8_gemm import (
     LDS_BYTES,
     LOAD_VEC,
@@ -451,6 +452,7 @@ def rdna3_int8_gemm_autotuned(
     stream=None,
 ):
     """Run ``C = A @ B_T.T`` with a shape-selected or measured tile."""
+    check_gemm_dtypes(A, B_T, C, in_dtype, out_dtype, INT_INPUT_TYPES, INT_OUTPUT_TYPES)
     M, K = map(int, A.shape)
     N = int(B_T.shape[0])
     signature = _signature(
