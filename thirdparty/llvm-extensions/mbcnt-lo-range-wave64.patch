@@ -1,0 +1,13 @@
+diff --git a/mlir/lib/Conversion/GPUToROCDL/LowerGpuOpsToROCDLOps.cpp b/mlir/lib/Conversion/GPUToROCDL/LowerGpuOpsToROCDLOps.cpp
+index dfc872aeda..3e6a02db45 100644
+--- a/mlir/lib/Conversion/GPUToROCDL/LowerGpuOpsToROCDLOps.cpp
++++ b/mlir/lib/Conversion/GPUToROCDL/LowerGpuOpsToROCDLOps.cpp
+@@ -89,7 +89,7 @@ static Value getLaneId(RewriterBase &rewriter, Location loc) {
+   NamedAttribute lowRange = rewriter.getNamedAttr(
+       LLVM::LLVMDialect::getRangeAttrName(),
+       LLVM::ConstantRangeAttr::get(rewriter.getContext(), APInt::getZero(32),
+-                                   APInt(32, 32)));
++                                   APInt(32, 33)));
+   NamedAttribute highRange = rewriter.getNamedAttr(
+       LLVM::LLVMDialect::getRangeAttrName(),
+       LLVM::ConstantRangeAttr::get(rewriter.getContext(), APInt::getZero(32),
