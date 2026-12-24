@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-24T18:09:10Z",
+ "updated": "2026-12-24T18:25:01Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51642762428,
+   "pr": null,
+   "commit": "85c0f20de6bb5539d206b279255d0863259bfd9c",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51642762428",
+   "created_at": "2026-12-24T18:20:55Z",
+   "updated_at": "2026-12-24T18:21:28Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51633777620,
    "pr": 1628,
@@ -447,11 +462,11 @@
    "branch": "fix-fp8-gemm-one-k-step",
    "event": "pull_request",
    "title": "[Bugfix] Reject K == BLOCK_K in the fp8 4-wave and 8-wave GEMMs",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433818619",
    "created_at": "2026-12-23T20:43:41Z",
-   "updated_at": "2026-12-24T15:48:24Z",
+   "updated_at": "2026-12-24T18:23:37Z",
    "actor": "francois141",
    "jobs": [
     {
@@ -1980,21 +1995,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51013623133",
    "created_at": "2026-12-22T08:43:08Z",
    "updated_at": "2026-12-22T08:44:51Z",
-   "actor": "xudoyuan",
-   "jobs": []
-  },
-  {
-   "run_id": 51012082233,
-   "pr": null,
-   "commit": "b75d77f8928174f5b9294defce1df84eee930291",
-   "branch": "tools-kperf",
-   "event": "pull_request",
-   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51012082233",
-   "created_at": "2026-12-22T08:34:52Z",
-   "updated_at": "2026-12-22T08:43:25Z",
    "actor": "xudoyuan",
    "jobs": []
   }
