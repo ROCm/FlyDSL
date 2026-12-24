@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-24T02:03:28Z",
+ "updated": "2026-12-24T02:05:34Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51488048492,
+   "pr": null,
+   "commit": "89fb576d2d5ca6e05d3bbb69d2ada0b356ad3cef",
+   "branch": "main",
+   "event": "push",
+   "title": "[ROCDL] Add transcendental and V_CVT_PK_BF16_F32 wrappers to experime\u2026",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488048492",
+   "created_at": "2026-12-24T02:04:08Z",
+   "updated_at": "2026-12-24T02:04:27Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51487671181,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "push",
    "title": "[DSL] Add Tensor.ref and Tensor.view for zero-copy tensor views (#1648)",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51487671181",
    "created_at": "2026-12-24T02:01:38Z",
-   "updated_at": "2026-12-24T02:02:09Z",
+   "updated_at": "2026-12-24T02:04:14Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -74,18 +89,18 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T02:02:06Z",
+     "started_at": "2026-12-24T02:02:51Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620908"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T02:02:06Z",
+     "started_at": "2026-12-24T02:02:26Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620936"
     }
@@ -1701,21 +1716,6 @@
      "bench_skipped": "host MI350 != MI355"
     }
    ]
-  },
-  {
-   "run_id": 50948275296,
-   "pr": 1621,
-   "commit": "7781f78be8706f3ee5481b19e761b48f132937db",
-   "branch": "jli/wmma-ram-bank",
-   "event": "pull_request",
-   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50948275296",
-   "created_at": "2026-12-22T01:50:13Z",
-   "updated_at": "2026-12-22T02:13:36Z",
-   "actor": "jli-melchior",
-   "jobs": []
   }
  ]
 }
