@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T15:58:53Z",
+ "updated": "2026-12-24T16:11:36Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -330,13 +330,32 @@
    "branch": "fix-a16wmix-tile-k-128",
    "event": "pull_request",
    "title": "[Bugfix] Reject a16wmix MoE GEMM tiles with TILE_K below 128",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041",
    "created_at": "2026-12-23T20:44:43Z",
-   "updated_at": "2026-12-24T15:27:13Z",
+   "updated_at": "2026-12-24T16:00:20Z",
    "actor": "francois141",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-24T16:00:20Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814407"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-24T16:00:20Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814514"
+    }
+   ]
   },
   {
    "run_id": 51433965882,
@@ -389,18 +408,18 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T15:48:24Z",
+     "started_at": "2026-12-24T16:09:47Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433818619/job/159547279348"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T15:48:24Z",
+     "started_at": "2026-12-24T16:08:37Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433818619/job/159547279369"
     }
@@ -447,30 +466,33 @@
    "branch": "fix-fp8-gemm-8wave-b0-refill",
    "event": "pull_request",
    "title": "[Bugfix] Retire LDS reads before the fp8_gemm_8wave B0 refill barrier",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658",
    "created_at": "2026-12-23T20:43:35Z",
-   "updated_at": "2026-12-24T15:36:14Z",
+   "updated_at": "2026-12-24T15:57:57Z",
    "actor": "francois141",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T15:36:14Z",
+     "started_at": "2026-12-24T15:57:51Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658/job/159540452209"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T15:45:38Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658/job/159540452213"
+     "completed_at": "2026-12-24T16:09:34Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658/job/159540452213",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -596,19 +618,22 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T15:36:43Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431391496/job/159539414280"
+     "completed_at": "2026-12-24T16:01:56Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431391496/job/159539414280",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T15:36:25Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T16:07:48Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431391496/job/159539414334"
     }
    ]
@@ -1092,11 +1117,11 @@
    "branch": "users/merrittttt/gemm-a16w16-hti-lds-races",
    "event": "pull_request",
    "title": "[Bugfix] Fix the cross-wave-group C copy race in the gemm_a16w16 gfx950 HTI epilogue",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51282811927",
    "created_at": "2026-12-23T08:06:42Z",
-   "updated_at": "2026-12-24T15:22:46Z",
+   "updated_at": "2026-12-24T16:09:45Z",
    "actor": "merrittttt",
    "jobs": [
     {
