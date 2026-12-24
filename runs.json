@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T02:09:26Z",
+ "updated": "2026-12-24T02:43:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "main",
    "event": "push",
    "title": "Bump aws-actions/configure-aws-credentials (#1647)",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529",
    "created_at": "2026-12-24T02:07:18Z",
-   "updated_at": "2026-12-24T02:07:47Z",
+   "updated_at": "2026-12-24T02:31:46Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T02:31:53Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529/job/159130620087"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T02:32:02Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529/job/159130620112"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T02:40:23Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529/job/159130620168"
+    }
+   ]
   },
   {
    "run_id": 51488374966,
@@ -100,38 +128,41 @@
    "branch": "low-level-tuning-machine-ops",
    "event": "pull_request",
    "title": "[DSL] Enable explicit AMDGPU instruction selection in FlyDSL",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473",
    "created_at": "2026-12-24T01:38:03Z",
-   "updated_at": "2026-12-24T02:02:06Z",
+   "updated_at": "2026-12-24T02:41:55Z",
    "actor": "Phil-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T02:02:15Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T02:11:14Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620791"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T02:02:51Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620908"
+     "completed_at": "2026-12-24T02:36:01Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620908",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T02:02:26Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T02:29:48Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620936"
     }
    ]
