@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T18:25:01Z",
+ "updated": "2026-12-24T18:26:34Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -499,11 +499,11 @@
    "branch": "fix-fp8-gemm-4wave-a1-refill",
    "event": "pull_request",
    "title": "[Bugfix] Retire LDS reads before the fp8_gemm_4wave 256x256 A1 refill barrier",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445",
    "created_at": "2026-12-23T20:43:38Z",
-   "updated_at": "2026-12-24T15:48:29Z",
+   "updated_at": "2026-12-24T18:23:51Z",
    "actor": "francois141",
    "jobs": [
     {
