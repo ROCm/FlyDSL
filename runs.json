@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T17:50:15Z",
+ "updated": "2026-12-24T18:00:56Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,9 +20,9 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T17:40:30Z",
+     "started_at": "2026-12-24T17:50:39Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262497"
     },
@@ -38,10 +38,10 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-24T17:40:30Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-24T17:49:16Z",
+     "completed_at": "2026-12-24T17:50:24Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262608"
     }
    ]
@@ -505,9 +505,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T15:48:29Z",
+     "started_at": "2026-12-24T17:58:40Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445/job/159547321804"
     }
@@ -631,20 +631,20 @@
    "branch": "fix-monokernel-hti-gemm-waits",
    "event": "pull_request",
    "title": "[Bugfix] Port the #1269 and #1502 HTI waits to the monokernel gemm_a16w16 copy",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255",
    "created_at": "2026-12-23T20:34:06Z",
-   "updated_at": "2026-12-24T17:33:39Z",
+   "updated_at": "2026-12-24T17:58:25Z",
    "actor": "francois141",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T17:33:39Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T17:58:25Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255/job/159549834454"
     },
     {
