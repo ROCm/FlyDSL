@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T12:28:51Z",
+ "updated": "2026-12-24T15:24:24Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -405,13 +405,32 @@
    "branch": "fix-moe-gemm1-doweight-after-silu",
    "event": "pull_request",
    "title": "[Bugfix] Apply the moe_gemm_2stage stage-1 routed weight after SiLU",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677",
    "created_at": "2026-12-23T20:43:31Z",
-   "updated_at": "2026-12-23T20:43:31Z",
+   "updated_at": "2026-12-24T15:15:59Z",
    "actor": "francois141",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T15:15:58Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677/job/159525126495"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T15:09:42Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677/job/159525126515"
+    }
+   ]
   },
   {
    "run_id": 51432134712,
@@ -420,11 +439,11 @@
    "branch": "fix-generic-fa-n128-pad-mask",
    "event": "pull_request",
    "title": "[Bugfix] Pick the unmasked generic flash attention build by the KV tile width",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "queued",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712",
    "created_at": "2026-12-23T20:34:52Z",
-   "updated_at": "2026-12-23T20:34:52Z",
+   "updated_at": "2026-12-24T15:22:44Z",
    "actor": "francois141",
    "jobs": []
   },
@@ -435,11 +454,11 @@
    "branch": "fix-monokernel-hti-gemm-waits",
    "event": "pull_request",
    "title": "[Bugfix] Port the #1269 and #1502 HTI waits to the monokernel gemm_a16w16 copy",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255",
    "created_at": "2026-12-23T20:34:06Z",
-   "updated_at": "2026-12-23T20:34:06Z",
+   "updated_at": "2026-12-24T15:22:35Z",
    "actor": "francois141",
    "jobs": []
   },
@@ -450,11 +469,11 @@
    "branch": "fix-fp8-fa-stagger-v-read-race",
    "event": "pull_request",
    "title": "[Bugfix] Fix the stagger V read/overwrite LDS race in flash_attn_fp8_gfx950",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431391496",
    "created_at": "2026-12-23T20:31:03Z",
-   "updated_at": "2026-12-23T20:31:03Z",
+   "updated_at": "2026-12-24T15:22:17Z",
    "actor": "francois141",
    "jobs": []
   },
@@ -937,13 +956,32 @@
    "branch": "users/merrittttt/gemm-a16w16-hti-lds-races",
    "event": "pull_request",
    "title": "[Bugfix] Fix the cross-wave-group C copy race in the gemm_a16w16 gfx950 HTI epilogue",
-   "status": "completed",
-   "conclusion": "action_required",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51282811927",
    "created_at": "2026-12-23T08:06:42Z",
-   "updated_at": "2026-12-23T08:06:42Z",
+   "updated_at": "2026-12-24T15:22:46Z",
    "actor": "merrittttt",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T15:22:46Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51282811927/job/159532524371"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-24T15:22:32Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51282811927/job/159532524387"
+    }
+   ]
   },
   {
    "run_id": 51266571024,
