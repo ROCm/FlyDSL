@@ -1497,6 +1497,10 @@ class MmaAtom(BuiltinDslType):
         """Static layout from (thread, value) to the column-major index ``m + M * n`` of a C element of the atom."""
         return static(self.type.tv_layout_c)
 
+    @property
+    def modifies_c(self):
+        return self.type.modifies_c
+
     @overload
     def set_value(self, field: str, value: Numeric | IntTuple) -> MmaAtom: ...
     @overload
