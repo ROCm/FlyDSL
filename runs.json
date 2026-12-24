@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T17:34:42Z",
+ "updated": "2026-12-24T17:50:15Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,41 @@
    "branch": "pr/fix-concurrent-tracing",
    "event": "pull_request",
    "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620",
    "created_at": "2026-12-24T17:23:28Z",
-   "updated_at": "2026-12-24T17:25:31Z",
+   "updated_at": "2026-12-24T17:40:30Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-24T17:40:30Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262497"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-24T17:40:30Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262508"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-24T17:40:30Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262608"
+    }
+   ]
   },
   {
    "run_id": 51516593732,
@@ -364,11 +392,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T17:10:22Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814514"
+     "completed_at": "2026-12-24T17:37:30Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814514",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -379,11 +410,11 @@
    "branch": "fix-fp4-gemm-min-k",
    "event": "pull_request",
    "title": "[Bugfix] Reject fp4_gemm_4wave with fewer than four K-steps",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433965882",
    "created_at": "2026-12-23T20:44:29Z",
-   "updated_at": "2026-12-24T17:06:06Z",
+   "updated_at": "2026-12-24T17:48:44Z",
    "actor": "francois141",
    "jobs": [
     {
@@ -401,10 +432,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T16:39:16Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T17:48:43Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433965882/job/159547206305"
     }
    ]
@@ -563,19 +594,19 @@
    "branch": "fix-generic-fa-n128-pad-mask",
    "event": "pull_request",
    "title": "[Bugfix] Pick the unmasked generic flash attention build by the KV tile width",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712",
    "created_at": "2026-12-23T20:34:52Z",
-   "updated_at": "2026-12-24T15:53:18Z",
+   "updated_at": "2026-12-24T17:49:00Z",
    "actor": "francois141",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T15:53:17Z",
+     "started_at": "2026-12-24T17:48:59Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712/job/159549976780"
     },
@@ -600,19 +631,19 @@
    "branch": "fix-monokernel-hti-gemm-waits",
    "event": "pull_request",
    "title": "[Bugfix] Port the #1269 and #1502 HTI waits to the monokernel gemm_a16w16 copy",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255",
    "created_at": "2026-12-23T20:34:06Z",
-   "updated_at": "2026-12-24T15:53:02Z",
+   "updated_at": "2026-12-24T17:33:39Z",
    "actor": "francois141",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T15:53:02Z",
+     "started_at": "2026-12-24T17:33:39Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255/job/159549834454"
     },
