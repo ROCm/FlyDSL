@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24T18:43:51Z",
+ "updated": "2026-12-24T18:58:06Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -25,11 +25,11 @@
    "branch": "pr/fix-concurrent-tracing",
    "event": "pull_request",
    "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620",
    "created_at": "2026-12-24T17:23:28Z",
-   "updated_at": "2026-12-24T18:31:06Z",
+   "updated_at": "2026-12-24T18:55:56Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
@@ -44,10 +44,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T18:31:06Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T18:55:55Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262508"
     },
     {
