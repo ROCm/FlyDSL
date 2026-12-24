@@ -52,6 +52,7 @@ from .numeric import (  # noqa: F401
     as_numeric,
 )
 from .primitive import *
+from .primitive import _coerce_int_tuple
 from .utils import lazy_classattr
 from .utils.arith import (
     ArithValue,
@@ -1357,6 +1358,41 @@ class Tensor(BuiltinDslType):
     def iter(self) -> Pointer | IntTuple:
         """The iterator the layout offsets, a ``Pointer`` or the base coordinate of a coordinate tensor."""
         return get_iter(self)
+
+    @dsl_loc_tracing
+    def ref(self, *coord: IntTuple | None) -> Tensor:
+        """Return a view at ``coord`` without loading any elements.
+
+        Pass the coordinate as one argument or its modes separately.
+        ``t.ref(i, j)`` and ``t.ref((i, j))`` refer to the same element.
+        A full coordinate gives an outer layout of ``1:0``. A coordinate
+        containing ``None`` preserves the layout returned by ``slice``.
+        """
+        if not coord:
+            raise TypeError("Tensor.ref requires at least one coordinate argument")
+        point = coord[0] if len(coord) == 1 else coord
+        if point is None:
+            return self
+
+        point = _coerce_int_tuple(point)
+        view = slice(self, point)
+        return view if has_none(point) else coalesce(view)
+
+    @dsl_loc_tracing
+    def view(self, layout: Layout | ComposedLayout) -> Tensor:
+        """Reuse this tensor's iterator with ``layout`` replacing its entire layout, without copying."""
+        if (
+            isinstance(layout, ComposedLayout)
+            and isinstance(self.type, MemRefType)
+            and self.address_space == AddressSpace.Register
+        ):
+            raise ValueError("Tensor.view does not support ComposedLayout for register tensors")
+        old, new = cosize(self), cosize(layout)
+        if old.is_static and new.is_static:
+            old_size, new_size = old.get_static_leaf_int, new.get_static_leaf_int
+            if new_size > old_size:
+                raise ValueError(f"Tensor.view layout cosize {new_size} exceeds the original cosize {old_size}")
+        return make_view(self.iter, layout)
 
     @dsl_loc_tracing
     def __getitem__(self, coord: IntTuple) -> Numeric | IntTuple | Tensor:
