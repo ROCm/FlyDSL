@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-24T16:52:31Z",
+ "updated": "2026-12-24T17:34:42Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51633777620,
+   "pr": 1628,
+   "commit": "6da19db9f9861acdf1f97eb6af3740fca9aa7b4b",
+   "branch": "pr/fix-concurrent-tracing",
+   "event": "pull_request",
+   "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620",
+   "created_at": "2026-12-24T17:23:28Z",
+   "updated_at": "2026-12-24T17:25:31Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 51516593732,
    "pr": 1600,
@@ -330,28 +345,28 @@
    "branch": "fix-a16wmix-tile-k-128",
    "event": "pull_request",
    "title": "[Bugfix] Reject a16wmix MoE GEMM tiles with TILE_K below 128",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041",
    "created_at": "2026-12-23T20:44:43Z",
-   "updated_at": "2026-12-24T16:00:20Z",
+   "updated_at": "2026-12-24T17:32:59Z",
    "actor": "francois141",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T16:00:20Z",
+     "started_at": "2026-12-24T17:23:40Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814407"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2026-12-24T16:00:20Z",
+     "started_at": "2026-12-24T17:10:22Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814514"
     }
@@ -364,11 +379,11 @@
    "branch": "fix-fp4-gemm-min-k",
    "event": "pull_request",
    "title": "[Bugfix] Reject fp4_gemm_4wave with fewer than four K-steps",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433965882",
    "created_at": "2026-12-23T20:44:29Z",
-   "updated_at": "2026-12-24T15:48:16Z",
+   "updated_at": "2026-12-24T17:06:06Z",
    "actor": "francois141",
    "jobs": [
     {
@@ -423,10 +438,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T16:08:37Z",
-     "completed_at": null,
+     "completed_at": "2026-12-24T17:05:50Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433818619/job/159547279369"
     }
    ]
@@ -448,11 +463,13 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T16:13:29Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445/job/159547321793"
+     "completed_at": "2026-12-24T17:05:21Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445/job/159547321793",
+     "machine": "smci355-ccs-aus-m09-05",
+     "host_model": "MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -565,11 +582,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-24T16:25:41Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712/job/159549976870"
+     "completed_at": "2026-12-24T17:02:39Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712/job/159549976870",
+     "machine": "gbt350-odcdh1-b09-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -599,11 +619,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2026-12-24T15:53:02Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255/job/159549834547"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-24T16:53:21Z",
+     "completed_at": "2026-12-24T17:20:26Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255/job/159549834547",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -614,11 +637,11 @@
    "branch": "fix-fp8-fa-stagger-v-read-race",
    "event": "pull_request",
    "title": "[Bugfix] Fix the stagger V read/overwrite LDS race in flash_attn_fp8_gfx950",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431391496",
    "created_at": "2026-12-23T20:31:03Z",
-   "updated_at": "2026-12-24T15:34:26Z",
+   "updated_at": "2026-12-24T17:32:45Z",
    "actor": "francois141",
    "jobs": [
     {
@@ -1941,21 +1964,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51012082233",
    "created_at": "2026-12-22T08:34:52Z",
    "updated_at": "2026-12-22T08:43:25Z",
-   "actor": "xudoyuan",
-   "jobs": []
-  },
-  {
-   "run_id": 51010511525,
-   "pr": null,
-   "commit": "217978826aa2e01ef82a014f5f924cda3b20c02a",
-   "branch": "tools-kperf",
-   "event": "pull_request",
-   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51010511525",
-   "created_at": "2026-12-22T08:26:28Z",
-   "updated_at": "2026-12-22T08:27:56Z",
    "actor": "xudoyuan",
    "jobs": []
   }
