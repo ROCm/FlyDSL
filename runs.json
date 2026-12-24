@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-24T02:08:04Z",
+ "updated": "2026-12-24T02:09:26Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51488532529,
+   "pr": null,
+   "commit": "85c0f20de6bb5539d206b279255d0863259bfd9c",
+   "branch": "main",
+   "event": "push",
+   "title": "Bump aws-actions/configure-aws-credentials (#1647)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529",
+   "created_at": "2026-12-24T02:07:18Z",
+   "updated_at": "2026-12-24T02:07:47Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51488374966,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "push",
    "title": "Round up the shuffled scale stride in MXFP4 MoE stage 1 (#1649)",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488374966",
    "created_at": "2026-12-24T02:06:15Z",
-   "updated_at": "2026-12-24T02:06:31Z",
+   "updated_at": "2026-12-24T02:07:34Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -1670,21 +1685,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/50958347106/job/157331455419"
     }
    ]
-  },
-  {
-   "run_id": 50955685361,
-   "pr": 1621,
-   "commit": "09939ff4fde9fb8be3f0a17c0dc9f9f29c04f28f",
-   "branch": "jli/wmma-ram-bank",
-   "event": "pull_request",
-   "title": "[LLVM] Add WMMA RAM bank hint for gfx1250 register allocation",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50955685361",
-   "created_at": "2026-12-22T02:37:35Z",
-   "updated_at": "2026-12-22T02:55:35Z",
-   "actor": "jli-melchior",
-   "jobs": []
   }
  ]
 }
