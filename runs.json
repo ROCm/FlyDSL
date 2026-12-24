@@ -1,8 +1,53 @@
 {
  "schema": 1,
- "updated": "2026-12-24T00:39:35Z",
+ "updated": "2026-12-24T02:01:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51487269730,
+   "pr": null,
+   "commit": "97d499e894694759cc1e5c075dac967d55b0e03b",
+   "branch": "main",
+   "event": "push",
+   "title": "[Dialect] Annotate GPU IDs and dimensions with target bounds (#1646)",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51487269730",
+   "created_at": "2026-12-24T01:59:04Z",
+   "updated_at": "2026-12-24T01:59:08Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 51486949541,
+   "pr": null,
+   "commit": "695528beb6313692aab41d19eb1a0b195c8bab99",
+   "branch": "main",
+   "event": "push",
+   "title": "[ROCDL][Bugfix] Guard experimental.inst wrappers against mismatched c\u2026",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51486949541",
+   "created_at": "2026-12-24T01:56:49Z",
+   "updated_at": "2026-12-24T01:59:07Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
+  {
+   "run_id": 51484145473,
+   "pr": 1608,
+   "commit": "8d6871aa54c87c6dbf32a214ee5d3c68f0fe8741",
+   "branch": "low-level-tuning-machine-ops",
+   "event": "pull_request",
+   "title": "[DSL] Enable explicit AMDGPU instruction selection in FlyDSL",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473",
+   "created_at": "2026-12-24T01:38:03Z",
+   "updated_at": "2026-12-24T01:39:42Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
   {
    "run_id": 51434017429,
    "pr": 1669,
@@ -984,7 +1029,7 @@
   },
   {
    "run_id": 51150505050,
-   "pr": 1646,
+   "pr": null,
    "commit": "69ac404035251475d713a21cd707158435033781",
    "branch": "pr/enh-gpu-bounds",
    "event": "pull_request",
@@ -1643,143 +1688,6 @@
    "updated_at": "2026-12-21T19:53:29Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 50827039589,
-   "pr": 1630,
-   "commit": "a1504dc2506985af517e1a7b714deacbc8629a47",
-   "branch": "felix/rocdl-inst-correctness",
-   "event": "pull_request",
-   "title": "[ROCDL] Fix buffer addressing, operand validation and scheduling in experimental inst",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50827039589",
-   "created_at": "2026-12-21T14:52:32Z",
-   "updated_at": "2026-12-21T16:50:40Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T15:17:46Z",
-     "completed_at": "2026-12-21T15:49:53Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50827039589/job/156873159525"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T15:05:56Z",
-     "completed_at": "2026-12-21T15:31:04Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50827039589/job/156873159558",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T15:07:25Z",
-     "completed_at": "2026-12-21T16:50:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50827039589/job/156873159585"
-    }
-   ]
-  },
-  {
-   "run_id": 50762560938,
-   "pr": 1643,
-   "commit": "29dd4569b92dfe025c6f6ee6bf074cab9315fbc5",
-   "branch": "pr/enh-deprecated-warnings",
-   "event": "pull_request",
-   "title": "[DSL] Add a deprecated decorator and report warnings at user source locations",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938",
-   "created_at": "2026-12-21T08:42:32Z",
-   "updated_at": "2026-12-21T10:08:45Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T08:58:33Z",
-     "completed_at": "2026-12-21T09:47:24Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938/job/156653405702"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T08:58:15Z",
-     "completed_at": "2026-12-21T09:08:51Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938/job/156653405724"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T09:41:28Z",
-     "completed_at": "2026-12-21T10:08:44Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50762560938/job/156653405781",
-     "machine": "smci355-ccs-aus-m12-29",
-     "host_model": "MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 50746297528,
-   "pr": null,
-   "commit": "83df934f10f422db3c6f6052d2684675094f0438",
-   "branch": "main",
-   "event": "push",
-   "title": "[Bugfix] Convert vectors to the tensor element type in Tensor.store (\u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/50746297528",
-   "created_at": "2026-12-21T06:51:17Z",
-   "updated_at": "2026-12-21T08:38:06Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T08:03:47Z",
-     "completed_at": "2026-12-21T08:38:05Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50746297528/job/156598675946"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T07:17:08Z",
-     "completed_at": "2026-12-21T07:32:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50746297528/job/156598676119"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-21T07:53:22Z",
-     "completed_at": "2026-12-21T08:28:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/50746297528/job/156598676214",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
