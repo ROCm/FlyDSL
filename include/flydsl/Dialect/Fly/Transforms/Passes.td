@@ -87,6 +87,22 @@ def FlyCheckResourceLimitsPass : Pass<"fly-check-resource-limits", "gpu::GPUModu
   }];
 }
 
+def FlyAnnotateGPUBoundsPass : Pass<"fly-annotate-gpu-bounds", "gpu::GPUModuleOp"> {
+  let summary = "Annotate GPU thread/block index and dim ops with target launch limits";
+  let description = [{
+    Sets `upper_bound` on `gpu.thread_id`, `gpu.block_dim`, `gpu.block_id`, and
+    `gpu.grid_dim` ops from the targets of their nearest enclosing `gpu.module`.
+    Both ID and dimension ops use the same bound along each axis. The pass
+    queries `GPUTargetInfoAttrInterface::getMaxDimensionSize` with the enclosing
+    `gpu.func` when available.
+
+    An op whose dimension size is already known from context (`known_block_size` /
+    `known_grid_size`, `gpu.known_*_size`, or a static `gpu.launch`) is left alone,
+    since upstream reads that context directly. A bound must tighten both the
+    implicit GPU dialect limit and any existing `upper_bound`.
+  }];
+}
+
 def FlyPromoteRegMemToVectorSSAPass : Pass<"fly-promote-regmem-to-vectorssa"> {
   let summary = "Promote register memory to vector SSA values";
   let description = [{

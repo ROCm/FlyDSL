@@ -7,9 +7,13 @@
 #include "mlir/Target/LLVM/ROCDL/Utils.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/MathExtras.h"
+#include "llvm/TargetParser/AMDGPUTargetParser.h"
 #include "llvm/TargetParser/Triple.h"
 
 #include "flydsl/Dialect/FlyROCDL/IR/Dialect.h"
+
+#include <limits>
 
 using namespace mlir;
 
@@ -45,6 +49,22 @@ std::optional<int64_t> addressableLocalMemorySize(ROCDL::ROCDLTargetAttr target)
   return size;
 }
 
+std::optional<uint32_t> getKnownSize(gpu::GPUFuncOp func, gpu::Dimension dim,
+                                     gpu::DimensionKind kind) {
+  if (!func)
+    return std::nullopt;
+  bool block = kind == gpu::DimensionKind::Block;
+  DenseI32ArrayAttr sizes = block ? func.getKnownBlockSizeAttr() : func.getKnownGridSizeAttr();
+  if (!sizes) {
+    auto name = block ? gpu::GPUDialect::KnownBlockSizeAttrHelper::getNameStr()
+                      : gpu::GPUDialect::KnownGridSizeAttrHelper::getNameStr();
+    sizes = func->getDiscardableAttrOfType<DenseI32ArrayAttr>(name);
+  }
+  if (!sizes || sizes[static_cast<unsigned>(dim)] <= 0)
+    return std::nullopt;
+  return sizes[static_cast<unsigned>(dim)];
+}
+
 struct ROCDLTargetInfo
     : public fly::GPUTargetInfoAttrInterface::ExternalModel<ROCDLTargetInfo,
                                                             ROCDL::ROCDLTargetAttr> {
@@ -53,6 +73,29 @@ struct ROCDLTargetInfo
     if (generic && generic.getValue() == fly::KernelResource::SharedMemory)
       return addressableLocalMemorySize(cast<ROCDL::ROCDLTargetAttr>(attr));
     return std::nullopt;
+  }
+
+  std::optional<uint32_t> getMaxDimensionSize(Attribute attr, gpu::Dimension dim,
+                                              gpu::DimensionKind kind, gpu::GPUFuncOp func) const {
+    auto target = cast<ROCDL::ROCDLTargetAttr>(attr);
+    if (llvm::AMDGPU::parseArchAMDGCN(target.getChip()) == llvm::AMDGPU::GK_NONE)
+      return std::nullopt;
+
+    switch (kind) {
+    case gpu::DimensionKind::Block:
+      return getKnownSize(func, dim, kind).value_or(llvm::AMDGPU::getMaxFlatWorkGroupSize());
+    case gpu::DimensionKind::Grid: {
+      if (auto gridSize = getKnownSize(func, dim, kind))
+        return gridSize;
+      if (llvm::Triple(target.getTriple()).getOS() != llvm::Triple::AMDHSA)
+        return std::nullopt;
+      // HSA counts work-items in a 32-bit field and allows a partial final block.
+      auto blockSize = getKnownSize(func, dim, gpu::DimensionKind::Block);
+      return llvm::divideCeil(std::numeric_limits<uint32_t>::max(), blockSize.value_or(1));
+    }
+    default:
+      return std::nullopt;
+    }
   }
 };
 

@@ -5,7 +5,7 @@
 #define FLYDSL_DIALECT_FLY_IR_DIALECT_H
 
 #include "mlir/Bytecode/BytecodeOpInterface.h"
-#include "mlir/Dialect/GPU/IR/CompilationInterfaces.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -19,6 +19,9 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "flydsl/Core/Trait.hpp"
+
+#include <cstdint>
+#include <optional>
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h.inc"
 #include "flydsl/Dialect/Fly/IR/FlyEnums.h.inc"

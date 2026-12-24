@@ -354,6 +354,7 @@ class RocmBackend(BaseBackend):
             resource_check_fragments = ["gpu.module(fly-check-resource-limits)"]
 
         pre_binary_fragments = [
+            "gpu.module(fly-annotate-gpu-bounds)",
             "fly-canonicalize",
             "fly-rocdl-expand-ops",
             "fly-layout-lowering",
