@@ -590,6 +590,60 @@ def _run_a16w4_moe_e2e(
         assert verify_output(out, ref2, rtol=2e-3, atol=2e-3, logits_diff_threshold=2e-3)
 
 
+@pytest.mark.skipif("gfx95" not in ARCH, reason="MXFP4 stage 1 requires gfx950")
+@pytest.mark.parametrize("bm", [16, 64])
+@pytest.mark.parametrize("inter_dim", [512, 640])
+def test_mxfp4_gemm1_shuffled_scales(bm, inter_dim):
+    """Check stage 1 independently of the stricter stage 2 K alignment."""
+    from tests.kernels.utils.gemm_common_utils import e8m0_shuffle
+
+    rows, hidden = 256, 2560
+    inline = bm == 16
+    dev = torch.device("cuda")
+    # E2M1 A = [4, v, 0, ...], v = 0.5, 1, 2 or 4 depending on the 64-row group.
+    # Gate is 16, up is 3*v. SiLU(16)*up quantizes to +6 (E2M1 code 0x7) with scale 4, 8, 16 or 32.
+    a = torch.zeros(rows, hidden // 2, dtype=torch.uint8, device=dev)
+    a[:, 0] = torch.tensor([0x16, 0x26, 0x46, 0x66], device=dev, dtype=torch.uint8).repeat_interleave(64)
+    x = torch.zeros(rows, hidden, dtype=torch.bfloat16, device=dev)
+    x[:, 0] = 4
+    x[:, 1] = torch.tensor([0.5, 1, 2, 4], device=dev).repeat_interleave(64)
+    w = torch.zeros(2 * inter_dim, hidden // 2, dtype=torch.uint8, device=dev)
+    w[:inter_dim, 0] = 0x06
+    w[inter_dim:, 0] = 0x50
+
+    # Shuffle a fully padded reference, with zero marking padding only.
+    cols = inter_dim // 32
+    ref = torch.zeros(2 * rows if inline else rows, (cols + 7) // 8 * 8, dtype=torch.uint8, device=dev)
+    live = 16 if inline else 32
+    values = torch.arange(129, 133, device=dev, dtype=torch.uint8).repeat_interleave(64)
+    ref.view(-1, 32, ref.shape[1])[:, :live, :cols] = values.view(-1, live, 1)
+    ref = e8m0_shuffle(ref)
+    scales = torch.zeros_like(ref)
+    payload = torch.zeros(rows, inter_dim // 2, dtype=torch.uint8, device=dev)
+    flydsl_mxfp4_gemm1(
+        a_quant=a,
+        a_scale_sorted_shuffled=torch.full((rows, hidden // 32), 127, dtype=torch.uint8, device=dev),
+        w1_u8=shuffle_weight(w),
+        w1_scale_u8=torch.full((2 * inter_dim, hidden // 32), 127, dtype=torch.uint8, device=dev),
+        sorted_expert_ids=torch.zeros(rows // bm, dtype=torch.int32, device=dev),
+        cumsum_tensor=torch.tensor([rows, rows], dtype=torch.int32, device=dev),
+        m_indices=torch.arange(rows, dtype=torch.int32, device=dev),
+        inter_sorted_quant=payload,
+        inter_sorted_shuffled_scale=scales,
+        hidden_states=x,
+        n_tokens=rows,
+        BM=bm,
+        use_nt=inline,
+        inline_quant=inline,
+        NE=1,
+        D_HIDDEN=hidden,
+        D_INTER=inter_dim,
+        topk=1,
+    )
+    torch.testing.assert_close(payload, torch.full_like(payload, 0x77))
+    torch.testing.assert_close(scales[ref != 0], ref[ref != 0])
+
+
 def _run_mxfp_moe_e2e(
     *,
     tokens: int,
