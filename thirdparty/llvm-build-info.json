@@ -70,10 +70,10 @@
         "upstream_status": "FlyDSL-specific. Requires inst-scheduling.patch."
       },
       {
-        "switch": ["-amdgpu-disable-inst-compat"],
+        "switch": ["-amdgpu-disable-inst-compat", "-amdgpu-fly-manual-fences"],
         "file": "inst-llvm-compat.patch",
-        "description": "Limit the pinned LLVM buffer pointer combine and manual-region post-RA COPY workarounds to instruction functions. Leave non-instruction functions on their existing paths.",
-        "upstream_status": "Requires inst-isa.patch. Retest inst-isa-dma-inline.ll and inst-isa-copy-use.mir with -amdgpu-disable-inst-compat on pin upgrades. Drop the respective guard when the upstream pass preserves the invariant."
+        "description": "Restrict the buffer pointer combine workaround to explicit instruction functions. In post-RA sinking, count register dependencies of instructions fenced by the target. Only manual Fly regions use this target hook on this pin.",
+        "upstream_status": "Requires inst-isa.patch. On pin upgrades, retest inst-isa-dma-inline.ll with -amdgpu-disable-inst-compat and inst-isa-copy-use.mir with the upstream MachineSink. Drop each fix when the upstream pass preserves the invariant."
       },
       {
         "switch": ["-amdgpu-disable-inst-literal"],

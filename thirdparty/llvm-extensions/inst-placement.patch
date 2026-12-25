@@ -34,26 +34,42 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp b/llvm/lib/Tar
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
-@@ -100,13 +100,13 @@
+@@ -21,6 +21,7 @@
+ #include "AMDGPUGlobalISelUtils.h"
+ #include "AMDGPURegBankLegalizeHelper.h"
+ #include "GCNSubtarget.h"
++#include "SIMachineFunctionInfo.h"
+ #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
+ #include "llvm/CodeGen/GlobalISel/CSEMIRBuilder.h"
+ #include "llvm/CodeGen/GlobalISel/GISelValueTracking.h"
+@@ -99,10 +100,13 @@
  const RegBankLegalizeRules &getRules(const GCNSubtarget &ST,
                                       MachineRegisterInfo &MRI) {
    static std::mutex GlobalMutex;
--  using Key = std::pair<unsigned, unsigned>;
-+  using Key = std::tuple<unsigned, unsigned, unsigned>;
-   static SmallDenseMap<Key, std::unique_ptr<RegBankLegalizeRules>>
+-  static SmallDenseMap<unsigned, std::unique_ptr<RegBankLegalizeRules>>
++  using Key = std::pair<unsigned, unsigned>;
++  static SmallDenseMap<Key, std::unique_ptr<RegBankLegalizeRules>>
        CacheForRuleSet;
-   const auto &Info = *MRI.getMF().getInfo<SIMachineFunctionInfo>();
++  const auto &Info = *MRI.getMF().getInfo<SIMachineFunctionInfo>();
    std::lock_guard<std::mutex> Lock(GlobalMutex);
-   auto [It, Inserted] = CacheForRuleSet.try_emplace(
--      Key{ST.getGeneration(), Info.hasInstBindings()});
-+      Key{ST.getGeneration(), Info.hasInstBindings(), Info.hasInstPlacement()});
+-  auto [It, Inserted] = CacheForRuleSet.try_emplace(ST.getGeneration());
++  auto [It, Inserted] = CacheForRuleSet.try_emplace(
++      Key{ST.getGeneration(), Info.hasInstPlacement()});
    if (Inserted)
      It->second = std::make_unique<RegBankLegalizeRules>(ST, MRI);
    else
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -2709,6 +2709,24 @@
+@@ -16,6 +16,7 @@
+ #include "AMDGPURegBankLegalizeRules.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "GCNSubtarget.h"
++#include "SIMachineFunctionInfo.h"
+ #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
+ #include "llvm/CodeGen/MachineUniformityAnalysis.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+@@ -2704,6 +2705,24 @@
 
  #include "InstRegBank.inc"
 

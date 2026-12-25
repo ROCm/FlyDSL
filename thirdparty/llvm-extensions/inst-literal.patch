@@ -50,7 +50,7 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp b/llvm/lib/T
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -2696,6 +2696,11 @@
+@@ -2697,6 +2697,11 @@
        .Div(S64, {{Vgpr64}, {IntrId, Vgpr64, Vgpr64, Vgpr64, Vcc}})
        .Uni(S64, {{UniInVgprS64}, {IntrId, Vgpr64, Vgpr64, Vgpr64, Vcc}});
 
@@ -59,9 +59,9 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Ta
 +      .Any({{UniS32}, {{Sgpr32}, {IntrId, Imm}}})
 +      .Any({{UniS64}, {{Sgpr64}, {IntrId, Imm}}});
 +
-   if (_MRI.getMF().getInfo<SIMachineFunctionInfo>()->hasInstBindings())
-     addRulesForIOpcs({amdgcn_fly_region_begin, amdgcn_fly_region_end})
-         .Any({{}, {{}, {}}});
+ #include "InstRegBank.inc"
+
+   addRulesForIOpcs({amdgcn_div_fixup}, Standard)
 diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
 --- a/llvm/lib/Target/AMDGPU/InstISA.td
 +++ b/llvm/lib/Target/AMDGPU/InstISA.td

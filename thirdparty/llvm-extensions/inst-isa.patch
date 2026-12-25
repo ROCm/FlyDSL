@@ -167,52 +167,13 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp b/llvm/lib/Tar
      ConstrainRC = TRI.getBoolRC();
    }
 
-diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
---- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
-+++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
-@@ -21,6 +21,7 @@
- #include "AMDGPUGlobalISelUtils.h"
- #include "AMDGPURegBankLegalizeHelper.h"
- #include "GCNSubtarget.h"
-+#include "SIMachineFunctionInfo.h"
- #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
- #include "llvm/CodeGen/GlobalISel/CSEMIRBuilder.h"
- #include "llvm/CodeGen/GlobalISel/GISelValueTracking.h"
-@@ -99,10 +100,13 @@
- const RegBankLegalizeRules &getRules(const GCNSubtarget &ST,
-                                      MachineRegisterInfo &MRI) {
-   static std::mutex GlobalMutex;
--  static SmallDenseMap<unsigned, std::unique_ptr<RegBankLegalizeRules>>
-+  using Key = std::pair<unsigned, unsigned>;
-+  static SmallDenseMap<Key, std::unique_ptr<RegBankLegalizeRules>>
-       CacheForRuleSet;
-+  const auto &Info = *MRI.getMF().getInfo<SIMachineFunctionInfo>();
-   std::lock_guard<std::mutex> Lock(GlobalMutex);
--  auto [It, Inserted] = CacheForRuleSet.try_emplace(ST.getGeneration());
-+  auto [It, Inserted] = CacheForRuleSet.try_emplace(
-+      Key{ST.getGeneration(), Info.hasInstBindings()});
-   if (Inserted)
-     It->second = std::make_unique<RegBankLegalizeRules>(ST, MRI);
-   else
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -16,6 +16,7 @@
- #include "AMDGPURegBankLegalizeRules.h"
- #include "AMDGPUInstrInfo.h"
- #include "GCNSubtarget.h"
-+#include "SIMachineFunctionInfo.h"
- #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
- #include "llvm/CodeGen/MachineUniformityAnalysis.h"
- #include "llvm/IR/IntrinsicsAMDGPU.h"
-@@ -2695,6 +2696,12 @@
+@@ -2697,6 +2697,8 @@
        .Div(S64, {{Vgpr64}, {IntrId, Vgpr64, Vgpr64, Vgpr64, Vcc}})
        .Uni(S64, {{UniInVgprS64}, {IntrId, Vgpr64, Vgpr64, Vgpr64, Vcc}});
 
-+  if (_MRI.getMF().getInfo<SIMachineFunctionInfo>()->hasInstBindings())
-+    addRulesForIOpcs({amdgcn_fly_region_begin, amdgcn_fly_region_end})
-+        .Any({{}, {{}, {}}});
-+
 +#include "InstRegBank.inc"
 +
    addRulesForIOpcs({amdgcn_div_fixup}, Standard)

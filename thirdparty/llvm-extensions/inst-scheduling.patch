@@ -96,8 +96,10 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDG
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -1835,6 +1835,7 @@
+@@ -1835,6 +1835,9 @@
                      amdgcn_s_waitcnt,
++                    amdgcn_fly_region_begin,
++                    amdgcn_fly_region_end,
                      amdgcn_sched_barrier,
                      amdgcn_sched_group_barrier,
 +                    amdgcn_sched_mir,
@@ -273,7 +275,8 @@ diff --git a/llvm/test/CodeGen/AMDGPU/inst-sched-mir.ll b/llvm/test/CodeGen/AMDG
 new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/inst-sched-mir.ll
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,52 @@
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -amdgpu-fly-region-modes -global-isel=1 -global-isel-abort=1 -verify-machineinstrs < %s -o /dev/null
 +; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs -stop-after=machine-scheduler < %s | FileCheck %s
 +; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs -stop-after=postmisched < %s | FileCheck %s
 +; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs -amdgpu-disable-sched-mir -stop-after=postmisched < %s | FileCheck %s --check-prefix=OFF --implicit-check-not=SCHED_MIR
@@ -315,5 +318,13 @@ new file mode 100644
 +  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %x, ptr addrspace(8) %s, i32 %off, i32 2048, i32 0)
 +  call void @llvm.amdgcn.raw.ptr.buffer.store.f32(float %val2, ptr addrspace(8) %s, i32 %off, i32 3072, i32 0)
 +  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %y, ptr addrspace(8) %s, i32 %off, i32 4096, i32 0)
++  ret void
++}
++
++; A manual GPU region can contain only ordinary DSL operations.
++define amdgpu_kernel void @region_only(ptr addrspace(1) %dst) {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  store i32 1, ptr addrspace(1) %dst
++  call void @llvm.amdgcn.fly.region.end(i32 1)
 +  ret void
 +}
