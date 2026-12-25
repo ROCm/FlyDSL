@@ -1,51 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Region scheduling, report isolation and gfx1250 GEMM correctness."""
+"""Check offline scheduling diagnostics and gfx1250 GEMM correctness."""
 
 import json
 import re
 import runpy
-import threading
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
-import flydsl
 import flydsl.compiler as flyc
 import flydsl.expr as fx
-from flydsl._mlir._mlir_libs import _mlirDialectsFly
-from flydsl.compiler import jit_function
-from flydsl.compiler.backends.rocm import REGION_MODES_LLVM_SWITCH
+from flydsl._mlir.dialects import _rocdl_ops_gen
 from flydsl.expr.rocdl.experimental.inst import ScheduleRegion
+from tools import region_check
 
 torch = pytest.importorskip("torch")
-pytestmark = pytest.mark.rocm_lower
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _require_region_modes():
-    try:
-        previous = _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, False)
-    except RuntimeError as exc:
-        if "Unknown LLVM option" not in str(exc):
-            raise
-        pytest.skip("LLVM built without the fly-region-modes extension")
-    _mlirDialectsFly.set_llvm_option_bool(REGION_MODES_LLVM_SWITCH, previous)
+pytestmark = [
+    pytest.mark.rocm_lower,
+    pytest.mark.skipif(not hasattr(_rocdl_ops_gen, "fly_region_begin"), reason="requires region extension"),
+]
 
 
 @pytest.fixture(autouse=True)
-def _isolate_compile(monkeypatch, tmp_path):
+def _dump(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
-    monkeypatch.setenv("FLYDSL_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
+    monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
-    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
-    monkeypatch.delenv("FLYDSL_REGION_REPORT", raising=False)
 
 
-def _report(compiled):
-    (report,) = compiled.region_reports().values()
+def _report(root):
+    (origin,) = root.rglob("00_origin.mlir")
+    (report,) = region_check.check_dump(origin.parent)
+    assert report["status"] == "ok", report["violations"]
     return report
 
 
@@ -57,65 +47,54 @@ def _launch(kernel):
     return launch
 
 
-def _compile(launch, compiler=flyc.compile):
+def _compile(launch):
     buf = torch.zeros(256, dtype=torch.int32)
     ptr = flyc.from_c_void_p(fx.Int32, buf.data_ptr())
-    return compiler(launch, ptr, ptr, compile_only=True)
+    return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
-def _two_reads(apart, waits=False):
+def _two_reads():
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with ScheduleRegion("hot", mode="manual"):
-            a, b = A[tid], A[tid + apart]
-            if fx.const_expr(waits):
-                fx.rocdl.s_waitcnt(vmcnt=0)
-                fx.rocdl.s_waitcnt(lgkmcnt=0)
+        with ScheduleRegion(force=True):
+            a, b = A[tid], A[tid + 64]
+            fx.rocdl.s_waitcnt(vmcnt=0)
+            fx.rocdl.s_waitcnt(lgkmcnt=0)
             C[tid] = a + b
 
     return _launch(kernel)
 
 
 @pytest.mark.l1b_target_dialect
-@pytest.mark.parametrize("mode", ["auto", "manual"])
-def test_schedule_region_nesting(mode):
-    with pytest.raises(TypeError):
-        ScheduleRegion("hot", force=True)
-
+def test_check_only_on_request(tmp_path):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
-        named = ScheduleRegion(name="hot", mode=mode)
-        inst = ScheduleRegion(force=True)
-        with inst:
-            with pytest.raises(RuntimeError, match="cannot be nested"), named:
-                pass
-        with named:
-            with pytest.raises(RuntimeError, match="cannot be nested"), inst:
-                pass
-            C[0] = A[0]
+        tid = fx.thread_idx.x
+        buf = fx.rocdl.make_buffer_ptr(A)
+        with ScheduleRegion(force=True):
+            x = fx.rocdl.s_buffer_load(buf, 0)
+            y = fx.rocdl.s_buffer_load(buf, 0)
+            C[tid] = x + tid
+            C[tid + 64] = y + 1
 
-    assert _report(_compile(_launch(kernel)))["regions"][0]["mode"] == mode
-
-
-@pytest.mark.l1b_target_dialect
-def test_region_hint_is_per_compile(monkeypatch):
-    launch = _two_reads(64)
-
-    def mode(compiler=flyc.compile):
-        return _report(_compile(launch, compiler))["regions"][0]["mode"]
-
-    assert mode() == "manual"
-    assert mode(flyc.compile[{"region_mode": "*=auto"}]) == "auto"
-    assert mode() == "manual"
-    monkeypatch.setenv("FLYDSL_REGION_MODE", "*=auto")
-    assert mode(flyc.compile[{"region_mode": "hot=manual"}]) == "auto"
+    compiled = _compile(_launch(kernel))
+    assert compiled.binaries()
+    assert not list(tmp_path.rglob("*.regions.json"))
+    (origin,) = tmp_path.rglob("00_origin.mlir")
+    saved = tmp_path / "reports"
+    assert region_check.main([str(origin.parent), "--output-dir", str(saved)]) == 1
+    (path,) = saved.glob("*.regions.json")
+    report = json.loads(path.read_text())
+    (part,) = report["regions"]
+    assert report["status"] == part["status"] == "violation"
+    assert [v["check"] for v in part["violations"]] == ["removed"]
+    assert "rocdl.ptr.s.buffer.load" in part["violations"][0]["message"]
 
 
 @pytest.mark.l1b_target_dialect
-def test_manual_kernel_warns_for_unscoped_lds_load(monkeypatch):
+def test_unscoped_lds_load_is_reported_offline(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
-    monkeypatch.setenv("FLYDSL_REGION_MODE", "manual")
 
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
@@ -127,95 +106,22 @@ def test_manual_kernel_warns_for_unscoped_lds_load(monkeypatch):
         # Integer address arithmetic removes the alias scope of the first LDS variable.
         addr = fx.Int64(fx.Int32(fx.ptrtoint(a)) + 16)
         ptr = fx.inttoptr(fx.PointerType.get(fx.Int8.ir_type, fx.AddressSpace.Shared, 16), addr)
-        fx.rocdl.raw_ptr_buffer_load_lds(fx.rocdl.cdna3.make_buffer_rsrc(A), ptr.llvm_ptr, 4, tid * 4, 0, 0, 0)
-        fx.gpu.barrier()
-        C[tid] = a[tid + 4] + b[(tid + 1) % 64]
+        with ScheduleRegion(force=True):
+            fx.rocdl.raw_ptr_buffer_load_lds(fx.rocdl.cdna3.make_buffer_rsrc(A), ptr.llvm_ptr, 4, tid * 4, 0, 0, 0)
+            fx.gpu.barrier()
+            C[tid] = a[tid + 4] + b[(tid + 1) % 64]
 
-    with pytest.warns(flydsl.RegionWarning, match="no alias scope"):
-        _compile(_launch(kernel))
-
-
-@pytest.mark.l1b_target_dialect
-def test_mode_override_and_cached_report(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "1")
-    monkeypatch.setenv("FLYDSL_REGION_REPORT", str(tmp_path / "reports"))
-    launch = _two_reads(64)
-    manual = _compile(launch)
-    (hot,) = _report(manual)["regions"]
-    assert (hot["mode"], hot["order"]["result"]) == ("manual", "ok")
-    assert hot["listing"]
-    hot["listing"].clear()
-    assert _report(manual)["regions"][0]["listing"]
-
-    (saved,) = (tmp_path / "reports").glob("*.regions.json")
-    expected = json.loads(saved.read_text())
-    monkeypatch.setenv("FLYDSL_REGION_MODE", "hot=auto")
-    (auto,) = _report(_compile(launch))["regions"]
-    assert (auto["mode"], auto["order"]["result"]) == ("auto", "unchecked")
-    assert json.loads(saved.read_text()) != expected
-
-    # A memory cache hit must restore the manual report overwritten by the auto build.
-    monkeypatch.delenv("FLYDSL_REGION_MODE")
-    monkeypatch.setattr(jit_function.MlirCompiler, "compile", lambda *a, **kw: pytest.fail("unexpected recompile"))
-    assert _report(_compile(launch)) == _report(manual)
-    assert json.loads(saved.read_text()) == expected
+    _compile(_launch(kernel))
+    (part,) = _report(tmp_path)["regions"]
+    assert part["unscoped_lds_loads"][0]["cause"] == "integer"
 
 
 @pytest.mark.l1b_target_dialect
-def test_merged_buffer_load_fails_and_exports_violation(monkeypatch, tmp_path):
-    monkeypatch.setenv("FLYDSL_REGION_REPORT", str(tmp_path / "reports"))
-
-    @flyc.kernel
-    def kernel(A: fx.Pointer, C: fx.Pointer):
-        tid = fx.thread_idx.x
-        buf = fx.rocdl.make_buffer_ptr(A)
-        with ScheduleRegion("hot", mode="manual"):
-            x = fx.rocdl.s_buffer_load(buf, 0)
-            y = fx.rocdl.s_buffer_load(buf, 0)
-            C[tid] = x + tid
-            C[tid + 64] = y + 1
-
-    with pytest.raises(flydsl.RegionError, match=r"removed: 'rocdl\.ptr\.s\.buffer\.load'"):
-        _compile(_launch(kernel))
-    (saved,) = (tmp_path / "reports").glob("*.regions.json")
-    report = json.loads(saved.read_text())
-    (hot,) = report["regions"]
-    assert report["status"] == hot["status"] == "violation"
-    assert [v["check"] for v in hot["violations"]] == ["removed"]
-
-    # Even an older report with a stale top-level status must be rejected.
-    report["status"] = "ok"
-    symbol = report["kernel"]
-    info = {"mode": report["kernel_mode"], "regions": [dict(hot, file=None)]}
-    assert not jit_function._accept_cached_region_reports({symbol: report}, {symbol: info})
-
-
-@pytest.mark.l1b_target_dialect
-def test_concurrent_compiles_keep_separate_reports(monkeypatch):
-    run_pipeline = jit_function._run_pipeline
-    ready = threading.Barrier(2)
-    main = threading.current_thread()
-
-    def scheduled(*args, **kwargs):
-        # Both compiles have prepared their options. Finish the valid one first.
-        ready.wait(timeout=60)
-        if threading.current_thread() is main:
-            valid.result(timeout=60)
-        return run_pipeline(*args, **kwargs)
-
-    monkeypatch.setattr(jit_function, "_run_pipeline", scheduled)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        valid = pool.submit(_compile, _two_reads(64))
-        with pytest.raises(flydsl.RegionError, match="removed"):
-            _compile(_two_reads(0))
-        (hot,) = _report(valid.result())["regions"]
-        assert sum(i["asm"].startswith("global_load") for i in hot["listing"]) == 2
-
-
-@pytest.mark.l1b_target_dialect
-def test_two_adjacent_waits_are_both_kept():
-    (hot,) = _report(_compile(_two_reads(64, waits=True)))["regions"]
+def test_two_adjacent_waits_are_both_kept(tmp_path):
+    _compile(_two_reads())
+    (hot,) = _report(tmp_path)["regions"]
     assert hot["status"] == "ok", hot
+    assert "test_region.py:" in hot["src"]
     loads = [rec["pos"] for rec in hot["listing"] if rec["asm"].startswith("global_load")]
     assert len(loads) == 2, hot["listing"]
     waits = [(p["asm"], p["origin"]) for p in hot["added_lines"] if p["after_pos"] >= loads[-1]]
@@ -274,33 +180,35 @@ def _check_listing(region, prefetch_last, example):
 
 
 @pytest.mark.l1b_target_dialect
-def test_gfx950_gemm_hot_loop(monkeypatch):
+def test_gfx950_gemm_hot_loop(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
-    examples = Path(__file__).resolve().parents[2] / "examples" / "experimental" / "region_modes"
+    examples = Path(__file__).resolve().parents[2] / "examples" / "experimental" / "inst"
     example = runpy.run_path(str(examples / "02-gemm_hot_loop.py"))
-    hot, tail = _report(example["compile_demo"]())["regions"]
+    example["compile_demo"]()
+    (origin,) = tmp_path.rglob("00_origin.mlir")
+    auto = tmp_path / "first-auto.s"
+    (report,) = region_check.check_dump(origin.parent, auto_isa=auto, auto_regions=[1])
+    assert report["status"] == "ok", report["violations"]
+    assert auto.read_text().count("v_mfma_f32_16x16x16_f16") == 256
+    hot, tail = report["regions"]
     _check_listing(hot, True, example)
     _check_listing(tail, False, example)
 
 
-@pytest.mark.parametrize("manual_kernel", [False, True])
 @pytest.mark.l1b_target_dialect
-def test_gfx1250_lane_branch_in_manual_region(monkeypatch, manual_kernel):
+def test_gfx1250_lane_branch_in_manual_region(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx1250")
-    if manual_kernel:
-        monkeypatch.setenv("FLYDSL_REGION_MODE", "manual")
 
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with ScheduleRegion("hot", mode="manual"):
+        with ScheduleRegion(force=True):
             value = A[tid]
             if tid < 16:
                 C[tid] = value + 1
 
-    report = _report(_compile(_launch(kernel)))
-    assert report["kernel_mode"] == ("manual" if manual_kernel else "auto")
-    parts = [r for r in report["regions"] if r.get("name") == "hot"]
+    _compile(_launch(kernel))
+    parts = _report(tmp_path)["regions"]
     assert parts and all(r["mode"] == "manual" and r["status"] == "ok" for r in parts)
     ops = [i["asm"].split()[0] for r in parts for i in r["listing"]]
     assert [op for op in ops if op.startswith("global_")] == ["global_load_b32", "global_store_b32"]
@@ -344,7 +252,7 @@ def _gfx1250_gemm(mode):
         mma = fx.make_mma_atom(fx.rocdl.WMMA(16, 16, 32, fx.BFloat16, fx.Float32))
         acc = fx.make_rmem_tensor(8, fx.Float32)
         acc.store(fx.full(8, 0.0, fx.Float32))
-        with ScheduleRegion("k_loop", mode=mode):
+        with ScheduleRegion(force=True) if mode == "manual" else nullcontext():
             for step in fx.range_constexpr(2):
                 lhs = fragment(sa, step * 32)
                 rhs = fragment(sb, step * 32)
@@ -360,11 +268,10 @@ def _gfx1250_gemm(mode):
     return launch
 
 
-def _check_gemm_order(compiled):
-    report = _report(compiled)
+def _check_gemm_order(report):
     assert report["arch"] == "gfx1250" and report["status"] == "ok"
     (region,) = report["regions"]
-    assert (region["name"], region["mode"], region["status"]) == ("k_loop", "manual", "ok")
+    assert (region["mode"], region["status"]) == ("manual", "ok")
     assert region["order"]["result"] == "ok"
     # Waits are placed between numbered instructions in the report.
     ops = [i for i in region["listing"] if i["asm"].startswith(("ds_load", "v_wmma"))]
@@ -378,10 +285,11 @@ def _check_gemm_order(compiled):
 
 
 @pytest.mark.l1b_target_dialect
-def test_gfx1250_gemm_instruction_order(monkeypatch):
+def test_gfx1250_gemm_instruction_order(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx1250")
     a, b, c = [torch.empty(16, k, dtype=torch.bfloat16) for k in (64, 64, 16)]
-    _check_gemm_order(flyc.compile(_gfx1250_gemm("manual"), a, b, c, compile_only=True))
+    flyc.compile(_gfx1250_gemm("manual"), a, b, c, compile_only=True)
+    _check_gemm_order(_report(tmp_path))
 
 
 @pytest.mark.l2_device
@@ -397,7 +305,5 @@ def test_gfx1250_gemm_matches_reference(monkeypatch):
     a, b = a.cuda(), b.cuda()
     for mode in ("auto", "manual"):
         c = torch.full_like(expected, float("nan"), device="cuda")
-        compiled = flyc.compile(_gfx1250_gemm(mode), a, b, c, torch.cuda.current_stream())
-        (region,) = _report(compiled)["regions"]
-        assert region["mode"] == mode
+        flyc.compile(_gfx1250_gemm(mode), a, b, c, torch.cuda.current_stream())
         torch.testing.assert_close(c.cpu(), expected, rtol=0, atol=0)

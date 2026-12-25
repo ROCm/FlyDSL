@@ -22,7 +22,7 @@ ROCDL only. Reached as ``fx.rocdl.experimental.inst.cdna3`` (gfx942) and ``fx.ro
 
 from . import cdna3 as cdna3
 from . import cdna4 as cdna4
-from ._schedule_region import ScheduleRegion as ScheduleRegion
+from ._sched import ScheduleRegion as ScheduleRegion
 
 for _arch, _mod in (("gfx942", cdna3), ("gfx950", cdna4)):
     for _name in _mod.__all__:

@@ -1,9 +1,9 @@
 diff --git a/llvm/include/llvm/Target/AMDGPU/FlyRegion.h b/llvm/include/llvm/Target/AMDGPU/FlyRegion.h
 new file mode 100644
-index 000000000..d1c1f011e
+index 0000000..149ba80
 --- /dev/null
 +++ b/llvm/include/llvm/Target/AMDGPU/FlyRegion.h
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,24 @@
 +//===- FlyRegion.h - AMDGPU FlyDSL region options -------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -18,11 +18,12 @@ index 000000000..d1c1f011e
 +#include "llvm/Support/Compiler.h"
 +
 +namespace llvm {
++class Module;
 +class StringRef;
 +class TargetMachine;
 +namespace AMDGPU {
-+/// Enable region passes and set their report prefix for this AMDGCN target.
-+LLVM_ABI void setFlyRegionReportPrefix(TargetMachine &TM, StringRef Prefix);
++/// Enable scheduling on marked functions. Only diagnostic replay supplies a prefix.
++LLVM_ABI void configureFlyRegions(TargetMachine &TM, Module &M, StringRef Prefix);
 +} // namespace AMDGPU
 +} // namespace llvm
 +
@@ -50,10 +51,10 @@ index 58b0e9a98..c06f157c4 100644
  #endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 new file mode 100644
-index 000000000..f7b640e8b
+index 0000000..7bc6e5e
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
-@@ -0,0 +1,1414 @@
+@@ -0,0 +1,1426 @@
 +//===- AMDGPUFlyRegionCheck.cpp - FlyDSL region checker -------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -743,6 +744,12 @@ index 000000000..f7b640e8b
 +  }
 +}
 +
++static StringRef reportPrefix(const MachineFunction &MF) {
++  const auto &Prefix =
++      static_cast<const GCNTargetMachine &>(MF.getTarget()).FlyRegionReportPrefix;
++  return Prefix ? StringRef(*Prefix) : StringRef(FlyRegionReport.getValue());
++}
++
 +class AMDGPUFlyRegionSnapshot : public MachineFunctionPass {
 +public:
 +  static char ID;
@@ -750,7 +757,7 @@ index 000000000..f7b640e8b
 +  AMDGPUFlyRegionSnapshot() : MachineFunctionPass(ID) {}
 +
 +  bool runOnMachineFunction(MachineFunction &MF) override {
-+    if (!AMDGPU::hasFlyRegionCode(MF.getFunction()))
++    if (!AMDGPU::hasFlyRegionCode(MF.getFunction()) || reportPrefix(MF).empty())
 +      return false;
 +    bool Default = AMDGPU::isFlyDefaultManual(MF.getFunction());
 +    // The tags that are on an instruction after selection.
@@ -992,8 +999,25 @@ index 000000000..f7b640e8b
 +
 +} // end anonymous namespace
 +
++static void restoreLocations(MachineFunction &MF) {
++  const MDTuple *Table = AMDGPU::getFlyTagTable(MF.getFunction());
++  // Put back what the tags replaced, so that emitted line tables are those of
++  // the kernel source, or none.
++  for (MachineBasicBlock &MBB : MF)
++    for (MachineInstr &MI : MBB.instrs())
++      if (unsigned Tag = AMDGPU::getFlyTag(MI))
++        MI.setDebugLoc(DebugLoc(tagOriginal(Table, Tag)));
++}
++
 +bool AMDGPUFlyRegionCheck::runOnMachineFunction(MachineFunction &MF) {
 +  const Function &F = MF.getFunction();
++  if (!AMDGPU::hasFlyRegionCode(F))
++    return false;
++  StringRef Prefix = reportPrefix(MF);
++  if (Prefix.empty()) {
++    restoreLocations(MF);
++    return false;
++  }
 +  Snapshot Snap;
 +  bool HaveSnap = false;
 +  {
@@ -1005,9 +1029,6 @@ index 000000000..f7b640e8b
 +      HaveSnap = true;
 +    }
 +  }
-+  if (!AMDGPU::hasFlyRegionCode(F))
-+    return false;
-+
 +  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
 +  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
@@ -1321,10 +1342,7 @@ index 000000000..f7b640e8b
 +             "now in bb." + std::to_string(S.MBB->getNumber())});
 +    }
 +
-+  StringRef Prefix = static_cast<const GCNTargetMachine &>(MF.getTarget()).FlyRegionReportPrefix;
-+  if (Prefix.empty())
-+    Prefix = FlyRegionReport.getValue();
-+  if (!Prefix.empty()) {
++  {
 +    std::error_code EC;
 +    raw_fd_ostream OS((Prefix + F.getName() + ".json").str(), EC);
 +    if (!EC) {
@@ -1441,12 +1459,7 @@ index 000000000..f7b640e8b
 +    }
 +  }
 +
-+  // Put back what the tags replaced, so that emitted line tables are those of
-+  // the kernel source, or none.
-+  for (MachineBasicBlock &MBB : MF)
-+    for (MachineInstr &MI : MBB.instrs())
-+      if (unsigned Tag = AMDGPU::getFlyTag(MI))
-+        MI.setDebugLoc(DebugLoc(tagOriginal(Table, Tag)));
++  restoreLocations(MF);
 +  return false;
 +}
 +
@@ -1469,7 +1482,7 @@ index 000000000..f7b640e8b
 +  return new AMDGPUFlyRegionCheck();
 +}
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
-index 6d1f5e7a3..b2f265a27 100644
+index 6d1f5e7..89633d1 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 @@ -15,6 +15,7 @@
@@ -1489,19 +1502,39 @@ index 6d1f5e7a3..b2f265a27 100644
    initializeAMDGPURemoveIncompatibleFunctionsLegacyPass(*PR);
    initializeAMDGPULowerModuleLDSLegacyPass(*PR);
    initializeAMDGPULowerBufferFatPointersPass(*PR);
-@@ -1027,6 +1030,11 @@ parseAMDGPUAttributorPassOptions(StringRef Params) {
+@@ -1027,9 +1030,30 @@ parseAMDGPUAttributorPassOptions(StringRef Params) {
    return Result;
  }
 
-+void llvm::AMDGPU::setFlyRegionReportPrefix(TargetMachine &TM, StringRef Prefix) {
++void llvm::AMDGPU::configureFlyRegions(TargetMachine &TM, Module &M,
++                                        StringRef Prefix) {
 +  assert(TM.getTargetTriple().isAMDGCN());
++  auto *Begin = M.getFunction("llvm.amdgcn.fly.region.begin");
++  if (!Begin && Prefix.empty())
++    return;
 +  static_cast<GCNTargetMachine &>(TM).FlyRegionReportPrefix = Prefix.str();
++  if (!Begin)
++    return;
++  for (User *U : Begin->users()) {
++    auto *Call = cast<CallInst>(U);
++    Function *F = Call->getFunction();
++    F->addFnAttr("amdgpu-fly-region-enabled", "true");
++    if (cast<ConstantInt>(Call->getArgOperand(1))->getZExtValue() &
++        AMDGPU::FlyRegionManual)
++      F->addFnAttr("amdgpu-fly-regions", "manual");
++    else if (!F->hasFnAttribute("amdgpu-fly-regions"))
++      F->addFnAttr("amdgpu-fly-regions", "auto");
++  }
 +}
 +
  bool AMDGPUTargetMachine::flyRegionModesEnabled() const {
    return (getTargetTriple().isAMDGCN() &&
-           !static_cast<const GCNTargetMachine *>(this)->FlyRegionReportPrefix.empty()) ||
-@@ -1797,6 +1805,10 @@ bool GCNPassConfig::addPreISel() {
+-          !static_cast<const GCNTargetMachine *>(this)->FlyRegionReportPrefix.empty()) ||
++          static_cast<const GCNTargetMachine *>(this)->FlyRegionReportPrefix.has_value()) ||
+          AMDGPU::flyRegionModesEnabled();
+ }
+
+@@ -1797,6 +1821,10 @@ bool GCNPassConfig::addPreISel() {
  }
 
  void GCNPassConfig::addMachineSSAOptimization() {
@@ -1512,7 +1545,7 @@ index 6d1f5e7a3..b2f265a27 100644
    TargetPassConfig::addMachineSSAOptimization();
 
    // We want to fold operands after PeepholeOptimizer has run (or as part of
-@@ -2110,6 +2122,10 @@ void GCNPassConfig::addPreEmitPass() {
+@@ -2110,6 +2138,10 @@ void GCNPassConfig::addPreEmitPass() {
      addPass(&AMDGPUInsertDelayAluID);
 
    addPass(&BranchRelaxationPassID);
@@ -1523,6 +1556,21 @@ index 6d1f5e7a3..b2f265a27 100644
  }
 
  void GCNPassConfig::addPostBBSections() {
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.h b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.h
+index 45a66e8..85bf769 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.h
+@@ -86,8 +86,8 @@ private:
+   mutable StringMap<std::unique_ptr<GCNSubtarget>> SubtargetMap;
+
+ public:
+-  // Empty for ordinary compilations and standalone LLVM tools.
+-  std::string FlyRegionReportPrefix;
++  // Unset for unmarked modules, empty for scheduling without diagnostics.
++  std::optional<std::string> FlyRegionReportPrefix;
+
+   GCNTargetMachine(const Target &T, const Triple &TT, StringRef CPU,
+                    StringRef FS, const TargetOptions &Options,
 diff --git a/llvm/lib/Target/AMDGPU/CMakeLists.txt b/llvm/lib/Target/AMDGPU/CMakeLists.txt
 index 98ed0d780..1e4394309 100644
 --- a/llvm/lib/Target/AMDGPU/CMakeLists.txt
@@ -2904,7 +2952,7 @@ index 000000000..c18474188
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
 diff --git a/mlir/lib/Target/LLVM/ROCDL/Target.cpp b/mlir/lib/Target/LLVM/ROCDL/Target.cpp
-index 9d9cb9035..a53900c09 100644
+index 9d9cb90..5c66718 100644
 --- a/mlir/lib/Target/LLVM/ROCDL/Target.cpp
 +++ b/mlir/lib/Target/LLVM/ROCDL/Target.cpp
 @@ -19,7 +19,10 @@
@@ -2918,28 +2966,39 @@ index 9d9cb9035..a53900c09 100644
  #include "llvm/IR/Constants.h"
  #include "llvm/MC/MCAsmBackend.h"
  #include "llvm/MC/MCAsmInfo.h"
-@@ -450,6 +453,20 @@ FailureOr<SmallVector<char, 0>> SerializeGPUModuleBase::moduleToObjectImpl(
+@@ -450,6 +453,23 @@ FailureOr<SmallVector<char, 0>> SerializeGPUModuleBase::moduleToObjectImpl(
  namespace {
  class AMDGPUSerializer : public SerializeGPUModuleBase {
  public:
 +  LogicalResult configureFlyRegions(StringRef options) {
-+    if (!options.consume_front("-amdgpu-fly-region-report-hex="))
-+      return success();
-+    // The prefix is hex encoded so even spaces and quotes in TMPDIR are safe.
-+    std::string prefix;
-+    if (!llvm::tryGetFromHex(options.split(' ').first, prefix) || prefix.empty())
++    if (options.consume_front("-amdgpu-fly-region-report-hex=") &&
++        (!llvm::tryGetFromHex(options.split(' ').first, reportPrefix) ||
++         reportPrefix.empty()))
 +      return failure();
-+    auto tm = getOrCreateTargetMachine();
-+    if (failed(tm) || !(**tm).getTargetTriple().isAMDGCN())
-+      return failure();
-+    llvm::AMDGPU::setFlyRegionReportPrefix(**tm, prefix);
 +    return success();
++  }
++
++  void handleModulePreLink(llvm::Module &module) override {
++    SerializeGPUModuleBase::handleModulePreLink(module);
++    if (!reportPrefix.empty() || module.getFunction("llvm.amdgcn.fly.region.begin")) {
++      auto tm = getOrCreateTargetMachine();
++      if (succeeded(tm) && (**tm).getTargetTriple().isAMDGCN())
++        llvm::AMDGPU::configureFlyRegions(**tm, module, reportPrefix);
++    }
 +  }
 +
    AMDGPUSerializer(Operation &module, ROCDLTargetAttr target,
                     const gpu::TargetOptions &targetOptions);
 
-@@ -488,6 +505,10 @@ ROCDLTargetAttrImpl::serializeToObject(
+@@ -459,6 +479,7 @@ public:
+ private:
+   // Target options.
+   gpu::TargetOptions targetOptions;
++  std::string reportPrefix;
+ };
+ } // namespace
+
+@@ -488,6 +509,10 @@ ROCDLTargetAttrImpl::serializeToObject(
    AMDGPUSerializer serializer(*module, cast<ROCDLTargetAttr>(attribute),
                                options);
    serializer.init();

@@ -99,17 +99,6 @@ class BaseBackend(metaclass=ABCMeta):
         """Optionally materialize backend-specific hints before the pipeline."""
         return None
 
-    def check_llvm_options(self, llvm_options: dict) -> None:
-        """Raise ``ValueError`` for an option the compile hint ``llvm_options`` may not name."""
-        return None
-
-    #: Build a per-compilation binary pass option, if the backend supports regions.
-    region_report_option = None
-
-    def region_kernels(self, module, *, compile_hints: dict) -> dict:
-        """Kernels of ``module`` whose code generation must be confirmed by a region report."""
-        return {}
-
     @classmethod
     def ktrace_backend(cls) -> KtraceBackend:
         raise NotImplementedError(f"ktrace is not supported by {cls.__name__}")

@@ -16,20 +16,19 @@ from flydsl.runtime.device import get_rocm_arch
 
 
 def auto_baseline(a, b, offset0, offset1, acc):
-    with ScheduleRegion("tile", mode="auto"):
-        a0 = cdna4.BUFFER_LOAD_DWORDX4(a, offset0, dtype=fx.Vector[fx.BFloat16, 8])
-        b0 = cdna4.BUFFER_LOAD_DWORDX4(b, offset0, dtype=fx.Vector[fx.BFloat16, 8])
-        c00 = cdna4.V_MFMA_F32_16X16X32_BF16(a0, b0, acc)
-        a1 = cdna4.BUFFER_LOAD_DWORDX4(a, offset1, dtype=fx.Vector[fx.BFloat16, 8])
-        c10 = cdna4.V_MFMA_F32_16X16X32_BF16(a1, b0, acc)
-        b1 = cdna4.BUFFER_LOAD_DWORDX4(b, offset1, dtype=fx.Vector[fx.BFloat16, 8])
-        c01 = cdna4.V_MFMA_F32_16X16X32_BF16(a0, b1, acc)
-        c11 = cdna4.V_MFMA_F32_16X16X32_BF16(a1, b1, acc)
+    a0 = cdna4.BUFFER_LOAD_DWORDX4(a, offset0, dtype=fx.Vector[fx.BFloat16, 8])
+    b0 = cdna4.BUFFER_LOAD_DWORDX4(b, offset0, dtype=fx.Vector[fx.BFloat16, 8])
+    c00 = cdna4.V_MFMA_F32_16X16X32_BF16(a0, b0, acc)
+    a1 = cdna4.BUFFER_LOAD_DWORDX4(a, offset1, dtype=fx.Vector[fx.BFloat16, 8])
+    c10 = cdna4.V_MFMA_F32_16X16X32_BF16(a1, b0, acc)
+    b1 = cdna4.BUFFER_LOAD_DWORDX4(b, offset1, dtype=fx.Vector[fx.BFloat16, 8])
+    c01 = cdna4.V_MFMA_F32_16X16X32_BF16(a0, b1, acc)
+    c11 = cdna4.V_MFMA_F32_16X16X32_BF16(a1, b1, acc)
     return c00, c10, c01, c11
 
 
 def manual_a1_late(a, b, offset0, offset1, acc):
-    with ScheduleRegion("tile", mode="manual"):
+    with ScheduleRegion(force=True):
         a0 = cdna4.BUFFER_LOAD_DWORDX4(a, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         b0 = cdna4.BUFFER_LOAD_DWORDX4(b, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         c00 = cdna4.V_MFMA_F32_16X16X32_BF16(a0, b0, acc)
@@ -42,7 +41,7 @@ def manual_a1_late(a, b, offset0, offset1, acc):
 
 
 def manual_a1_early(a, b, offset0, offset1, acc):
-    with ScheduleRegion("tile", mode="manual"):
+    with ScheduleRegion(force=True):
         a0 = cdna4.BUFFER_LOAD_DWORDX4(a, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         b0 = cdna4.BUFFER_LOAD_DWORDX4(b, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         a1 = cdna4.BUFFER_LOAD_DWORDX4(a, offset1, dtype=fx.Vector[fx.BFloat16, 8])  # Before the first MFMA
@@ -54,49 +53,14 @@ def manual_a1_early(a, b, offset0, offset1, acc):
     return c00, c10, c01, c11
 
 
-def loads_before_mfma(compiled):
-    (report,) = compiled.region_reports().values()
-    (tile,) = report["regions"]
-    assert tile["name"] == "tile" and tile["status"] == "ok"
-    if tile["mode"] == "manual":
-        assert tile["order"]["result"] == "ok" and tile["added"]["waits"] > 0
-
-    loads = 0
-    counts = []
-    for entry in tile["listing"]:
-        asm = entry["asm"]
-        if asm.startswith("buffer_load"):
-            assert asm.split()[0] == "buffer_load_dwordx4"
-            loads += 1
-        elif asm.startswith("v_mfma"):
-            assert asm.split()[0] == "v_mfma_f32_16x16x32_bf16"
-            counts.append(loads)
-    assert loads == 4 and len(counts) == 4
-    return tile["mode"], counts
-
-
 def compile_demo():
     a = torch.zeros(32, 32, dtype=torch.bfloat16)
     b = torch.zeros_like(a)
     c = torch.zeros(32, 32, dtype=torch.float32)
     auto = flyc.compile(build(auto_baseline), a, b, c, compile_only=True)
-    mode, baseline = loads_before_mfma(auto)
-    assert mode == "auto"
-
-    print("gfx950 buffer loads issued before each MFMA")
-    print("Schedule          Loads           First MFMA vs auto")
-    print(f"auto              {baseline}")
-    manuals = []
-    for label, schedule, expected in (
-        ("manual, late A1", manual_a1_late, [2, 3, 4, 4]),
-        ("manual, early A1", manual_a1_early, [3, 3, 4, 4]),
-    ):
-        manual = flyc.compile(build(schedule), a, b, c, compile_only=True)
-        mode, counts = loads_before_mfma(manual)
-        assert mode == "manual" and counts == expected
-        print(f"{label:18}{str(counts):16}{counts[0] - baseline[0]:+d}")
-        manuals.append(manual)
-    return auto, manuals
+    late = flyc.compile(build(manual_a1_late), a, b, c, compile_only=True)
+    early = flyc.compile(build(manual_a1_early), a, b, c, compile_only=True)
+    return auto, (late, early)
 
 
 def run_demo(auto, manuals) -> None:
@@ -120,7 +84,7 @@ def build(schedule):
     if not get_rocm_arch().startswith("gfx950"):
         raise RuntimeError("This MFMA example requires gfx950.")
 
-    @flyc.kernel
+    @flyc.kernel(name=schedule.__name__)
     def tile_kernel(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor):
         lane = fx.Int32(fx.thread_idx.x)
         a = fx.get_iter(fx.rocdl.make_buffer_tensor(A))
