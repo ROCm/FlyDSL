@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-25T15:38:13Z",
+ "updated": "2026-12-25T18:26:29Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51828348684,
+   "pr": null,
+   "commit": "de0a6bcf994844ab5af963ea8b0794a3304e6cfd",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51828348684",
+   "created_at": "2026-12-25T18:20:55Z",
+   "updated_at": "2026-12-25T18:21:32Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51799124752,
    "pr": 1675,
@@ -2008,52 +2023,6 @@
      "started_at": "2026-12-22T11:55:46Z",
      "completed_at": "2026-12-22T12:53:06Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045119062/job/157622958431"
-    }
-   ]
-  },
-  {
-   "run_id": 51045011388,
-   "pr": 1588,
-   "commit": "c38ac2d426775ae60a5749281a4260388511d4a5",
-   "branch": "pr/docs-slim-claude-md",
-   "event": "pull_request",
-   "title": "[Docs] Slim CLAUDE.md and move task-specific guidance into skills",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388",
-   "created_at": "2026-12-22T11:23:44Z",
-   "updated_at": "2026-12-22T12:56:18Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T12:07:03Z",
-     "completed_at": "2026-12-22T12:17:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949696"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T11:57:57Z",
-     "completed_at": "2026-12-22T12:24:02Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949707",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T11:55:45Z",
-     "completed_at": "2026-12-22T12:56:17Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949788"
     }
    ]
   }
