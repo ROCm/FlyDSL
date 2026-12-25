@@ -20,17 +20,17 @@ from . import cdna3 as cdna3
 from . import cdna4 as cdna4
 from . import cdna5 as cdna5
 from . import experimental as experimental
+from . import mir as mir
 from . import rdna3 as rdna3
 from . import rdna4 as rdna4
 from .enum import SyncScope as SyncScope
 from .universal import *
 from .utils import require_lds_dma_support
 
-# These ODS builders come from a not-yet-upstreamed LLVM patch. The DSL wrappers
-# live in .experimental; do not leave the raw callables on this module.
-for _unaccepted_sched in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr"):
-    globals().pop(_unaccepted_sched, None)
-del _unaccepted_sched
+# Expose DSL wrappers for experimental LLVM extensions, hiding their raw ODS builders.
+for _builder in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr", "fly_mir", "fly_mir_se"):
+    globals().pop(_builder, None)
+del _builder
 
 __all__ = [
     # Targets
