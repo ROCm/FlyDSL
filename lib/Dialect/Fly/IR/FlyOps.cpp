@@ -1269,7 +1269,15 @@ static LogicalResult verifyMmaOperandGroups(Operation *op, ValueRange a, ValueRa
   return success();
 }
 
-LogicalResult MmaAtomCall::verify() { return verifyMmaOperandGroups(*this, getA(), getB()); }
+LogicalResult MmaAtomCall::verify() {
+  if (failed(verifyMmaOperandGroups(*this, getA(), getB())))
+    return failure();
+  if (auto atomTy = dyn_cast<MmaAtomType>(getMmaAtom().getType())) {
+    return atomTy.verifyAtomCall(getLoc(), getD().getType(), getA().getTypes(), getB().getTypes(),
+                                 getC().getType());
+  }
+  return success();
+}
 
 LogicalResult MmaAtomCallSSA::verify() {
   if (failed(verifyMmaOperandGroups(*this, getA(), getB())))

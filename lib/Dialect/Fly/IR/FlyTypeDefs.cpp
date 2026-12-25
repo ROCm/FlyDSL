@@ -424,6 +424,11 @@ Attribute MmaAtomType::getThrValLayoutE() const {
   return cast<MmaOpTypeInterface>(getMmaOp()).getThrValLayoutE();
 }
 
+LogicalResult MmaAtomType::verifyAtomCall(Location loc, Type dMemTy, TypeRange aMemTy,
+                                          TypeRange bMemTy, Type cMemTy) const {
+  return cast<MmaOpTypeInterface>(getMmaOp()).verifyAtomCall(loc, dMemTy, aMemTy, bMemTy, cMemTy);
+}
+
 LogicalResult MmaAtomType::emitAtomCall(OpBuilder &builder, Location loc, Type mmaAtomTy,
                                         Type dMemTy, TypeRange aMemTy, TypeRange bMemTy,
                                         Type cMemTy, Value atomVal, Value d, ValueRange a,

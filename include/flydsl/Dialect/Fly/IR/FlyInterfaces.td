@@ -230,6 +230,17 @@ def Fly_MmaOpTypeInterface : TypeInterface<"MmaOpTypeInterface"> {
       "::mlir::Attribute", "getThrValLayoutE", (ins), /*methodBody=*/"",
       /*defaultImplementation=*/"return {};">,
     InterfaceMethod<
+      "Verify target-specific constraints on an mma_atom_call with this MmaOp type.",
+      "::mlir::LogicalResult",
+      "verifyAtomCall",
+      (ins "::mlir::Location":$loc,
+           "::mlir::Type":$dMemTy,
+           "::mlir::TypeRange":$aMemTy,
+           "::mlir::TypeRange":$bMemTy,
+           "::mlir::Type":$cMemTy),
+      /*methodBody=*/"",
+      /*defaultImplementation=*/"return ::mlir::success();">,
+    InterfaceMethod<
       "Emit the lowering IR for an mma_atom_call with this MmaOp type.",
       "::mlir::LogicalResult",
       "emitAtomCall",

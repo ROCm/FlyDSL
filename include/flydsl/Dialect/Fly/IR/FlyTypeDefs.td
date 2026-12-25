@@ -450,6 +450,8 @@ def Fly_MmaAtom : Fly_Type<"MmaAtom", "mma_atom", [
     ::mlir::Attribute getThrValLayoutC() const;
     ::mlir::Attribute getThrValLayoutE() const;
     core::MMAAtom<core::Trait> getRef() const;
+    ::mlir::LogicalResult verifyAtomCall(Location loc, Type dMemTy, TypeRange aMemTy,
+                                         TypeRange bMemTy, Type cMemTy) const;
     ::mlir::LogicalResult emitAtomCall(OpBuilder &builder, Location loc, Type mmaAtomTy,
                                        Type dMemTy, TypeRange aMemTy, TypeRange bMemTy, Type cMemTy, Value atomVal, Value d,
                                        ValueRange a, ValueRange b, Value c) const;
