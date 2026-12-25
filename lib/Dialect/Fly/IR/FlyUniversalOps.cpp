@@ -110,7 +110,8 @@ FailureOr<Value> CopyOpUniversalCopyType::emitAtomCallSSA(OpBuilder &builder, Lo
     Type loadTy = resultTy ? resultTy : builder.getIntegerType(getBitSize());
     Value srcPtr = applySwizzleOnPtr(builder, loc, cast<TypedValue<LLVM::LLVMPointerType>>(src),
                                      srcMemTy.getSwizzle());
-    result = LLVM::LoadOp::create(builder, loc, loadTy, srcPtr);
+    result = LLVM::LoadOp::create(builder, loc, loadTy, srcPtr,
+                                  getLLVMAlignment(srcMemTy.getPointerType()));
   } else {
     // src is register
     result = src;
@@ -121,7 +122,8 @@ FailureOr<Value> CopyOpUniversalCopyType::emitAtomCallSSA(OpBuilder &builder, Lo
     auto dstMemTy = cast<fly::MemRefType>(dstTyArg);
     Value dstPtr = applySwizzleOnPtr(builder, loc, cast<TypedValue<LLVM::LLVMPointerType>>(dst),
                                      dstMemTy.getSwizzle());
-    LLVM::StoreOp::create(builder, loc, result, dstPtr);
+    LLVM::StoreOp::create(builder, loc, result, dstPtr,
+                          getLLVMAlignment(dstMemTy.getPointerType()));
   }
   return result;
 }
