@@ -119,8 +119,8 @@ def _save_disk(kind, key, best):
 def autotune_conv3d(kind, shape, dtype_str, candidates, device, run_tile, warmup=5, rep=20):
     """Return the best candidate for this problem shape.
 
-    Each element of ``candidates`` is either a tile tuple (TILE_M, TILE_N, WAVE_M, WAVE_N)
-    or a (tile_tuple, wgm) pair when wgm sweep is enabled. ``run_tile(candidate)``
+    Candidates are flat tuples (including backend-tagged GEMM configurations)
+    or (tile_tuple, wgm) pairs for the implicit kernels. ``run_tile(candidate)``
     must launch one full conv for the given candidate and return the output tensor.
     The winning candidate is cached (in-memory + JSON on disk).
     """
