@@ -90,6 +90,45 @@ struct PyMmaOpGFX1250_WMMAType : PyConcreteType<PyMmaOpGFX1250_WMMAType> {
   }
 };
 
+struct PyMmaOpGFX1250_SWMMACType : PyConcreteType<PyMmaOpGFX1250_SWMMACType> {
+  FLYDSL_REGISTER_TYPE_BINDING(MmaOpGFX1250_SWMMACType, "MmaOpGFX1250_SWMMACType");
+
+  static void bindDerived(ClassTy &c) {
+    c.def_static(
+        "get",
+        [](int32_t m, int32_t n, int32_t k, PyType &elemTyA, PyType &elemTyB, PyType &elemTyAcc,
+           bool signA, bool signB, bool clamp, bool reuseA, bool reuseB,
+           DefaultingPyMlirContext context) {
+          ::mlir::MLIRContext *ctx = unwrap(context.get()->get());
+          std::string error;
+          ::mlir::ScopedDiagnosticHandler handler(
+              ctx, [&](::mlir::Diagnostic &diag) -> ::mlir::LogicalResult {
+                if (!error.empty())
+                  error += "; ";
+                error += diag.str();
+                return ::mlir::success();
+              });
+          auto emitError = [&]() -> ::mlir::InFlightDiagnostic {
+            return ::mlir::emitError(::mlir::UnknownLoc::get(ctx));
+          };
+          auto ty = MmaOpGFX1250_SWMMACType::getChecked(emitError, ctx, m, n, k, unwrap(elemTyA),
+                                                        unwrap(elemTyB), unwrap(elemTyAcc), signA,
+                                                        signB, clamp, reuseA, reuseB);
+          if (!ty) {
+            throw std::invalid_argument(error.empty() ? "invalid MmaOpGFX1250_SWMMACType parameters"
+                                                      : error);
+          }
+          return PyMmaOpGFX1250_SWMMACType(context->getRef(), wrap(ty));
+        },
+        "m"_a, "n"_a, "k"_a, "elem_ty_a"_a, "elem_ty_b"_a, "elem_ty_acc"_a, nb::kw_only(),
+        "sign_a"_a = false, "sign_b"_a = false, "clamp"_a = false, "reuse_a"_a = false,
+        "reuse_b"_a = false, "context"_a = nb::none(),
+        "Create a MmaOpGFX1250_SWMMACType (GFX1250 wave32 2:4 sparse WMMA: 16x16x64 f16/bf16 "
+        "and 16x16x128 fp8/bf8/iu8) with m, n, k dimensions, element types, integer sign/clamp "
+        "controls, and optional reuse_a/reuse_b scheduler hints.");
+  }
+};
+
 struct PyMmaOpGFX1250_WMMAScaleType : PyConcreteType<PyMmaOpGFX1250_WMMAScaleType> {
   FLYDSL_REGISTER_TYPE_BINDING(MmaOpGFX1250_WMMAScaleType, "MmaOpGFX1250_WMMAScaleType");
 
@@ -372,6 +411,7 @@ NB_MODULE(_mlirDialectsFlyROCDL, m) {
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA3_MFMAType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA4_MFMAScaleType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX1250_WMMAType::bind(m);
+  ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX1250_SWMMACType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX1250_WMMAScaleType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX11_WMMAType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX120X_WMMAType::bind(m);

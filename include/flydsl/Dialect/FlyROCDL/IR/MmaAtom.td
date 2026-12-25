@@ -127,6 +127,65 @@ def FlyROCDL_MmaOpGFX1250_WMMA : FlyROCDL_MmaOp<"MmaOpGFX1250_WMMA", "gfx1250.wm
 }
 
 //===----------------------------------------------------------------------===//
+// MmaOp GFX1250 — SWMMAC wave32 (2:4 structured sparse)
+//===----------------------------------------------------------------------===//
+//
+// 2:4 structured sparse WMMA on GFX1250 wave32 (`V_SWMMAC_*`):
+//   * 16x16x64: f16 -> f32/f16, bf16 -> f32/bf16 (32-bit index per lane).
+//   * 16x16x128: every OCP fp8(f8E4M3FN)/bf8(f8E5M2) A/B combination -> f32/f16,
+//     and iu8 -> i32 with signA/signB/clamp (64-bit index per lane).
+// Following CuTe/CUTLASS, `getValTypeA()` is `!fly.sparse_elem<2, elemTyA>`,
+// `getValTypeE()` is `!fly.sparse_elem<8, i8>`, and `tv_layout_a` /
+// `tv_layout_b` cover the full logical `(16, K)` tile with two `K/4`-element
+// blocks interleaved across half-waves, whereas `tv_layout_e` maps metadata E
+// contiguously per half-wave (`((16, 2), K/2) : ((1, (K/2)*16), 16)`), matching
+// GFX1250 hardware (`i32` / `vector<4xi8>` for K=64; `i64` / `vector<8xi8>` for
+// K=128). Always partition metadata E with `partition_E` / `make_fragment_E` /
+// `make_tiled_copy_E`, and pass `[a, sparse_index]` as the A-group operand.
+
+def FlyROCDL_MmaOpGFX1250_SWMMAC
+    : TypeDef<FlyROCDL_Dialect, "MmaOpGFX1250_SWMMAC", [
+        DeclareTypeInterfaceMethods<Fly_MayStaticTypeInterface>,
+        DeclareTypeInterfaceMethods<Fly_MmaOpTypeInterface,
+            ["getValTypeE", "getThrValLayoutE", "verifyAtomCall"]>
+      ]> {
+  let mnemonic = "gfx1250.swmmac";
+  let parameters = (ins
+    "int32_t":$m,
+    "int32_t":$n,
+    "int32_t":$k,
+    "Type":$elemTyA,
+    "Type":$elemTyB,
+    "Type":$elemTyAcc,
+    // Integer-SWMMAC (iu8) controls. Required false on floating-point paths.
+    "bool":$signA,
+    "bool":$signB,
+    "bool":$clamp,
+    // Operand-reuse scheduler hints. Default false; elided when false.
+    DefaultValuedParameter<"bool", "false">:$reuseA,
+    DefaultValuedParameter<"bool", "false">:$reuseB
+  );
+  let hasCustomAssemblyFormat = 1;
+
+  let builders = [
+    TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
+                   /*signA=*/false, /*signB=*/false, /*clamp=*/false,
+                   /*reuseA=*/false, /*reuseB=*/false);
+    }]>,
+    TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc, "bool":$signA, "bool":$signB, "bool":$clamp), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
+                   signA, signB, clamp, /*reuseA=*/false, /*reuseB=*/false);
+    }]>,
+    TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc, "bool":$signA, "bool":$signB, "bool":$clamp, "bool":$reuseA, "bool":$reuseB), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
+                   signA, signB, clamp, reuseA, reuseB);
+    }]>
+  ];
+  let genVerifyDecl = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // MmaOp GFX1250 — MX-scaled WMMA wave32 (E8M0 block scale, V_WMMA_SCALE)
 //===----------------------------------------------------------------------===//
 
