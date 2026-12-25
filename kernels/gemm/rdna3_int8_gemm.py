@@ -18,6 +18,7 @@ from flydsl._mlir.dialects import fly
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.runtime.device import get_rocm_arch
 from kernels.common.mem_ops import atomic_add
+from kernels.common.tensor_shim import _run_compiled
 
 WMMA_M = 16
 WMMA_N = 16
@@ -618,7 +619,9 @@ def create_wmma_int8_gemm_module(
             _zero_output(arg_c, stream)
         # The unscaled kernel ignores the scale arguments but the fixed JIT
         # signature still demands valid device pointers.
-        return launch_gemm(
+        # Cached compiled handle; a direct launch_gemm call traces on every launch.
+        return _run_compiled(
+            launch_gemm,
             arg_c,
             arg_a,
             arg_bt,
