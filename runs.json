@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-25T02:19:23Z",
+ "updated": "2026-12-25T03:08:35Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,44 @@
    "branch": "main",
    "event": "push",
    "title": "Fix the cross-wave-group C copy race in the gemm_a16w16 HTI epilogue \u2026",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093",
    "created_at": "2026-12-25T02:13:29Z",
-   "updated_at": "2026-12-25T02:15:03Z",
+   "updated_at": "2026-12-25T03:06:25Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T02:33:26Z",
+     "completed_at": "2026-12-25T02:42:48Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093/job/159852148439"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T02:33:34Z",
+     "completed_at": "2026-12-25T03:00:19Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093/job/159852148443",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T02:33:37Z",
+     "completed_at": "2026-12-25T02:59:26Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093/job/159852148456"
+    }
+   ]
   },
   {
    "run_id": 51642762428,
