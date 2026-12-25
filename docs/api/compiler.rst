@@ -279,6 +279,7 @@ remain unstable.
 
 - **fx.rocdl.make_buffer_tensor** -- create buffer resource descriptor from tensor (CDNA buffer copy)
 - **fx.rocdl.BufferCopy32b** / **BufferCopy128b** -- buffer copy atoms
+- **fx.rocdl.SMFMAC** -- wave64 CDNA3/CDNA4 2:4 structured-sparse SMFMAC instruction atoms (for example, ``SMFMAC(16, 16, 32, fx.Float16)``)
 - **fx.rocdl.MFMA** -- MFMA instruction atoms (CDNA3/CDNA4; for example, ``MFMA(16, 16, 4, fx.Float32)``)
 - **fx.rocdl.WMMA** / **fx.rocdl.WMMAScale** -- wave32 WMMA MMA atoms; ``WMMA`` is arch-dispatched (gfx11 / gfx120x RDNA4 / gfx1250), ``WMMAScale`` is the gfx1250 E8M0 MX-scaled form
 - **fx.rocdl.cdna5.make_tiled_tdm_atom** / **fx.rocdl.cdna5.tdm_partition** -- gfx1250 TDM tiled copy atom (preferred for new kernels); built over the whole tensor, cut per warp, K-loop advanced by an i32 tile index on the coordinate rest

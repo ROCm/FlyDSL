@@ -46,6 +46,42 @@ struct PyMmaOpCDNA3_MFMAType : PyConcreteType<PyMmaOpCDNA3_MFMAType> {
   }
 };
 
+struct PyMmaOpCDNA3_SMFMACType : PyConcreteType<PyMmaOpCDNA3_SMFMACType> {
+  FLYDSL_REGISTER_TYPE_BINDING(MmaOpCDNA3_SMFMACType, "MmaOpCDNA3_SMFMACType");
+
+  static void bindDerived(ClassTy &c) {
+    c.def_static(
+        "get",
+        [](int32_t m, int32_t n, int32_t k, PyType &elemTyA, PyType &elemTyB, PyType &elemTyAcc,
+           int32_t cbsz, int32_t abid, DefaultingPyMlirContext context) {
+          ::mlir::MLIRContext *ctx = unwrap(context.get()->get());
+          std::string error;
+          ::mlir::ScopedDiagnosticHandler handler(
+              ctx, [&](::mlir::Diagnostic &diag) -> ::mlir::LogicalResult {
+                if (!error.empty())
+                  error += "; ";
+                error += diag.str();
+                return ::mlir::success();
+              });
+          auto emitError = [&]() -> ::mlir::InFlightDiagnostic {
+            return ::mlir::emitError(::mlir::UnknownLoc::get(ctx));
+          };
+          auto ty =
+              MmaOpCDNA3_SMFMACType::getChecked(emitError, ctx, m, n, k, unwrap(elemTyA),
+                                                unwrap(elemTyB), unwrap(elemTyAcc), cbsz, abid);
+          if (!ty) {
+            throw std::invalid_argument(error.empty() ? "invalid MmaOpCDNA3_SMFMACType parameters"
+                                                      : error);
+          }
+          return PyMmaOpCDNA3_SMFMACType(context->getRef(), wrap(ty));
+        },
+        "m"_a, "n"_a, "k"_a, "elem_ty_a"_a, "elem_ty_b"_a, "elem_ty_acc"_a, nb::kw_only(),
+        "cbsz"_a = 0, "abid"_a = 0, "context"_a = nb::none(),
+        "Create a MmaOpCDNA3_SMFMACType (CDNA3/CDNA4 wave64 2:4 sparse MFMA) with m, n, k "
+        "dimensions, element types, and optional cbsz/abid selector controls (default 0)");
+  }
+};
+
 struct PyMmaOpCDNA4_MFMAScaleType : PyConcreteType<PyMmaOpCDNA4_MFMAScaleType> {
   FLYDSL_REGISTER_TYPE_BINDING(MmaOpCDNA4_MFMAScaleType, "MmaOpCDNA4_MFMAScaleType");
 
@@ -370,6 +406,7 @@ NB_MODULE(_mlirDialectsFlyROCDL, m) {
 
   // clang-format off
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA3_MFMAType::bind(m);
+  ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA3_SMFMACType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpCDNA4_MFMAScaleType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX1250_WMMAType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly_rocdl::PyMmaOpGFX1250_WMMAScaleType::bind(m);

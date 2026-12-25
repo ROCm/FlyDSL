@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from ..._mlir import ir
 from ..._mlir.dialects import llvm
 from ..._mlir.dialects.fly_rocdl import (
@@ -10,6 +14,7 @@ from ..._mlir.dialects.fly_rocdl import (
     MmaOpCDNA4_MFMAScaleType,
 )
 from ..._mlir.extras import types as T
+from ..meta import dsl_loc_tracing
 from ..numeric import (
     BFloat16,
     Boolean,
@@ -21,6 +26,7 @@ from ..numeric import (
     Float16,
     Float32,
     Int8,
+    Numeric,
     Uint32,
 )
 from ..typing import BFloat16x2
@@ -38,9 +44,13 @@ from .cdna3 import (
     BufferCopy32b,
     BufferCopy64b,
     BufferCopy128b,
+    _coerce_numeric_for_shape_check,
     make_buffer_rsrc,
     s_waitcnt,
 )
+
+if TYPE_CHECKING:
+    from ..._mlir._mlir_libs._mlirDialectsFlyROCDL import MmaOpCDNA3_SMFMACType
 from .universal import (
     asyncmark,
     get_buffer_rsrc,
@@ -53,6 +63,7 @@ from .utils import _check_mfma_shape, _check_numeric_type
 __all__ = [
     # Atoms
     "MFMA",
+    "SMFMAC",
     "MFMAScale",
     "MFMA_Scale",
     "BufferCopy",
@@ -99,6 +110,12 @@ _MFMA_SHAPES = {
     (Int8, Int8): ((16, 16, 32), (32, 32, 16), (16, 16, 64), (32, 32, 32)),
     **{(a, b): ((16, 16, 32), (32, 32, 16)) for a in _FP8 for b in _FP8},
 }
+_SMFMAC_SHAPES = {
+    (Float16, Float16): ((16, 16, 32), (32, 32, 16), (16, 16, 64), (32, 32, 32)),
+    (BFloat16, BFloat16): ((16, 16, 32), (32, 32, 16), (16, 16, 64), (32, 32, 32)),
+    (Int8, Int8): ((16, 16, 64), (32, 32, 32), (16, 16, 128), (32, 32, 64)),
+    **{(a, b): ((16, 16, 64), (32, 32, 32), (16, 16, 128), (32, 32, 64)) for a in _FP8 for b in _FP8},
+}
 _F8F6F4 = (*_FP8, Float6E2M3FN, Float6E3M2FN, Float4E2M1FN)
 _MFMA_SCALE_SHAPES = {(a, b): ((16, 16, 128), (32, 32, 64)) for a in _F8F6F4 for b in _F8F6F4}
 
@@ -117,6 +134,58 @@ def MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None):
     elem_ty_b = elem_ty_ab if elem_ty_acc is None or elem_ty_b_or_acc is None else elem_ty_b_or_acc
     _check_mfma_shape("MFMA on gfx950", _MFMA_SHAPES, m, n, k, elem_ty_ab, elem_ty_b)
     return universal.MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc)
+
+
+@dsl_loc_tracing
+def SMFMAC(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_b_or_acc: type[Numeric] | ir.Type | None = None,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    cbsz: int = 0,
+    abid: int = 0,
+) -> MmaOpCDNA3_SMFMACType:
+    """Create a ``gfx950`` (CDNA4) 2:4 sparse SMFMAC MMA op type (wave64).
+
+    Validates both 1x-K and 2x-K CDNA4 shapes (``16x16x32``, ``32x32x16``, ``16x16x64``, and
+    ``32x32x32`` for ``f16``/``bf16``; ``16x16x64``, ``32x32x32``, ``16x16x128``, and ``32x32x64``
+    for signed ``i8`` and OCP ``fp8``/``bf8``) before constructing the atom op.
+
+    Args:
+        m: Matrix M dimension (``16`` or ``32``).
+        n: Matrix N dimension (must equal ``m``).
+        k: Logical matrix K dimension (``16``, ``32``, ``64``, or ``128`` depending on ``m`` and
+            element width).
+        elem_ty_ab: Physical element type of operand A (and B in the 2-type form).
+        elem_ty_b_or_acc: Accumulator type in the 2-type form, or operand B type in the 3-type
+            form.
+        elem_ty_acc: Accumulator element type in the 3-type form; defaults to ``i32`` for ``Int8``
+            and ``f32`` otherwise.
+        cbsz: Hardware ``CBSZ`` field (must be ``0``).
+        abid: Index slice selector within the 32-bit index VGPR (``0..3`` when ``k_per_lane == 8``,
+            ``0..1`` when ``k_per_lane == 16``, ``0`` when ``k_per_lane == 32``).
+
+    Returns:
+        The ``MmaOpCDNA3_SMFMACType`` MLIR op type for ``fx.make_mma_atom``.
+
+    Raises:
+        TypeError: If ``cbsz`` or ``abid`` is not a Python ``int`` (``bool`` and ``float`` are
+            rejected).
+        ValueError: If the shape, element types (such as FNUZ FP8 or unsigned ``Uint8``), or
+            ``cbsz``/``abid`` modifiers are unsupported on ``gfx95x``.
+    """
+    universal._validate_smfmac_modifiers(cbsz, abid)
+    elem_ty_b = elem_ty_ab if elem_ty_acc is None or elem_ty_b_or_acc is None else elem_ty_b_or_acc
+    universal._reject_unsigned_smfmac_type(elem_ty_ab)
+    universal._reject_unsigned_smfmac_type(elem_ty_b)
+    cls_a = _coerce_numeric_for_shape_check(elem_ty_ab)
+    cls_b = _coerce_numeric_for_shape_check(elem_ty_b)
+    if cls_a is not None and cls_b is not None:
+        _check_mfma_shape("SMFMAC on gfx950", _SMFMAC_SHAPES, m, n, k, cls_a, cls_b)
+    return universal._build_smfmac_type(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc, cbsz=cbsz, abid=abid)
 
 
 def LDSReadTrans(trans_granularity, bit_size):

@@ -62,6 +62,7 @@ __all__ = [
     "BufferAtomicMax",
     "BufferAtomicMin",
     "BufferAtomicPkAdd",
+    "SMFMAC",
     "MFMA",
     "WMMA",
     "make_buffer_ptr",

@@ -29,6 +29,52 @@ def FlyROCDL_MmaOpCDNA3_MFMA : FlyROCDL_MmaOp<"MmaOpCDNA3_MFMA", "cdna3.mfma", [
   let genVerifyDecl = 1;
 }
 
+// 2:4 structured sparse MFMA on CDNA3 (gfx942) and CDNA4 (gfx950) wave64
+// (`V_SMFMAC_*`).
+//   * CDNA3 shapes (M*K*elemBits == 8192, gfx942 & gfx950): 16x16x32 / 32x32x16
+//     f16/bf16 -> f32; 16x16x64 / 32x32x32 i8 -> i32 and fp8/bf8 -> f32.
+//   * CDNA4 2x-K shapes (M*K*elemBits == 16384, gfx950): 16x16x64 / 32x32x32
+//     f16/bf16 -> f32; 16x16x128 / 32x32x64 i8 -> i32 and OCP fp8/bf8 -> f32.
+// Following CuTe/CUTLASS, `getValTypeA()` is `!fly.sparse_elem<2, elemTyA>`,
+// `getValTypeE()` is `!fly.sparse_elem<8, i8>`, and `tv_layout_a` /
+// `tv_layout_e` map `(thr, val)` bijectively over the full logical `(M, K)`
+// tile (contiguous per lane for 16-bit forms; striped in 8-element K chunks
+// per CDNA3/CDNA4 hardware ISA for 8-bit forms). The 2:4 selector metadata is
+// passed as the second A-group operand (`[a, sparse_index]`) — either a
+// partitioned `!fly.sparse_elem<8, i8>` fragment (`make_fragment_E` /
+// `make_tiled_copy_E`) or a per-lane `i32` word. Optional `cbsz` (must be 0)
+// and `abid` (`0 <= abid < 32 / kPerLane`) default to 0 and are elided from
+// assembly when 0.
+def FlyROCDL_MmaOpCDNA3_SMFMAC
+    : TypeDef<FlyROCDL_Dialect, "MmaOpCDNA3_SMFMAC", [
+        DeclareTypeInterfaceMethods<Fly_MayStaticTypeInterface>,
+        DeclareTypeInterfaceMethods<Fly_MmaOpTypeInterface, ["getValTypeE", "getThrValLayoutE"]>
+      ]> {
+  let mnemonic = "cdna3.smfmac";
+  let parameters = (ins
+    "int32_t":$m,
+    "int32_t":$n,
+    "int32_t":$k,
+    "Type":$elemTyA,
+    "Type":$elemTyB,
+    "Type":$elemTyAcc,
+    DefaultValuedParameter<"int32_t", "0">:$cbsz,
+    DefaultValuedParameter<"int32_t", "0">:$abid
+  );
+  let hasCustomAssemblyFormat = 1;
+
+  let builders = [
+    TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
+                   /*cbsz=*/0, /*abid=*/0);
+    }]>,
+    TypeBuilderWithInferredContext<(ins "int32_t":$m, "int32_t":$n, "int32_t":$k, "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc, "int32_t":$cbsz, "int32_t":$abid), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc, cbsz, abid);
+    }]>
+  ];
+  let genVerifyDecl = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // MmaOp CDNA4
 //===----------------------------------------------------------------------===//
