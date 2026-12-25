@@ -1,0 +1,142 @@
+diff --git a/llvm/lib/CodeGen/MachineSink.cpp b/llvm/lib/CodeGen/MachineSink.cpp
+--- a/llvm/lib/CodeGen/MachineSink.cpp
++++ b/llvm/lib/CodeGen/MachineSink.cpp
+@@ -2297,10 +2297,6 @@
+       continue;
+     }
+
+-    // Don't postRASink instructions that the target prefers not to sink.
+-    if (!TII->shouldPostRASink(MI))
+-      continue;
+-
+     if (MI.isDebugOrPseudoInstr())
+       continue;
+
+@@ -2308,7 +2304,10 @@
+     if (MI.isCall())
+       return false;
+
+-    if (!MI.isCopy() || !MI.getOperand(0).isRenamable()) {
++    // An instruction that must stay in place still contributes register
++    // dependencies for earlier copies.
++    if (!MI.isCopy() || !MI.getOperand(0).isRenamable() ||
++        !TII->shouldPostRASink(MI)) {
+       LiveRegUnits::accumulateUsedDefed(MI, ModifiedRegUnits, UsedRegUnits,
+                                         TRI);
+       continue;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUPostLegalizerCombiner.cpp b/llvm/lib/Target/AMDGPU/AMDGPUPostLegalizerCombiner.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUPostLegalizerCombiner.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUPostLegalizerCombiner.cpp
+@@ -16,10 +16,12 @@
+ #include "AMDGPULegalizerInfo.h"
+ #include "GCNSubtarget.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
++#include "SIMachineFunctionInfo.h"
+ #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
+ #include "llvm/CodeGen/GlobalISel/Combiner.h"
+ #include "llvm/CodeGen/GlobalISel/CombinerHelper.h"
+ #include "llvm/CodeGen/GlobalISel/CombinerInfo.h"
++#include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
+ #include "llvm/CodeGen/GlobalISel/GIMatchTableExecutorImpl.h"
+ #include "llvm/CodeGen/GlobalISel/GISelValueTracking.h"
+ #include "llvm/CodeGen/GlobalISel/MIPatternMatch.h"
+@@ -28,6 +30,7 @@
+ #include "llvm/CodeGen/MachinePassManager.h"
+ #include "llvm/CodeGen/TargetPassConfig.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
++#include "llvm/Support/AMDGPUAddrSpace.h"
+ #include "llvm/Target/TargetMachine.h"
+
+ #define GET_GICOMBINER_DEPS
+@@ -145,6 +148,19 @@
+ }
+
+ bool AMDGPUPostLegalizerCombinerImpl::tryCombineAll(MachineInstr &MI) const {
++  // On this pin merge_unmerge accepts a G_BITCAST between a vector and
++  // a buffer pointer. The verifier requires a pointer on both sides.
++  if (auto *Merge = dyn_cast<GMerge>(&MI);
++      Merge && MI.getMF()->getInfo<SIMachineFunctionInfo>()->useInstCompatibility()) {
++    LLT Dst = MRI.getType(Merge->getReg(0));
++    if (Dst.isPointer() && Dst.getAddressSpace() == AMDGPUAS::BUFFER_RESOURCE) {
++      const auto *Split = dyn_cast_or_null<GUnmerge>(
++          MRI.getVRegDef(Merge->getSourceReg(0)));
++      if (Split && !MRI.getType(Split->getSourceReg()).isPointer())
++        return false;
++    }
++  }
++
+   if (tryCombineAllImpl(MI))
+     return true;
+
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
+@@ -45,6 +45,14 @@
+ const GCNTargetMachine &getTM(const GCNSubtarget *STI) {
+   const SITargetLowering *TLI = STI->getTargetLowering();
+   return static_cast<const GCNTargetMachine &>(TLI->getTargetMachine());
++}
++
++static cl::opt<bool> DisableInstCompatibility(
++    "amdgpu-disable-inst-compat", cl::Hidden, cl::init(false),
++    cl::desc("Disable FlyDSL codegen workarounds for the pinned LLVM revision"));
++
++bool SIMachineFunctionInfo::useInstCompatibility() const {
++  return HasInstBindings && !DisableInstCompatibility;
+ }
+
+ bool SIMachineFunctionInfo::MFMAVGPRForm = false;
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+@@ -706,6 +706,7 @@
+
+   bool isWholeWaveFunction() const { return IsWholeWaveFunction; }
+   bool hasInstBindings() const { return HasInstBindings; }
++  bool useInstCompatibility() const;
+
+   ArrayRef<PrologEpilogSGPRSpill> getPrologEpilogSGPRSpills() const {
+     assert(is_sorted(PrologEpilogSGPRSpills, llvm::less_first()));
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-copy-use.mir b/llvm/test/CodeGen/AMDGPU/inst-isa-copy-use.mir
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-copy-use.mir
+@@ -0,0 +1,38 @@
++# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -run-pass=postra-machine-sink -amdgpu-fly-region-modes -verify-machineinstrs %s -o - | FileCheck %s
++
++--- |
++  define void @copy_use() "amdgpu-fly-regions"="manual" {
++    ret void
++  }
++---
++name: copy_use
++tracksRegLiveness: true
++body: |
++  ; CHECK-LABEL: name: copy_use
++  ; CHECK:       bb.0:
++  ; CHECK:         $vgpr1 = COPY $vgpr0
++  ; CHECK-NEXT:    FLY_REGION_BEGIN 1, 1
++  ; CHECK-NEXT:    S_NOP 0, implicit $vgpr1
++  bb.0:
++    successors: %bb.1, %bb.2
++    liveins: $vgpr0, $vgpr2, $sgpr0
++
++    renamable $vgpr3 = COPY $vgpr2
++    renamable $vgpr1 = COPY $vgpr0
++    FLY_REGION_BEGIN 1, 1
++    S_NOP 0, implicit $vgpr1
++    FLY_REGION_END 1
++    S_CMP_EQ_U32 $sgpr0, 0, implicit-def $scc
++    S_CBRANCH_SCC1 %bb.2, implicit $scc
++
++  ; CHECK:       bb.1:
++  ; CHECK:         $vgpr3 = COPY $vgpr2
++  bb.1:
++    successors: %bb.2
++    liveins: $vgpr1, $vgpr3
++
++    S_NOP 0, implicit $vgpr1, implicit $vgpr3
++
++  bb.2:
++    S_ENDPGM 0
++...

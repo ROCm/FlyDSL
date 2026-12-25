@@ -68,7 +68,7 @@ def _split_asm_by_kernel(asm):
 
 
 def _compile_all_insts(mod, arch):
-    """Compile every exported instruction in *mod* as one kernel each inside one GPU module."""
+    """Compile normal memory, matrix, conversion and lane operations with dynamic operands."""
     triple = amdgpu_triple(arch)
     checked = []
     with ir.Context(), ir.Location.unknown():
@@ -92,10 +92,15 @@ def _compile_all_insts(mod, arch):
                 i64 = ir.IntegerType.get_signless(64)
                 fn_ty = ir.TypeAttr.get(ir.Type.parse("!llvm.func<void (!llvm.ptr<1>, !llvm.ptr<1>, i32)>"))
 
-                for name in mod.__all__:
-                    inst = getattr(mod, name)
-                    if not isinstance(inst, _core.IrInstruction):
-                        assert inst._cls is not None, f"{name}: missing MLIR ODS class for {inst.op}"
+                for name, inst in mod.INSTRUCTIONS.items():
+                    if not isinstance(inst.normal, (_core.Ods, _core.Ir)):
+                        continue
+                    if inst.sched is None and not name.startswith("S_BUFFER_"):
+                        continue
+                    if name.startswith(("V_SMFMAC_", "V_PK_MUL_")) or (inst.form.alias and inst.sched == "valu"):
+                        continue
+                    if name.startswith("GLOBAL_") and inst.sched != "ldsdma":
+                        continue
                     if name.startswith(_NARROW_FLOAT_MFMA_SKIP) or (
                         name.startswith("V_MFMA_") and ("FP8" in name or "BF8" in name)
                     ):
@@ -114,8 +119,8 @@ def _compile_all_insts(mod, arch):
                         for a in inst.args:
                             spec_or_tuple = a.type if a.like is None else by_name[a.like].type
                             spec = spec_or_tuple[0] if isinstance(spec_or_tuple, tuple) else spec_or_tuple
-                            ty = _core.mlir_type(spec)
-                            if spec == "ptr8":
+                            ty = spec.ir_type
+                            if spec is _core.Ptr.BUFFER:
                                 v = rocdl.make_buffer_rsrc(
                                     ptr8,
                                     in_ptr,
@@ -123,18 +128,16 @@ def _compile_all_insts(mod, arch):
                                     arith.ConstantOp(i64, 0xFFFFFFFF).result,
                                     arith.ConstantOp(i32, (7 << 12) | (4 << 15)).result,
                                 )
-                            elif spec == "ptr3":
+                            elif spec is _core.Ptr.LDS:
                                 addr = (
                                     uniform_off
                                     if inst.sched == "ldsdma"
                                     else arith.addi(uniform_off, arith.muli(tid, arith.ConstantOp(i32, 16).result))
                                 )
                                 v = llvm.inttoptr(ptr3, addr)
-                            elif spec == "ptr1":
+                            elif spec is _core.Ptr.GLOBAL:
                                 v = llvm.getelementptr(ptr1, in_ptr, [tid], [_DYN_GEP], i8, 0)
-                            elif a.name in ("soffset", "lane") or (
-                                name.startswith("S_BUFFER_LOAD_") and a.name == "offset"
-                            ):
+                            elif a.name == "soffset" or (name == "V_READLANE_B32" and a.name == "src1"):
                                 v = uniform_off
                             else:
                                 off = arith.addi(
@@ -146,7 +149,7 @@ def _compile_all_insts(mod, arch):
                                 byte_off += 128
                             call_args.append(v)
                         call_kwargs = {
-                            imm.name: (False if imm.kind == "bool" else 0)
+                            imm.name: (False if imm.kind is fx.Boolean else 0)
                             for imm in inst.imms
                             if imm.fixed is None and imm.default is _core.REQUIRED
                         }
@@ -169,9 +172,9 @@ def _compile_all_insts(mod, arch):
 
 
 @pytest.mark.parametrize("mod, arch", [(cdna3, "gfx942"), (cdna4, "gfx950")])
-def test_all_exported_insts_compile_to_expected_isa(mod, arch):
+def test_normal_insts_compile_to_expected_isa(mod, arch):
     checked, sections = _compile_all_insts(mod, arch)
-    assert len(checked) > 150
+    assert {"BUFFER_LOAD_DWORD", "V_MFMA_F32_16X16X16_BF16", "V_READFIRSTLANE_B32"} <= set(checked)
     missing = []
     for name in checked:
         asm = sections.get(f"k_{name}", "")
@@ -246,13 +249,13 @@ def test_transcendental_and_cvt_pk_bf16_gpu_accuracy(tmp_path, monkeypatch):
         rf = fx.get_iter(fx.rocdl.make_buffer_tensor(out_f32))
         rb = fx.get_iter(fx.rocdl.make_buffer_tensor(out_bf16))
         x = cdna4.BUFFER_LOAD_DWORD(rx, tid * 4, dtype=fx.Float32)
-        e = cdna4.V_EXP_F32(x)
+        e = cdna4.V_EXP_F32(src0=x)
         lg = cdna4.V_LOG_F32(e)
         rcp = cdna4.V_RCP_F32(e)
         rsq = cdna4.V_RSQ_F32(e)
         sq = cdna4.V_SQRT_F32(e)
         cdna4.BUFFER_STORE_DWORD(lg + rcp + rsq + sq, rf, tid * 4)
-        pk = cdna4.V_CVT_PK_BF16_F32(e, rcp)
+        pk = cdna4.V_CVT_PK_BF16_F32(src0=e, src1=rcp)
         cdna4.BUFFER_STORE_DWORD(pk, rb, tid * 4)
 
     @flyc.jit

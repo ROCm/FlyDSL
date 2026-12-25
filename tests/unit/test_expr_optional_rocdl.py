@@ -108,6 +108,13 @@ assert expr.random.rocdl is random_rocdl
 assert cluster.CLUSTER_BARRIER_ID == -3
 assert expr.rocdl is rocdl
 assert expr.tdm_ops is tdm_ops
+
+experimental = rocdl.experimental
+assert "inst" in dir(experimental)
+assert "flydsl.expr.rocdl.experimental.inst" not in sys.modules
+inst = experimental.inst
+assert inst is importlib.import_module("flydsl.expr.rocdl.experimental.inst")
+assert experimental.inst is inst
 """
 
 

@@ -44,6 +44,67 @@
         "upstream_status": "merged upstream as cac3cc283676 and cfc479d87d4e but not in pin e2ce52c885; drop when the pin passes cfc479d87d4e"
       }
     ],
-    "extensions": []
+    "extensions": [
+      {
+        "switch": ["-amdgpu-fly-region-modes", "attr amdgpu-fly-region-mode=manual", "attr amdgpu-fly-regions=manual|auto", "intrinsic llvm.amdgcn.fly.region.begin / llvm.amdgcn.fly.region.end"],
+        "file": "fly-region-modes.patch",
+        "description": "Order marked memory, matrix and synchronization operations on AMDGPU. Manual regions use rocdl.fly.region.begin/end with flag 1. The serializer in fly-region-check.patch activates scheduling per module. Standalone LLVM tools can use -amdgpu-fly-region-modes.",
+        "upstream_status": "FlyDSL-specific, not for upstream"
+      },
+      {
+        "switch": ["ROCDL opts=-amdgpu-fly-region-report-hex=<hex prefix>", "-amdgpu-fly-region-modes", "-amdgpu-fly-region-report=<prefix>"],
+        "file": "fly-region-check.patch",
+        "description": "Requires fly-region-modes.patch. Derive scheduling from the lowered markers. Only an explicit report prefix enables snapshots and order diagnostics. tools/region_check.py replays a dump with a private prefix and checks it against the original ISA.",
+        "upstream_status": "FlyDSL-specific, not for upstream"
+      },
+      {
+        "switch": ["-amdgpu-disable-sched-mir"],
+        "file": "inst-scheduling.patch",
+        "description": "Preserve incoming MIR order in scheduling regions containing llvm.amdgcn.sched.mir. Discarding the marker leaves explicit instruction selection enabled.",
+        "upstream_status": "FlyDSL-specific. Requires the Fly region extensions."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-isa"],
+        "file": "inst-isa.patch",
+        "description": "Bind explicit CDNA3/4 instructions. Generate intrinsic membership, AGPR requirements, selection and register bank rules from the same machine forms. Only explicit bindings and sched.mir opt a function into instruction-specific code generation.",
+        "upstream_status": "FlyDSL-specific. Requires inst-scheduling.patch."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-compat", "-amdgpu-fly-manual-fences"],
+        "file": "inst-llvm-compat.patch",
+        "description": "Restrict the buffer pointer combine workaround to explicit instruction functions. In post-RA sinking, count register dependencies of instructions fenced by the target. Only manual Fly regions use this target hook on this pin.",
+        "upstream_status": "Requires inst-isa.patch. On pin upgrades, retest inst-isa-dma-inline.ll with -amdgpu-disable-inst-compat and inst-isa-copy-use.mir with the upstream MachineSink. Drop each fix when the upstream pass preserves the invariant."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-literal"],
+        "file": "inst-literal.patch",
+        "description": "Carry requested literal words from llvm.amdgcn.inst.literal through register bank selection and MC encoding.",
+        "upstream_status": "FlyDSL-specific. Requires inst-isa.patch."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-dma"],
+        "file": "inst-dma.patch",
+        "description": "Use dedicated buffer and global async LDS intrinsics for forced DMA. Preserve both memory references and the per-lane LDS stride only on these operations.",
+        "upstream_status": "FlyDSL-specific. Reuses native DMA selection on top of inst-isa.patch."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-placement"],
+        "file": "inst-placement.patch",
+        "description": "Apply tied register pins, subregister offsets, stack pointer selection and disjoint accumulator placement to instruction functions.",
+        "upstream_status": "FlyDSL-specific. Extends schedule-bank-and-gpr.patch for inst-isa.patch."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-control-flow"],
+        "file": "inst-control-flow.patch",
+        "description": "Thread marked uniform loop exits and honor complete llvm.amdgcn.inst.block.order requests.",
+        "upstream_status": "FlyDSL-specific. Requires inst-scheduling.patch and inst-isa.patch."
+      },
+      {
+        "switch": ["-amdgpu-disable-inst-trace"],
+        "file": "inst-trace.patch",
+        "description": "Attach source sites before register allocation and emit local symbols for explicit instruction tracing.",
+        "upstream_status": "FlyDSL-specific. Uses the marker infrastructure in inst-control-flow.patch. Includes integration tests for the series."
+      }
+    ]
   }
 }

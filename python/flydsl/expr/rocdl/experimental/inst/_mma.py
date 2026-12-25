@@ -1,373 +1,177 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Matrix instructions: MFMA and MX-scaled MFMA (CDNA).
+"""Matrix instruction families with logical fragment types and FlyROCDL layouts."""
 
-Operands are declared in the types the mnemonic names (``vector<4xbf16>`` for ``..._BF16``, eight fp8 values for
-``..._FP8_FP8``); where the LLVM intrinsic takes them as integer bits (clang's builtin prototypes) the wrapper bitcasts.
-All take ``fx.Tensor`` fragments as operands and an optional ``out`` tensor (:class:`._core.MatrixInstruction`).
-Instructions with a FlyROCDL atom also carry its register layouts (:class:`._core.MmaInstruction`): the single-block
-16x16 and 32x32 shapes the CDNA3 MFMA atom lowers to, and the CDNA4 scaled MFMA.
-
-gfx942 reads fp8 / bf8 data in the FNUZ formats and gfx950 in the OCP ones, so each architecture builds its own fp8 /
-bf8 MFMAs (:func:`fp8_mfmas`).
-"""
-
-import itertools
-from functools import partial
+from dataclasses import dataclass
 
 from ....._mlir import ir
 from ....._mlir.dialects.fly_rocdl import MmaOpCDNA3_MFMAType, MmaOpCDNA4_MFMAScaleType
-from ....typing import as_ir_value
-from ....utils.arith import unwrap
-from ._core import Arg, Imm, MatrixInstruction, MmaInstruction, mlir_type
+from ....numeric import Float8E4M3FN, Float32, Float64, Int32
+from ....typing import VectorAlias
+from ._core import Arg, Imm, MachineForm, MatrixInstruction, MmaInstruction, Ods, bit_width
+from ._generated import (
+    Float4E2M1FNx32,
+    Float6E2M3FNx32,
+    Float6E3M2FNx32,
+    Float8E4M3FNx32,
+    Float8E5M2x32,
+    Float8E8M0FNUx4,
+    Int32x4,
+    Int32x6,
+    Int32x8,
+)
+from ._machine import Machine
 
-_F16 = ir.F16Type.get
-_BF16 = ir.BF16Type.get
-_F32 = ir.F32Type.get
-_FP8 = ir.Float8E4M3FNType.get
+_MATRIX_NAMES = {"src0": "a", "src1": "b", "src2": "c"}
 
+_MFMA_DOC = """Compute ``src0 * src1 + src2`` over one wave. The result has the type of ``src2``.
 
-def _I8():
-    return ir.IntegerType.get_signless(8)
+``cbsz`` broadcasts A to groups of ``1 << cbsz`` blocks. The source ``abid`` must be smaller than the group.
+``blgp`` permutes the B lanes. FP64 only supports ``blgp`` for negating operands."""
 
+_SCALE_DOC = """Compute ``(scale_src0 * src0) * (scale_src1 * src1) + src2`` over one wave (gfx950).
 
-def _I32():
-    return ir.IntegerType.get_signless(32)
-
-
-def _cdna3_mfma(mn, k, elem_a, elem_b, elem_acc):
-    return MmaOpCDNA3_MFMAType.get(mn, mn, k, elem_a(), elem_b(), elem_acc())
-
-
-_MFMA_DOC = """Matrix fused multiply-add ``D = A * B + C`` over one wave; returns D with the type of ``c``.
-
-``cbsz`` / ``abid`` broadcast one A block to the other blocks of a multi-block instruction and ``blgp`` permutes the B
-lanes (for the f64 instructions ``blgp`` negates operands instead); 0 disables them."""
-
-_SCALE_DOC = """MX-scaled MFMA ``D = (scale_a * A) * (scale_b * B) + C`` over fp8 / fp6 / fp4 data (gfx950).
-
-``a`` / ``b``: 32 values per lane, each in its own format: fp8 e4m3 / e5m2, fp6 e2m3 / e3m2 or fp4 e2m1
-(``fx.Vector[fx.Float8E4M3FN, 32]`` ...); their element types set the instruction's ``cbsz`` / ``blgp`` format fields.
-``scale_a`` / ``scale_b``: four E8M0 scales (``fx.Vector[fx.Float8E8M0FNU, 4]``), of which element ``opsel_a`` /
-``opsel_b`` is used. Layouts count elements of the selected format."""
+``src0`` and ``src1`` each hold 32 values per lane, in fp8 e4m3 / e5m2, fp6 e2m3 / e3m2 or fp4 e2m1.
+Their element types set the instruction's ``cbsz`` and ``blgp`` format fields.
+``scale_src0`` and ``scale_src1`` each hold four E8M0 scales (``fx.Float8E8M0FNUx4``).
+``opsel_a`` and ``opsel_b`` select the corresponding scales. Layouts count elements in the selected format."""
 
 # The matrix_format (cbsz / blgp) of each scaled MFMA data type.
-_FORMATS = {"f8E4M3FN": 0, "f8E5M2": 1, "f6E2M3FN": 2, "f6E3M2FN": 3, "f4E2M1FN": 4}
+_FORMATS = {Float8E4M3FNx32: 0, Float8E5M2x32: 1, Float6E2M3FNx32: 2, Float6E3M2FNx32: 3, Float4E2M1FNx32: 4}
 
 
 def _format_of(name):
-    """The format of operand ``name``, whose type is already checked to be 32 elements of a ``_FORMATS`` type."""
-    return lambda values: _FORMATS[str(unwrap(as_ir_value(values[name])).type.element_type)]
+    return lambda args: _FORMATS[type(args[name])]
 
 
-def _scale_mfma(name, op, mn, k, acc):
-    data = tuple(f"32x{f}" for f in _FORMATS)
-    return MmaInstruction(
-        name,
-        op,
-        args=(
-            Arg("a", data, op_type=("8xi32", "6xi32", "4xi32")),
-            Arg("b", data, op_type=("8xi32", "6xi32", "4xi32")),
-            Arg("c", acc),
-            Arg("scale_a", "4xf8E8M0FNU", op_type="i32"),
-            Arg("scale_b", "4xf8E8M0FNU", op_type="i32"),
-        ),
+def _element_type(dtype):
+    ty = dtype.ir_type
+    return ty.element_type if isinstance(ty, ir.VectorType) else ty
+
+
+def mfma(form, op, a, c, *, b=None, packed=None, atom=False):
+    b = b or a
+    block_field = form.api_name.split("_")[4]
+    blocks = int(block_field[:-1]) if block_field.endswith("B") and a is not Float64 else 1
+    types = {"src0": packed, "src1": packed} if packed else {}
+    instr = MmaInstruction if atom else MatrixInstruction
+    options = {}
+    if atom:
+        m, n, k = map(int, form.api_name.split("_")[3].split("X"))
+        options["mma_op"] = lambda: MmaOpCDNA3_MFMAType.get(
+            m, n, k, _element_type(a), _element_type(b), _element_type(c)
+        )
+    return instr(
+        form.api_name,
+        normal=Ods(op, names=_MATRIX_NAMES, types=types),
+        forced=Machine(form),
+        legacy_names=_MATRIX_NAMES.values(),
+        args=(Arg("src0", a), Arg("src1", b), Arg("src2", c)),
         imms=(
-            Imm("cbsz", "matrix_format", fixed=_format_of("a")),
-            Imm("blgp", "matrix_format", fixed=_format_of("b")),
-            Imm("opsel_a", "i32", 0, values=range(4)),
-            Imm("opsel_b", "i32", 0, values=range(4)),
+            Imm("cbsz", Int32, 0, values=range(blocks.bit_length())),
+            Imm("abid", Int32, 0, values=range(blocks)),
+            Imm("blgp", "neg_mod" if a is Float64 else "perm_b", 0),
         ),
-        result="=c",
-        doc=_SCALE_DOC,
-        mma_op=lambda: MmaOpCDNA4_MFMAScaleType.get(mn, mn, k, _FP8(), _FP8(), _F32()),
+        result="=src2",
+        doc=_MFMA_DOC,
+        **options,
     )
 
 
-V_MFMA_SCALE_F32_16X16X128_F8F6F4 = _scale_mfma(
-    "V_MFMA_SCALE_F32_16X16X128_F8F6F4", "rocdl.mfma.scale.f32.16x16x128.f8f6f4", 16, 128, "4xf32"
-)
-V_MFMA_SCALE_F32_32X32X64_F8F6F4 = _scale_mfma(
-    "V_MFMA_SCALE_F32_32X32X64_F8F6F4", "rocdl.mfma.scale.f32.32x32x64.f8f6f4", 32, 64, "16xf32"
-)
+@dataclass(frozen=True, slots=True)
+class _MixedPrecision:
+    forms: tuple[MachineForm, ...]
 
+    @property
+    def form(self):
+        return self.forms[0]
 
-# The fp8 / bf8 formats each architecture's MFMAs read.
-FP8_FORMATS = {"gfx942": {"FP8": "f8E4M3FNUZ", "BF8": "f8E5M2FNUZ"}, "gfx950": {"FP8": "f8E4M3FN", "BF8": "f8E5M2"}}
-
-
-def fp8_mfmas(arch):
-    """The fp8 / bf8 MFMAs of ``arch`` by mnemonic, ``a`` / ``b`` in the formats ``arch`` reads (``FP8_FORMATS``)."""
-    fmt = FP8_FORMATS[arch]
-    atom = {name: partial(mlir_type, spec) for name, spec in fmt.items()}
-    instrs = {}
-    for mn, k, acc in ((16, 32, "4xf32"), (32, 16, "16xf32")):
-        for ta, tb in itertools.product(("BF8", "FP8"), repeat=2):
-            name = f"V_MFMA_F32_{mn}X{mn}X{k}_{ta}_{tb}"
-            instrs[name] = MmaInstruction(
-                name,
-                f"rocdl.mfma.f32.{mn}x{mn}x{k}.{ta.lower()}.{tb.lower()}",
-                args=(Arg("a", f"8x{fmt[ta]}", op_type="i64"), Arg("b", f"8x{fmt[tb]}", op_type="i64"), Arg("c", acc)),
-                imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-                result="=c",
-                doc=_MFMA_DOC,
-                mma_op=lambda mn=mn, k=k, a=atom[ta], b=atom[tb]: _cdna3_mfma(mn, k, a, b, _F32),
+    def __call__(self, call):
+        widths = (bit_width(call.operand("src0").type), bit_width(call.operand("src1").type))
+        form = next(f for f in self.forms if tuple(bit_width(i.abi_type.ir_type) for i in f.inputs[:2]) == widths)
+        projection = {}
+        if "scale_src0" in call.args:
+            projection.update(
+                src0_modifiers=call.imms["opsel_a"] << 2,
+                src1_modifiers=call.imms["opsel_b"] << 2,
             )
-    return instrs
+        return Machine(form, projection)(call)
 
 
-V_MFMA_F32_16X16X16_BF16 = MmaInstruction(
-    "V_MFMA_F32_16X16X16_BF16",
-    "rocdl.mfma.f32.16x16x16bf16.1k",
-    args=(Arg("a", "4xbf16", op_type="4xi16"), Arg("b", "4xbf16", op_type="4xi16"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 16, _BF16, _BF16, _F32),
-)
-V_MFMA_F32_16X16X16_F16 = MmaInstruction(
-    "V_MFMA_F32_16X16X16_F16",
-    "rocdl.mfma.f32.16x16x16f16",
-    args=(Arg("a", "4xf16"), Arg("b", "4xf16"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 16, _F16, _F16, _F32),
-)
-V_MFMA_F32_16X16X1_4B_F32 = MatrixInstruction(
-    "V_MFMA_F32_16X16X1_4B_F32",
-    "rocdl.mfma.f32.16x16x1f32",
-    args=(Arg("a", "f32"), Arg("b", "f32"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_16X16X32_BF16 = MmaInstruction(
-    "V_MFMA_F32_16X16X32_BF16",
-    "rocdl.mfma.f32.16x16x32.bf16",
-    args=(Arg("a", "8xbf16"), Arg("b", "8xbf16"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 32, _BF16, _BF16, _F32),
-)  # gfx950
-V_MFMA_F32_16X16X32_F16 = MmaInstruction(
-    "V_MFMA_F32_16X16X32_F16",
-    "rocdl.mfma.f32.16x16x32.f16",
-    args=(Arg("a", "8xf16"), Arg("b", "8xf16"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 32, _F16, _F16, _F32),
-)  # gfx950
-V_MFMA_F32_16X16X4_4B_BF16 = MatrixInstruction(
-    "V_MFMA_F32_16X16X4_4B_BF16",
-    "rocdl.mfma.f32.16x16x4bf16.1k",
-    args=(Arg("a", "4xbf16", op_type="4xi16"), Arg("b", "4xbf16", op_type="4xi16"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_16X16X4_4B_F16 = MatrixInstruction(
-    "V_MFMA_F32_16X16X4_4B_F16",
-    "rocdl.mfma.f32.16x16x4f16",
-    args=(Arg("a", "4xf16"), Arg("b", "4xf16"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_16X16X4_F32 = MmaInstruction(
-    "V_MFMA_F32_16X16X4_F32",
-    "rocdl.mfma.f32.16x16x4f32",
-    args=(Arg("a", "f32"), Arg("b", "f32"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 4, _F32, _F32, _F32),
-)
-V_MFMA_F32_16X16X8_XF32 = MatrixInstruction(
-    "V_MFMA_F32_16X16X8_XF32",
-    "rocdl.mfma.f32.16x16x8.xf32",
-    args=(Arg("a", "2xf32"), Arg("b", "2xf32"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)  # gfx942 only
-V_MFMA_F32_32X32X16_BF16 = MmaInstruction(
-    "V_MFMA_F32_32X32X16_BF16",
-    "rocdl.mfma.f32.32x32x16.bf16",
-    args=(Arg("a", "8xbf16"), Arg("b", "8xbf16"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 16, _BF16, _BF16, _F32),
-)  # gfx950
-V_MFMA_F32_32X32X16_F16 = MmaInstruction(
-    "V_MFMA_F32_32X32X16_F16",
-    "rocdl.mfma.f32.32x32x16.f16",
-    args=(Arg("a", "8xf16"), Arg("b", "8xf16"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 16, _F16, _F16, _F32),
-)  # gfx950
-V_MFMA_F32_32X32X1_2B_F32 = MatrixInstruction(
-    "V_MFMA_F32_32X32X1_2B_F32",
-    "rocdl.mfma.f32.32x32x1f32",
-    args=(Arg("a", "f32"), Arg("b", "f32"), Arg("c", "32xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_32X32X2_F32 = MmaInstruction(
-    "V_MFMA_F32_32X32X2_F32",
-    "rocdl.mfma.f32.32x32x2f32",
-    args=(Arg("a", "f32"), Arg("b", "f32"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 2, _F32, _F32, _F32),
-)
-V_MFMA_F32_32X32X4_XF32 = MatrixInstruction(
-    "V_MFMA_F32_32X32X4_XF32",
-    "rocdl.mfma.f32.32x32x4.xf32",
-    args=(Arg("a", "2xf32"), Arg("b", "2xf32"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)  # gfx942 only
-V_MFMA_F32_32X32X4_2B_BF16 = MatrixInstruction(
-    "V_MFMA_F32_32X32X4_2B_BF16",
-    "rocdl.mfma.f32.32x32x4bf16.1k",
-    args=(Arg("a", "4xbf16", op_type="4xi16"), Arg("b", "4xbf16", op_type="4xi16"), Arg("c", "32xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_32X32X4_2B_F16 = MatrixInstruction(
-    "V_MFMA_F32_32X32X4_2B_F16",
-    "rocdl.mfma.f32.32x32x4f16",
-    args=(Arg("a", "4xf16"), Arg("b", "4xf16"), Arg("c", "32xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_32X32X8_BF16 = MmaInstruction(
-    "V_MFMA_F32_32X32X8_BF16",
-    "rocdl.mfma.f32.32x32x8bf16.1k",
-    args=(Arg("a", "4xbf16", op_type="4xi16"), Arg("b", "4xbf16", op_type="4xi16"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 8, _BF16, _BF16, _F32),
-)
-V_MFMA_F32_32X32X8_F16 = MmaInstruction(
-    "V_MFMA_F32_32X32X8_F16",
-    "rocdl.mfma.f32.32x32x8f16",
-    args=(Arg("a", "4xf16"), Arg("b", "4xf16"), Arg("c", "16xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 8, _F16, _F16, _F32),
-)
-V_MFMA_F32_4X4X1_16B_F32 = MatrixInstruction(
-    "V_MFMA_F32_4X4X1_16B_F32",
-    "rocdl.mfma.f32.4x4x1f32",
-    args=(Arg("a", "f32"), Arg("b", "f32"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_4X4X4_16B_BF16 = MatrixInstruction(
-    "V_MFMA_F32_4X4X4_16B_BF16",
-    "rocdl.mfma.f32.4x4x4bf16.1k",
-    args=(Arg("a", "4xbf16", op_type="4xi16"), Arg("b", "4xbf16", op_type="4xi16"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F32_4X4X4_16B_F16 = MatrixInstruction(
-    "V_MFMA_F32_4X4X4_16B_F16",
-    "rocdl.mfma.f32.4x4x4f16",
-    args=(Arg("a", "4xf16"), Arg("b", "4xf16"), Arg("c", "4xf32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F64_16X16X4_F64 = MatrixInstruction(
-    "V_MFMA_F64_16X16X4_F64",
-    "rocdl.mfma.f64.16x16x4f64",
-    args=(Arg("a", "f64"), Arg("b", "f64"), Arg("c", "4xf64")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "neg_mod", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_F64_4X4X4_4B_F64 = MatrixInstruction(
-    "V_MFMA_F64_4X4X4_4B_F64",
-    "rocdl.mfma.f64.4x4x4f64",
-    args=(Arg("a", "f64"), Arg("b", "f64"), Arg("c", "f64")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "neg_mod", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_I32_16X16X32_I8 = MmaInstruction(
-    "V_MFMA_I32_16X16X32_I8",
-    "rocdl.mfma.i32.16x16x32.i8",
-    args=(Arg("a", "8xi8", op_type="i64"), Arg("b", "8xi8", op_type="i64"), Arg("c", "4xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 32, _I8, _I8, _I32),
-)
-V_MFMA_I32_16X16X4_4B_I8 = MatrixInstruction(
-    "V_MFMA_I32_16X16X4_4B_I8",
-    "rocdl.mfma.i32.16x16x4i8",
-    args=(Arg("a", "4xi8", op_type="i32"), Arg("b", "4xi8", op_type="i32"), Arg("c", "16xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_I32_16X16X64_I8 = MmaInstruction(
-    "V_MFMA_I32_16X16X64_I8",
-    "rocdl.mfma.i32.16x16x64.i8",
-    args=(Arg("a", "16xi8", op_type="4xi32"), Arg("b", "16xi8", op_type="4xi32"), Arg("c", "4xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(16, 64, _I8, _I8, _I32),
-)  # gfx950
-V_MFMA_I32_32X32X16_I8 = MmaInstruction(
-    "V_MFMA_I32_32X32X16_I8",
-    "rocdl.mfma.i32.32x32x16.i8",
-    args=(Arg("a", "8xi8", op_type="i64"), Arg("b", "8xi8", op_type="i64"), Arg("c", "16xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 16, _I8, _I8, _I32),
-)
-V_MFMA_I32_32X32X32_I8 = MmaInstruction(
-    "V_MFMA_I32_32X32X32_I8",
-    "rocdl.mfma.i32.32x32x32.i8",
-    args=(Arg("a", "16xi8", op_type="4xi32"), Arg("b", "16xi8", op_type="4xi32"), Arg("c", "16xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-    mma_op=lambda: _cdna3_mfma(32, 32, _I8, _I8, _I32),
-)  # gfx950
-V_MFMA_I32_32X32X4_2B_I8 = MatrixInstruction(
-    "V_MFMA_I32_32X32X4_2B_I8",
-    "rocdl.mfma.i32.32x32x4i8",
-    args=(Arg("a", "4xi8", op_type="i32"), Arg("b", "4xi8", op_type="i32"), Arg("c", "32xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
-V_MFMA_I32_4X4X4_16B_I8 = MatrixInstruction(
-    "V_MFMA_I32_4X4X4_16B_I8",
-    "rocdl.mfma.i32.4x4x4i8",
-    args=(Arg("a", "4xi8", op_type="i32"), Arg("b", "4xi8", op_type="i32"), Arg("c", "4xi32")),
-    imms=(Imm("cbsz", "i32", 0), Imm("abid", "i32", 0), Imm("blgp", "perm_b", 0)),
-    result="=c",
-    doc=_MFMA_DOC,
-)
+def unscaled_mfma(forms, acc):
+    return MatrixInstruction(
+        forms[0].api_name,
+        forced=_MixedPrecision(forms),
+        args=(Arg("src0", tuple(_FORMATS)), Arg("src1", tuple(_FORMATS)), Arg("src2", acc)),
+        imms=(
+            Imm("cbsz", "matrix_format", fixed=_format_of("src0")),
+            Imm("blgp", "matrix_format", fixed=_format_of("src1")),
+        ),
+        result="=src2",
+        doc="Unscaled wave matrix multiply-add. The two input formats determine cbsz and blgp.",
+    )
+
+
+def scale_mfma(forms, op, acc):
+    name = forms[0].api_name
+    mn, _, k = map(int, name.split("_")[4].split("X"))
+    data = tuple(_FORMATS)
+    packed = (Int32x8, Int32x6, Int32x4)
+    return MmaInstruction(
+        name,
+        normal=Ods(
+            op,
+            names={**_MATRIX_NAMES, "scale_src0": "scaleA", "scale_src1": "scaleB"},
+            types={"src0": packed, "src1": packed, "scale_src0": Int32, "scale_src1": Int32},
+        ),
+        forced=_MixedPrecision(forms),
+        legacy_names=(*_MATRIX_NAMES.values(), "scale_a", "scale_b"),
+        args=(
+            Arg("src0", data),
+            Arg("src1", data),
+            Arg("src2", acc),
+            Arg("scale_src0", Float8E8M0FNUx4),
+            Arg("scale_src1", Float8E8M0FNUx4),
+        ),
+        imms=(
+            Imm("cbsz", "matrix_format", fixed=_format_of("src0")),
+            Imm("blgp", "matrix_format", fixed=_format_of("src1")),
+            Imm("opsel_a", Int32, 0, values=range(4)),
+            Imm("opsel_b", Int32, 0, values=range(4)),
+        ),
+        result="=src2",
+        doc=_SCALE_DOC,
+        mma_op=lambda: MmaOpCDNA4_MFMAScaleType.get(
+            mn, mn, k, Float8E4M3FN.ir_type, Float8E4M3FN.ir_type, Float32.ir_type
+        ),
+    )
+
+
+def smfmac(spec, elem_a, elem_b=None):
+    op, a, b, acc, form = spec
+
+    def fragment(abi, elem):
+        return VectorAlias(elem, abi.__dsl_size_of__() * 8 // elem.width)
+
+    # Each nonzero in sparse A consumes two index bits in the lane's 32-bit index register.
+    index_sets = 32 // (2 * a.__dsl_size_of__() * 8 // elem_a.width)
+    return MatrixInstruction(
+        form.api_name,
+        normal=Ods(op, names={**_MATRIX_NAMES, "idx": "index"}, types={"src0": a, "src1": b}),
+        forced=Machine(form),
+        args=(
+            Arg("src0", fragment(a, elem_a)),
+            Arg("src1", fragment(b, elem_b or elem_a)),
+            Arg("src2", acc),
+            Arg("idx", Int32),
+        ),
+        imms=(
+            Imm("cbsz", Int32, 0, values=range(4 if index_sets > 1 else 1)),
+            Imm("abid", Int32, 0, values=range(index_sets)),
+        ),
+        result="=src2",
+        doc="Sparse matrix multiply-add with 2:4 compressed ``src0``, per-lane sparsity metadata ``idx``, "
+        "dense ``src1`` and accumulator ``src2``. With ``cbsz=0``, ``abid`` selects the sparse index set. "
+        "Nonzero ``cbsz`` uses the first set and requires ``abid=0``.",
+    )

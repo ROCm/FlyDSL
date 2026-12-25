@@ -1,0 +1,279 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -430,6 +430,12 @@
+ defset list<AMDGPUInstIntrinsic> AMDGPUInstIntrinsics = {
+   include "llvm/IR/IntrinsicsAMDGPUInst.td"
+ }
++
++// Preserve the literal request with its consumer. GVN can otherwise replace
++// equal literals on different paths by a PHI, which has no literal encoding.
++def int_amdgcn_inst_literal :
++  AMDGPUInstIntrinsic<[llvm_any_ty], [llvm_i32_ty], [0], [IntrNoMem],
++                      "gfx940-insts">;
+
+ def int_amdgcn_s_waitcnt : ClangBuiltin<"__builtin_amdgcn_s_waitcnt">,
+   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+@@ -76,7 +76,11 @@
+   default:
+     break;
+   case MachineOperand::MO_Immediate:
+-    MCOp = MCOperand::createImm(MO.getImm());
++    if (MO.getTargetFlags() == SIInstrInfo::MO_LITERAL)
++      MCOp = MCOperand::createExpr(
++          AMDGPUMCExpr::createLit(LitModifier::Lit, MO.getImm(), Ctx));
++    else
++      MCOp = MCOperand::createImm(MO.getImm());
+     return true;
+   case MachineOperand::MO_Register:
+     MCOp = MCOperand::createReg(AMDGPU::getMCReg(MO.getReg(), ST));
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp
+@@ -2393,6 +2393,13 @@
+     case VgprV32S32: {
+       assert(Ty == getTyFromID(MethodIDs[i]));
+       if (RB != VgprRB) {
++        // An explicit literal is consumed by the instruction itself. Copying
++        // it to a VGPR here would turn its operand into a register read.
++        if (MFI->hasInstBindings()) {
++          if (auto *Def = dyn_cast_or_null<GIntrinsic>(MRI.getVRegDef(Reg));
++              Def && Def->is(Intrinsic::amdgcn_inst_literal))
++            break;
++        }
+         auto CopyToVgpr = B.buildCopy({VgprRB, Ty}, Reg);
+         Op.setReg(CopyToVgpr.getReg(0));
+       }
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -2697,6 +2697,11 @@
+       .Div(S64, {{Vgpr64}, {IntrId, Vgpr64, Vgpr64, Vgpr64, Vcc}})
+       .Uni(S64, {{UniInVgprS64}, {IntrId, Vgpr64, Vgpr64, Vgpr64, Vcc}});
+
++  addRulesForIOpcs({amdgcn_inst_literal})
++      .Any({{UniS16}, {{Sgpr16}, {IntrId, Imm}}})
++      .Any({{UniS32}, {{Sgpr32}, {IntrId, Imm}}})
++      .Any({{UniS64}, {{Sgpr64}, {IntrId, Imm}}});
++
+ #include "InstRegBank.inc"
+
+   addRulesForIOpcs({amdgcn_div_fixup}, Standard)
+diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
+--- a/llvm/lib/Target/AMDGPU/InstISA.td
++++ b/llvm/lib/Target/AMDGPU/InstISA.td
+@@ -21,6 +21,29 @@
+   let PrimaryKey = ["Intr"];
+   let PrimaryKeyName = "lookupInstIntrinsic";
+   let PrimaryKeyEarlyOut = 1;
++}
++
++class InstLiteral<RegisterClass rc> :
++    SPseudoInstSI<(outs rc:$dst), (ins i32imm:$word)> {
++  let usesCustomInserter = 1;
++  let hasSideEffects = 1;
++  let isConvergent = 1;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let Size = 0;
++  let SchedRW = [];
++  let hasNoSchedulingInfo = 1;
++}
++
++def INST_LITERAL_B32 : InstLiteral<SReg_32>;
++def INST_LITERAL_B64 : InstLiteral<SReg_64_Encodable>;
++def : AlwaysUniform<int_amdgcn_inst_literal>;
++let SubtargetPredicate = isGFX940Plus in {
++  foreach ty = [i32, f32, f16] in
++    def : GCNPat<(ty (int_amdgcn_inst_literal (i32 timm:$word))),
++                 (ty (INST_LITERAL_B32 timm:$word))>;
++  def : GCNPat<(i64 (int_amdgcn_inst_literal (i32 timm:$word))),
++               (i64 (INST_LITERAL_B64 timm:$word))>;
+ }
+
+ // VCC is implicit in compact comparisons and cndmask. Keep the mask in
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -6989,6 +6989,10 @@
+   }
+
+   switch (MI.getOpcode()) {
++  case AMDGPU::INST_LITERAL_B32:
++  case AMDGPU::INST_LITERAL_B64:
++    TII->expandInstLiteral(MI);
++    return BB;
+   case AMDGPU::WAVE_REDUCE_UMIN_PSEUDO_U32:
+     return lowerWaveReduce(MI, *BB, *getSubtarget(), AMDGPU::S_MIN_U32);
+   case AMDGPU::WAVE_REDUCE_UMIN_PSEUDO_U64:
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -2150,6 +2150,42 @@
+
+ bool llvm::AMDGPU::isInstISAEnabled() { return !DisableInstISA; }
+
++static cl::opt<bool>
++    DisableInstLiteral("amdgpu-disable-inst-literal", cl::Hidden,
++                       cl::init(false),
++                       cl::desc("Reject explicit CDNA literal operands"));
++
++void SIInstrInfo::expandInstLiteral(MachineInstr &MI) const {
++  MachineFunction &MF = *MI.getMF();
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++  LLVMContext &Ctx = MF.getFunction().getContext();
++  if (DisableInstLiteral)
++    Ctx.emitError(
++        "Explicit literal requested with -amdgpu-disable-inst-literal");
++
++  Register Dst = MI.getOperand(0).getReg();
++  uint32_t Word = MI.getOperand(1).getImm();
++  MachineOperand Literal = MachineOperand::CreateImm(Word);
++  Literal.setTargetFlags(MO_LITERAL);
++  for (MachineOperand &Use :
++       make_early_inc_range(MRI.use_nodbg_operands(Dst))) {
++    MachineInstr &Consumer = *Use.getParent();
++    unsigned Opc = Consumer.getOpcode();
++    unsigned Idx = Use.getOperandNo();
++    if ((!AMDGPU::lookupInstBinding(Opc) && !AMDGPU::getInstPredicate(Opc)) ||
++        Use.isTied() || !isOperandLegal(Consumer, Idx, &Literal)) {
++      Ctx.emitError("Cannot encode an explicit literal in " +
++                    Twine(getName(Opc)));
++      MI.removeOperand(1);
++      MI.setDesc(get(TargetOpcode::IMPLICIT_DEF));
++      return;
++    }
++    Use.ChangeToImmediate(Word, MO_LITERAL);
++  }
++  MRI.markUsesInDebugValueAsUndef(Dst);
++  MI.eraseFromParent();
++}
++
+ bool SIInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+   if (const auto *Op = AMDGPU::lookupInstBinding(MI.getOpcode())) {
+     if (DisableInstISA)
+@@ -5274,6 +5310,8 @@
+
+ bool SIInstrInfo::isImmOperandLegal(const MCInstrDesc &InstDesc, unsigned OpNo,
+                                     const MachineOperand &MO) const {
++  if (MO.getTargetFlags() == MO_LITERAL)
++    return isLiteralOperandLegal(InstDesc, InstDesc.operands()[OpNo]);
+   if (MO.isImm())
+     return isImmOperandLegal(InstDesc, OpNo, MO.getImm());
+
+@@ -7025,7 +7063,9 @@
+     return isLegalRegOperand(MI, OpIdx, *MO);
+   }
+
+-  if (MO->isImm()) {
++  // An explicit literal already names the encoded 32-bit word. Only folded
++  // register values need the conservative test for extension to 64 bits.
++  if (MO->isImm() && MO->getTargetFlags() != MO_LITERAL) {
+     uint64_t Imm = MO->getImm();
+     bool Is64BitFPOp = OpInfo.OperandType == AMDGPU::OPERAND_REG_IMM_FP64 ||
+                        OpInfo.OperandType == AMDGPU::OPERAND_REG_IMM_V2FP64;
+@@ -10674,6 +10714,7 @@
+       {MO_ABS32_LO, "amdgpu-abs32-lo"},
+       {MO_ABS32_HI, "amdgpu-abs32-hi"},
+       {MO_ABS64, "amdgpu-abs64"},
++      {MO_LITERAL, "amdgpu-literal"},
+   };
+
+   return ArrayRef(TargetFlags);
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -264,6 +264,8 @@
+     MO_ABS32_LO = 9,
+     MO_ABS32_HI = 10,
+     MO_ABS64 = 11,
++
++    MO_LITERAL = 12,
+   };
+
+   explicit SIInstrInfo(const GCNSubtarget &ST);
+@@ -1362,7 +1364,7 @@
+   // that will not require an additional 4-bytes; this function assumes that it
+   // will.
+   bool isInlineConstant(const MachineOperand &MO, uint8_t OperandType) const {
+-    if (!MO.isImm())
++    if (!MO.isImm() || MO.getTargetFlags() == MO_LITERAL)
+       return false;
+     return isInlineConstant(MO.getImm(), OperandType);
+   }
+@@ -1412,7 +1414,8 @@
+
+   bool isInlineConstant(const MachineInstr &MI, unsigned OpIdx,
+                         const MachineOperand &MO) const {
+-    return isInlineConstant(MI, OpIdx, MO.getImm());
++    return MO.getTargetFlags() != MO_LITERAL &&
++           isInlineConstant(MI, OpIdx, MO.getImm());
+   }
+
+   bool isInlineConstant(const MachineOperand &MO) const {
+@@ -1424,6 +1427,8 @@
+
+   bool isLiteralOperandLegal(const MCInstrDesc &InstDesc,
+                              const MCOperandInfo &OpInfo) const;
++
++  void expandInstLiteral(MachineInstr &MI) const;
+
+   bool isImmOperandLegal(const MCInstrDesc &InstDesc, unsigned OpNo,
+                          int64_t ImmVal) const;
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-literal.ll b/llvm/test/CodeGen/AMDGPU/inst-literal.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-literal.ll
+@@ -0,0 +1,49 @@
++; RUN: opt -passes='default<O2>' -S -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 %s -o %t
++; RUN: llc -global-isel=0 -verify-machineinstrs -filetype=obj %t -o - | llvm-objdump -d - | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -filetype=obj %s -o - | llvm-objdump -d - | FileCheck %s
++; RUN: not llc -amdgpu-disable-inst-literal %t -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISABLED
++; RUN: opt -passes=gvn -S %s | FileCheck %s --check-prefix=GVN
++;
++; DISABLED: Explicit literal requested with -amdgpu-disable-inst-literal
++;
++; CHECK-LABEL: <literals>:
++; CHECK: v_mov_b32_e32 {{v[0-9]+}}, 0 {{.*}}: 7E{{[0-9A-F][0-9A-F]}}0280
++; CHECK: v_mov_b32_e32 {{v[0-9]+}}, lit(0x0) {{.*}}: 7E{{[0-9A-F][0-9A-F]}}02FF 00000000
++; CHECK: v_add_f32_e32 {{.*}}lit(0x3f800000){{.*}} 3F800000
++; CHECK: v_mul_f16_e32 {{.*}}lit(0x3c00){{.*}} 00003C00
++; CHECK: s_add_u32 {{.*}}lit(0x0), lit(0x0) {{.*}}FFFF 00000000
++; CHECK: s_cmp_eq_u64 {{.*}}0xffffffff {{.*}} FFFFFFFF
++define amdgpu_kernel void @literals(float %x, half %y, i64 %z) {
++  %zero = call i32 @llvm.amdgcn.inst.literal.i32(i32 0)
++  %one = call float @llvm.amdgcn.inst.literal.f32(i32 1065353216)
++  %h = call half @llvm.amdgcn.inst.literal.f16(i32 15360)
++  %wide = call i64 @llvm.amdgcn.inst.literal.i64(i32 -1)
++  %a = call i32 @llvm.amdgcn.inst.v.mov.b32.e32(i32 0)
++  %b = call i32 @llvm.amdgcn.inst.v.mov.b32.e32(i32 %zero)
++  %c = call float @llvm.amdgcn.inst.v.add.f32.e32(float %one, float %x)
++  %d = call half @llvm.amdgcn.inst.v.mul.f16.e32(half %h, half %y)
++  %s = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %zero, i32 %zero)
++  %eq = call i32 @llvm.amdgcn.inst.s.cmp.eq.u64(i64 %z, i64 %wide)
++  ret void
++}
++
++; A literal at a join must not become a PHI of identical marker results.
++; GVN-LABEL: define amdgpu_kernel void @join(
++; GVN: exit:
++; GVN-NOT: phi
++; GVN: %[[WORD:.*]] = call i32 @llvm.amdgcn.inst.literal.i32(i32 256)
++; GVN: call i32 @llvm.amdgcn.inst.s.mul.i32(i32 %x, i32 %[[WORD]])
++define amdgpu_kernel void @join(i32 %x) {
++entry:
++  %test = icmp eq i32 %x, 0
++  br i1 %test, label %yes, label %exit
++yes:
++  %a = call i32 @llvm.amdgcn.inst.literal.i32(i32 256)
++  %b = call i32 @llvm.amdgcn.inst.s.mul.i32(i32 %x, i32 %a)
++  call void @llvm.amdgcn.sched.mir()
++  br label %exit
++exit:
++  %c = call i32 @llvm.amdgcn.inst.literal.i32(i32 256)
++  %d = call i32 @llvm.amdgcn.inst.s.mul.i32(i32 %x, i32 %c)
++  ret void
++}

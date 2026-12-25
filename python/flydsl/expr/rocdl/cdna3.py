@@ -127,11 +127,15 @@ def s_waitcnt(vmcnt=None, lgkmcnt=None, expcnt=None):
     expcnt: [6:4]
     lgkmcnt: [11:8]
     """
+    return mlir_rocdl.s_waitcnt(_encode_s_waitcnt(vmcnt, lgkmcnt, expcnt))
+
+
+def _encode_s_waitcnt(vmcnt, lgkmcnt, expcnt):
     vmcnt = normalize_s_waitcnt_field("vmcnt", vmcnt, 63)
     expcnt = normalize_s_waitcnt_field("expcnt", expcnt, 7)
     lgkmcnt = normalize_s_waitcnt_field("lgkmcnt", lgkmcnt, 15)
     encoded_vmcnt = (vmcnt & 0xF) | ((vmcnt & 0x30) << 10)
-    return mlir_rocdl.s_waitcnt(encoded_vmcnt | (lgkmcnt << 8) | (expcnt << 4))
+    return encoded_vmcnt | (lgkmcnt << 8) | (expcnt << 4)
 
 
 @dsl_loc_tracing

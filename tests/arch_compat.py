@@ -37,4 +37,10 @@ EXAMPLE_ARCHITECTURES = {
     "extension/coop/01-warp_collectives.py": ("*",),
     "extension/coop/02-block_scan.py": ("*",),
     "experimental/register_allocation.py": ("gfx942", "gfx95*"),
+    "experimental/inst/01-fmha_baseline.py": ("gfx950*",),
+    "experimental/inst/02-fmha_hot_loop.py": ("gfx950*",),
+    "experimental/inst/03-fmha_expert.py": ("gfx950*",),
+    "experimental/inst/90-written_order.py": ("gfx950*",),
+    "experimental/inst/91-gemm_hot_loop.py": ("gfx942",),
+    "experimental/inst/fmha-progressive.py": ("gfx950*",),
 }
