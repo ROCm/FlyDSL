@@ -8,12 +8,11 @@ orphan: true
 # Manual AMDGPU scheduling and offline checks
 
 The [progressive FMHA driver](../../../examples/experimental/inst/fmha-progressive.py)
-compares four schedules for the same gfx950 HD128 pipeline. Start with the
-[baseline](../../../examples/experimental/inst/01-fmha_baseline.py) and then inspect
-[PV preparation](../../../examples/experimental/inst/02-fmha_prepare_pv.py) and the
-[hot loop](../../../examples/experimental/inst/03-fmha_hot_loop.py). These three kernels
-share the same FlyDSL control flow. Compare `scf.while` and `rocdl.fly.region.begin` in
-their initial MLIR. The [expert kernel](../../../examples/experimental/inst/04-fmha_expert.py)
+compares three schedules for the same gfx950 HD128 pipeline. Start with the
+[baseline](../../../examples/experimental/inst/01-fmha_baseline.py) and then inspect the
+[hot loop](../../../examples/experimental/inst/02-fmha_hot_loop.py). Compare `scf.while`
+and `rocdl.fly.region.begin` in their initial MLIR.
+The [expert kernel](../../../examples/experimental/inst/03-fmha_expert.py)
 places physical registers and calls `set_block_order`. Look for `llvm.amdgcn.sched.mir`
 in its IR and inspect `expert/requests.json` in the output directory.
 
@@ -40,9 +39,10 @@ with ScheduleRegion(force=True):
 
 Build LLVM and the FlyDSL bindings together with the extensions in
 [llvm-build-info.json](../../../thirdparty/llvm-build-info.json). The region patches provide
-manual scheduling and offline checks. Only explicit `inst` calls create scheduling requests.
+manual scheduling and offline checks. Only explicit `inst` calls create instruction trace requests.
 Ordinary arithmetic, `fx.copy`, `fx.gemm` and direct ROCDL operations keep their usual lowering.
-A region with only these operations produces no manual region report.
+Forced GPU regions still mark memory accesses, matrix operations and synchronization for the
+offline checker, even without explicit instruction calls.
 `ScheduleRegion()` requests instruction-class grouping. Neither form supports nesting.
 
 Calling `set_block_order` selects MIR scheduling for the entire region. To inspect these
@@ -123,5 +123,7 @@ builds that baseline and two manual variants.
 - The CDNA examples target gfx942 and gfx950. On gfx1250 the tests cover WMMA, explicit waits
   and lane-dependent branches. Transposing reads, asynchronous LDS transfers and cluster loads
   have incomplete removal and movement diagnostics on that target.
+- The offline checker compares selected machine instructions. It cannot detect every change to
+  explicit bindings before selection. Use `trace=True` to compare requests against the final ISA.
 - A matching listing does not establish data correctness or performance. Validate results on
   the device and measure runtime independently.

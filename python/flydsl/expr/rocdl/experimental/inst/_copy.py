@@ -3,6 +3,7 @@
 
 """CDNA memory instruction families. The architecture modules specify widths, types and opcodes."""
 
+import warnings
 from dataclasses import dataclass
 
 from ....._mlir.dialects import llvm, vector
@@ -15,7 +16,6 @@ from ._machine import Machine, _emit
 
 _AUX = Imm("aux", "cpol_gfx942", 0)
 _UNSWIZZLED_AUX = Imm("aux", _AUX.kind, 0, flags=("sc0", "nt", "sc1"))
-_SCALAR_AUX = Imm("aux", _AUX.kind, 0, flags=("sc0",))
 _CPOL = ENUMS[_AUX.kind][2]
 _BUFFER_OFFSET = Imm("offset", default=0, values=range(1 << 12), force_only=True)
 _GLOBAL_OFFSET = Imm("offset", default=0, values=range(-4096, 4096), force_only=True)
@@ -44,6 +44,7 @@ def buffer_load(form, native):
         form.api_name,
         normal=Ods("rocdl.raw.ptr.buffer.load", names=_BUFFER_NAMES),
         forced=_buffer(form),
+        legacy_names=_BUFFER_NAMES.values(),
         args=_BUFFER_ADDRESS,
         imms=(_AUX, _BUFFER_OFFSET),
         result=Dtype(native),
@@ -57,6 +58,7 @@ def buffer_store(form, native):
         form.api_name,
         normal=Ods("rocdl.raw.ptr.buffer.store", names=_BUFFER_NAMES),
         forced=_buffer(form),
+        legacy_names=("vdata", *_BUFFER_NAMES.values()),
         args=(Arg("vdata", native), *_BUFFER_ADDRESS),
         imms=(_AUX, _BUFFER_OFFSET),
         doc="Store ``vdata`` to ``srsrc + vaddr + soffset + offset``. Out-of-range lanes are dropped.",
@@ -99,6 +101,7 @@ def buffer_atomic(form, op, data):
         form.api_name,
         normal=Ods(f"rocdl.raw.ptr.buffer.atomic.{op}", names={**_BUFFER_NAMES, "vdata_in": "vdata"}),
         forced=_buffer(form),
+        legacy_names=("vdata", *_BUFFER_NAMES.values()),
         args=(Arg("vdata_in", data), *_BUFFER_ADDRESS),
         imms=(_UNSWIZZLED_AUX, _BUFFER_OFFSET),
         result="=vdata_in",
@@ -115,6 +118,7 @@ def buffer_cmpswap(form, data):
         form.api_name,
         normal=Ods("rocdl.raw.ptr.buffer.atomic.cmpswap", names=_BUFFER_NAMES),
         forced=_buffer(form, pair),
+        legacy_names=("src", "cmp", *_BUFFER_NAMES.values()),
         args=(Arg("src", data), Arg("cmp", like="src"), *_BUFFER_ADDRESS),
         imms=(_UNSWIZZLED_AUX, _BUFFER_OFFSET),
         result="=src",
@@ -124,12 +128,19 @@ def buffer_cmpswap(form, data):
 
 
 def s_buffer_load(form, native):
+    def cpol(call):
+        policy = call.imms["aux"]
+        if policy & ~_CPOL["sc0"]:
+            warnings.warn(f"{form.api_name} can only encode sc0. Ignoring other cache hints.", stacklevel=4)
+        return policy & _CPOL["sc0"]
+
     return Instruction(
         form.api_name,
         normal=Ods("rocdl.ptr.s.buffer.load", names={"sbase": "rsrc", "soffset": "offset"}),
-        forced=Machine(form, {"cpol": "aux"}),
+        forced=Machine(form, {"cpol": cpol}),
+        legacy_names=("rsrc", "offset"),
         args=(Arg("sbase", Ptr.BUFFER), Arg("soffset", Int32)),
-        imms=(_SCALAR_AUX,),
+        imms=(_UNSWIZZLED_AUX,),
         result=Dtype(native),
         doc="Scalar load from ``sbase + soffset``. Both operands must be wave-uniform. "
         "Only the sc0 cache flag has an encoding.",
@@ -190,6 +201,7 @@ def lds_dma(forms):
         form.api_name,
         normal=normal,
         forced=_LdsDma(forms),
+        legacy_names=("rsrc", "lds_ptr", "voffset") if form.api_name.startswith("BUFFER_") else (),
         args=args,
         imms=(Imm("size", fixed=n), Imm("offset", Int32, 0, values=offset), aux),
         doc=f"Each lane asynchronously reads {n} bytes from ``{src} + offset`` and writes to "
@@ -217,6 +229,7 @@ def ds_read(form, mem, extend_to=None):
         form.api_name,
         normal=Ir("llvm.load", build),
         forced=_ds(form),
+        legacy_names=("ptr",),
         args=(_LDS,),
         imms=(_DS_OFFSET,),
         result=extend_to if extend_to is not None else Dtype(mem),
@@ -235,6 +248,7 @@ def ds_write(form, data):
         form.api_name,
         normal=Ir("llvm.store", build),
         forced=_ds(form),
+        legacy_names=("vdata", "ptr"),
         args=(Arg("data0", data), _LDS),
         imms=(_DS_OFFSET,),
         doc=f"Store {size} bytes per lane (``data0``) to LDS at ``addr``.",
@@ -257,6 +271,7 @@ def ds_atomic(form, bin_op, data):
         form.api_name,
         normal=Ir("llvm.atomicrmw", build),
         forced=_ds(form),
+        legacy_names=("vdata", "ptr"),
         args=(Arg("data0", data), _LDS),
         imms=(_DS_OFFSET,),
         result="=data0" if form.outputs else None,
@@ -284,6 +299,7 @@ def ds_cmpst(form, data):
         form.api_name,
         normal=Ir("llvm.cmpxchg", build),
         forced=_ds(form),
+        legacy_names=("src", "cmp", "ptr"),
         args=(Arg("data1", data), Arg("data0", like="data1"), _LDS),
         imms=(_DS_OFFSET,),
         result="=data1",
@@ -298,6 +314,7 @@ def ds_read_tr(form, granularity, native):
         form.api_name,
         normal=Ods(f"rocdl.ds.read.tr{granularity}.b{bits}", names={"addr": "ptr"}),
         forced=_ds(form),
+        legacy_names=("ptr",),
         args=(_LDS,),
         imms=(_DS_OFFSET,),
         result=Dtype(native),

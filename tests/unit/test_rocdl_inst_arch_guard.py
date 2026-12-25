@@ -14,7 +14,9 @@ pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
 @pytest.mark.parametrize("arch, target", [(cdna3, "gfx942"), (cdna4, "gfx950")])
 def test_machine_forms_support_target(arch, target):
+    assert set(arch.__all__) == arch.CATALOG.keys()
     for name, entry in arch.CATALOG.items():
+        assert target in getattr(arch, name).arches
         for form in entry.forms:
             assert target in form.targets, name
 

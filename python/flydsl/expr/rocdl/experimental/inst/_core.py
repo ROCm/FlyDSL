@@ -279,6 +279,9 @@ def _enum_attr(kind, value):
 def _immediate(spec: Imm, value, what):
     if value is None and spec.default is None:
         return None
+    # ROCDL enum attributes have no typed Python accessor on this MLIR pin.
+    if spec.kind in ENUMS and type(value) is ir.Attribute:
+        value = str(value).removeprefix(f"#rocdl.{ENUMS[spec.kind][0]}<").removesuffix(">")
     value = _static(value, what)
     if spec.kind in ENUMS:
         return _enum_value(spec, value, what)
@@ -523,7 +526,9 @@ class Instruction:
     sched = None
     arches = None
 
-    def __init__(self, name, *, forced=None, normal=None, args=(), imms=(), result=None, doc="", sched=None):
+    def __init__(
+        self, name, *, forced=None, normal=None, args=(), imms=(), result=None, doc="", sched=None, legacy_names=()
+    ):
         if forced is None and normal is None:
             raise ValueError(f"{name}: supply a forced or normal implementation")
         self.normal = forced if normal is None else normal
@@ -539,6 +544,11 @@ class Instruction:
         self._description = doc
         self.__module__ = sys._getframe(1).f_globals.get("__name__", __name__)
         self.__signature__ = self._signature()
+        self._aliases = tuple(
+            (pos, old, new)
+            for pos, (old, new) in enumerate(zip(legacy_names, self.__signature__.parameters))
+            if old != new
+        )
         self.__doc__ = self._doc(doc)
         self._emit_traced = dsl_loc_tracing(self._emit)
 
@@ -581,6 +591,11 @@ class Instruction:
         return sig.replace(parameters=[p for p in sig.parameters.values() if p.name not in self._force_only])
 
     @property
+    def op(self) -> str:
+        """Operation emitted by the default implementation."""
+        return _implementation_name(self.normal)
+
+    @property
     def form(self) -> MachineForm | None:
         """The default machine form of the forced implementation, if any."""
         return getattr(self.forced, "form", None)
@@ -610,7 +625,9 @@ class Instruction:
         lines = [f"{self.__name__}{self.__signature__}", ""]
         if text:
             lines.append(text.strip())
-        lines.append(f"The default {self.__name__}{self.signature()} uses {_implementation_name(self.normal)}.")
+        lines.append(f"The default {self.__name__}{self.signature()} uses {self.op}.")
+        if self._aliases:
+            lines.append("Also accepts " + ", ".join(f"{old} for {new}" for _, old, new in self._aliases) + ".")
         lines.append("Pass ``force=True`` for this call or inherit it from ``ScheduleRegion(force=True)``.")
         if self.mir_intrinsic:
             lines.append(f"force=True: defaults to {self.form.mir} via {self.mir_intrinsic} (bound).")
@@ -647,7 +664,7 @@ class Instruction:
         return "\n".join(lines)
 
     def __repr__(self):
-        return f"<rocdl instruction {self.__name__} ({_implementation_name(self.normal)})>"
+        return f"<rocdl instruction {self.__name__} ({self.op})>"
 
     def __call__(self, *args, force: bool = False, **kwargs):
         """Select this instruction's machine implementation without changing the enclosing schedule."""
@@ -703,6 +720,10 @@ class Instruction:
 
     def _emit(self, *args, force, **kwargs):
         self._check_arch()
+        # BUFFER offset was the byte address. With vaddr supplied, offset is the encoded immediate.
+        for pos, old, new in self._aliases:
+            if old in kwargs and pos >= len(args) and new not in kwargs:
+                kwargs[new] = kwargs.pop(old)
         if not force:
             for name in self._force_only:
                 if name in kwargs:
