@@ -22,8 +22,6 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/bit.h"
 
-#include <numeric>
-
 #include "flydsl/Conversion/FlyToROCDL/FlyToROCDL.h"
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/Fly/Utils/CoreBridge.h"
@@ -62,23 +60,6 @@ unsigned mapAttrToLLVMAddressSpace(Attribute attr) {
   if (isTargetAddressSpace<BufferDescAddressAttr>(attr))
     return BufferFatPtr::getRsrcPtrType(attr.getContext()).getAddressSpace();
   return 0; // default to generic address space
-}
-
-/// Byte alignment that still holds after `applySwizzleOnPtr`.
-///
-/// The swizzle XORs address bits at and above `base`, so only the low `base`
-/// bits of the address survive; whatever the pointer type promises above that
-/// no longer holds. `llvm::Align` additionally requires a power of two, which
-/// the divisibility arithmetic behind `AlignAttr` does not guarantee, so what
-/// is left is the greatest power-of-two divisor.
-static unsigned getLLVMAlignment(fly::PointerType ptrTy) {
-  int32_t align = ptrTy.getAlignment().getAlignment();
-  if (align <= 0)
-    return 0;
-  auto swizzle = ptrTy.getSwizzle();
-  if (!swizzle.isTrivialSwizzle())
-    align = std::gcd(align, int32_t{1} << swizzle.getBase());
-  return 1u << llvm::countr_zero(static_cast<unsigned>(align));
 }
 
 //===----------------------------------------------------------------------===//
