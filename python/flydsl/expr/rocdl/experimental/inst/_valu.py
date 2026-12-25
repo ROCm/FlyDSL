@@ -81,6 +81,7 @@ def _instruction(name, form, *, alias=None, wide=None, tied=None, result=None):
         name,
         normal=normal,
         forced=forced,
+        legacy_names=("src",) if alias in TRANSCENDENTAL else (),
         args=args,
         imms=imms,
         result=result or (output.dtype if alias else output.abi_type),
@@ -118,7 +119,9 @@ def pack(form):
             ),
         )
         result = BFloat16x2
-    return Instruction(name, normal=normal, forced=machine, args=args, result=result, sched="valu")
+    return Instruction(
+        name, normal=normal, forced=machine, args=args, result=result, sched="valu", legacy_names=("src_a", "src_b")
+    )
 
 
 def condition(form):
@@ -186,6 +189,7 @@ def dot(form, op, ab, c, doc):
                 "neg_hi": 0,
             },
         ),
+        legacy_names=("a", "b", "c"),
         args=(Arg("src0", ab), Arg("src1", ab), Arg("src2", c)),
         imms=(Imm("clamp", Boolean, False),),
         result=c,
@@ -227,6 +231,7 @@ def cvt(form, ods_args, result, imms=(), *, op=None):
         form.api_name,
         normal=Ods(op or "rocdl." + form.api_name[2:].lower().replace("_", "."), names=names),
         forced=Machine(form, projection),
+        legacy_names=tuple(a.name for a in ods_args),
         args=tuple(
             replace(
                 a,
@@ -272,6 +277,7 @@ def permlane_swap(narrow, wide, rows, op_cls):
         narrow.api_name.removesuffix("_e32"),
         normal=Ir(f"rocdl.permlane{rows}.swap", build),
         forced=Select((Machine(narrow), Machine(wide)), lambda c: int(c.imms["fi"] or c.imms["bound_ctrl"])),
+        legacy_names=("old", "src", "fi", "bound_control"),
         args=_SWAP_ARGS,
         imms=_SWAP_CONTROLS,
         result=Int32x2,

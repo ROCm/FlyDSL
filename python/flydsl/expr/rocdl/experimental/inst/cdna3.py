@@ -30,7 +30,7 @@ from ....numeric import (
     Uint64,
 )
 from ... import cdna3 as _cdna3
-from . import _cdna3_mod as mod
+from . import _cdna3_mod
 from . import _copy as mem
 from . import _generated as m
 from . import _mma as matrix
@@ -62,7 +62,7 @@ from ._generated import (
     Uint16x2,
 )
 from ._machine import Machine
-from ._sched import ScheduleRegion
+from ._sched import ScheduleRegion as ScheduleRegion
 
 V_ADD_F16_e32 = valu.explicit(m.V_ADD_F16_e32)
 """(src0: Float16, src1: Float16, *, out=None, force=False) -> Float16"""
@@ -661,6 +661,7 @@ DS_BPERMUTE_B32 = Instruction(
     "DS_BPERMUTE_B32",
     forced=Machine(m.DS_BPERMUTE_B32, {"offset": 0}),
     normal=Ods("rocdl.ds_bpermute", names={"addr": "index", "data0": "src"}),
+    legacy_names=("addr", "src"),
     args=(Arg("addr", Int32), Arg("data0", Int32)),
     result="=data0",
     doc="Each lane reads ``data0`` of lane ``addr / 4`` (modulo the wave size).",
@@ -677,6 +678,7 @@ DS_PERMUTE_B32 = Instruction(
             call.result_type, "llvm.amdgcn.ds.permute", [call.operand("addr"), call.operand("data0")], [], []
         ),
     ),
+    legacy_names=("addr", "src"),
     args=(Arg("addr", Int32), Arg("data0", Int32)),
     result="=data0",
     doc="Each lane sends its ``data0`` to lane ``addr / 4`` (modulo the wave size). Lanes with no sender read 0.",
@@ -688,6 +690,7 @@ DS_SWIZZLE_B32 = Instruction(
     "DS_SWIZZLE_B32",
     forced=Machine(m.DS_SWIZZLE_B32, {"gds": 0}),
     normal=Ods("rocdl.ds_swizzle", names={"addr": "src"}, operands=("offset",)),
+    legacy_names=("src",),
     args=(Arg("addr", Int32),),
     imms=(Imm("offset", Int32, values=range(0x10000)),),
     result="=addr",
@@ -1209,6 +1212,7 @@ V_PERM_B32 = Instruction(
             [],
         ),
     ),
+    legacy_names=("src0", "src1", "sel"),
     args=(Arg("src0", Int32), Arg("src1", Int32), Arg("src2", Int32)),
     result=Int32,
     doc="Byte ``k`` of the result is byte ``src2[k]`` (0-7) of the 8 bytes ``{src0, src1}`` (``src0`` the "
@@ -1221,6 +1225,7 @@ V_READFIRSTLANE_B32 = Instruction(
     forced=Machine(m.V_READFIRSTLANE_B32),
     sched="valu",
     normal=Ods("rocdl.readfirstlane", names={"src0": "src"}),
+    legacy_names=("src",),
     args=(Arg("src0", Int32),),
     result="=src0",
     doc="``src0`` of the first active lane, as a wave-uniform value.",
@@ -1232,6 +1237,7 @@ V_READLANE_B32 = Instruction(
     forced=Machine(m.V_READLANE_B32),
     sched="valu",
     normal=Ods("rocdl.readlane"),
+    legacy_names=("src", "lane"),
     args=(Arg("src0", Int32), Arg("src1", Int32)),
     result="=src0",
     doc="``src0`` of lane ``src1`` (wave-uniform), as a wave-uniform value.",
@@ -1243,6 +1249,7 @@ V_MBCNT_LO_U32_B32 = Instruction(
     forced=Machine(m.V_MBCNT_LO_U32_B32),
     sched="valu",
     normal=Ods("rocdl.mbcnt.lo", names={"src0": "in0", "src1": "in1"}),
+    legacy_names=("mask", "base"),
     args=(Arg("src0", Uint32), Arg("src1", Uint32)),
     result=Uint32,
     doc="``src1`` + the set bits of ``src0`` below this lane among lanes 0-31.",
@@ -1254,6 +1261,7 @@ V_MBCNT_HI_U32_B32 = Instruction(
     forced=Machine(m.V_MBCNT_HI_U32_B32),
     sched="valu",
     normal=Ods("rocdl.mbcnt.hi", names={"src0": "in0", "src1": "in1"}),
+    legacy_names=("mask", "base"),
     args=(Arg("src0", Uint32), Arg("src1", Uint32)),
     result=Uint32,
     doc="``src1`` + the set bits of ``src0`` below this lane among lanes 32-63. "
@@ -1349,4 +1357,6 @@ INSTRUCTIONS = instruction_table(globals())
 CATALOG = instruction_catalog(INSTRUCTIONS)
 PROVISIONAL = [name for name, op in INSTRUCTIONS.items() if op.sched == "valu"]
 
-__all__ = ["ScheduleRegion", "mod", "INSTRUCTIONS", "CATALOG", *INSTRUCTIONS]
+mod = _cdna3_mod
+
+__all__ = list(INSTRUCTIONS)

@@ -23,7 +23,7 @@ from ....numeric import (
     Int32,
     Int64,
 )
-from . import _cdna4_mod as mod
+from . import _cdna4_mod
 from . import _copy as mem
 from . import _generated as m
 from . import _mma as matrix
@@ -51,7 +51,7 @@ from ._generated import (
     Int32x6,
     Int32x16,
 )
-from ._sched import ScheduleRegion
+from ._sched import ScheduleRegion as ScheduleRegion
 from .cdna3 import (  # noqa: F401
     ASYNCMARK,
     BUFFER_ATOMIC_ADD_F32,
@@ -985,4 +985,6 @@ INSTRUCTIONS = instruction_table(globals())
 CATALOG = instruction_catalog(INSTRUCTIONS)
 PROVISIONAL = [name for name, op in INSTRUCTIONS.items() if op.sched == "valu"]
 
-__all__ = ["ScheduleRegion", "mod", "INSTRUCTIONS", "CATALOG", *INSTRUCTIONS]
+mod = _cdna4_mod
+
+__all__ = list(INSTRUCTIONS)

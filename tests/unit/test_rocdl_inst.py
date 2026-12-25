@@ -363,6 +363,28 @@ def test_force_selects_one_instruction_without_changing_the_schedule(instruction
     assert op(x, x, x).ir_value().owner.name == "llvm.intr.fma"
 
 
+def test_machine_selection_requires_llvm_extensions(monkeypatch):
+    from flydsl._mlir.dialects import _rocdl_ops_gen
+
+    monkeypatch.delattr(_rocdl_ops_gen, "fly_region_begin", raising=False)
+    x = fx.Float32(llvm.mlir_undef(fx.Float32.ir_type))
+    assert cdna3.V_ADD_F32(x, x).ir_value().owner.name == "arith.addf"
+    with pytest.raises(RuntimeError, match="requires the FlyDSL LLVM extensions"):
+        cdna3.V_ADD_F32(x, x, force=True)
+
+
+def test_legacy_buffer_offset_and_explicit_immediate(instruction_module):
+    rsrc = llvm.mlir_undef(Ptr.BUFFER.ir_type)
+    byte_offset = llvm.mlir_undef(fx.Int32.ir_type)
+    x = cdna3.BUFFER_LOAD_DWORD(rsrc=rsrc, offset=byte_offset)
+    assert x.ir_value().owner.name == cdna3.BUFFER_LOAD_DWORD.op
+    assert x.ir_value().owner.operands[1] == byte_offset
+    y = cdna3.BUFFER_LOAD_DWORD(rsrc, byte_offset, offset=12, force=True)
+    call = y.ir_value().owner
+    assert call.operands[0] == byte_offset
+    assert call.operands[3].owner.attributes["value"].value == 12
+
+
 def test_force_only_fields_rejected_before_reads(instruction_module):
     fma = cdna3.V_FMA_F32
     assert "clamp" not in fma.signature(force=False).parameters
@@ -751,8 +773,8 @@ def test_immediate_limits_apply_before_tensor_reads(instruction_module, force):
     ptr = llvm.mlir_undef(Ptr.GLOBAL.ir_type)
     lds = llvm.mlir_undef(Ptr.LDS.ir_type)
     before = str(instruction_module)
-    with pytest.raises(ValueError, match="sc0"):
-        cdna3.S_BUFFER_LOAD_DWORD(rsrc, x, aux="nt", force=force)
+    with pytest.raises(ValueError, match="aux"):
+        cdna3.S_BUFFER_LOAD_DWORD(rsrc, x, aux="swz", force=force)
     with pytest.raises(ValueError, match="aux"):
         cdna3.GLOBAL_LOAD_LDS_DWORD(ptr, lds, aux=8, force=force)
     with pytest.raises(ValueError, match="aux"):
@@ -786,6 +808,16 @@ def test_matrix_immediates_depend_on_block_count_and_index_sets():
         sparse(a, b, c, 0, abid=2)
     with pytest.raises(ValueError, match="abid"):
         sparse(a, b, c, 0, cbsz=1, abid=1)
+
+
+def test_cache_policy_attribute_and_scalar_hints():
+    rsrc = llvm.mlir_undef(Ptr.BUFFER.ir_type)
+    policy = ir.Attribute.parse("#rocdl.gfx942_cache_policy<sc0|nt>")
+    load = cdna3.S_BUFFER_LOAD_DWORD
+    assert load(rsrc, 0, aux=policy).ir_value().owner.attributes["aux"] == policy
+    with pytest.warns(UserWarning, match="only encode sc0"):
+        selected = load(rsrc, 0, aux=policy, force=True)
+    assert selected.ir_value().owner.operands[-1].owner.attributes["value"].value == 1
 
 
 def test_buffer_policy_and_returning_atomic(instruction_module):

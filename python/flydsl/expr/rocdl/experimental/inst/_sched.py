@@ -64,9 +64,19 @@ def _mask(names):
     return ir.Attribute.parse(f"#rocdl.sched_group_mask<{names}>")
 
 
+def extension_intrinsic(result_type, name, operands):
+    # build_llvm.sh installs the FlyDSL extensions together. An unknown intrinsic
+    # can crash LLVM IR export on the pinned MLIR version.
+    if not hasattr(_rocdl, "fly_region_begin"):
+        raise RuntimeError(
+            f"{name} requires the FlyDSL LLVM extensions. Rebuild LLVM and FlyDSL without FLYDSL_LLVM_NO_EXT."
+        )
+    return llvm.call_intrinsic(result_type, name, operands, [], [])
+
+
 def _mark_immediate(name, number):
     # Keep distinct ranks and sites constant when MLIR merges similar branches.
-    marker = llvm.call_intrinsic(None, name, [as_ir_value(Int32(number))], [], [])
+    marker = extension_intrinsic(None, name, [as_ir_value(Int32(number))])
     marker.attributes["rocdl.inst_imm"] = ir.IntegerAttr.get(Int32.ir_type, number)
 
 
@@ -236,18 +246,17 @@ class _ActiveRegion:
 
         ops = [op.operation for op in self._block.operations]
         self._finish_block(ops[ops.index(self._entry) + 1 : ops.index(end)])
-        if not self._markers and self.priority is None:
-            self._entry.erase()
-            end.erase()
-            return
         if self.trace and self._next_site:
             self._module.attributes[_SITE_COUNT] = ir.IntegerAttr.get(Int32.ir_type, self._next_site)
 
         # A block order request anywhere in the region requires keeping the MIR markers.
-        if not self.force or self.ranked or not self._markers or not hasattr(_rocdl, "fly_region_begin"):
+        if not self.force or self.ranked:
             return
-        region_id = _next_region_id()
+        region_id = _next_region_id() if hasattr(_rocdl, "fly_region_begin") else None
         if region_id is None:
+            if not self._markers and self.priority is None:
+                self._entry.erase()
+                end.erase()
             return
         with ir.InsertionPoint(self._entry):
             _rocdl.fly_region_begin(region_id, 1, loc=capture_user_location())
@@ -341,7 +350,7 @@ def order(instr):
     if region is None:
         return
     if region.force:
-        marker = llvm.call_intrinsic(None, _MIR, [], [], [])
+        marker = extension_intrinsic(None, _MIR, [])
         region._markers[marker.operation] = instr
         return
     if instr.sched is None:

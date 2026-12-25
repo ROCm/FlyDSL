@@ -12,6 +12,7 @@ from ....numeric import Int32
 from ....typing import as_ir_value
 from ....utils.arith import constant, unwrap
 from ._core import Call, MachineForm, _bitcast, bit_width
+from ._sched import extension_intrinsic
 
 
 def _as_register(value, ty):
@@ -28,7 +29,7 @@ def _as_register(value, ty):
 
 def _as_literal(word, ty):
     imm = unwrap(constant(word, type=Int32.ir_type))
-    value = llvm.call_intrinsic(ty, "llvm.amdgcn.inst.literal", [imm], [], [])
+    value = extension_intrinsic(ty, "llvm.amdgcn.inst.literal", [imm])
     value.owner.attributes["rocdl.inst_imm"] = imm.owner.attributes["value"]
     return value
 
@@ -47,7 +48,7 @@ def _from_register(value, ty):
 def _emit(form, operands, result_type, immediates):
     types = [a.abi_type.ir_type for a in form.outputs]
     ty = llvm.StructType.get_literal(types) if len(types) > 1 else types[0] if types else None
-    result = llvm.call_intrinsic(ty, form.intrinsic, operands, [], [])
+    result = extension_intrinsic(ty, form.intrinsic, operands)
     if immediates:
         # MLIR block merging otherwise turns different immargs into a PHI.
         op = result.owner if types else result

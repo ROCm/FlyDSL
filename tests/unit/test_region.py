@@ -6,7 +6,7 @@
 import json
 import re
 import runpy
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -14,7 +14,7 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import _rocdl_ops_gen
-from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3, cdna4
+from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3
 from tools import region_check
 
 torch = pytest.importorskip("torch")
@@ -53,6 +53,23 @@ def _compile(launch):
     return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
+def _two_reads(explicit):
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        with ScheduleRegion(force=True, trace=explicit):
+            a, b = A[tid], A[tid + 64]
+            if explicit:
+                cdna3.S_WAITCNT(vmcnt=0)
+                cdna3.S_WAITCNT(lgkmcnt=0)
+            else:
+                fx.rocdl.s_waitcnt(vmcnt=0)
+                fx.rocdl.s_waitcnt(lgkmcnt=0)
+            C[tid] = a + b
+
+    return _launch(kernel)
+
+
 @pytest.mark.l1b_target_dialect
 def test_check_only_on_request(tmp_path):
     @flyc.kernel
@@ -60,24 +77,23 @@ def test_check_only_on_request(tmp_path):
         tid = fx.thread_idx.x
         buf = fx.rocdl.make_buffer_ptr(A)
         with ScheduleRegion(force=True):
-            cdna3.S_NOP(0)
             x = fx.rocdl.s_buffer_load(buf, 0)
-            y = fx.rocdl.s_buffer_load(buf, 4)
+            y = fx.rocdl.s_buffer_load(buf, 0)
             C[tid] = x + tid
             C[tid + 64] = y + 1
-            cdna3.S_NOP(1)
 
     compiled = _compile(_launch(kernel))
     assert compiled.binaries()
     assert not list(tmp_path.rglob("*.regions.json"))
     (origin,) = tmp_path.rglob("00_origin.mlir")
     saved = tmp_path / "reports"
-    assert region_check.main([str(origin.parent), "--output-dir", str(saved)]) == 0
+    assert region_check.main([str(origin.parent), "--output-dir", str(saved)]) == 1
     (path,) = saved.glob("*.regions.json")
     report = json.loads(path.read_text())
     (part,) = report["regions"]
-    assert report["status"] == part["status"] == "ok"
-    assert [i["asm"] for i in part["added_lines"] if i["origin"] == "author"] == ["s_nop 0", "s_nop 1"]
+    assert report["status"] == part["status"] == "violation"
+    assert [v["check"] for v in part["violations"]] == ["removed"]
+    assert "rocdl.ptr.s.buffer.load" in part["violations"][0]["message"]
 
 
 @pytest.mark.l1b_target_dialect
@@ -96,7 +112,7 @@ def test_unscoped_lds_load_is_reported_offline(monkeypatch, tmp_path):
         ptr = fx.inttoptr(fx.PointerType.get(fx.Int8.ir_type, fx.AddressSpace.Shared, 16), addr)
         with ScheduleRegion(force=True):
             fx.rocdl.raw_ptr_buffer_load_lds(fx.rocdl.cdna3.make_buffer_rsrc(A), ptr.llvm_ptr, 4, tid * 4, 0, 0, 0)
-            cdna4.S_BARRIER()
+            fx.gpu.barrier()
             C[tid] = a[tid + 4] + b[(tid + 1) % 64]
 
     _compile(_launch(kernel))
@@ -105,19 +121,12 @@ def test_unscoped_lds_load_is_reported_offline(monkeypatch, tmp_path):
 
 
 @pytest.mark.l1b_target_dialect
-def test_two_adjacent_waits_are_both_kept(tmp_path):
-    @flyc.kernel
-    def kernel(A: fx.Pointer, C: fx.Pointer):
-        tid = fx.thread_idx.x
-        with ScheduleRegion(force=True, trace=True):
-            a, b = A[tid], A[tid + 64]
-            cdna3.S_WAITCNT(vmcnt=0)
-            cdna3.S_WAITCNT(lgkmcnt=0)
-            C[tid] = a + b
-
-    _compile(_launch(kernel))
+@pytest.mark.parametrize("explicit", [False, True])
+def test_two_adjacent_waits_are_both_kept(tmp_path, explicit):
+    _compile(_two_reads(explicit))
     (isa,) = tmp_path.rglob("*_final_isa.s")
-    assert re.findall(r"^__flydsl_request_(\d+):", isa.read_text(), re.MULTILINE) == ["1", "2"]
+    labels = re.findall(r"^__flydsl_request_(\d+):", isa.read_text(), re.MULTILINE)
+    assert labels == (["1", "2"] if explicit else [])
     (hot,) = _report(tmp_path)["regions"]
     assert hot["status"] == "ok", hot
     assert "test_region.py:" in hot["src"]
@@ -194,14 +203,6 @@ def test_gfx950_gemm_hot_loop(monkeypatch, tmp_path):
     _check_listing(tail, False, example)
 
 
-@contextmanager
-def _gfx1250_region():
-    # Exercise the LLVM region extension directly until gfx1250 has an inst catalog.
-    _rocdl_ops_gen.fly_region_begin(1, 1)
-    yield
-    _rocdl_ops_gen.fly_region_end(1)
-
-
 @pytest.mark.l1b_target_dialect
 def test_gfx1250_lane_branch_in_manual_region(monkeypatch, tmp_path):
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx1250")
@@ -209,7 +210,7 @@ def test_gfx1250_lane_branch_in_manual_region(monkeypatch, tmp_path):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with _gfx1250_region():
+        with ScheduleRegion(force=True):
             value = A[tid]
             if tid < 16:
                 C[tid] = value + 1
@@ -259,7 +260,7 @@ def _gfx1250_gemm(mode):
         mma = fx.make_mma_atom(fx.rocdl.WMMA(16, 16, 32, fx.BFloat16, fx.Float32))
         acc = fx.make_rmem_tensor(8, fx.Float32)
         acc.store(fx.full(8, 0.0, fx.Float32))
-        with _gfx1250_region() if mode == "manual" else nullcontext():
+        with ScheduleRegion(force=True) if mode == "manual" else nullcontext():
             for step in fx.range_constexpr(2):
                 lhs = fragment(sa, step * 32)
                 rhs = fragment(sb, step * 32)

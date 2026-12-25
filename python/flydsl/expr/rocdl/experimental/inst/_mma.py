@@ -66,6 +66,7 @@ def mfma(form, op, a, c, *, b=None, packed=None, atom=False):
         form.api_name,
         normal=Ods(op, names=_MATRIX_NAMES, types=types),
         forced=Machine(form),
+        legacy_names=_MATRIX_NAMES.values(),
         args=(Arg("src0", a), Arg("src1", b), Arg("src2", c)),
         imms=(
             Imm("cbsz", Int32, 0, values=range(blocks.bit_length())),
@@ -125,6 +126,7 @@ def scale_mfma(forms, op, acc):
             types={"src0": packed, "src1": packed, "scale_src0": Int32, "scale_src1": Int32},
         ),
         forced=_MixedPrecision(forms),
+        legacy_names=(*_MATRIX_NAMES.values(), "scale_a", "scale_b"),
         args=(
             Arg("src0", data),
             Arg("src1", data),
