@@ -966,12 +966,16 @@ def gemm_a16w16_hti_gfx950_kernel(
     def store_half_tile_to_global(m_part, n_part):
         sC_base = half_c_base(m_part, n_part)
         cshuffle_r2g_x_threads = half_block_n // cshuffle_r2g_vec_size
-        cshuffle_vectors = half_block_m * half_block_n // cshuffle_r2g_vec_size
-        cshuffle_iters = (cshuffle_vectors + block_threads - 1) // block_threads
+        # The M wave groups run one barrier apart, so a group stores only the rows that its own waves wrote to LDS.
+        group_threads = block_threads // param.m_waves
+        group = tid // group_threads
+        cshuffle_vectors = half_block_m // param.m_waves * half_block_n // cshuffle_r2g_vec_size
+        cshuffle_iters = (cshuffle_vectors + group_threads - 1) // group_threads
         for i in range_constexpr(cshuffle_iters):
-            vector_idx = block_threads * i + tid
+            vector_idx = group_threads * i + tid % group_threads
             if vector_idx < cshuffle_vectors:
-                local_row = vector_idx // cshuffle_r2g_x_threads
+                group_row = vector_idx // cshuffle_r2g_x_threads
+                local_row = (group_row // param.mma_m * param.m_waves + group) * param.mma_m + group_row % param.mma_m
                 local_col = vector_idx % cshuffle_r2g_x_threads * cshuffle_r2g_vec_size
                 global_row = block_m_offset + m_part * half_block_m + local_row
                 global_col = block_n_offset + n_part * half_block_n + local_col
@@ -1154,13 +1158,16 @@ def gemm_a16w16_hti_gfx950_kernel(
         store_half_tile_to_global(1, 1)
         splitk_protocol.finish_split(split_k)
     else:
-        wait_vmcnt_and_barrier(0)
+        # Each group copies C rows that other waves of the group stored to LDS: finish those stores first.
+        rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+        rocdl.s_barrier()
         store_half_tile_to_global(0, 0)
         store_half_tile_to_global(0, 1)
         wait_vmcnt_and_barrier(0)
         store_half_tile_to_lds(1, 0, c10)
         store_half_tile_to_lds(1, 1, c11)
-        wait_vmcnt_and_barrier(0)
+        rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0)
+        rocdl.s_barrier()
         store_half_tile_to_global(1, 0)
         store_half_tile_to_global(1, 1)
 
