@@ -3,6 +3,9 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "llvm/ADT/bit.h"
+
+#include <algorithm>
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/Fly/Utils/PointerUtils.h"
@@ -28,6 +31,19 @@ TypedValue<LLVM::LLVMPointerType> applySwizzleOnPtr(OpBuilder &b, Location loc,
   Value swizzled = arith::XOrIOp::create(b, loc, ptrInt, shifted);
   return cast<TypedValue<LLVM::LLVMPointerType>>(
       LLVM::IntToPtrOp::create(b, loc, ptrTy, swizzled).getResult());
+}
+
+unsigned getLLVMAlignment(fly::PointerType ptrTy) {
+  int32_t align = ptrTy.getAlignment().getAlignment();
+  if (align <= 0)
+    return 0;
+  // AlignAttr may have odd factors. Only low zero bits below the swizzle base
+  // are guaranteed to survive the address XOR.
+  int lowZeros = llvm::countr_zero(static_cast<unsigned>(align));
+  auto swizzle = ptrTy.getSwizzle();
+  if (!swizzle.isTrivialSwizzle())
+    lowZeros = std::min(lowZeros, swizzle.getBase());
+  return 1u << lowZeros;
 }
 
 Type projectToLLVMCompatibleElemTy(Type elemTy) {

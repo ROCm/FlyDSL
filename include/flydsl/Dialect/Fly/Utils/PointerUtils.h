@@ -16,6 +16,9 @@ TypedValue<LLVM::LLVMPointerType> applySwizzleOnPtr(OpBuilder &b, Location loc,
                                                     TypedValue<LLVM::LLVMPointerType> ptr,
                                                     SwizzleAttr swizzle);
 
+/// Power-of-two byte alignment guaranteed after `applySwizzleOnPtr`.
+unsigned getLLVMAlignment(fly::PointerType ptrTy);
+
 /// Project llvm unsupported small-float element types (Float8/Float6/Float4) to integer types of
 /// the same bit-width. Non-small-float types are returned unchanged.
 Type projectToLLVMCompatibleElemTy(Type elemTy);
