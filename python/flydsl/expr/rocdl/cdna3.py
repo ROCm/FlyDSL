@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
+from ..._mlir import ir
 from ..._mlir.dialects import rocdl as mlir_rocdl
 from ..._mlir.dialects.fly import AtomicOp
+from ..._mlir.dialects.fly_rocdl import MmaOpCDNA3_SMFMACType
 from ..meta import dsl_loc_tracing
 from ..numeric import (
     BFloat16,
@@ -14,6 +16,7 @@ from ..numeric import (
     Int8,
     Int32,
     Int64,
+    Numeric,
     Uint32,
     Uint64,
 )
@@ -32,6 +35,7 @@ from .utils import _check_mfma_shape, _check_numeric_type, normalize_s_waitcnt_f
 __all__ = [
     # Atoms
     "MFMA",
+    "SMFMAC",
     "BufferCopy",
     "BufferCopy8b",
     "BufferCopy16b",
@@ -66,6 +70,12 @@ _MFMA_SHAPES = {
     (BFloat16, BFloat16): ((32, 32, 8), (16, 16, 16)),
     (Int8, Int8): ((16, 16, 32), (32, 32, 16)),
     **{(a, b): ((16, 16, 32), (32, 32, 16)) for a in _FP8 for b in _FP8},
+}
+_SMFMAC_SHAPES = {
+    (Float16, Float16): ((16, 16, 32), (32, 32, 16)),
+    (BFloat16, BFloat16): ((16, 16, 32), (32, 32, 16)),
+    (Int8, Int8): ((16, 16, 64), (32, 32, 32)),
+    **{(a, b): ((16, 16, 64), (32, 32, 32)) for a in _FP8 for b in _FP8},
 }
 
 
@@ -117,6 +127,30 @@ def MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None):
     elem_ty_b = elem_ty_ab if elem_ty_acc is None or elem_ty_b_or_acc is None else elem_ty_b_or_acc
     _check_mfma_shape("MFMA on gfx942", _MFMA_SHAPES, m, n, k, elem_ty_ab, elem_ty_b)
     return universal.MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc)
+
+
+def SMFMAC(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_b_or_acc: type[Numeric] | ir.Type | None = None,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    abid: int = 0,
+) -> MmaOpCDNA3_SMFMACType:
+    """Create a ``gfx942`` (CDNA3) 2:4 sparse SMFMAC MMA op type; see :func:`flydsl.expr.rocdl.SMFMAC`."""
+    return universal._build_smfmac_type(
+        m,
+        n,
+        k,
+        elem_ty_ab,
+        elem_ty_b_or_acc,
+        elem_ty_acc,
+        abid=abid,
+        what="SMFMAC on gfx942",
+        shapes=_SMFMAC_SHAPES,
+    )
 
 
 def s_waitcnt(vmcnt=None, lgkmcnt=None, expcnt=None):

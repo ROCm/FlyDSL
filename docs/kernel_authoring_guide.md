@@ -268,6 +268,9 @@ A_buf = rocdl.make_buffer_tensor(
 # MFMA MMA atom constructor (CDNA3/CDNA4) — returns MmaAtomCDNA3_MFMAType
 atom_type = rocdl.MFMA(m=16, n=16, k=32, elem_ty_ab=fx.Float8E4M3FNUZ)
 
+# 2:4 sparse SMFMAC MMA atom constructor (CDNA3/CDNA4) — logical SparseElem A + make_fragment_E
+sparse_atom = rocdl.SMFMAC(16, 16, 32, fx.Float16)  # or rocdl.cdna3.SMFMAC / rocdl.cdna4.SMFMAC
+
 # Buffer copy atom types
 copy_op = rocdl.BufferCopy128b()   # 128-bit buffer copy
 copy_op = rocdl.BufferCopy64b()    # 64-bit buffer copy

@@ -15,11 +15,13 @@ from ..._mlir.dialects.fly_rocdl import (
     CopyOpCDNA3BufferCopyLDSType,
     CopyOpCDNA3BufferCopyType,
     MmaOpCDNA3_MFMAType,
+    MmaOpCDNA3_SMFMACType,
     TargetAddressSpace,
 )
 from ..._mlir.extras import types as T
 from ...runtime.device import get_rocm_arch
 from ..meta import dsl_loc_tracing
+from ..numeric import Integer, Numeric
 from ..primitive import cosize, get_iter, get_layout, get_scalar, make_ptr, make_view
 from ..typing import (
     AddressSpace,
@@ -172,6 +174,103 @@ def MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None):
     else:
         ty_acc = elem_ty_acc.ir_type if hasattr(elem_ty_acc, "ir_type") else elem_ty_acc
     return MmaOpCDNA3_MFMAType.get(m, n, k, ty_a, ty_b, ty_acc)
+
+
+def _reject_unsigned_smfmac_type(ty: object) -> None:
+    if isinstance(ty, type) and issubclass(ty, Integer) and not ty.signed:
+        raise ValueError(
+            f"CDNA3/CDNA4 SMFMAC integer instructions are signed i8 -> i32; unsigned type {ty.__name__} is unsupported"
+        )
+
+
+def _coerce_smfmac_numeric_for_shape_check(ty: type[Numeric] | ir.Type) -> type[Numeric] | None:
+    if isinstance(ty, type) and issubclass(ty, Numeric):
+        return ty
+    try:
+        return Numeric.from_ir_type(ty) if isinstance(ty, ir.Type) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_smfmac_type(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_b_or_acc: type[Numeric] | ir.Type | None = None,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    abid: int = 0,
+    what: str | None = None,
+    shapes: dict | None = None,
+) -> MmaOpCDNA3_SMFMACType:
+    from .utils import _check_mfma_shape
+
+    if isinstance(abid, bool) or not isinstance(abid, int):
+        raise TypeError(f"SMFMAC abid must be an int, got {type(abid).__name__}")
+    if elem_ty_acc is None:
+        elem_ty_b, elem_ty_acc = elem_ty_ab, elem_ty_b_or_acc
+    else:
+        elem_ty_b = elem_ty_ab if elem_ty_b_or_acc is None else elem_ty_b_or_acc
+
+    _reject_unsigned_smfmac_type(elem_ty_ab)
+    _reject_unsigned_smfmac_type(elem_ty_b)
+    if elem_ty_acc is not None:
+        _reject_unsigned_smfmac_type(elem_ty_acc)
+
+    if what is not None and shapes is not None:
+        cls_a = _coerce_smfmac_numeric_for_shape_check(elem_ty_ab)
+        cls_b = _coerce_smfmac_numeric_for_shape_check(elem_ty_b)
+        if cls_a is not None and cls_b is not None:
+            _check_mfma_shape(what, shapes, m, n, k, cls_a, cls_b)
+
+    ty_a = elem_ty_ab.ir_type if hasattr(elem_ty_ab, "ir_type") else elem_ty_ab
+    ty_b = elem_ty_b.ir_type if hasattr(elem_ty_b, "ir_type") else elem_ty_b
+    if elem_ty_acc is None:
+        ty_acc = T.i32() if (isinstance(ty_a, ir.IntegerType) and ty_a.width == 8) else T.f32()
+    else:
+        ty_acc = elem_ty_acc.ir_type if hasattr(elem_ty_acc, "ir_type") else elem_ty_acc
+    return MmaOpCDNA3_SMFMACType.get(m, n, k, ty_a, ty_b, ty_acc, abid=abid)
+
+
+def SMFMAC(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_b_or_acc: type[Numeric] | ir.Type | None = None,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    abid: int = 0,
+) -> MmaOpCDNA3_SMFMACType:
+    """Create a CDNA3/CDNA4 wave64 2:4 sparse SMFMAC atom type for ``(m, n, k)`` and ``elem_ty_ab``.
+
+    Follows :func:`MFMA`'s 1/2/3-type positional convention (accumulator defaults to ``i32`` for
+    signed ``Int8`` and ``f32`` otherwise) and dispatches to :func:`flydsl.expr.rocdl.cdna3.SMFMAC`
+    on ``gfx942`` or :func:`flydsl.expr.rocdl.cdna4.SMFMAC` on ``gfx95*`` (or directly to the type
+    verifier when no target arch is active). Operand A uses ``!fly.sparse_elem<2, elem_ty_a>`` and
+    metadata E uses ``!fly.sparse_elem<8, i8>``; pass A to ``fx.gemm`` as ``[frag_a, frag_e]`` (or
+    an explicit per-lane ``i32`` selector).
+
+    Args:
+        elem_ty_ab: Physical A element type (and B in 1/2-type forms); integer forms take signed ``Int8``.
+        elem_ty_b_or_acc: Accumulator type in the 2-type form, or B element type in the 3-type form.
+        elem_ty_acc: Accumulator type in the 3-type form.
+        abid: Selector slice index within a packed 32-bit index VGPR (``0..32 // k_per_lane - 1``).
+
+    Returns:
+        The verified ``MmaOpCDNA3_SMFMACType`` for :func:`flydsl.expr.make_mma_atom`.
+    """
+    from . import cdna3, cdna4
+
+    arch = get_rocm_arch() or ""
+    if arch.startswith("gfx942"):
+        return cdna3.SMFMAC(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc, abid=abid)
+    if arch.startswith("gfx95"):
+        return cdna4.SMFMAC(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc, abid=abid)
+    if arch == "":
+        return _build_smfmac_type(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc, abid=abid)
+    raise ValueError(f"SMFMAC is not available on target arch {arch!r}; supported: gfx942 (CDNA3) and gfx95x (CDNA4).")
 
 
 def WMMA(m, n, k, elem_ty_ab, elem_ty_acc=None, **kwargs):
