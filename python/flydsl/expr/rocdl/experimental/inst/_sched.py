@@ -32,6 +32,8 @@ does not move loads across them, out of a loop or into another piece. A group ta
 the region must not hold other instructions of the same classes (``fx.copy``, ``fx.gemm``, LDS loads); see
 :class:`ScheduleRegion`.
 
+With the region extension, ``force=True`` marks straight-line instruction order in a GPU kernel.
+The optional diagnostic tool reads the markers from an IR dump. On builds without the extension,
 ``force`` replaces the groups and walls with a ``sched_barrier(0)`` between the statements of the block. While the block
 is traced, the MLIR Python bindings set the location of every op they build to the Python call stack
 (``ir.loc_tracebacks``; FlyDSL's own files are left out of it). On exit, each op belongs to the statement of the block
@@ -60,7 +62,7 @@ from ....._mlir import ir
 from ....._mlir._mlir_libs._mlir import globals as _mlir_globals
 from ....._mlir.dialects import _rocdl_ops_gen as _rocdl
 from ....._mlir.dialects import scf
-from ....meta import _FLYDSL_PKG_ROOT
+from ....meta import _FLYDSL_PKG_ROOT, capture_user_location
 from ....numeric import Int32
 from ....typing import as_ir_value
 
@@ -109,7 +111,11 @@ class ScheduleRegion:
         with ScheduleRegion(priority=1 - wave % 2, max_priority=1):  # even waves at priority 1, odd waves at 0
             ...
 
-    ``force=True`` orders the statements of the block instead: the code of a statement is issued after that of the
+    In kernels built with the LLVM region extension, ``force=True`` requests written order for memory
+    accesses, matrix operations, waits and barriers within each basic block. The compiler can still
+    optimize arithmetic and insert waits. Use ``tools/region_check.py`` on an IR dump to check the result.
+
+    Without the extension, ``force=True`` orders statements: the code of a statement is issued after that of the
     statements written before it and before that of the statements after it, everything included (DSL arithmetic,
     copies, scalar loads, ``fx.copy`` / ``fx.gemm``). Within a statement the backend orders freely, so instruction
     wrappers called in one statement keep no order among themselves. A statement is one however much it does: a call
@@ -145,7 +151,11 @@ class ScheduleRegion:
     def __enter__(self):
         if _open.get() is not None:
             raise RuntimeError("ScheduleRegion: regions do not nest")
-        region = _StatementRegion(self, sys._getframe(1)) if self.force else _ActiveRegion(self)
+        region_id = _next_region_id() if self.force and hasattr(_rocdl, "fly_region_begin") else None
+        if self.force and region_id is None:
+            region = _StatementRegion(self, sys._getframe(1))
+        else:
+            region = _ActiveRegion(self, region_id)
         region.token = _open.set(region)
         return self
 
@@ -155,16 +165,34 @@ class ScheduleRegion:
         region.close(exc_type)
 
 
+def _next_region_id():
+    """Number marked regions within the current kernel, including calls through helpers."""
+    op = ir.InsertionPoint.current.block.owner.operation
+    while op is not None and op.name != "gpu.func":
+        op = op.parent
+    if op is None:
+        return None
+    key = "fly.region_count"
+    number = 1 + (op.attributes[key].value if key in op.attributes else 0)
+    op.attributes[key] = ir.IntegerAttr.get(Int32.ir_type, number)
+    return number
+
+
 class _ActiveRegion:
     """Per-entry state, even when concurrent traces reuse a ScheduleRegion."""
 
-    def __init__(self, config):
+    def __init__(self, config, region_id=None):
+        self._region_id = region_id
         self.force = config.force
         self.priority = config.priority
         self._block = ir.InsertionPoint.current.block
         if self.priority is not None:
             _set_priority(self.priority, config.max_priority)
-        self._entry = _rocdl.SchedBarrier(_mask("none"))
+        self._entry = (
+            _rocdl.fly_region_begin(region_id, 1, loc=capture_user_location())
+            if region_id is not None
+            else _rocdl.SchedBarrier(_mask("none"))
+        )
         self._emitted = {_GROUP_BARRIER: 0, _BARRIER: 0}  # barriers the region has in the block
         self._span = None  # (block, closing wall or None) of the open span of explicit VALUs
 
@@ -173,7 +201,11 @@ class _ActiveRegion:
             if exc_type is not None:
                 return
             raise RuntimeError("ScheduleRegion: the block ends in another block than it started")
-        end = _rocdl.SchedBarrier(_mask("none"))
+        end = (
+            _rocdl.fly_region_end(self._region_id)
+            if self._region_id is not None
+            else _rocdl.SchedBarrier(_mask("none"))
+        )
         if self.priority is not None:
             _rocdl.s_setprio(0)
         if exc_type is None:
