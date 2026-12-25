@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-25T12:28:04Z",
+ "updated": "2026-12-25T14:25:33Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51799124752,
+   "pr": 1675,
+   "commit": "265efae084e38d09d38d1bee7c035fc12422a608",
+   "branch": "pr/inst-isa-first",
+   "event": "pull_request",
+   "title": "[DSL] Expose assembly-level control in experimental.inst",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51799124752",
+   "created_at": "2026-12-25T14:23:22Z",
+   "updated_at": "2026-12-25T14:23:42Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
+  {
+   "run_id": 51794938323,
+   "pr": 1675,
+   "commit": "dd4cc5faf34ef9e535c35ec7e30daa1d076a6875",
+   "branch": "pr/inst-isa-first",
+   "event": "pull_request",
+   "title": "[DSL] Expose assembly-level control in experimental.inst",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51794938323",
+   "created_at": "2026-12-25T13:49:18Z",
+   "updated_at": "2026-12-25T14:23:31Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 51760231526,
    "pr": 1673,
@@ -1993,64 +2023,6 @@
      "started_at": "2026-12-22T11:55:45Z",
      "completed_at": "2026-12-22T12:56:17Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51045011388/job/157622949788"
-    }
-   ]
-  },
-  {
-   "run_id": 51044834398,
-   "pr": null,
-   "commit": "2bcedaba6caedc71e9df8a52f2376fa04ced0300",
-   "branch": "main",
-   "event": "push",
-   "title": "[DSL] Add a deprecated decorator and report warnings at user source l\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51044834398",
-   "created_at": "2026-12-22T11:22:51Z",
-   "updated_at": "2026-12-22T11:24:20Z",
-   "actor": "sjfeng1999",
-   "jobs": []
-  },
-  {
-   "run_id": 51043135570,
-   "pr": null,
-   "commit": "8ede94d698062845728e49e5080097b2d156d009",
-   "branch": "tools-kperf",
-   "event": "pull_request",
-   "title": "[Feature] Add kperf: GPU kernel ATT trace and performance report tool",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51043135570",
-   "created_at": "2026-12-22T11:14:08Z",
-   "updated_at": "2026-12-22T12:07:15Z",
-   "actor": "xudoyuan",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-22T11:50:52Z",
-     "completed_at": "2026-12-22T12:07:08Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51043135570/job/157605521481"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T11:28:48Z",
-     "completed_at": "2026-12-22T11:56:15Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51043135570/job/157605521511"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T11:28:37Z",
-     "completed_at": "2026-12-22T11:38:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51043135570/job/157605521636"
     }
    ]
   }
