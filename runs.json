@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-25T09:01:02Z",
+ "updated": "2026-12-25T09:24:56Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51760231526,
+   "pr": 1673,
+   "commit": "0ea24b1ac1a2cbf434377b50541f60817623cfc0",
+   "branch": "fix/universal-copy-alignment",
+   "event": "pull_request",
+   "title": "[Bugfix][Dialect] Preserve alignment in UniversalCopy SSA lowering",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526",
+   "created_at": "2026-12-25T09:06:42Z",
+   "updated_at": "2026-12-25T09:06:42Z",
+   "actor": "Peter9606",
+   "jobs": []
+  },
   {
    "run_id": 51753458472,
    "pr": 1600,
@@ -10,20 +25,20 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51753458472",
    "created_at": "2026-12-25T08:13:59Z",
-   "updated_at": "2026-12-25T08:50:10Z",
+   "updated_at": "2026-12-25T09:00:31Z",
    "actor": "sjfeng1999",
    "jobs": [
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-25T08:50:20Z",
-     "completed_at": null,
+     "completed_at": "2026-12-25T09:00:04Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51753458472/job/160006662629"
     },
     {
@@ -2033,42 +2048,6 @@
      "started_at": "2026-12-22T11:28:37Z",
      "completed_at": "2026-12-22T11:38:37Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51043135570/job/157605521636"
-    }
-   ]
-  },
-  {
-   "run_id": 51031040110,
-   "pr": 1644,
-   "commit": "f3d7477ef53f3c5975eb517e9b1fb12dfc2e5810",
-   "branch": "rdna3-gemm-dtype",
-   "event": "pull_request",
-   "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110",
-   "created_at": "2026-12-22T10:12:37Z",
-   "updated_at": "2026-12-22T11:47:18Z",
-   "actor": "menglcai-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T11:19:19Z",
-     "completed_at": "2026-12-22T11:47:17Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110/job/157575755235",
-     "machine": "smci355-ccs-aus-m12-21",
-     "host_model": "MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-22T10:43:46Z",
-     "completed_at": "2026-12-22T11:24:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51031040110/job/157575755339"
     }
    ]
   }
