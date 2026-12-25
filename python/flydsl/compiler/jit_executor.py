@@ -14,6 +14,7 @@ from typing import Callable, Dict, List, Optional
 
 from .._mlir import ir
 from .._mlir.execution_engine import ExecutionEngine
+from ..utils import env
 
 _GPU_MODULE_INIT = "flydsl_gpu_module_init"
 _GPU_MODULE_LOAD_TO_DEVICE = "flydsl_gpu_module_load_to_device"
@@ -76,6 +77,8 @@ def _resolve_runtime_libs(backend: Optional[str] = None) -> List[str]:
         from ..runtime.device_runtime.rocm import _preload_runtime_libs
 
         _preload_runtime_libs(libs)
+    if env.runtime.line_buffered_stdout:
+        ctypes.CDLL(str(libs[0])).mgpuSetStdoutLineBuffered()
     return [str(p) for p in libs]
 
 

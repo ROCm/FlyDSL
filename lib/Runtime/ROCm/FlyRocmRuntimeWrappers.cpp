@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include <cassert>
+#include <cstdio>
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
@@ -23,6 +24,18 @@
 #include "mlir/ExecutionEngine/CRunnerUtils.h"
 
 thread_local static int32_t defaultDevice = 0;
+
+// Opt-in through FLYDSL_RUNTIME_LINE_BUFFERED_STDOUT. The HIP runtime writes device printf
+// (gpu.printf) output to the C stdout stream. That stream is fully buffered when stdout is a pipe
+// or a file (Jupyter, redirected logs), so the output stays in the buffer until the process exits.
+// With line buffering each line is written out as soon as the runtime prints it.
+extern "C" void mgpuSetStdoutLineBuffered() {
+#ifndef _WIN32
+  // The MSVC CRT has no line-buffered mode. The C standard leaves setvbuf on a stream that was
+  // already written to undefined; glibc accepts it.
+  setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
+}
 
 extern "C" hipModule_t mgpuModuleLoad(void *data, size_t /*gpuBlobSize*/) {
   hipModule_t module = nullptr;
