@@ -1314,6 +1314,15 @@ bool hasNoFlyTypes(Operation *op) {
 // The hints take 32-, 64-, 128-, 256- and 512-bit values, so the slice is
 // hinted as 32-bit words, in chunks of those sizes.
 class RegisterValueLowering : public OpConversionPattern<RegisterValueOp> {
+  static bool isInstResult(Value value) {
+    Operation *def = value.getDefiningOp();
+    while (isa_and_nonnull<LLVM::BitcastOp, LLVM::TruncOp, LLVM::ExtractValueOp, vector::BitCastOp,
+                           arith::BitcastOp>(def))
+      def = def->getOperand(0).getDefiningOp();
+    auto call = dyn_cast_if_present<LLVM::CallIntrinsicOp>(def);
+    return call && call.getIntrin().starts_with("llvm.amdgcn.inst.");
+  }
+
 public:
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(RegisterValueOp op, OpAdaptor adaptor,
@@ -1349,13 +1358,21 @@ public:
     auto bitcast = [&](Value v, Type to) -> Value {
       return v.getType() == to ? v : LLVM::BitcastOp::create(rewriter, loc, to, v);
     };
+    const bool keepPlacement = isInstResult(op.getValue());
     auto hint = [&](Value v, int64_t regnum) -> Value {
       auto attr = rewriter.getI32IntegerAttr(regnum);
+      Value pinned;
       if (name == "VGPR_32")
-        return ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
-      if (name == "SGPR_32")
-        return ROCDL::ScheduleSGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
-      return ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+        pinned = ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      else if (name == "SGPR_32")
+        pinned = ROCDL::ScheduleSGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      else
+        pinned = ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      // The ordered instruction survives an unused result, but its pure
+      // placement hint would disappear before instruction selection.
+      if (keepPlacement)
+        LLVM::FakeUseOp::create(rewriter, loc, ValueRange{pinned});
+      return pinned;
     };
 
     Value words = bitcast(value, count == 1 ? i32 : VectorType::get({count}, i32));

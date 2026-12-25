@@ -1,0 +1,400 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -2247,6 +2247,7 @@
+         ClangBuiltin<"__builtin_amdgcn_raw_ptr_buffer_load_lds">;
+   def int_amdgcn_raw_ptr_buffer_load_async_lds : AMDGPURawPtrBufferLoadLDS,
+         ClangBuiltin<"__builtin_amdgcn_raw_ptr_buffer_load_async_lds">;
++  def int_amdgcn_inst_raw_ptr_buffer_load_async_lds : AMDGPURawPtrBufferLoadLDS;
+ } // End TargetFeatures = "vmem-to-lds-load-insts"
+
+
+@@ -3048,6 +3049,7 @@
+           "", [SDNPMemOperand]>;
+ def int_amdgcn_global_load_lds : AMDGPUGlobalLoadLDS, ClangBuiltin<"__builtin_amdgcn_global_load_lds">;
+ def int_amdgcn_global_load_async_lds : AMDGPUGlobalLoadLDS, ClangBuiltin<"__builtin_amdgcn_global_load_async_lds">;
++def int_amdgcn_inst_global_load_async_lds : AMDGPUGlobalLoadLDS;
+
+ // This is IntrHasSideEffects because it reads from a volatile hardware register.
+ let TargetFeatures = "pops-exiting-wave-id" in
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+@@ -2424,6 +2424,7 @@
+   case Intrinsic::amdgcn_raw_buffer_load_lds:
+   case Intrinsic::amdgcn_raw_buffer_load_async_lds:
+   case Intrinsic::amdgcn_raw_ptr_buffer_load_lds:
++  case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_struct_buffer_load_lds:
+   case Intrinsic::amdgcn_struct_buffer_load_async_lds:
+@@ -2437,6 +2438,7 @@
+   case Intrinsic::amdgcn_load_to_lds:
+   case Intrinsic::amdgcn_load_async_to_lds:
+   case Intrinsic::amdgcn_global_load_lds:
++  case Intrinsic::amdgcn_inst_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_lds:
+     return selectGlobalLoadLds(I);
+   case Intrinsic::amdgcn_tensor_load_to_lds:
+@@ -3551,10 +3553,12 @@
+ static bool isAsyncLDSDMA(Intrinsic::ID Intr) {
+   switch (Intr) {
+   case Intrinsic::amdgcn_raw_buffer_load_async_lds:
++  case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_struct_buffer_load_async_lds:
+   case Intrinsic::amdgcn_struct_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_load_async_to_lds:
++  case Intrinsic::amdgcn_inst_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_lds:
+     return true;
+   }
+@@ -3658,27 +3662,31 @@
+           : 0); // swz
+   MIB.addImm(isAsyncLDSDMA(IntrinsicID));
+
+-  MachineMemOperand *LoadMMO = *MI.memoperands_begin();
+-  // Don't set the offset value here because the pointer points to the base of
+-  // the buffer.
+-  MachinePointerInfo LoadPtrI = LoadMMO->getPointerInfo();
+-
+-  MachinePointerInfo StorePtrI = LoadPtrI;
+-  LoadPtrI.V = PoisonValue::get(PointerType::get(MF->getFunction().getContext(),
+-                                                 AMDGPUAS::BUFFER_RESOURCE));
+-  LoadPtrI.AddrSpace = AMDGPUAS::BUFFER_RESOURCE;
+-  StorePtrI.AddrSpace = AMDGPUAS::LOCAL_ADDRESS;
+-
+-  auto F = LoadMMO->getFlags() &
+-           ~(MachineMemOperand::MOStore | MachineMemOperand::MOLoad);
+-  LoadMMO = MF->getMachineMemOperand(LoadPtrI, F | MachineMemOperand::MOLoad,
+-                                     Size, LoadMMO->getBaseAlign());
+-
+-  MachineMemOperand *StoreMMO =
+-      MF->getMachineMemOperand(StorePtrI, F | MachineMemOperand::MOStore,
+-                               sizeof(int32_t), LoadMMO->getBaseAlign());
+-
+-  MIB.setMemRefs({LoadMMO, StoreMMO});
++  if (IntrinsicID == Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds) {
++    MIB.cloneMemRefs(MI);
++  } else {
++    MachineMemOperand *LoadMMO = *MI.memoperands_begin();
++    // Don't set the offset value here because the pointer points to the base of
++    // the buffer.
++    MachinePointerInfo LoadPtrI = LoadMMO->getPointerInfo();
++
++    MachinePointerInfo StorePtrI = LoadPtrI;
++    LoadPtrI.V = PoisonValue::get(PointerType::get(MF->getFunction().getContext(),
++                                                   AMDGPUAS::BUFFER_RESOURCE));
++    LoadPtrI.AddrSpace = AMDGPUAS::BUFFER_RESOURCE;
++    StorePtrI.AddrSpace = AMDGPUAS::LOCAL_ADDRESS;
++
++    auto F = LoadMMO->getFlags() &
++             ~(MachineMemOperand::MOStore | MachineMemOperand::MOLoad);
++    LoadMMO = MF->getMachineMemOperand(LoadPtrI, F | MachineMemOperand::MOLoad,
++                                       Size, LoadMMO->getBaseAlign());
++
++    MachineMemOperand *StoreMMO =
++        MF->getMachineMemOperand(StorePtrI, F | MachineMemOperand::MOStore,
++                                 sizeof(int32_t), LoadMMO->getBaseAlign());
++
++    MIB.setMemRefs({LoadMMO, StoreMMO});
++  }
+
+   MI.eraseFromParent();
+   constrainSelectedInstRegOperands(*MIB, TII, TRI, RBI);
+@@ -3853,23 +3861,27 @@
+   MIB.addImm(Aux & ~AMDGPU::CPol::VIRTUAL_BITS); // cpol
+   MIB.addImm(isAsyncLDSDMA(IntrinsicID));
+
+-  MachineMemOperand *LoadMMO = *MI.memoperands_begin();
+-  MachinePointerInfo LoadPtrI = LoadMMO->getPointerInfo();
+-  LoadPtrI.Offset = MI.getOperand(4).getImm();
+-  MachinePointerInfo StorePtrI = LoadPtrI;
+-  LoadPtrI.V = PoisonValue::get(PointerType::get(MF->getFunction().getContext(),
+-                                                 AMDGPUAS::GLOBAL_ADDRESS));
+-  LoadPtrI.AddrSpace = AMDGPUAS::GLOBAL_ADDRESS;
+-  StorePtrI.AddrSpace = AMDGPUAS::LOCAL_ADDRESS;
+-  auto F = LoadMMO->getFlags() &
+-           ~(MachineMemOperand::MOStore | MachineMemOperand::MOLoad);
+-  LoadMMO = MF->getMachineMemOperand(LoadPtrI, F | MachineMemOperand::MOLoad,
+-                                     Size, LoadMMO->getBaseAlign());
+-  MachineMemOperand *StoreMMO =
+-      MF->getMachineMemOperand(StorePtrI, F | MachineMemOperand::MOStore,
+-                               sizeof(int32_t), Align(4));
+-
+-  MIB.setMemRefs({LoadMMO, StoreMMO});
++  if (IntrinsicID == Intrinsic::amdgcn_inst_global_load_async_lds) {
++    MIB.cloneMemRefs(MI);
++  } else {
++    MachineMemOperand *LoadMMO = *MI.memoperands_begin();
++    MachinePointerInfo LoadPtrI = LoadMMO->getPointerInfo();
++    LoadPtrI.Offset = MI.getOperand(4).getImm();
++    MachinePointerInfo StorePtrI = LoadPtrI;
++    LoadPtrI.V = PoisonValue::get(PointerType::get(MF->getFunction().getContext(),
++                                                   AMDGPUAS::GLOBAL_ADDRESS));
++    LoadPtrI.AddrSpace = AMDGPUAS::GLOBAL_ADDRESS;
++    StorePtrI.AddrSpace = AMDGPUAS::LOCAL_ADDRESS;
++    auto F = LoadMMO->getFlags() &
++             ~(MachineMemOperand::MOStore | MachineMemOperand::MOLoad);
++    LoadMMO = MF->getMachineMemOperand(LoadPtrI, F | MachineMemOperand::MOLoad,
++                                       Size, LoadMMO->getBaseAlign());
++    MachineMemOperand *StoreMMO =
++        MF->getMachineMemOperand(StorePtrI, F | MachineMemOperand::MOStore,
++                                 sizeof(int32_t), Align(4));
++
++    MIB.setMemRefs({LoadMMO, StoreMMO});
++  }
+
+   MI.eraseFromParent();
+   constrainSelectedInstRegOperands(*MIB, TII, TRI, RBI);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -2438,7 +2438,8 @@
+   addRulesForIOpcs({amdgcn_raw_ptr_buffer_load_lds})
+       .Any({{_}, {{}, {IntrId, SgprP8, SgprP3, Imm, Vgpr32, Sgpr32}}});
+
+-  addRulesForIOpcs({amdgcn_raw_ptr_buffer_load_async_lds})
++  addRulesForIOpcs({amdgcn_raw_ptr_buffer_load_async_lds,
++                    amdgcn_inst_raw_ptr_buffer_load_async_lds})
+       .Any({{}, {{}, {IntrId, SgprP8, SgprB32_M0, Imm, VgprB32, SgprB32}}});
+
+   addRulesForIOpcs({amdgcn_struct_ptr_buffer_load_async_lds})
+@@ -2462,7 +2463,8 @@
+                     amdgcn_global_store_async_from_lds_b128})
+       .Any({{}, {{}, {IntrId, VgprP1, VgprP3}}});
+
+-  addRulesForIOpcs({amdgcn_global_load_async_lds})
++  addRulesForIOpcs({amdgcn_global_load_async_lds,
++                    amdgcn_inst_global_load_async_lds})
+       .Any({{}, {{}, {IntrId, VgprP1, SgprB32_M0}}});
+
+   addRulesForIOpcs({amdgcn_tensor_load_to_lds, amdgcn_tensor_store_from_lds})
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegisterBankInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegisterBankInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegisterBankInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegisterBankInfo.cpp
+@@ -3319,6 +3319,7 @@
+     case Intrinsic::amdgcn_raw_buffer_load_lds:
+     case Intrinsic::amdgcn_raw_buffer_load_async_lds:
+     case Intrinsic::amdgcn_raw_ptr_buffer_load_lds:
++    case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+     case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds: {
+       applyDefaultMapping(OpdMapper);
+       constrainOpWithReadfirstlane(B, MI, 1); // rsrc
+@@ -3347,6 +3348,7 @@
+     case Intrinsic::amdgcn_load_to_lds:
+     case Intrinsic::amdgcn_load_async_to_lds:
+     case Intrinsic::amdgcn_global_load_lds:
++    case Intrinsic::amdgcn_inst_global_load_async_lds:
+     case Intrinsic::amdgcn_global_load_async_lds: {
+       applyDefaultMapping(OpdMapper);
+       constrainOpWithReadfirstlane(B, MI, 2);
+@@ -5506,6 +5508,7 @@
+     case Intrinsic::amdgcn_raw_buffer_load_lds:
+     case Intrinsic::amdgcn_raw_buffer_load_async_lds:
+     case Intrinsic::amdgcn_raw_ptr_buffer_load_lds:
++    case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+     case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds: {
+       OpdsMapping[1] = getSGPROpMapping(MI.getOperand(1).getReg(), MRI, *TRI);
+       OpdsMapping[2] = getSGPROpMapping(MI.getOperand(2).getReg(), MRI, *TRI);
+@@ -5623,6 +5626,7 @@
+     case Intrinsic::amdgcn_load_to_lds:
+     case Intrinsic::amdgcn_load_async_to_lds:
+     case Intrinsic::amdgcn_global_load_lds:
++    case Intrinsic::amdgcn_inst_global_load_async_lds:
+     case Intrinsic::amdgcn_global_load_async_lds: {
+       OpdsMapping[1] = getVGPROpMapping(MI.getOperand(1).getReg(), MRI, *TRI);
+       // LDS address goes into M0 (SGPR).
+diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
+--- a/llvm/lib/Target/AMDGPU/InstISA.td
++++ b/llvm/lib/Target/AMDGPU/InstISA.td
+@@ -13,6 +13,8 @@
+
+ foreach intr = AMDGPUInstIntrinsics in
+   def : InstIntrinsic<intr, intr.UsesAGPR>;
++def : InstIntrinsic<int_amdgcn_inst_global_load_async_lds>;
++def : InstIntrinsic<int_amdgcn_inst_raw_ptr_buffer_load_async_lds>;
+
+ def InstIntrinsicTable : GenericTable {
+   let FilterClass = "InstIntrinsic";
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -61,6 +61,10 @@
+ #define DEBUG_TYPE "si-lower"
+
+ STATISTIC(NumTailCalls, "Number of tail calls");
++
++static cl::opt<bool> DisableInstDMA(
++    "amdgpu-disable-inst-dma", cl::Hidden, cl::init(false),
++    cl::desc("Reject explicit FlyDSL LDS transfers"));
+
+ static cl::opt<bool> DisableSchedMIR(
+     "amdgpu-disable-sched-mir", cl::Hidden, cl::init(false),
+@@ -1495,6 +1499,20 @@
+     Flags |= MachineMemOperand::MONonTemporal;
+   Flags |= getTargetMMOFlags(CI);
+
++  // DMA addresses in LDS advance by one or four dwords per lane even
++  // when the source access is narrower. Include the inter-lane padding.
++  auto LDSStoreVT = [&](unsigned Width) {
++    unsigned Stride = Width;
++    if (IntrID == Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds ||
++        IntrID == Intrinsic::amdgcn_inst_global_load_async_lds) {
++      if (DisableInstDMA || !AMDGPU::isInstISAEnabled())
++        CI.getContext().emitError("Explicit FlyDSL LDS transfer disabled");
++      Stride = Width <= 4 ? 4 : 16;
++    }
++    return EVT::getIntegerVT(CI.getContext(),
++                             Stride * 8 * Subtarget->getWavefrontSize());
++  };
++
+   if (const auto *Inst = AMDGPU::lookupInstMemory(IntrID)) {
+     IntrinsicInfo Info;
+     Info.opc = CI.getType()->isVoidTy() ? ISD::INTRINSIC_VOID
+@@ -1629,6 +1647,7 @@
+       case Intrinsic::amdgcn_raw_buffer_load_lds:
+       case Intrinsic::amdgcn_raw_buffer_load_async_lds:
+       case Intrinsic::amdgcn_raw_ptr_buffer_load_lds:
++      case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+       case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds:
+       case Intrinsic::amdgcn_struct_buffer_load_lds:
+       case Intrinsic::amdgcn_struct_buffer_load_async_lds:
+@@ -1646,8 +1665,7 @@
+         // Entry 1: Store to LDS.
+         // Instruction offset is applied, and an additional per-lane offset
+         // which we simulate using a larger memory type.
+-        Info.memVT = EVT::getIntegerVT(
+-            CI.getContext(), Width * 8 * Subtarget->getWavefrontSize());
++        Info.memVT = LDSStoreVT(Width);
+         Info.ptrVal = CI.getArgOperand(1); // LDS destination pointer
+         Info.offset = cast<ConstantInt>(CI.getArgOperand(CI.arg_size() - 2))
+                           ->getZExtValue();
+@@ -1918,6 +1936,7 @@
+   case Intrinsic::amdgcn_load_to_lds:
+   case Intrinsic::amdgcn_load_async_to_lds:
+   case Intrinsic::amdgcn_global_load_lds:
++  case Intrinsic::amdgcn_inst_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_lds: {
+     unsigned Width = cast<ConstantInt>(CI.getArgOperand(2))->getZExtValue();
+     auto *Aux = cast<ConstantInt>(CI.getArgOperand(CI.arg_size() - 1));
+@@ -1936,8 +1955,7 @@
+     // Entry 1: Store to LDS.
+     // Same offset from the instruction, but an additional per-lane offset is
+     // added. Represent that using a wider memory type.
+-    Info.memVT = EVT::getIntegerVT(CI.getContext(),
+-                                   Width * 8 * Subtarget->getWavefrontSize());
++    Info.memVT = LDSStoreVT(Width);
+     Info.ptrVal = CI.getArgOperand(1); // LDS destination pointer
+     Info.flags = Flags | MachineMemOperand::MOStore;
+     Infos.push_back(Info);
+@@ -2022,6 +2040,7 @@
+   case Intrinsic::amdgcn_load_to_lds:
+   case Intrinsic::amdgcn_load_async_to_lds:
+   case Intrinsic::amdgcn_global_load_lds:
++  case Intrinsic::amdgcn_inst_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_to_lds_b8:
+   case Intrinsic::amdgcn_global_load_async_to_lds_b32:
+@@ -12724,10 +12743,12 @@
+ static bool isAsyncLDSDMA(Intrinsic::ID Intr) {
+   switch (Intr) {
+   case Intrinsic::amdgcn_raw_buffer_load_async_lds:
++  case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_struct_buffer_load_async_lds:
+   case Intrinsic::amdgcn_struct_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_load_async_to_lds:
++  case Intrinsic::amdgcn_inst_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_lds:
+     return true;
+   }
+@@ -12949,6 +12970,7 @@
+   case Intrinsic::amdgcn_raw_buffer_load_lds:
+   case Intrinsic::amdgcn_raw_buffer_load_async_lds:
+   case Intrinsic::amdgcn_raw_ptr_buffer_load_lds:
++  case Intrinsic::amdgcn_inst_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_raw_ptr_buffer_load_async_lds:
+   case Intrinsic::amdgcn_struct_buffer_load_lds:
+   case Intrinsic::amdgcn_struct_buffer_load_async_lds:
+@@ -13048,6 +13070,7 @@
+   case Intrinsic::amdgcn_load_to_lds:
+   case Intrinsic::amdgcn_load_async_to_lds:
+   case Intrinsic::amdgcn_global_load_lds:
++  case Intrinsic::amdgcn_inst_global_load_async_lds:
+   case Intrinsic::amdgcn_global_load_async_lds: {
+     if (!Subtarget->hasVMemToLDSLoad())
+       return SDValue();
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-dma-inline.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-dma-inline.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-dma-inline.ll
+@@ -0,0 +1,15 @@
++; RUN: opt -S -passes='default<O2>' -mcpu=gfx950 %s -o %t
++; RUN: llc -mcpu=gfx950 -global-isel=0 -verify-machineinstrs -stop-after=finalize-isel %t -o - | FileCheck %s
++; RUN: llc -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -stop-after=finalize-isel %t -o - | FileCheck %s
++; CHECK: BUFFER_LOAD_UBYTE_LDS_OFFEN {{.*}}store (s2048)
++target triple = "amdgpu9.50-amd-amdhsa"
++define internal void @inner(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 %voff, i32 %soff) alwaysinline {
++  call void @llvm.amdgcn.inst.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 1, i32 %voff, i32 %soff, i32 0, i32 0)
++  call void @llvm.amdgcn.asyncmark()
++  call void @llvm.amdgcn.wait.asyncmark(i16 0)
++  ret void
++}
++define amdgpu_kernel void @outer(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 %voff, i32 %soff) {
++  call void @inner(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 %voff, i32 %soff)
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-dma.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-dma.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-dma.ll
+@@ -0,0 +1,48 @@
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs -stop-after=finalize-isel < %s | FileCheck %s --check-prefixes=CHECK,DAG
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -stop-after=finalize-isel < %s | FileCheck %s --check-prefixes=CHECK,GI
++
++; RUN: not llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -amdgpu-disable-inst-dma %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF
++; OFF: error: Explicit FlyDSL LDS transfer disabled
++
++; The same unmarked DMA in this module keeps the native memory description.
++; CHECK-LABEL: name: ordinary_dma
++; DAG: BUFFER_LOAD_UBYTE_LDS_OFFEN {{.*}}store (s512)
++; GI: BUFFER_LOAD_UBYTE_LDS_OFFEN {{.*}}store (s32)
++define amdgpu_kernel void @ordinary_dma(ptr addrspace(1) %base, ptr addrspace(3) %lds, i32 %off) {
++  %res = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i32(ptr addrspace(1) %base, i16 0, i32 65536, i32 159744)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 1, i32 %off, i32 0, i32 16, i32 0)
++  ret void
++}
++
++; Narrow loads still write to dword-spaced lanes across the LDS range.
++; CHECK-LABEL: name: dma
++; CHECK: $m0 = COPY
++; CHECK: BUFFER_LOAD_UBYTE_LDS_OFFEN {{.*}}implicit $m0 {{.*}}load ({{[si]}}8) from %ir.res{{.*}}addrspace 8){{.*}}store (s2048) into %ir.{{[^,]+}} + 16{{.*}}addrspace 3)
++; CHECK: $m0 = COPY
++; CHECK: GLOBAL_LOAD_LDS_USHORT_SADDR {{.*}}implicit $m0{{.*}}load ({{[si]}}16) from %ir.addr + 32{{.*}}addrspace 1){{.*}}store (s2048) into %ir.{{[^,]+}} + 32{{.*}}addrspace 3)
++; DAG: BUFFER_LOAD_UBYTE_LDS_OFFEN {{.*}}store (s512)
++; GI: BUFFER_LOAD_UBYTE_LDS_OFFEN {{.*}}store (s32)
++; CHECK: ASYNCMARK
++; CHECK: WAIT_ASYNCMARK 0
++define amdgpu_kernel void @dma(ptr addrspace(1) %base, ptr addrspace(3) %lds) {
++  %res = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i32(ptr addrspace(1) %base, i16 0, i32 65536, i32 159744)
++  %lane = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %lane, 2
++  %index = zext i32 %off to i64
++  %addr = getelementptr i8, ptr addrspace(1) %base, i64 %index
++  call void @llvm.amdgcn.inst.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 1, i32 %off, i32 0, i32 16, i32 0)
++  call void @llvm.amdgcn.inst.global.load.async.lds(ptr addrspace(1) %addr, ptr addrspace(3) %lds, i32 2, i32 32, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 1, i32 %off, i32 0, i32 64, i32 0)
++  call void @llvm.amdgcn.asyncmark()
++  call void @llvm.amdgcn.wait.asyncmark(i16 0)
++  ret void
++}
++
++; A p8 kernel argument is loaded as four words. Recombining them must
++; not introduce a G_BITCAST from a vector to a pointer.
++; CHECK-LABEL: name: direct_resource
++; CHECK: BUFFER_LOAD_DWORD_LDS_OFFEN {{.*}}implicit $m0
++define amdgpu_kernel void @direct_resource(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 %voff, i32 %soff) {
++  call void @llvm.amdgcn.inst.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %res, ptr addrspace(3) %lds, i32 4, i32 %voff, i32 %soff, i32 0, i32 0)
++  ret void
++}

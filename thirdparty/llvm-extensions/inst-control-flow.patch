@@ -1,0 +1,375 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -430,6 +430,13 @@
+ defset list<AMDGPUInstIntrinsic> AMDGPUInstIntrinsics = {
+   include "llvm/IR/IntrinsicsAMDGPUInst.td"
+ }
++
++class AMDGPUInstMarker :
++  Intrinsic<[], [llvm_i32_ty],
++            [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects,
++             IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
++
++def int_amdgcn_inst_block_order : AMDGPUInstMarker;
+
+ // Preserve the literal request with its consumer. GVN can otherwise replace
+ // equal literals on different paths by a PHI, which has no literal encoding.
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -1837,6 +1837,7 @@
+                     amdgcn_sched_barrier,
+                     amdgcn_sched_group_barrier,
+                     amdgcn_sched_mir,
++                    amdgcn_inst_block_order,
+                     amdgcn_unreachable,
+                     amdgcn_wait_asyncmark,
+                     amdgcn_wave_barrier})
+diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
+--- a/llvm/lib/Target/AMDGPU/InstISA.td
++++ b/llvm/lib/Target/AMDGPU/InstISA.td
+@@ -24,6 +24,21 @@
+   let PrimaryKeyName = "lookupInstIntrinsic";
+   let PrimaryKeyEarlyOut = 1;
+ }
++
++class InstMarker<Intrinsic intr> : SPseudoInstSI<(outs), (ins i32imm:$site),
++                                                [(intr (i32 timm:$site))]> {
++  let SchedRW = [];
++  let hasNoSchedulingInfo = 1;
++  let hasSideEffects = 1;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let isConvergent = 1;
++  let FixedSize = 1;
++  let Size = 0;
++  let isMeta = 1;
++}
++
++def INST_BLOCK_ORDER : InstMarker<int_amdgcn_inst_block_order>;
+
+ class InstLiteral<RegisterClass rc> :
+     SPseudoInstSI<(outs rc:$dst), (ins i32imm:$word)> {
+diff --git a/llvm/lib/Target/AMDGPU/SIAnnotateControlFlow.cpp b/llvm/lib/Target/AMDGPU/SIAnnotateControlFlow.cpp
+--- a/llvm/lib/Target/AMDGPU/SIAnnotateControlFlow.cpp
++++ b/llvm/lib/Target/AMDGPU/SIAnnotateControlFlow.cpp
+@@ -12,8 +12,10 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "AMDGPU.h"
++#include "SIInstrInfo.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
++#include "llvm/Analysis/DomTreeUpdater.h"
+ #include "llvm/Analysis/LoopInfo.h"
+ #include "llvm/Analysis/UniformityAnalysis.h"
+ #include "llvm/CodeGen/MachineDominators.h"
+@@ -22,6 +24,7 @@
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/Dominators.h"
+ #include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/IntrinsicInst.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/InitializePasses.h"
+ #include "llvm/Target/TargetMachine.h"
+@@ -338,6 +341,65 @@
+   return true;
+ }
+
++// UnifyLoopExits can keep both sets of explicitly placed accumulators live
++// through one guard. After uniform control flow has been annotated, thread
++// constant guard inputs back to the corresponding exits of a scheduled loop.
++static bool threadScheduledExits(Loop &L, DominatorTree &DT) {
++  BasicBlock *Hub = L.getUniqueExitBlock();
++  if (!Hub || Hub->hasAddressTaken())
++    return false;
++  auto *Br = dyn_cast<CondBrInst>(Hub->getTerminator());
++  if (!Br || Br->getIterator() != Hub->getFirstNonPHIIt() ||
++      !Br->hasMetadata("amdgpu.uniform"))
++    return false;
++  auto *Flag = dyn_cast<PHINode>(Br->getCondition());
++  if (!Flag || Flag->getParent() != Hub || Flag->getNumIncomingValues() != 2 ||
++      !Flag->hasOneUse())
++    return false;
++  BasicBlock *Pred[2] = {};
++  for (unsigned I : {0u, 1u}) {
++    auto *Bit = dyn_cast<ConstantInt>(Flag->getIncomingValue(I));
++    BasicBlock *From = Flag->getIncomingBlock(I);
++    if (!Bit || !L.contains(From) ||
++        !From->getTerminator()->hasMetadata("amdgpu.uniform") ||
++        !llvm::any_of(*From, [](Instruction &Inst) {
++          auto *II = dyn_cast<IntrinsicInst>(&Inst);
++          return II && II->getIntrinsicID() == Intrinsic::amdgcn_sched_mir;
++        }))
++      return false;
++    Pred[Bit->isZero()] = From;
++    BasicBlock *Dest = Br->getSuccessor(I);
++    if (Dest->getSinglePredecessor() != Hub || !Dest->phis().empty())
++      return false;
++  }
++  if (!Pred[0] || !Pred[1] || Pred[0] == Pred[1])
++    return false;
++
++  SmallVector<std::pair<Use *, Value *>> Updates;
++  for (PHINode &Phi : Hub->phis()) {
++    if (&Phi == Flag)
++      continue;
++    for (Use &U : Phi.uses()) {
++      unsigned I =
++          DT.dominates(BasicBlockEdge(Hub, Br->getSuccessor(0)), U) ? 0 : 1;
++      if (I && !DT.dominates(BasicBlockEdge(Hub, Br->getSuccessor(1)), U))
++        return false;
++      Updates.emplace_back(&U, Phi.getIncomingValueForBlock(Pred[I]));
++    }
++  }
++  for (auto [U, V] : Updates)
++    U->set(V);
++  DomTreeUpdater DTU(DT, DomTreeUpdater::UpdateStrategy::Eager);
++  for (unsigned I : {0u, 1u}) {
++    BasicBlock *Dest = Br->getSuccessor(I);
++    Pred[I]->getTerminator()->replaceSuccessorWith(Hub, Dest);
++    DTU.applyUpdates({{DominatorTree::Insert, Pred[I], Dest},
++                      {DominatorTree::Delete, Pred[I], Hub}});
++  }
++  DeleteDeadBlock(Hub, &DTU);
++  return true;
++}
++
+ /// Annotate the control flow with intrinsics so the backend can
+ /// recognize if/then/else and loops.
+ bool SIAnnotateControlFlow::run() {
+@@ -384,6 +446,9 @@
+     report_fatal_error("failed to annotate CFG");
+   }
+
++  if (AMDGPU::isInstControlFlowEnabled())
++    for (llvm::Loop *L : *LI)
++      Changed |= threadScheduledExits(*L, *DT);
+   return Changed;
+ }
+
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -2150,6 +2150,14 @@
+         "Reject explicit CDNA instruction bindings in the inst ISA extension"));
+
+ bool llvm::AMDGPU::isInstISAEnabled() { return !DisableInstISA; }
++
++static cl::opt<bool> DisableInstControlFlow(
++    "amdgpu-disable-inst-control-flow", cl::Hidden, cl::init(false),
++    cl::desc("Use native loop exits and block placement for FlyDSL instructions"));
++
++bool llvm::AMDGPU::isInstControlFlowEnabled() {
++  return isInstISAEnabled() && !DisableInstControlFlow;
++}
+
+ static cl::opt<bool>
+     DisableInstLiteral("amdgpu-disable-inst-literal", cl::Hidden,
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -1920,6 +1920,7 @@
+   const InstPredicateInfo *getInstPredicate(unsigned Opcode);
+   bool isInstCompare(unsigned Intr, bool IsVCC);
+   bool isInstISAEnabled();
++  bool isInstControlFlowEnabled();
+
+   struct InstMemoryInfo {
+     unsigned Intr;
+diff --git a/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp b/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp
+@@ -13,8 +13,11 @@
+
+ #include "AMDGPU.h"
+ #include "AMDGPULaneMaskUtils.h"
++#include "SIInstrInfo.h"
+ #include "GCNSubtarget.h"
+ #include "SIMachineFunctionInfo.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/DenseSet.h"
+ #include "llvm/CodeGen/MachineDominators.h"
+ #include "llvm/CodeGen/MachineLoopInfo.h"
+ #include "llvm/CodeGen/MachinePassManager.h"
+@@ -231,14 +234,50 @@
+   return PA;
+ }
+
++// Only a complete, unambiguous order can override block placement. Splitting,
++// merging or unrolling may have changed the blocks since the requests were
++// made.
++static void
++applyBlockOrder(MachineFunction &MF, const SIInstrInfo &TII,
++                ArrayRef<std::pair<MachineBasicBlock *, unsigned>> Order) {
++  if (Order.size() != MF.size() || MF.hasBBSections() ||
++      !AMDGPU::isInstControlFlowEnabled())
++    return;
++  DenseMap<MachineBasicBlock *, MachineBasicBlock *> Next;
++  DenseMap<const MachineBasicBlock *, unsigned> Ranks;
++  DenseSet<unsigned> Seen;
++  for (auto [MBB, Rank] : Order) {
++    if (!Seen.insert(Rank).second || !Ranks.try_emplace(MBB, Rank).second)
++      return;
++    MachineBasicBlock *True = nullptr, *False = nullptr;
++    SmallVector<MachineOperand, 4> Cond;
++    if (!MBB->succ_empty() && TII.analyzeBranch(*MBB, True, False, Cond))
++      return;
++    Next[MBB] = MBB->getNextNode();
++  }
++  if (Ranks.lookup(&MF.front()) != *llvm::min_element(Seen))
++    return;
++  MF.sort([&](const MachineBasicBlock &A, const MachineBasicBlock &B) {
++    return Ranks.lookup(&A) < Ranks.lookup(&B);
++  });
++  for (MachineBasicBlock &MBB : MF)
++    MBB.updateTerminator(Next.lookup(&MBB));
++}
++
+ bool SILateBranchLowering::run(MachineFunction &MF) {
+   SmallVector<MachineInstr *, 4> EarlyTermInstrs;
+   SmallVector<MachineInstr *, 1> EpilogInstrs;
++  SmallVector<std::pair<MachineBasicBlock *, unsigned>> Order;
+   bool MadeChange = false;
+
+   for (MachineBasicBlock &MBB : MF) {
+     for (MachineInstr &MI : llvm::make_early_inc_range(MBB)) {
+       switch (MI.getOpcode()) {
++      case AMDGPU::INST_BLOCK_ORDER:
++        Order.emplace_back(&MBB, MI.getOperand(0).getImm());
++        MI.eraseFromParent();
++        MadeChange = true;
++        break;
+       case AMDGPU::S_BRANCH:
+         // Optimize out branches to the next block.
+         // This only occurs in -O0 when BranchFolding is not executed.
+@@ -274,6 +313,9 @@
+     }
+   }
+
++  if (!Order.empty() && EarlyTermInstrs.empty() && EpilogInstrs.empty())
++    applyBlockOrder(MF, *TII, Order);
++
+   // Lower any early exit branches first
+   if (!EarlyTermInstrs.empty()) {
+     MachineBasicBlock *EarlyExitBlock = MF.CreateMachineBasicBlock();
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-cfg.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-cfg.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-cfg.ll
+@@ -0,0 +1,114 @@
++; RUN: llc -mcpu=gfx950 -stop-after=si-annotate-control-flow -verify-dom-info -verify-loop-info %s -o - | FileCheck %s --check-prefix=CFG
++; RUN: llc -mcpu=gfx950 -amdgpu-disable-inst-control-flow -stop-after=si-annotate-control-flow %s -o - | FileCheck %s --check-prefix=HUB
++; RUN: llc -mcpu=gfx950 -global-isel=0 -asm-verbose=false -verify-machineinstrs %s -o - | FileCheck %s
++; RUN: llc -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -asm-verbose=false -verify-machineinstrs %s -o - | FileCheck %s
++;
++; CFG-LABEL: define amdgpu_kernel void @uniform_exits
++; HUB-LABEL: define amdgpu_kernel void @uniform_exits
++; HUB: br i1 %go, label %second, label %loop.exit.guard
++; HUB: br i1 %again, label %first, label %loop.exit.guard
++; CFG: br i1 %go, label %second, label %even
++; CFG: br i1 %again, label %first, label %odd
++; CFG: %u = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
++; CFG: %v = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++; CHECK-LABEL: uniform_exits:
++; CHECK: s_cmp_lt_i32
++; CHECK-NEXT: s_setprio 1
++; CHECK-NEXT: s_cbranch_scc0
++; CHECK: s_cmp_lt_i32
++; CHECK-NEXT: s_cbranch_scc1
++target triple = "amdgpu9.50-amd-amdhsa"
++
++define amdgpu_kernel void @uniform_exits(i32 %a, i32 %b, ptr addrspace(1) %dst) {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %active = icmp ne i32 %tid, 0
++  br i1 %active, label %extra, label %preheader
++
++extra:
++  %addr = getelementptr i32, ptr addrspace(1) %dst, i32 %tid
++  store volatile i32 %tid, ptr addrspace(1) %addr
++  br label %preheader
++
++preheader:
++  br label %first
++
++first:
++  %prev = phi i32 [ %a, %preheader ], [ %y, %second ]
++  %x = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %prev, i32 1)
++  %test = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %x, i32 %b)
++  %go = trunc i32 %test to i1
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.s.setprio(i16 1)
++  call void @llvm.amdgcn.sched.mir()
++  br i1 %go, label %second, label %even
++
++second:
++  %y = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 1)
++  %next = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %y, i32 %b)
++  %again = trunc i32 %next to i1
++  call void @llvm.amdgcn.sched.mir()
++  br i1 %again, label %first, label %odd
++
++even:
++  %u = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
++  br label %end
++
++odd:
++  %v = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++  br label %end
++
++end:
++  %res = phi i32 [ %u, %even ], [ %v, %odd ]
++  store i32 %res, ptr addrspace(1) %dst
++  ret void
++}
++
++; CHECK-LABEL: ballot:
++; CHECK: v_cmp_le_u32_e32 vcc
++; CHECK-NEXT: s_cbranch_vccz
++define amdgpu_kernel void @ballot(i32 %a, i32 %b) {
++  %p = call i1 @llvm.amdgcn.inst.v.cmp.le.u32.e32(i32 %a, i32 %b)
++  call void @llvm.amdgcn.sched.mir()
++  %bits = call i64 @llvm.amdgcn.ballot.i64(i1 %p)
++  %t = icmp ne i64 %bits, 0
++  br i1 %t, label %some, label %end
++some:
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  br label %end
++end:
++  ret void
++}
++
++; CHECK-LABEL: block_order:
++; CHECK: s_cbranch_scc1
++; CHECK: s_add_u32 {{.*}}, 17
++; CHECK-NEXT: s_branch
++; CHECK: s_add_u32 {{.*}}, 31
++; CHECK: s_endpgm
++define amdgpu_kernel void @block_order(i32 %a, ptr addrspace(1) %dst) {
++entry:
++  call void @llvm.amdgcn.inst.block.order(i32 0)
++  %p = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %a, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %c = trunc i32 %p to i1
++  br i1 %c, label %negative, label %positive
++
++negative:
++  call void @llvm.amdgcn.inst.block.order(i32 2)
++  %x = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 31)
++  call void @llvm.amdgcn.sched.mir()
++  br label %done
++
++positive:
++  call void @llvm.amdgcn.inst.block.order(i32 1)
++  %y = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 17)
++  call void @llvm.amdgcn.sched.mir()
++  br label %done
++
++done:
++  %z = phi i32 [ %x, %negative ], [ %y, %positive ]
++  call void @llvm.amdgcn.inst.block.order(i32 3)
++  store i32 %z, ptr addrspace(1) %dst
++  ret void
++}

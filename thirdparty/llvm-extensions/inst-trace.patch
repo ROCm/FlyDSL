@@ -1,0 +1,325 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -436,6 +436,7 @@
+             [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects,
+              IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+
++def int_amdgcn_inst_site : AMDGPUInstMarker;
+ def int_amdgcn_inst_block_order : AMDGPUInstMarker;
+
+ // Preserve the literal request with its consumer. GVN can otherwise replace
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+@@ -392,6 +392,13 @@
+       return;
+     }
+
++    if (MI->getOpcode() == AMDGPU::INST_SITE) {
++      // Unrolling may produce multiple addresses for the same source site.
++      auto Name = ("__flydsl_inst_" + Twine(MI->getOperand(0).getImm())).str();
++      OutStreamer->emitLabel(OutContext.createLocalSymbol(Name));
++      return;
++    }
++
+     if (MI->getOpcode() == AMDGPU::SCHED_MIR) {
+       if (isVerbose())
+         OutStreamer->emitRawComment(" sched_mir");
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -1838,6 +1838,7 @@
+                     amdgcn_sched_group_barrier,
+                     amdgcn_sched_mir,
+                     amdgcn_inst_block_order,
++                    amdgcn_inst_site,
+                     amdgcn_unreachable,
+                     amdgcn_wait_asyncmark,
+                     amdgcn_wave_barrier})
+diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
+--- a/llvm/lib/Target/AMDGPU/InstISA.td
++++ b/llvm/lib/Target/AMDGPU/InstISA.td
+@@ -38,6 +38,9 @@
+   let isMeta = 1;
+ }
+
++def INST_SITE : InstMarker<int_amdgcn_inst_site> {
++  let usesCustomInserter = 1;
++}
+ def INST_BLOCK_ORDER : InstMarker<int_amdgcn_inst_block_order>;
+
+ class InstLiteral<RegisterClass rc> :
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -7016,6 +7016,9 @@
+   }
+
+   switch (MI.getOpcode()) {
++  case AMDGPU::INST_SITE:
++    TII->attachInstSite(MI);
++    return BB;
+   case AMDGPU::INST_LITERAL_B32:
+   case AMDGPU::INST_LITERAL_B64:
+     TII->expandInstLiteral(MI);
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -2193,6 +2193,34 @@
+   }
+   MRI.markUsesInDebugValueAsUndef(Dst);
+   MI.eraseFromParent();
++}
++
++static cl::opt<bool> DisableInstTrace(
++    "amdgpu-disable-inst-trace", cl::Hidden, cl::init(false),
++    cl::desc("Discard FlyDSL instruction site labels"));
++
++void SIInstrInfo::attachInstSite(MachineInstr &Site) const {
++  if (DisableInstTrace) {
++    Site.eraseFromParent();
++    return;
++  }
++
++  // Associate the site before register allocation inserts copies and spills.
++  // A previous site ends the search even when its own request was folded.
++  for (MachineInstr *MI = Site.getPrevNode(); MI; MI = MI->getPrevNode()) {
++    unsigned Opc = MI->getOpcode();
++    if (Opc == AMDGPU::INST_SITE || Opc == AMDGPU::FLY_REGION_BEGIN ||
++        MI->isTerminator() || MI->getPreInstrSymbol())
++      return;
++    if (!AMDGPU::lookupInstBinding(Opc) && !isLDSDMA(*MI) &&
++        Opc != AMDGPU::S_NOP && Opc != AMDGPU::S_WAITCNT &&
++        Opc != AMDGPU::S_SETPRIO && Opc != AMDGPU::S_SLEEP)
++      continue;
++    MachineFunction &MF = *MI->getMF();
++    auto Name = ("__flydsl_request_" + Twine(Site.getOperand(0).getImm())).str();
++    MI->setPreInstrSymbol(MF, MF.getContext().createLocalSymbol(Name));
++    return;
++  }
+ }
+
+ bool SIInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -1429,6 +1429,7 @@
+                              const MCOperandInfo &OpInfo) const;
+
+   void expandInstLiteral(MachineInstr &MI) const;
++  void attachInstSite(MachineInstr &Site) const;
+
+   bool isImmOperandLegal(const MCInstrDesc &InstDesc, unsigned OpNo,
+                          int64_t ImmVal) const;
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-registers.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-registers.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-registers.ll
+@@ -0,0 +1,63 @@
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=0 -verify-machineinstrs %s -o - | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %s -o - | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=0 -verify-machineinstrs -filetype=obj %s -o - | llvm-objdump -d - | FileCheck %s --check-prefix=OBJ
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -filetype=obj %s -o - | llvm-objdump -d - | FileCheck %s --check-prefix=OBJ
++
++; CHECK-LABEL: uniform_add:
++; CHECK: s_add_u32
++; CHECK-NOT: s_cselect
++; CHECK-NOT: s_cmp_lg_u32
++; CHECK: s_addc_u32
++; CHECK: s_cmp_lt_i32
++; CHECK: s_cbranch_scc
++define amdgpu_kernel void @uniform_add(i32 %a, i32 %b, ptr addrspace(1) %dst) {
++  %lo = call {i32, i32} @llvm.amdgcn.inst.s.add.co.u32(i32 %a, i32 %b)
++  call void @llvm.amdgcn.sched.mir()
++  %carry = extractvalue {i32, i32} %lo, 1
++  %add = call {i32, i32} @llvm.amdgcn.inst.s.addc.u32(i32 %a, i32 %b, i32 %carry)
++  call void @llvm.amdgcn.sched.mir()
++  %hi = extractvalue {i32,i32} %add, 0
++  %less = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %hi, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %cond = trunc i32 %less to i1
++  br i1 %cond, label %store, label %done
++store:
++  store i32 %hi, ptr addrspace(1) %dst
++  br label %done
++done:
++  ret void
++}
++
++; CHECK-LABEL: zero_acc:
++; CHECK: v_mfma_f32_32x32x16_bf16 v[96:111], {{.*}}, 0
++; CHECK: v_mfma_f32_32x32x16_bf16 v[96:111], {{.*}}, v[96:111]
++define amdgpu_kernel void @zero_acc(<4 x i32> %a, <4 x i32> %b) #0 {
++  %mma = call <16 x i32> @llvm.amdgcn.inst.v.mfma.f32.32x32x16.bf16.vgprcd.e64(<4 x i32> %a, <4 x i32> %b, <16 x i32> zeroinitializer, i32 0, i32 0, i32 0)
++  %pinned = call <16 x i32> @llvm.amdgcn.sched.vgpr.v16i32(<16 x i32> %mma, i32 96, i32 1)
++  call void @llvm.amdgcn.sched.mir()
++  %sum = call <16 x i32> @llvm.amdgcn.inst.v.mfma.f32.32x32x16.bf16.vgprcd.e64(<4 x i32> %a, <4 x i32> %b, <16 x i32> %pinned, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  ret void
++}
++
++; OBJ-LABEL: <address>:
++; OBJ: <__flydsl_request_10>:
++; OBJ-NEXT: s_load_dword s32, {{.*}}, s40 {{.*}}C00008{{..}} 00000028
++; OBJ: <__flydsl_inst_10>:
++; OBJ: s_add_u32 m0, s32, 64
++define amdgpu_kernel void @address(ptr addrspace(4) %base, i32 %step) #0 {
++  %offset = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %step, i32 40, i32 1)
++  call void @llvm.amdgcn.sched.mir()
++  %val = call i32 @llvm.amdgcn.inst.s.load.dword.sgpr(ptr addrspace(4) %base, i32 %offset, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.inst.site(i32 10)
++  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %val, i32 32, i32 1)
++  call void (...) @llvm.fake.use(i32 %pin)
++  %val2 = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 64)
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.write_register.i32(metadata !0, i32 %val2)
++  ret void
++}
++!0 = !{!"m0"}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="512,512" }
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa.ll b/llvm/test/CodeGen/AMDGPU/inst-isa.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa.ll
+@@ -0,0 +1,120 @@
++; RUN: opt -passes='default<O2>' -S -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 %s -o %t
++; RUN: llc -global-isel=0 -verify-machineinstrs -stop-after=machine-scheduler %t -o - | FileCheck %s --check-prefix=MIR
++; RUN: llc -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -stop-after=machine-scheduler %t -o - | FileCheck %s --check-prefix=MIR
++; RUN: llc -amdgpu-fly-region-modes -global-isel=0 -verify-machineinstrs %t -o - | FileCheck %s
++; RUN: llc -amdgpu-fly-region-modes -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %t -o - | FileCheck %s
++; RUN: llc -global-isel=0 -verify-machineinstrs -filetype=obj %t -o - | llvm-readelf -s - | FileCheck %s --check-prefix=UNROLL
++; RUN: llc -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -filetype=obj %t -o - | llvm-readelf -s - | FileCheck %s --check-prefix=UNROLL
++; RUN: llc -amdgpu-fly-region-modes -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=0 -verify-machineinstrs < %s | FileCheck %s
++; RUN: llc -amdgpu-fly-region-modes -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs < %s | FileCheck %s
++; RUN: not llc -amdgpu-disable-inst-isa %t -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISABLED
++;
++; RUN: llc -amdgpu-disable-inst-trace %t -o - | FileCheck %s --check-prefix=NO-TRACE --implicit-check-not=__flydsl_
++; NO-TRACE: v_mfma_f32_16x16x16_f16
++;
++; Two live identical MFMAs and an unused third request must all survive.
++; The second buffer load is also unused. Nothing in this test is volatile.
++; MIR-LABEL: name: sample
++; MIR: INST_V_MFMA_F32_16X16X16F16_vgprcd_e64
++; MIR: nomerge SCHED_MIR
++; MIR: INST_BUFFER_LOAD_DWORD_OFFEN {{.*}} :: (load {{.*}}addrspace 8)
++; MIR: INST_V_MFMA_F32_16X16X16F16_vgprcd_e64
++; MIR: INST_V_MFMA_F32_16X16X16F16_vgprcd_e64
++; MIR: INST_BUFFER_LOAD_DWORD_OFFEN {{.*}} :: (load {{.*}}addrspace 8)
++; MIR: INST_DS_READ_B32_gfx9 {{.*}} :: (load {{.*}} + 16, {{.*}}addrspace 3)
++; MIR: INST_GLOBAL_STORE_DWORD {{.*}} :: (store {{.*}}addrspace 1)
++; CHECK-LABEL: sample:
++; CHECK: v_mfma_f32_16x16x16_f16 v[
++; CHECK: buffer_load_dword
++; CHECK: v_mfma_f32_16x16x16_f16 v[
++; CHECK: v_mfma_f32_16x16x16_f16 v[
++; CHECK: buffer_load_dword
++; CHECK: ds_read_b32 {{.*}} offset:16
++; CHECK: v_add_co_u32_e64
++; CHECK: v_addc_co_u32_e64
++; CHECK: global_store_dword
++; DISABLED: error: Explicit CDNA instruction requested with -amdgpu-disable-inst-isa
++define amdgpu_kernel void @sample(ptr addrspace(1) %dst, ptr addrspace(3) %lds, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c, <4 x i32> %buf) {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %ptr = getelementptr i32, ptr addrspace(3) %lds, i32 %tid
++  %out = getelementptr i32, ptr addrspace(1) %dst, i32 %tid
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  %one = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.vgprcd.e64(<2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %x = call i32 @llvm.amdgcn.inst.buffer.load.dword.offen(i32 %tid, <4 x i32> %buf, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %two = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.vgprcd.e64(<2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %three = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.vgprcd.e64(<2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %z = call i32 @llvm.amdgcn.inst.buffer.load.dword.offen(i32 %tid, <4 x i32> %buf, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %y = call i32 @llvm.amdgcn.inst.ds.read.b32.gfx9(ptr addrspace(3) %ptr, i32 16, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %sum = call { i32, i1 } @llvm.amdgcn.inst.v.add.co.u32.e64(i32 %x, i32 %y, i32 0)
++  %carry = extractvalue { i32, i1 } %sum, 1
++  call void @llvm.amdgcn.sched.mir()
++  %sum2 = call { i32, i1 } @llvm.amdgcn.inst.v.addc.u32.e64(i32 %x, i32 %y, i1 %carry, i32 0)
++  %a0 = extractvalue { i32, i1 } %sum2, 0
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.inst.global.store.dword(ptr addrspace(1) %out, i32 %a0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  store <4 x i32> %one, ptr addrspace(1) %dst
++  store <4 x i32> %two, ptr addrspace(1) %out
++  ret void
++}
++
++; CHECK-LABEL: accumulator:
++; CHECK: __flydsl_request_42:
++; CHECK-NEXT: v_mfma_f32_16x16x16_f16 a[
++; CHECK: __flydsl_inst_42:
++; CHECK: v_mfma_f32_16x16x16_f16 a[
++; CHECK: s_waitcnt vmcnt(0)
++; CHECK: s_waitcnt lgkmcnt(0)
++define amdgpu_kernel void @accumulator(<2 x i32> %x, <4 x i32> %c) "amdgpu-fly-regions"="manual" {
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
++  %a = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.e64(<2 x i32> %x, <2 x i32> %x, <4 x i32> %c, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.inst.site(i32 42)
++  %b = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.e64(<2 x i32> %x, <2 x i32> %x, <4 x i32> %c, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.s.waitcnt(i32 3952)
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++
++; MIR-LABEL: name: buffer_scope
++; MIR: INST_BUFFER_ATOMIC_ADD_F32_OFFEN_RTN {{.*}} :: (load store syncscope("agent") monotonic
++; MIR: INST_BUFFER_ATOMIC_ADD_F32_OFFEN_RTN {{.*}} :: (load store monotonic
++; CHECK-LABEL: buffer_scope:
++; CHECK: buffer_atomic_add_f32 {{.*}} offen sc0{{$}}
++; CHECK: buffer_atomic_add_f32 {{.*}} offen sc0 sc1
++define amdgpu_kernel void @buffer_scope(i32 %v, <4 x i32> %resource) {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = call i32 @llvm.amdgcn.inst.buffer.atomic.add.f32.offen.rtn(i32 %v, i32 %tid, <4 x i32> %resource, i32 0, i32 0, i32 1)
++  call void @llvm.amdgcn.sched.mir()
++  %b = call i32 @llvm.amdgcn.inst.buffer.atomic.add.f32.offen.rtn(i32 %v, i32 %tid, <4 x i32> %resource, i32 0, i32 0, i32 17)
++  call void @llvm.amdgcn.sched.mir()
++  ret void
++}
++
++; UNROLL-COUNT-3: __flydsl_request_7
++; UNROLL-NOT: __flydsl_request_7
++define amdgpu_kernel void @unroll() {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  br label %loop
++loop:
++  %i = phi i32 [0, %entry], [%next, %loop]
++  %sum = call i32 @llvm.amdgcn.inst.v.or.b32.e32(i32 %i, i32 %tid)
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.inst.site(i32 7)
++  %next = add i32 %i, 1
++  %more = icmp ult i32 %next, 3
++  br i1 %more, label %loop, label %exit, !llvm.loop !0
++exit:
++  ret void
++}
++
++!0 = distinct !{!0, !1}
++!1 = !{!"llvm.loop.unroll.full"}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
+--- a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
++++ b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
+@@ -15,3 +15,14 @@
+   store i32 %sum, ptr addrspace(1) %out
+   ret void
+ }
++; A trace marker alone does not change placement in the next kernel.
++; CHECK-LABEL: name: trace_only
++; CHECK: S_SCHEDULE_SGPR_B32 {{.*}}, 16, 1
++define amdgpu_kernel void @trace_only(i32 %x, ptr addrspace(1) %out) {
++  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 16, i32 1)
++  call void @llvm.amdgcn.s.nop(i16 0)
++  call void @llvm.amdgcn.inst.site(i32 42)
++  %sum = add i32 %pin, 1
++  store i32 %sum, ptr addrspace(1) %out
++  ret void
++}

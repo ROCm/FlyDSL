@@ -1,0 +1,575 @@
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+@@ -16,6 +16,7 @@
+ #include "AMDGPUGlobalISelUtils.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPURegisterBankInfo.h"
++#include "AMDGPUSchedBank.h"
+ #include "SIInstrInfo.h"
+ #include "SIMachineFunctionInfo.h"
+ #include "Utils/AMDGPUBaseInfo.h"
+@@ -1240,6 +1241,21 @@
+ bool AMDGPUInstructionSelector::selectG_INTRINSIC(MachineInstr &I) const {
+   Intrinsic::ID IntrinsicID = cast<GIntrinsic>(I).getIntrinsicID();
+   switch (IntrinsicID) {
++  case Intrinsic::amdgcn_sched_vgpr:
++  case Intrinsic::amdgcn_sched_sgpr:
++  case Intrinsic::amdgcn_sched_agpr: {
++    if (!MF->getInfo<SIMachineFunctionInfo>()->hasInstPlacement())
++      return selectImpl(I, *CoverageInfo);
++    unsigned Width = MRI->getType(I.getOperand(0).getReg()).getSizeInBits();
++    unsigned Opc = AMDGPU::getSchedulePinOpcode(IntrinsicID, Width);
++    if (!Opc)
++      return false;
++    I.setDesc(TII.get(Opc));
++    I.removeOperand(1);
++    I.addImplicitDefUseOperands(*MF);
++    constrainSelectedInstRegOperands(I, TII, TRI, RBI);
++    return true;
++  }
+   case Intrinsic::amdgcn_if_break: {
+     MachineBasicBlock *BB = I.getParent();
+
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalize.cpp
+@@ -100,13 +100,13 @@
+ const RegBankLegalizeRules &getRules(const GCNSubtarget &ST,
+                                      MachineRegisterInfo &MRI) {
+   static std::mutex GlobalMutex;
+-  using Key = std::pair<unsigned, unsigned>;
++  using Key = std::tuple<unsigned, unsigned, unsigned>;
+   static SmallDenseMap<Key, std::unique_ptr<RegBankLegalizeRules>>
+       CacheForRuleSet;
+   const auto &Info = *MRI.getMF().getInfo<SIMachineFunctionInfo>();
+   std::lock_guard<std::mutex> Lock(GlobalMutex);
+   auto [It, Inserted] = CacheForRuleSet.try_emplace(
+-      Key{ST.getGeneration(), Info.hasInstBindings()});
++      Key{ST.getGeneration(), Info.hasInstBindings(), Info.hasInstPlacement()});
+   if (Inserted)
+     It->second = std::make_unique<RegBankLegalizeRules>(ST, MRI);
+   else
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -2709,6 +2709,24 @@
+
+ #include "InstRegBank.inc"
+
++  if (_MRI.getMF().getInfo<SIMachineFunctionInfo>()->hasInstPlacement()) {
++    addRulesForIOpcs({amdgcn_sched_vgpr})
++        .Any({{DivAnyTy}, {{VgprAnyTy}, {IntrId, VgprAnyTy, Imm, Imm}}})
++        .Any({{UniB32}, {{UniInVgprB32}, {IntrId, VgprB32, Imm, Imm}}})
++        .Any({{UniB64}, {{UniInVgprB64}, {IntrId, VgprB64, Imm, Imm}}})
++        .Any({{UniB128}, {{UniInVgprB128}, {IntrId, VgprB128, Imm, Imm}}})
++        .Any({{UniB256}, {{UniInVgprB256}, {IntrId, VgprB256, Imm, Imm}}})
++        .Any({{UniB512}, {{UniInVgprB512}, {IntrId, VgprB512, Imm, Imm}}});
++    addRulesForIOpcs({amdgcn_sched_sgpr})
++        .Any({{UniB32}, {{SgprB32}, {IntrId, SgprB32, Imm, Imm}}})
++        .Any({{UniB64}, {{SgprB64}, {IntrId, SgprB64, Imm, Imm}}})
++        .Any({{UniB128}, {{SgprB128}, {IntrId, SgprB128, Imm, Imm}}})
++        .Any({{UniB256}, {{SgprB256}, {IntrId, SgprB256, Imm, Imm}}})
++        .Any({{UniB512}, {{SgprB512}, {IntrId, SgprB512, Imm, Imm}}});
++    addRulesForIOpcs({amdgcn_sched_agpr})
++        .Any({{}, {{AgprAnyTy}, {IntrId, AgprAnyTy, Imm, Imm}}});
++  }
++
+   addRulesForIOpcs({amdgcn_div_fixup}, Standard)
+       .Div(S16, {{Vgpr16}, {IntrId, Vgpr16, Vgpr16, Vgpr16}})
+       .Uni(S16, {{UniInVgprS16}, {IntrId, Vgpr16, Vgpr16, Vgpr16}})
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp b/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp
+@@ -39,6 +39,7 @@
+ #include "AMDGPU.h"
+ #include "GCNSubtarget.h"
+ #include "SIInstrInfo.h"
++#include "SIMachineFunctionInfo.h"
+ #include "SIRegisterInfo.h"
+ #include "llvm/ADT/BitVector.h"
+ #include "llvm/ADT/DenseMap.h"
+@@ -48,10 +49,34 @@
+ #include "llvm/CodeGen/MachineFunctionPass.h"
+ #include "llvm/CodeGen/MachineInstrBuilder.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
++#include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/InitializePasses.h"
+ #include "llvm/Support/CommandLine.h"
+
+ using namespace llvm;
++
++namespace llvm::AMDGPU {
++struct InstPin {
++  unsigned Untied;
++  unsigned Tied;
++  unsigned Intr;
++  unsigned Width;
++};
++
++#define GET_InstPinTable_DECL
++#define GET_InstPinTable_IMPL
++#include "AMDGPUGenSearchableTables.inc"
++
++unsigned getUntiedPinOpcode(unsigned Opcode) {
++  const auto *Pin = lookupTiedPin(Opcode);
++  return Pin ? Pin->Untied : Opcode;
++}
++
++unsigned getSchedulePinOpcode(unsigned IntrID, unsigned Width) {
++  const auto *Pin = lookupPinIntrinsic(IntrID, Width);
++  return Pin ? Pin->Untied : 0;
++}
++} // namespace llvm::AMDGPU
+
+ #define DEBUG_TYPE "amdgpu-sched-bank"
+
+@@ -96,6 +121,34 @@
+   }
+ }
+
++MCRegister llvm::AMDGPU::getUnpinnedStackPtr(const MachineFunction &MF) {
++  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
++  const auto &TRI = *ST.getRegisterInfo();
++  const auto &MRI = MF.getRegInfo();
++  auto Regs = TRI.getAllSGPR32(MF);
++  BitVector Pinned(Regs.size());
++  for (const auto &MBB : MF) {
++    for (const auto &MI : MBB) {
++      if (getScheduleHintKind(MI.getOpcode()) != SHK_SGPR ||
++          !MI.getOperand(3).getImm())
++        continue;
++      unsigned Start = MI.getOperand(2).getImm();
++      if (Start >= Regs.size())
++        continue;
++      unsigned Size = TRI.getRegSizeInBits(MI.getOperand(0).getReg(), MRI) / 32;
++      Pinned.set(Start, std::min<unsigned>(Start + Size, Regs.size()));
++    }
++  }
++  if (Regs.size() > 32 && Pinned.test(32)) {
++    BitVector Reserved = TRI.getReservedRegs(MF);
++    for (auto [I, Reg] : llvm::enumerate(Regs.drop_back(2)))
++      if (!Pinned.test(I) && !Reserved.test(Reg) && !MRI.isLiveIn(Reg) &&
++          !MRI.isPhysRegUsed(Reg))
++        return Reg;
++  }
++  return AMDGPU::SGPR32;
++}
++
+ /// Walk the SSA use chain of \p Reg and propagate the hint through
+ /// value-preserving pseudos so the preference reaches the vregs that survive
+ /// coalescing.
+@@ -128,6 +181,60 @@
+
+     MRI.setRegAllocationHint(DefReg, HintKind, HintValue);
+     propagateHint(MRI, DefReg, HintValue, HintKind, Visited);
++  }
++}
++
++static void propagatePlacedHint(MachineRegisterInfo &MRI, Register Reg,
++                                unsigned HintValue, unsigned HintKind,
++                                SmallDenseSet<unsigned, 32> &Visited) {
++  if (!Reg.isVirtual() || !Visited.insert(Reg.id()).second)
++    return;
++
++  for (MachineOperand &Use : MRI.use_nodbg_operands(Reg)) {
++    MachineInstr &UseMI = *Use.getParent();
++    unsigned DstSub = 0;
++    switch (UseMI.getOpcode()) {
++    case TargetOpcode::COPY:
++      DstSub = UseMI.getOperand(0).getSubReg();
++      break;
++    case TargetOpcode::INSERT_SUBREG:
++      if (UseMI.getOperandNo(&Use) == 1)
++        break;
++      [[fallthrough]];
++    case TargetOpcode::REG_SEQUENCE:
++    case TargetOpcode::SUBREG_TO_REG:
++      DstSub = UseMI.getOperand(UseMI.getOperandNo(&Use) + 1).getImm();
++      break;
++    default:
++      continue;
++    }
++    Register DefReg = UseMI.getOperand(0).getReg();
++    if (!DefReg.isVirtual())
++      continue;
++
++    // A pin denotes the first word of the tuple. For example, copying
++    // v[32:35].sub2 into .sub0 of a pair places the pair at v34.
++    unsigned Base = HintValue;
++    if (HintKind >= AMDGPURI::VGPRRegHint && Base != AMDGPURI::AnyRegHintIdx) {
++      const auto *TRI = MRI.getTargetRegisterInfo();
++      if (Use.getSubReg())
++        Base += TRI->getSubRegIdxOffset(Use.getSubReg()) / 32;
++      if (DstSub) {
++        unsigned Offset = TRI->getSubRegIdxOffset(DstSub) / 32;
++        if (Offset > Base)
++          continue;
++        Base -= Offset;
++      }
++    }
++
++    // Do not clobber an existing, conflicting hint.
++    std::pair<unsigned, Register> Existing = MRI.getRegAllocationHint(DefReg);
++    if (Existing.first != 0 &&
++        (Existing.first != HintKind || Existing.second != Base))
++      continue;
++
++    MRI.setRegAllocationHint(DefReg, HintKind, Base);
++    propagatePlacedHint(MRI, DefReg, Base, HintKind, Visited);
+   }
+ }
+
+@@ -253,10 +360,13 @@
+   MachineRegisterInfo &MRI = MF.getRegInfo();
+   const SIInstrInfo *TII = ST.getInstrInfo();
+   bool Changed = false;
++  const bool Inst = MF.getInfo<SIMachineFunctionInfo>()->hasInstPlacement();
++  auto Propagate = Inst ? propagatePlacedHint : propagateHint;
+
+   assignAnyAGPRIndices(MF, *TII, *ST.getRegisterInfo());
+
+   SmallVector<MachineInstr *, 16> ToErase;
++  SmallVector<MachineInstr *, 16> PinnedMatrices;
+   // Values that should share a register with a regnum -1 pin.
+   SmallVector<std::pair<Register, Register>, 16> Partners;
+
+@@ -353,14 +463,17 @@
+           (IsStrict ||
+            MRI.getRegAllocationHint(DstReg).first != StrictVariant))
+         MRI.setRegAllocationHint(DstReg, HintKind, HintValue);
+-      if (!NoHint && SrcReg.isVirtual() &&
+-          (IsStrict ||
+-           MRI.getRegAllocationHint(SrcReg).first != StrictVariant))
+-        MRI.setRegAllocationHint(SrcReg, HintKind, HintValue);
++      unsigned SrcOffset =
++          Inst && !AnyReg && Kind != SHK_Bank && SrcMO.getSubReg()
++              ? ST.getRegisterInfo()->getSubRegIdxOffset(SrcMO.getSubReg()) / 32
++              : 0;
++      if (!NoHint && SrcReg.isVirtual() && HintValue >= SrcOffset &&
++          (IsStrict || MRI.getRegAllocationHint(SrcReg).first != StrictVariant))
++        MRI.setRegAllocationHint(SrcReg, HintKind, HintValue - SrcOffset);
+
+       SmallDenseSet<unsigned, 32> Visited;
+       if (!NoHint && DstReg.isVirtual())
+-        propagateHint(MRI, DstReg, HintValue, HintKind, Visited);
++        Propagate(MRI, DstReg, HintValue, HintKind, Visited);
+
+       // With an index every value in the chain is hinted to the same
+       // register. Without one, nothing else asks RA to give the kept pseudo's
+@@ -384,9 +497,50 @@
+       // AGPR it also keeps the AGPR operand constraint. With src tied to dst
+       // the allocator uses one register, so expandPostRAPseudo emits no copy.
+       if (Kind != SHK_Bank && Strict) {
++        if (Inst && !AnyReg && SrcReg.isVirtual() && !SrcMO.getSubReg()) {
++          MachineInstr *Def = MRI.getUniqueVRegDef(SrcReg);
++          // Register-tensor reads and writes can pin the same SSA value
++          // twice. A second tied def would displace other live uses.
++          if (Def && DstReg.isVirtual() && !MI.getOperand(0).getSubReg() &&
++              AMDGPU::getUntiedPinOpcode(Def->getOpcode()) == MI.getOpcode() &&
++              Def->getOperand(3).getImm() &&
++              Def->getOperand(2).getImm() == MI.getOperand(2).getImm() &&
++              MRI.constrainRegAttrs(SrcReg, DstReg)) {
++            for (MachineOperand &Use :
++                 make_early_inc_range(MRI.use_operands(DstReg)))
++              Use.setReg(SrcReg);
++            MRI.clearKillFlags(SrcReg);
++            ToErase.push_back(&MI);
++            Changed = true;
++            continue;
++          }
++          // A second use of the unpinned PHI on a later edge keeps two
++          // copies of the same register live around the loop.
++          if (Kind == SHK_VGPR && Def && Def->isPHI() &&
++              Def->getParent() == &MBB && !MRI.hasOneNonDBGUse(SrcReg) &&
++              DstReg.isVirtual() && !MI.getOperand(0).getSubReg() &&
++              MRI.getRegClass(DstReg) == MRI.getRegClass(SrcReg) &&
++              !llvm::any_of(make_range(MBB.instr_begin(), MI.getIterator()),
++                            [&](const MachineInstr &Op) {
++                              return Op.modifiesRegister(AMDGPU::EXEC,
++                                                         ST.getRegisterInfo());
++                            })) {
++            for (MachineOperand &Use :
++                 make_early_inc_range(MRI.use_nodbg_operands(SrcReg)))
++              if ((Use.getParent()->isCopy() || Use.getParent()->isPHI()) &&
++                  Use.getParent()->getParent() != &MBB)
++                Use.setReg(DstReg);
++            MRI.clearKillFlags(DstReg);
++          }
++          if (Def && SIInstrInfo::isMAI(*Def))
++            PinnedMatrices.push_back(Def);
++        }
+         if (StrictPinTieSrcDst && DstReg.isVirtual() && SrcReg.isVirtual() &&
+-            !MI.getOperand(0).getSubReg() && !SrcMO.getSubReg())
++            !MI.getOperand(0).getSubReg() && !SrcMO.getSubReg()) {
++          if (Inst)
++            MI.setDesc(TII->get(AMDGPU::lookupUntiedPin(MI.getOpcode())->Tied));
+           MI.tieOperands(/*DefIdx=*/0, /*UseIdx=*/1);
++        }
+         Changed = true;
+         continue;
+       }
+@@ -408,6 +562,35 @@
+
+   for (MachineInstr *MI : ToErase)
+     MI->eraseFromParent();
++
++  // A tied MFMA would copy C over D when the two tensors occupy different
++  // register tuples. Use the native early-clobber form for disjoint pins.
++  for (MachineInstr *MI : PinnedMatrices) {
++    int Opc = AMDGPU::getMFMAEarlyClobberOp(MI->getOpcode());
++    if (Opc < 0)
++      continue;
++    MachineOperand *C = TII->getNamedOperand(*MI, AMDGPU::OpName::src2);
++    if (!C || !C->isReg() || !C->getReg().isVirtual() || C->getSubReg())
++      continue;
++    Register D = MI->getOperand(0).getReg();
++    auto Dst = MRI.getRegAllocationHint(D);
++    auto Src = MRI.getRegAllocationHint(C->getReg());
++    if (Src.first != Dst.first ||
++        (Src.first != AMDGPURI::StrictVGPRRegHint &&
++         Src.first != AMDGPURI::StrictAGPRRegHint) ||
++        Src.second == AMDGPURI::AnyRegHintIdx ||
++        Dst.second == AMDGPURI::AnyRegHintIdx)
++      continue;
++    unsigned Width =
++        ST.getRegisterInfo()->getRegSizeInBits(*MRI.getRegClass(D)) / 32;
++    if (std::max(Src.second.id(), Dst.second.id()) -
++            std::min(Src.second.id(), Dst.second.id()) <
++        Width)
++      continue;
++    MI->untieRegOperand(0);
++    MI->setDesc(TII->get(Opc));
++    MI->getOperand(0).setIsEarlyClobber(true);
++  }
+
+   return Changed;
+ }
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.h b/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.h
+--- a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.h
+@@ -12,6 +12,12 @@
+ #include "llvm/CodeGen/MachinePassManager.h"
+
+ namespace llvm {
++namespace AMDGPU {
++unsigned getUntiedPinOpcode(unsigned Opcode);
++unsigned getSchedulePinOpcode(unsigned IntrID, unsigned Width);
++MCRegister getUnpinnedStackPtr(const MachineFunction &MF);
++} // namespace AMDGPU
++
+ class AMDGPUSchedBankPass
+     : public OptionalPassInfoMixin<AMDGPUSchedBankPass> {
+ public:
+diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
+--- a/llvm/lib/Target/AMDGPU/InstISA.td
++++ b/llvm/lib/Target/AMDGPU/InstISA.td
+@@ -120,3 +120,47 @@
+   let Key = ["Intr"];
+ }
+
++// Only strict pins on whole virtual registers can be tied. The operand
++// constraint must also be present in MCInstrDesc for the machine verifier.
++class InstTiedPin<InstSI base, Intrinsic intr, int width> :
++    PseudoInstSI<base.OutOperandList, base.InOperandList> {
++  Instruction Untied = base;
++  Instruction Tied = !cast<Instruction>(NAME);
++  Intrinsic Intr = intr;
++  bits<16> Width = width;
++  let Constraints = !if(base.SALU, "$src = $sdst", "$src = $vdst");
++  let Uses = base.Uses;
++  let VALU = base.VALU;
++  let SALU = base.SALU;
++  let isAsCheapAsAMove = base.isAsCheapAsAMove;
++  let isReMaterializable = base.isReMaterializable;
++  let hasSideEffects = 0;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let Size = 0;
++}
++
++foreach bank = ["V", "A", "S"] in
++  foreach width = [32, 64, 128, 256, 512] in {
++    defvar op = bank # "_SCHEDULE_" # bank # "GPR_B" # width;
++    defvar intr = "int_amdgcn_sched_" # !tolower(bank) # "gpr";
++    def op # "_TIED" :
++        InstTiedPin<!cast<InstSI>(op), !cast<Intrinsic>(intr), width>;
++  }
++
++def InstPinTable : GenericTable {
++  let FilterClass = "InstTiedPin";
++  let CppTypeName = "InstPin";
++  let Fields = ["Untied", "Tied", "Intr", "Width"];
++  let PrimaryKey = ["Tied"];
++  let PrimaryKeyName = "lookupTiedPin";
++  let PrimaryKeyEarlyOut = 1;
++}
++def lookupUntiedPin : SearchIndex {
++  let Table = InstPinTable;
++  let Key = ["Untied"];
++}
++def lookupPinIntrinsic : SearchIndex {
++  let Table = InstPinTable;
++  let Key = ["Intr", "Width"];
++}
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -17,7 +17,7 @@
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
+ #include "AMDGPUMemoryUtils.h"
+-#include "SIInstrInfo.h"
++#include "AMDGPUSchedBank.h"
+ #include "AMDGPUSelectionDAGInfo.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
+@@ -3464,7 +3464,15 @@
+   // FIXME: Move SP to avoid any possible inputs, or find a way to spill input
+   // registers.
+   if (!MRI.isLiveIn(AMDGPU::SGPR32)) {
+-    Info.setStackPtrOffsetReg(AMDGPU::SGPR32);
++    // A leaf kernel without stack objects can reserve a different scratch
++    // SGPR if an exact placement needs the usual ABI stack pointer.
++    bool CanMoveSP =
++        Info.hasInstPlacement() && ST.hasGFX940Insts() &&
++        !RequiresStackAccess && !MFI.hasTailCall() &&
++        ST.hasFlatScratchEnabled() && !ST.getFrameLowering()->hasFP(MF) &&
++        MF.getFunction().getCallingConv() == CallingConv::AMDGPU_KERNEL;
++    Info.setStackPtrOffsetReg(CanMoveSP ? AMDGPU::getUnpinnedStackPtr(MF)
++                                        : MCRegister(AMDGPU::SGPR32));
+   } else {
+     assert(AMDGPU::isShader(MF.getFunction().getCallingConv()));
+
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -16,6 +16,7 @@
+ #include "AMDGPUFlyRegion.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
++#include "AMDGPUSchedBank.h"
+ #include "GCNHazardRecognizer.h"
+ #include "GCNSubtarget.h"
+ #include "SIMachineFunctionInfo.h"
+@@ -2223,7 +2224,7 @@
+   DebugLoc DL = MBB.findDebugLoc(MI);
+   const AMDGPU::LaneMaskConstants &LMC = AMDGPU::LaneMaskConstants::get(ST);
+
+-  switch (MI.getOpcode()) {
++  switch (AMDGPU::getUntiedPinOpcode(MI.getOpcode())) {
+   default: return TargetInstrInfo::expandPostRAPseudo(MI);
+   case AMDGPU::S_MOV_B64_term:
+     // This is only a terminator to get the correct spill code placement during
+@@ -11519,6 +11520,14 @@
+       return ValueUniformity::AlwaysUniform;
+
+     switch (IID) {
++    case Intrinsic::amdgcn_sched_vgpr:
++    case Intrinsic::amdgcn_sched_agpr:
++      // A strict vector placement must stay in its requested bank even
++      // for uniform values, including through REG_SEQUENCE and PHI.
++      if (MI.getMF()->getInfo<SIMachineFunctionInfo>()->hasInstPlacement() &&
++          MI.getOperand(4).getImm())
++        return ValueUniformity::NeverUniform;
++      break;
+     case Intrinsic::amdgcn_if:
+     case Intrinsic::amdgcn_else:
+       // FIXME: Uniform if second result
+diff --git a/llvm/lib/Target/AMDGPU/SILowerSGPRSpills.cpp b/llvm/lib/Target/AMDGPU/SILowerSGPRSpills.cpp
+--- a/llvm/lib/Target/AMDGPU/SILowerSGPRSpills.cpp
++++ b/llvm/lib/Target/AMDGPU/SILowerSGPRSpills.cpp
+@@ -17,6 +17,7 @@
+
+ #include "SILowerSGPRSpills.h"
+ #include "AMDGPU.h"
++#include "AMDGPUSchedBank.h"
+ #include "GCNSubtarget.h"
+ #include "SIMachineFunctionInfo.h"
+ #include "SIPreAllocateWWMRegs.h"
+@@ -391,7 +392,7 @@
+   BitVector Pinned(MaxNumVGPRs);
+   for (const MachineBasicBlock &MBB : MF) {
+     for (const MachineInstr &MI : MBB) {
+-      switch (MI.getOpcode()) {
++      switch (AMDGPU::getUntiedPinOpcode(MI.getOpcode())) {
+       case AMDGPU::V_SCHEDULE_VGPR_B32:
+       case AMDGPU::V_SCHEDULE_VGPR_B64:
+       case AMDGPU::V_SCHEDULE_VGPR_B128:
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
+@@ -45,6 +45,14 @@
+ const GCNTargetMachine &getTM(const GCNSubtarget *STI) {
+   const SITargetLowering *TLI = STI->getTargetLowering();
+   return static_cast<const GCNTargetMachine &>(TLI->getTargetMachine());
++}
++
++static cl::opt<bool> DisableInstPlacement(
++    "amdgpu-disable-inst-placement", cl::Hidden, cl::init(false),
++    cl::desc("Use native register placement in explicit instruction functions"));
++
++bool SIMachineFunctionInfo::hasInstPlacement() const {
++  return HasInstBindings && !DisableInstPlacement;
+ }
+
+ static cl::opt<bool> DisableInstCompatibility(
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+@@ -707,6 +707,7 @@
+   bool isWholeWaveFunction() const { return IsWholeWaveFunction; }
+   bool hasInstBindings() const { return HasInstBindings; }
+   bool useInstCompatibility() const;
++  bool hasInstPlacement() const;
+
+   ArrayRef<PrologEpilogSGPRSpill> getPrologEpilogSGPRSpills() const {
+     assert(is_sorted(PrologEpilogSGPRSpills, llvm::less_first()));
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-sgpr32.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-sgpr32.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-sgpr32.ll
+@@ -0,0 +1,21 @@
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -verify-machineinstrs %s -o - | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %s -o - | FileCheck %s
++
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -stop-after=amdgpu-sched-bank %s -o - | FileCheck %s --check-prefix=PINS
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -amdgpu-disable-inst-placement -stop-after=amdgpu-sched-bank %s -o - | FileCheck %s --check-prefix=OFF --implicit-check-not=S_SCHEDULE_SGPR_B32_TIED
++; OFF: S_SCHEDULE_SGPR_B32
++
++; PINS-LABEL: name: pin_stack_pointer
++; PINS: S_SCHEDULE_SGPR_B32_TIED
++; An explicit binding enables the s32 placement without a scheduling marker.
++; CHECK-LABEL: pin_stack_pointer:
++; CHECK: s_load_dword s32,
++; CHECK-NOT: v_writelane
++; CHECK: s_add_u32 {{s[0-9]+}}, s32, 1
++; CHECK: global_store_dword
++define amdgpu_kernel void @pin_stack_pointer(i32 %a, ptr addrspace(1) %out) {
++  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %a, i32 32, i32 1)
++  %sum = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 1)
++  store i32 %sum, ptr addrspace(1) %out
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
+@@ -0,0 +1,17 @@
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -stop-after=amdgpu-sched-bank %s -o - | FileCheck %s
++; CHECK-LABEL: name: plain
++; CHECK: S_SCHEDULE_SGPR_B32 {{.*}}, 16, 1
++; CHECK-LABEL: name: explicit
++; CHECK: S_SCHEDULE_SGPR_B32_TIED
++define amdgpu_kernel void @plain(i32 %x, ptr addrspace(1) %out) {
++  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 16, i32 1)
++  %sum = add i32 %pin, 1
++  store i32 %sum, ptr addrspace(1) %out
++  ret void
++}
++define amdgpu_kernel void @explicit(i32 %x, ptr addrspace(1) %out) {
++  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 16, i32 1)
++  %sum = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 1)
++  store i32 %sum, ptr addrspace(1) %out
++  ret void
++}

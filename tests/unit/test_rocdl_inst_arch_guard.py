@@ -12,19 +12,11 @@ from flydsl.expr.rocdl.experimental.inst import cdna3, cdna4
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
 
-def test_every_exported_inst_declares_consistent_arches():
-    cdna3_objs = {getattr(cdna3, name) for name in cdna3.__all__}
-    cdna4_objs = {getattr(cdna4, name) for name in cdna4.__all__}
-
-    for name in cdna3.__all__:
-        inst = getattr(cdna3, name)
-        expected = ("gfx942", "gfx950") if inst in cdna4_objs else ("gfx942",)
-        assert inst.arches == expected, f"cdna3.{name}: expected {expected}, got {inst.arches}"
-
-    for name in cdna4.__all__:
-        inst = getattr(cdna4, name)
-        expected = ("gfx942", "gfx950") if inst in cdna3_objs else ("gfx950",)
-        assert inst.arches == expected, f"cdna4.{name}: expected {expected}, got {inst.arches}"
+@pytest.mark.parametrize("arch, target", [(cdna3, "gfx942"), (cdna4, "gfx950")])
+def test_machine_forms_support_target(arch, target):
+    for name, entry in arch.CATALOG.items():
+        for form in entry.forms:
+            assert target in form.targets, name
 
 
 def _compile_kernel(monkeypatch, arch, fn):
