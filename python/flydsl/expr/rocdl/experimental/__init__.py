@@ -10,8 +10,13 @@
 Any path under this module is unstable (``docs/api_stability.md`` §2).
 """
 
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from ...meta import dsl_loc_tracing
-from . import inst as inst
+
+if TYPE_CHECKING:
+    from . import inst as inst
 
 __all__ = [
     "inst",
@@ -20,6 +25,16 @@ __all__ = [
     "sched_sgpr",
     "sched_agpr",
 ]
+
+
+def __getattr__(name: str):
+    if name == "inst":
+        return import_module(".inst", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
 
 
 def _ods(name):

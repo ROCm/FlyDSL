@@ -1,0 +1,319 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -410,6 +410,11 @@
+ def int_amdgcn_fly_region_end :
+   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrConvergent,
+                                 IntrWillReturn, IntrNoCallback, IntrNoFree, IntrNoDuplicate]>;
++
++// Preserve the incoming machine instruction order of this scheduling region.
++def int_amdgcn_sched_mir :
++  Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent,
++                     IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+
+ def int_amdgcn_s_waitcnt : ClangBuiltin<"__builtin_amdgcn_s_waitcnt">,
+   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -225,6 +225,18 @@
+           AuthorWaits[&MI] = *Wait;
+ }
+
++void AMDGPU::chainFlyRegion(ScheduleDAGInstrs *DAG) {
++  auto &SUnits = DAG->SUnits;
++  // SUnits are in instruction order, so every chain edge points forward and
++  // cannot close a cycle.
++  for (unsigned I = 1, E = SUnits.size(); I != E; ++I) {
++    bool Added =
++        DAG->addEdge(&SUnits[I], SDep(&SUnits[I - 1], SDep::Artificial));
++    assert(Added && "chain edge refused");
++    (void)Added;
++  }
++}
++
+ namespace {
+
+ class FlyManualOrder : public ScheduleDAGMutation {
+@@ -236,14 +248,7 @@
+                                   AMDGPU::FlyFenceChain))
+       return;
+
+-    // SUnits are in instruction order, so every chain edge points forward and
+-    // cannot close a cycle.
+-    for (unsigned I = 1, E = SUnits.size(); I != E; ++I) {
+-      bool Added =
+-          DAG->addEdge(&SUnits[I], SDep(&SUnits[I - 1], SDep::Artificial));
+-      assert(Added && "chain edge refused");
+-      (void)Added;
+-    }
++    AMDGPU::chainFlyRegion(DAG);
+   }
+ };
+
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
+@@ -35,6 +35,8 @@
+ class SIInstrInfo;
+
+ namespace AMDGPU {
++
++void chainFlyRegion(ScheduleDAGInstrs *DAG);
+
+ struct IsaVersion;
+ class Waitcnt;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp b/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUIGroupLP.cpp
+@@ -2725,6 +2725,10 @@
+   bool ShouldApplyIGLP = false;
+   for (auto R = DAG->SUnits.rbegin(), E = DAG->SUnits.rend(); R != E; ++R) {
+     unsigned Opc = R->getInstr()->getOpcode();
++    if (Opc == AMDGPU::SCHED_MIR) {
++      AMDGPU::chainFlyRegion(DAG);
++      return;
++    }
+     // SCHED_[GROUP_]BARRIER and IGLP are mutually exclusive.
+     if (Opc == AMDGPU::SCHED_BARRIER) {
+       addSchedBarrierEdges(*R);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp
+@@ -388,6 +388,12 @@
+       return;
+     }
+
++    if (MI->getOpcode() == AMDGPU::SCHED_MIR) {
++      if (isVerbose())
++        OutStreamer->emitRawComment(" sched_mir");
++      return;
++    }
++
+     if (MI->getOpcode() == AMDGPU::SCHED_BARRIER) {
+       if (isVerbose()) {
+         std::string HexString;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -1835,6 +1835,7 @@
+                     amdgcn_s_waitcnt,
+                     amdgcn_sched_barrier,
+                     amdgcn_sched_group_barrier,
++                    amdgcn_sched_mir,
+                     amdgcn_unreachable,
+                     amdgcn_wait_asyncmark,
+                     amdgcn_wave_barrier})
+diff --git a/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp b/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp
+--- a/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNIterativeScheduler.cpp
+@@ -307,6 +307,11 @@
+                                         MachineBasicBlock::iterator End,
+                                         unsigned NumRegionInstrs) {
+   BaseClass::enterRegion(BB, Begin, End, NumRegionInstrs);
++  // There is only one legal schedule for a MIR-ordered region.
++  if (any_of(make_range(Begin, End), [](const MachineInstr &MI) {
++        return MI.getOpcode() == AMDGPU::SCHED_MIR;
++      }))
++    return;
+   if (NumRegionInstrs > 2) {
+     Regions.push_back(
+       new (Alloc.Allocate())
+diff --git a/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp b/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
+--- a/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNSchedStrategy.cpp
+@@ -1865,8 +1865,11 @@
+         DAG.RegionsWithIGLPInstrs[RegionIdx] = true;
+     }
+   } else {
+-    for (auto &I : DAG)
++    for (auto &I : DAG) {
+       Unsched.push_back(&I);
++      if (I.getOpcode() == AMDGPU::SCHED_MIR)
++        DAG.RegionsWithIGLPInstrs[RegionIdx] = true;
++    }
+   }
+
+   PressureBefore = DAG.Pressure[RegionIdx];
+@@ -3362,11 +3365,12 @@
+     MFI.limitOccupancy(MinOccupancy);
+ }
+
+-static bool hasIGLPInstrs(ScheduleDAGInstrs *DAG) {
++static unsigned getIGLPOpcode(ScheduleDAGInstrs *DAG) {
+   const SIInstrInfo *SII = static_cast<const SIInstrInfo *>(DAG->TII);
+-  return any_of(*DAG, [SII](MachineBasicBlock::iterator MI) {
+-    return SII->isIGLPMutationOnly(MI->getOpcode());
+-  });
++  for (const MachineInstr &MI : *DAG)
++    if (SII->isIGLPMutationOnly(MI.getOpcode()))
++      return MI.getOpcode();
++  return 0;
+ }
+
+ GCNPostScheduleDAGMILive::GCNPostScheduleDAGMILive(
+@@ -3375,7 +3379,20 @@
+     : ScheduleDAGMI(C, std::move(S), RemoveKillFlags) {}
+
+ void GCNPostScheduleDAGMILive::schedule() {
+-  HasIGLPInstrs = hasIGLPInstrs(this);
++  unsigned Opcode = getIGLPOpcode(this);
++  if (Opcode == AMDGPU::SCHED_MIR) {
++    // A preceding group region can still own SavedMutations until
++    // finalizeSchedule. Keep the marker's changes local to this region.
++    decltype(Mutations) Prior;
++    Prior.swap(Mutations);
++    addMutation(createAMDGPUFlyManualOrderDAGMutation());
++    addMutation(createIGroupLPDAGMutation(AMDGPU::SchedulingPhase::PostRA));
++    ScheduleDAGMI::schedule();
++    Prior.swap(Mutations);
++    return;
++  }
++
++  HasIGLPInstrs = Opcode != 0;
+   if (HasIGLPInstrs) {
+     SavedMutations.clear();
+     SavedMutations.swap(Mutations);
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -60,6 +60,10 @@
+ #define DEBUG_TYPE "si-lower"
+
+ STATISTIC(NumTailCalls, "Number of tail calls");
++
++static cl::opt<bool> DisableSchedMIR(
++    "amdgpu-disable-sched-mir", cl::Hidden, cl::init(false),
++    cl::desc("Discard FlyDSL MIR ordering markers after instruction selection"));
+
+ static cl::opt<bool>
+     DisableLoopAlignment("amdgpu-disable-loop-alignment",
+@@ -7461,6 +7465,11 @@
+     MRI.setSimpleHint(MI.getOperand(0).getReg(), MI.getOperand(6).getReg());
+     return BB;
+   }
++  case AMDGPU::SCHED_MIR:
++    if (DisableSchedMIR) {
++      MI.eraseFromParent();
++    }
++    return BB;
+   case AMDGPU::SCHED_BARRIER:
+   case AMDGPU::SCHED_GROUP_BARRIER:
+     MI.getOperand(0).setImm(MI.getOperand(0).getImm() &
+diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
+--- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
+@@ -126,6 +126,8 @@
+ // code but still need to be processed by this pass for async vmcnt tracking.
+ static bool isNonWaitcntMetaInst(const MachineInstr &MI) {
+   switch (MI.getOpcode()) {
++  // Process each hard wait before advancing across the scheduling marker.
++  case AMDGPU::SCHED_MIR:
+   case AMDGPU::ASYNCMARK:
+   case AMDGPU::WAIT_ASYNCMARK:
+     return false;
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -1255,8 +1255,7 @@
+   }
+
+   bool isIGLP(unsigned Opcode) const {
+-    return Opcode == AMDGPU::SCHED_BARRIER ||
+-           Opcode == AMDGPU::SCHED_GROUP_BARRIER || Opcode == AMDGPU::IGLP_OPT;
++    return Opcode == AMDGPU::SCHED_BARRIER || isIGLPMutationOnly(Opcode);
+   }
+
+   bool isIGLP(const MachineInstr &MI) const { return isIGLP(MI.getOpcode()); }
+@@ -1264,7 +1263,8 @@
+   // Return true if the instruction is mutually exclusive with all non-IGLP DAG
+   // mutations, requiring all other mutations to be disabled.
+   bool isIGLPMutationOnly(unsigned Opcode) const {
+-    return Opcode == AMDGPU::SCHED_GROUP_BARRIER || Opcode == AMDGPU::IGLP_OPT;
++    return Opcode == AMDGPU::SCHED_GROUP_BARRIER || Opcode == AMDGPU::IGLP_OPT ||
++           Opcode == AMDGPU::SCHED_MIR;
+   }
+
+   static unsigned getNonSoftWaitcntOpcode(unsigned Opcode) {
+diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -623,6 +623,19 @@
+   (outs),
+   (ins i32imm:$mask, i32imm:$size, i32imm:$syncid),
+   [(int_amdgcn_sched_group_barrier (i32 timm:$mask), (i32 timm:$size), (i32 timm:$syncid))]> {
++  let usesCustomInserter = 1;
++  let SchedRW = [];
++  let hasNoSchedulingInfo = 1;
++  let hasSideEffects = 1;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let isConvergent = 1;
++  let FixedSize = 1;
++  let Size = 0;
++  let isMeta = 1;
++}
++
++def SCHED_MIR : SPseudoInstSI<(outs), (ins), [(int_amdgcn_sched_mir)]> {
+   let usesCustomInserter = 1;
+   let SchedRW = [];
+   let hasNoSchedulingInfo = 1;
+diff --git a/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp b/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp
+--- a/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp
++++ b/llvm/lib/Target/AMDGPU/SIPostRABundler.cpp
+@@ -189,6 +189,7 @@
+           ++ClauseLength;
+         } else if (!I->isMetaInstruction() ||
+                    I->getOpcode() == AMDGPU::SCHED_BARRIER ||
++                   I->getOpcode() == AMDGPU::SCHED_MIR ||
+                    I->getOpcode() == AMDGPU::FLY_REGION_BEGIN ||
+                    I->getOpcode() == AMDGPU::FLY_REGION_END) {
+           // SCHED_BARRIER is not bundled to be honored by scheduler later.
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-sched-mir.ll b/llvm/test/CodeGen/AMDGPU/inst-sched-mir.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-sched-mir.ll
+@@ -0,0 +1,43 @@
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs -stop-after=machine-scheduler < %s | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs -stop-after=postmisched < %s | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -verify-machineinstrs -amdgpu-disable-sched-mir -stop-after=postmisched < %s | FileCheck %s --check-prefix=OFF --implicit-check-not=SCHED_MIR
++;
++; Both regions enter the scheduler with the VALU first. Only the unmarked
++; one may move the independent scalar load ahead of it.
++; CHECK-LABEL: name: order
++; CHECK:       SCHED_BARRIER 0
++; CHECK:       V_MED3_F32
++; CHECK-NEXT:  SCHED_MIR
++; CHECK-NEXT:  S_BUFFER_LOAD_DWORD_IMM {{.*}}, 128, 0
++; CHECK-NEXT:  SCHED_MIR
++; CHECK-NEXT:  SCHED_BARRIER 0
++; CHECK:       S_BUFFER_LOAD_DWORD_IMM {{.*}}, 512, 0
++; CHECK:       V_MED3_F32
++; CHECK:       SCHED_BARRIER 0
++;
++; OFF-LABEL: name: order
++; OFF:       SCHED_BARRIER 0
++; OFF:       S_BUFFER_LOAD_DWORD_IMM {{.*}}, 128, 0
++; OFF:       V_MED3_F32
++; OFF:       SCHED_BARRIER 0
++
++define amdgpu_kernel void @order(ptr addrspace(1) %src, float %a, float %b) {
++  %s = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1) %src, i16 0, i64 4096, i32 159744)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %f = bitcast i32 %tid to float
++  %off = shl i32 %tid, 2
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  %val = call float @llvm.amdgcn.fmed3.f32(float %f, float %a, float %b)
++  call void @llvm.amdgcn.sched.mir()
++  %x = call i32 @llvm.amdgcn.ptr.s.buffer.load.i32(ptr addrspace(8) %s, i32 128, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  %val2 = call float @llvm.amdgcn.fmed3.f32(float %f, float %b, float %a)
++  %y = call i32 @llvm.amdgcn.ptr.s.buffer.load.i32(ptr addrspace(8) %s, i32 512, i32 0)
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.f32(float %val, ptr addrspace(8) %s, i32 %off, i32 1024, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %x, ptr addrspace(8) %s, i32 %off, i32 2048, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.f32(float %val2, ptr addrspace(8) %s, i32 %off, i32 3072, i32 0)
++  call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %y, ptr addrspace(8) %s, i32 %off, i32 4096, i32 0)
++  ret void
++}
