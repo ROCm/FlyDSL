@@ -300,6 +300,10 @@ class RuntimeEnvManager(EnvManager):
     )
     cache_dir = OptStr(str(Path.home() / ".flydsl" / "cache"), description="Directory for caching compiled kernels")
     enable_cache = OptBool(True, description="Enable kernel caching")
+    pretrace_cache = OptBool(
+        True,
+        description="Enable pre-trace L1 dependency-manifest cache in front of the IR disk cache",
+    )
     run_only = OptBool(
         False,
         description=("Skip JIT compilation; only load AOT cache. " "Raise RuntimeError on cache miss."),
