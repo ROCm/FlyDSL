@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-25T03:26:17Z",
+ "updated": "2026-12-25T06:32:37Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51720537265,
+   "pr": 1600,
+   "commit": "37b0633cf232ce74d3b7522a41a2ee9d1185e6c7",
+   "branch": "low-level-tuning-framework",
+   "event": "pull_request",
+   "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51720537265",
+   "created_at": "2026-12-25T03:55:53Z",
+   "updated_at": "2026-12-25T04:14:48Z",
+   "actor": "Phil-amd",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T04:15:00Z",
+     "completed_at": "2026-12-25T04:23:38Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51720537265/job/159893558152"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T05:09:00Z",
+     "completed_at": "2026-12-25T05:42:30Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51720537265/job/159893558241",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-25T04:14:48Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51720537265/job/159893558533"
+    }
+   ]
+  },
   {
    "run_id": 51707603093,
    "pr": null,
@@ -372,7 +418,7 @@
    "commit": "8d6871aa54c87c6dbf32a214ee5d3c68f0fe8741",
    "branch": "low-level-tuning-machine-ops",
    "event": "pull_request",
-   "title": "[DSL] Enable explicit AMDGPU instruction selection in FlyDSL",
+   "title": "[DSL][LLT] Enable explicit AMDGPU instruction selection in FlyDSL",
    "status": "completed",
    "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473",
@@ -854,7 +900,7 @@
    "commit": "cba4e6115bea10782945baf6d54ce3f5c9d28ce7",
    "branch": "low-level-tuning-machine-ops",
    "event": "pull_request",
-   "title": "[DSL] Enable explicit AMDGPU instruction selection in FlyDSL",
+   "title": "[DSL][LLT] Enable explicit AMDGPU instruction selection in FlyDSL",
    "status": "completed",
    "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51369927422",
@@ -1994,40 +2040,6 @@
    "updated_at": "2026-12-22T09:17:30Z",
    "actor": "xudoyuan",
    "jobs": []
-  },
-  {
-   "run_id": 51017680013,
-   "pr": null,
-   "commit": "c58d4928bd0ac67f37eeacf175e6fe8f3765217d",
-   "branch": "rdna3-gemm-dtype",
-   "event": "pull_request",
-   "title": "[Bugfix] Use the selected dtype in the RDNA3 GEMM benchmark and check tensor types",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013",
-   "created_at": "2026-12-22T09:04:38Z",
-   "updated_at": "2026-12-22T10:12:55Z",
-   "actor": "menglcai-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-22T09:49:12Z",
-     "completed_at": "2026-12-22T10:12:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013/job/157519769860"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-22T09:20:07Z",
-     "completed_at": "2026-12-22T10:12:38Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51017680013/job/157519769936"
-    }
-   ]
   }
  ]
 }
