@@ -4,6 +4,7 @@
 from ..._mlir import ir
 from ..._mlir._mlir_libs._mlirDialectsFlyROCDL import (
     MmaOpGFX11_WMMAType,
+    MmaOpGFX120X_SWMMACType,
     MmaOpGFX120X_WMMAType,
     MmaOpGFX1250_WMMAType,
 )
@@ -20,6 +21,7 @@ from ..._mlir.dialects.fly_rocdl import (
 from ..._mlir.extras import types as T
 from ...runtime.device import get_rocm_arch
 from ..meta import dsl_loc_tracing
+from ..numeric import Integer, Numeric
 from ..primitive import cosize, get_iter, get_layout, get_scalar, make_ptr, make_view
 from ..typing import (
     AddressSpace,
@@ -240,6 +242,92 @@ def WMMA(m, n, k, elem_ty_ab, elem_ty_acc=None, **kwargs):
     raise ValueError(
         f"WMMA is not available on target arch {arch!r}; supported: gfx11xx (RDNA3 / RDNA3.5), gfx120x (RDNA4), and gfx1250. "
     )
+
+
+def _resolve_swmmac_operand(
+    elem_ty: type[Numeric] | ir.Type,
+    sign_flag: bool | None,
+    flag_name: str,
+) -> tuple[ir.Type, bool]:
+    if isinstance(elem_ty, type) and issubclass(elem_ty, Integer):
+        if sign_flag is not None and bool(sign_flag) != elem_ty.signed:
+            raise ValueError(
+                f"{flag_name}={sign_flag} contradicts integer element type {elem_ty.__name__} "
+                f"(signed={elem_ty.signed})"
+            )
+        return elem_ty.ir_type, bool(elem_ty.signed)
+    ty = elem_ty.ir_type if hasattr(elem_ty, "ir_type") else elem_ty
+    return ty, False if sign_flag is None else bool(sign_flag)
+
+
+def SWMMAC(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    elem_ty_b: type[Numeric] | ir.Type | None = None,
+    sign_a: bool | None = None,
+    sign_b: bool | None = None,
+    clamp: bool = False,
+) -> MmaOpGFX120X_SWMMACType:
+    """Create a 2:4 structured-sparse SWMMAC MMA op type for RDNA4 (``gfx120x``) wave32.
+
+    Supported shapes on ``gfx120x``: ``16x16x32`` for ``f16`` (-> ``f32``/``f16``), ``bf16``
+    (-> ``f32``/``bf16``), all ``FP8(E4M3FN)``/``BF8(E5M2)`` combinations (-> ``f32``), and
+    ``iu8`` (-> ``i32``); plus ``16x16x32`` and ``16x16x64`` for ``iu4`` (-> ``i32``).
+
+    When ``elem_ty_ab`` or ``elem_ty_b`` is a DSL ``Integer`` class (``fx.Int8``, ``fx.Uint8``,
+    ``fx.Int4``, ``fx.Uint4``), ``sign_a``/``sign_b`` are inferred from ``elem_ty.signed`` when
+    ``None``, and contradicting booleans raise ``ValueError``. ``elem_ty_acc`` defaults to ``i32``
+    for 4/8-bit integers and ``f32`` otherwise; unsigned accumulators such as ``fx.Uint32`` are
+    rejected.
+
+    Operand A and metadata E use CuTe-style logical sparsity (``fx.SparseElem(2, elem_ty_ab)`` and
+    ``fx.SparseElem(8, fx.Int8)``). Pass operand A to ``fx.gemm`` as ``[frag_a, frag_e]``, where
+    ``frag_e`` is either a ``thr_mma.make_fragment_E`` metadata fragment or an explicit per-lane
+    ``i32`` selector fragment (on ``K=32``, passing ``(idx >> 16)`` places the upper 16-bit
+    selector half in bits ``[15:0]``).
+
+    Args:
+        elem_ty_b: Optional B element type (defaults to ``elem_ty_ab``).
+        sign_a: Treat A as signed (``iu8``/``iu4`` only); inferred from ``elem_ty_ab`` when ``None``.
+        sign_b: Treat B as signed (``iu8``/``iu4`` only); inferred from ``elem_ty_b`` when ``None``.
+        clamp: Saturate signed ``i32`` accumulator (``iu8``/``iu4`` only).
+    """
+    raw_elem_b = elem_ty_ab if elem_ty_b is None else elem_ty_b
+    ty_a, resolved_sign_a = _resolve_swmmac_operand(elem_ty_ab, sign_a, "sign_a")
+    ty_b, resolved_sign_b = _resolve_swmmac_operand(raw_elem_b, sign_b, "sign_b")
+
+    if elem_ty_acc is None:
+        ty_acc = (
+            ir.IntegerType.get_signless(32)
+            if (isinstance(ty_a, ir.IntegerType) and ty_a.width in (4, 8))
+            else ir.F32Type.get()
+        )
+    else:
+        if isinstance(elem_ty_acc, type) and issubclass(elem_ty_acc, Integer) and not elem_ty_acc.signed:
+            raise ValueError(
+                f"SWMMAC integer instructions accumulate into signed Int32; "
+                f"unsigned accumulator {elem_ty_acc.__name__} is unsupported"
+            )
+        ty_acc = elem_ty_acc.ir_type if hasattr(elem_ty_acc, "ir_type") else elem_ty_acc
+
+    arch = get_rocm_arch() or ""
+    if arch.startswith("gfx120"):
+        return MmaOpGFX120X_SWMMACType.get(
+            m,
+            n,
+            k,
+            ty_a,
+            ty_b,
+            ty_acc,
+            sign_a=resolved_sign_a,
+            sign_b=resolved_sign_b,
+            clamp=bool(clamp),
+        )
+    raise ValueError(f"SWMMAC is not available on target arch {arch!r}; supported: gfx120x (RDNA4).")
 
 
 def make_buffer_ptr(ptr: Pointer, num_records_bytes=None):
