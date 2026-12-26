@@ -355,6 +355,10 @@ Layout<Cat> tile_to_shape(const Layout<Cat> &block, const TargetShape &targetSha
                           const Order &order = {});
 
 template <class Cat>
+Layout<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                          int32_t oldSparsity, const Layout<Cat> &layout);
+
+template <class Cat>
 Layout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits, const Layout<Cat> &layout);
 
 template <class Cat> auto max_alignment(const Layout<Cat> &layout);
@@ -2329,25 +2333,74 @@ Layout<Cat> upcastImpl(IntTupleRef<Cat> shape, IntTupleRef<Cat> stride, int32_t 
   }
 }
 
+template <class Cat> bool isUnitStrideLeaf(IntTupleRef<Cat> stride) {
+  return stride.isOne() || stride.isSInt(-1);
+}
+
 template <class Cat>
-Layout<Cat> downcastImpl(IntTupleRef<Cat> shape, IntTupleRef<Cat> stride, int32_t n) {
+void analyzeDowncastUnitLeaves(IntTupleRef<Cat> shape, IntTupleRef<Cat> stride,
+                               int32_t &nonUnitExtentUnitStrideCount, int32_t &lastUnitStrideIdx,
+                               int32_t &leafIdx) {
+  if (!shape.isLeaf()) {
+    auto is = shape.begin();
+    auto id = stride.begin();
+    for (auto end = shape.end(); is != end; ++is, ++id)
+      analyzeDowncastUnitLeaves(*is, *id, nonUnitExtentUnitStrideCount, lastUnitStrideIdx, leafIdx);
+    return;
+  }
+  if (isUnitStrideLeaf(stride)) {
+    if (!shape.isOne())
+      ++nonUnitExtentUnitStrideCount;
+    lastUnitStrideIdx = leafIdx;
+  }
+  ++leafIdx;
+}
+
+template <class Cat>
+Layout<Cat> downcastImpl(IntTupleRef<Cat> shape, IntTupleRef<Cat> stride, int32_t n,
+                         bool hasNonUnitExtentUnitStride, int32_t lastUnitStrideIdx,
+                         int32_t &leafIdx) {
   if (!shape.isLeaf()) {
     llvm::SmallVector<IntTuple<Cat>, 8> shapes;
     llvm::SmallVector<IntTuple<Cat>, 8> strides;
     auto is = shape.begin();
     auto id = stride.begin();
     for (auto end = shape.end(); is != end; ++is, ++id) {
-      auto child = downcastImpl(*is, *id, n);
+      auto child =
+          downcastImpl(*is, *id, n, hasNonUnitExtentUnitStride, lastUnitStrideIdx, leafIdx);
       shapes.emplace_back(child.shape());
       strides.emplace_back(child.stride());
     }
     return make_layout(make_tuple(shapes), make_tuple(strides));
-  } else {
-    auto factor = IntTuple<Cat>::getSInt(n);
-    if (stride.isOne() || stride.isSInt(-1))
-      return make_layout(leaf_mul(shape, factor), stride);
-    return make_layout(shape, leaf_mul(stride, factor));
   }
+  int32_t curIdx = leafIdx++;
+  auto factor = IntTuple<Cat>::getSInt(n);
+  // Degenerate static size-1 unit-stride modes (e.g. `(1, 32):(1, 1)` produced by
+  // `upcast(2, (2, 32):(1, 2))` or legacy `(1, bits):(1, 1)` bit layouts) stay at extent 1
+  // when another non-unit-extent unit-stride leaf carries the contiguous run; layouts with
+  // multiple non-unit-extent unit-stride leaves (e.g. `(?1, 32):(1, 1)`) are rejected below.
+  if (isUnitStrideLeaf(stride)) {
+    bool expandLeaf = hasNonUnitExtentUnitStride ? !shape.isOne() : (curIdx == lastUnitStrideIdx);
+    if (expandLeaf)
+      return make_layout(leaf_mul(shape, factor), stride);
+    return make_layout(shape, stride);
+  }
+  return make_layout(shape, leaf_mul(stride, factor));
+}
+
+template <class Cat>
+Layout<Cat> downcastImpl(IntTupleRef<Cat> shape, IntTupleRef<Cat> stride, int32_t n) {
+  int32_t nonUnitExtentUnitStrideCount = 0;
+  int32_t lastUnitStrideIdx = -1;
+  int32_t scanIdx = 0;
+  analyzeDowncastUnitLeaves(shape, stride, nonUnitExtentUnitStrideCount, lastUnitStrideIdx,
+                            scanIdx);
+  if (nonUnitExtentUnitStrideCount > 1)
+    return Layout<Cat>::getError(
+        ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::Downcast));
+  int32_t applyIdx = 0;
+  return downcastImpl(shape, stride, n, nonUnitExtentUnitStrideCount > 0, lastUnitStrideIdx,
+                      applyIdx);
 }
 
 } // namespace detail
@@ -2373,21 +2426,24 @@ template <class Cat> Layout<Cat> downcast(int32_t n, const Layout<Cat> &layout) 
 }
 
 template <class Cat>
-Layout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits, const Layout<Cat> &layout) {
-  if (oldTypeBits <= 0 || newTypeBits <= 0)
+Layout<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                          int32_t oldSparsity, const Layout<Cat> &layout) {
+  auto ratio = detail::reduceRecastRatio(newTypeBits, newSparsity, oldTypeBits, oldSparsity);
+  if (!ratio)
     return Layout<Cat>::getError(
         ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::RecastLayout));
-  auto divisor = std::gcd(oldTypeBits, newTypeBits);
-  auto numerator = newTypeBits / divisor;
-  auto denominator = oldTypeBits / divisor;
-
-  if (numerator == 1 && denominator == 1)
+  if (ratio->num == 1 && ratio->den == 1)
     return layout;
-  if (numerator == 1)
-    return downcast(denominator, layout);
-  if (denominator == 1)
-    return upcast(numerator, layout);
-  return downcast(denominator, upcast(numerator, layout));
+  if (ratio->num == 1)
+    return downcast(ratio->den, layout);
+  if (ratio->den == 1)
+    return upcast(ratio->num, layout);
+  return downcast(ratio->den, upcast(ratio->num, layout));
+}
+
+template <class Cat>
+Layout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits, const Layout<Cat> &layout) {
+  return recast_layout(newTypeBits, 1, oldTypeBits, 1, layout);
 }
 
 template <class Cat> auto max_alignment(const Layout<Cat> &layout) {

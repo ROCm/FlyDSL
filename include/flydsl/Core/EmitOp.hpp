@@ -111,7 +111,7 @@ template <> struct Pointer<EmitOp> : public PointerProperty {
   Pointer(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment, mlir::Value value,
           Swizzle<EmitOp> swizzle = {}, int64_t bitAlignment = 0,
           OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-          int32_t storageElementBitWidth = 0);
+          int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
   Pointer(PointerProperty property, mlir::Value value, EmitContext &context);
 

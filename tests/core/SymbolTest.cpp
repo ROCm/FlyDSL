@@ -480,6 +480,39 @@ TEST(SymbolCategory, PointerKeepsAddressSpace) {
   EXPECT_EQ(to_trait(pointer), type);
 }
 
+TEST(SymbolCategory, SparsePointerScalesOffsetsBySparsity) {
+  auto type = Pointer<Trait>(OpaqueValue::getType<uint16_t>(), 16, 16, int64_t{128},
+                             Swizzle<Trait>{}, OpaqueValue::getType<void>(), 16, 2);
+  auto ptr = Pointer<Symbol>(type.elementType(), 16, 16, "p", {}, 128, OpaqueValue::getType<void>(),
+                             16, 2);
+  auto s16 = add_offset(ptr, i(16));
+  EXPECT_EQ(s16.sparsity(), 2);
+  EXPECT_EQ(s16.byteAlignment(), 16);
+  EXPECT_EQ(exprStr(s16.value()), "p+8i64");
+  auto d = add_offset(ptr, n("k", 4));
+  EXPECT_EQ(d.sparsity(), 2);
+  EXPECT_EQ(d.byteAlignment(), 4);
+  EXPECT_EQ(exprStr(d.value()), "p+k/2i64");
+  auto neg = add_offset(ptr, i(-6));
+  EXPECT_EQ(neg.byteAlignment(), 2);
+  EXPECT_EQ(exprStr(neg.value()), "p+-3i64");
+
+  // Non-trivial gcd(div=6, sparsity=4) -> physDiv=3 on 16-bit storage -> 2-byte alignment.
+  auto ptrSp4 = Pointer<Symbol>(type.elementType(), 16, 16, "p", {}, 128,
+                                OpaqueValue::getType<void>(), 16, 4);
+  auto d6 = add_offset(ptrSp4, n("k", 6));
+  EXPECT_EQ(d6.bitAlignment(), 16);
+  EXPECT_EQ(d6.byteAlignment(), 2);
+  EXPECT_EQ(exprStr(d6.value()), "p+k/4i64");
+
+  // Sub-byte sparse<2, i4> (4-bit raw storage, sparsity 2): physical elements advance by k/2.
+  auto ptrI4 = Pointer<Symbol>(OpaqueValue::getType<uint8_t>(), 4, 16, "q", {}, 128,
+                               OpaqueValue::getType<void>(), 4, 2);
+  auto sI4 = add_offset(ptrI4, i(32));
+  EXPECT_EQ(sI4.byteAlignment(), 8);
+  EXPECT_EQ(exprStr(sI4.value()), "q+16i64");
+}
+
 TEST(SymbolCategory, FastDivModMakesAStaticDivisorTheConstant) {
   auto seven = i(7).withFastDivMod();
   ASSERT_TRUE(seven.isDInt());

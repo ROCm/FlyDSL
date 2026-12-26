@@ -5,12 +5,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .._mlir import ir
 from .._mlir.dialects import fly
 from .._mlir.dialects._fly_enum_gen import MmaOperand
 from .meta import dsl_loc_tracing
 from .numeric import Numeric
 from .primitive import *
-from .typing import Layout, Tensor, TiledCopy, TiledMma
+from .typing import IntTuple, Layout, SparseElem, Tensor, TiledCopy, TiledMma, sizeof_bits
 
 if TYPE_CHECKING:
     from .numeric import Int32
@@ -27,6 +28,9 @@ __all__ = [
     "make_tiled_copy_A",
     "make_tiled_copy_B",
     "make_tiled_copy_C",
+    "make_tiled_copy_E",
+    "make_sparse_ptr",
+    "recast",
     "gather",
     "scatter",
 ]
@@ -129,11 +133,16 @@ class ThrMma(TiledMma):
         """Return the view of the ``(M, N)`` tensor ``c`` this thread holds, as ``(MmaV, MmaM, MmaN)``."""
         return tiled_mma_partition(MmaOperand.C, self.tiled_mma, c, self._thr_idx_int)
 
+    @dsl_loc_tracing
+    def partition_E(self, e: Tensor) -> Tensor:
+        """Return the view of the ``(M, K)`` sparse metadata tensor ``e`` this thread holds, as ``(MmaV, MmaM, MmaK)``."""
+        return tiled_mma_partition(MmaOperand.E, self.tiled_mma, e, self._thr_idx_int)
+
 
 @dsl_loc_tracing
 def make_rmem_tensor(
     shape_or_layout: IntTuple | Layout,
-    dtype: type[Numeric],
+    dtype: type[Numeric] | SparseElem,
 ) -> Tensor:
     """Allocate an uninitialized per-thread register tensor of ``dtype``; a shape gets a compact column-major layout.
 
@@ -143,8 +152,8 @@ def make_rmem_tensor(
         tensor = make_rmem_tensor(8, fx.Float32)
         tensor = make_rmem_tensor(make_layout(4, 1), fx.Float16)
     """
-    if not (isinstance(dtype, type) and issubclass(dtype, Numeric)):
-        raise TypeError(f"dtype must be a Numeric subclass, but got {dtype!r}")
+    if not (isinstance(dtype, SparseElem) or (isinstance(dtype, type) and issubclass(dtype, Numeric))):
+        raise TypeError(f"dtype must be a Numeric subclass or SparseElem, but got {dtype!r}")
 
     if not isinstance(shape_or_layout, Layout):
         layout = make_ordered_layout(shape_or_layout, 0)
@@ -273,6 +282,94 @@ def make_tiled_copy_C(
         make_layout(tile_size[1], 1),
     )
     return make_tiled_copy(copy_atom, layout_tv, tile_mn)
+
+
+@dsl_loc_tracing
+def make_tiled_copy_E(
+    copy_atom: CopyAtom,
+    tiled_mma: TiledMma,
+) -> TiledCopy:
+    """Create a ``TiledCopy`` of ``copy_atom`` in which each thread copies the sparse metadata E values of ``tiled_mma``.
+
+    Uses ``tiled_mma.tv_layout_E_tiled`` over the ``(M, K)`` tile of ``tiled_mma.tile_size_mnk``, matching CUTLASS
+    ``get_layoutE_TV`` so targets whose metadata layout differs from ``tv_layout_A_tiled`` (such as ``gfx1250``) still
+    partition and copy ``E`` accurately.
+    """
+    layout_tv = tiled_mma.tv_layout_E_tiled
+    tile_size = tiled_mma.tile_size_mnk
+    tile_mn = make_tile(
+        make_layout(tile_size[0], 1),
+        make_layout(tile_size[2], 1),
+    )
+    return make_tiled_copy(copy_atom, layout_tv, tile_mn)
+
+
+@dsl_loc_tracing
+def make_sparse_ptr(
+    sparsity: int,
+    ptr: Pointer,
+) -> Pointer:
+    """Wrap ``ptr`` as a ``SparseElem(sparsity, ptr.dtype)`` pointer; ``sparsity == 1`` returns ``ptr`` unchanged."""
+    if not isinstance(sparsity, int) or isinstance(sparsity, bool) or sparsity < 1:
+        raise ValueError(f"make_sparse_ptr requires an integer sparsity >= 1, got {sparsity!r}")
+    if sparsity == 1:
+        return ptr
+    if isinstance(ptr.element_type, SparseElem):
+        raise TypeError(f"make_sparse_ptr expects a non-sparse pointer, got element type {ptr.element_type!r}")
+    return recast_iter(SparseElem(sparsity, ptr.element_type), ptr)
+
+
+def _has_static_negative_stride(stride_ty: IntTupleType) -> bool:
+    if stride_ty.is_leaf:
+        return stride_ty.is_static and IntTuple._static_leaf_to_py(stride_ty) < 0
+    return any(_has_static_negative_stride(stride_ty.at(i)) for i in range_constexpr(stride_ty.rank))
+
+
+@dsl_loc_tracing
+def recast(
+    new_type: type[Numeric] | SparseElem | ir.Type,
+    tensor: Tensor,
+) -> Tensor:
+    """Reinterpret ``tensor`` as holding elements of ``new_type`` over the same storage.
+
+    On negative-stride upcasts (``sizeof_bits(old_type) < sizeof_bits(new_type)``), shifts the base
+    pointer by ``(min(s, N // abs(d)) - 1) * d`` per sub-packed negative-stride leaf so the recasted
+    view covers the exact source footprint (differing from ``cute::recast`` for extent ``> N``).
+    """
+    from fractions import Fraction
+
+    if isinstance(tensor.type, CoordTensorType):
+        raise TypeError("recast requires a memory-backed Tensor, not a CoordTensor")
+    old_type = tensor.dtype
+    old_layout = tensor.layout
+    new_layout = recast_layout(old_layout, old_type, new_type)
+    ptr = tensor.iter
+    old_bits = sizeof_bits(old_type)
+    new_bits = sizeof_bits(new_type)
+    if (
+        isinstance(old_layout.type, LayoutType)
+        and old_bits < new_bits
+        and _has_static_negative_stride(IntTupleType(old_layout.type.stride))
+    ):
+        ratio = Fraction(new_bits, old_bits)
+        old_shapes = get_leaves(old_layout.shape)
+        old_strides = get_leaves(old_layout.stride)
+        offset = 0
+        for s_old, d_old in zip(old_shapes, old_strides):
+            if isinstance(d_old, int) and d_old < 0 and abs(d_old) < ratio.numerator:
+                if ratio.denominator != 1:
+                    raise ValueError(
+                        "recast with negative sub-packed strides requires new_type bit width "
+                        "to be an integer multiple of old_type bit width"
+                    )
+                pack = int(ratio) // abs(d_old)
+                packed = min(s_old, pack) if isinstance(s_old, int) else pack
+                if packed > 1:
+                    offset += (packed - 1) * d_old
+        if offset != 0:
+            ptr = add_offset(ptr, offset)
+    new_iter = recast_iter(new_type, ptr)
+    return make_view(new_iter, new_layout)
 
 
 def _gather_scatter_expand(offset_tensor, operand, pred):

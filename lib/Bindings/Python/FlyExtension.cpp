@@ -630,6 +630,48 @@ struct PyCoordSwizzleType : PyConcreteType<PyCoordSwizzleType> {
 };
 
 // ---------------------------------------------------------------------------
+// SparseElemType
+// ---------------------------------------------------------------------------
+struct PySparseElemType : PyConcreteType<PySparseElemType> {
+  FLYDSL_REGISTER_TYPE_BINDING(::mlir::fly::SparseElemType, "SparseElemType");
+
+  static void bindDerived(ClassTy &c) {
+    c.def_static(
+        "get",
+        [](int32_t sparsity, PyType &rawElemTyObj, DefaultingPyMlirContext context) {
+          if (sparsity < 2)
+            throw std::invalid_argument("SparseElemType requires sparsity >= 2, got " +
+                                        std::to_string(sparsity));
+          Type rawElemTy = unwrap(rawElemTyObj);
+          if (!isa<IntegerType, FloatType>(rawElemTy))
+            throw std::invalid_argument(
+                "SparseElemType requires an integer or float raw element type");
+          return PySparseElemType(context->getRef(),
+                                  wrap(SparseElemType::get(sparsity, rawElemTy)));
+        },
+        "sparsity"_a, "raw_elem_ty"_a, nb::kw_only(), "context"_a = nb::none(),
+        "Create a SparseElemType with sparsity factor (>= 2) and raw scalar element type");
+
+    c.def_prop_ro("sparsity",
+                  [](PySparseElemType &self) { return self.toCppType().getSparsity(); });
+    c.def_prop_ro("raw_elem_type", [](PySparseElemType &self) -> MlirType {
+      return wrap(self.toCppType().getRawElemTy());
+    });
+    c.def_prop_ro("raw_width", [](PySparseElemType &self) {
+      return static_cast<int32_t>(self.toCppType().getRawElemTy().getIntOrFloatBitWidth());
+    });
+    c.def_prop_ro("width", [](PySparseElemType &self) -> nb::object {
+      int32_t rawBits =
+          static_cast<int32_t>(self.toCppType().getRawElemTy().getIntOrFloatBitWidth());
+      int32_t sparsity = self.toCppType().getSparsity();
+      if (rawBits % sparsity == 0)
+        return nb::cast(rawBits / sparsity);
+      return nb::module_::import_("fractions").attr("Fraction")(rawBits, sparsity);
+    });
+  }
+};
+
+// ---------------------------------------------------------------------------
 // PointerType
 // ---------------------------------------------------------------------------
 struct PyPointerType : PyConcreteType<PyPointerType> {
@@ -639,26 +681,39 @@ struct PyPointerType : PyConcreteType<PyPointerType> {
     c.def_static(
         "get",
         [](PyType &elemTyObj, nb::object addressSpace, std::optional<int32_t> alignment,
-           DefaultingPyMlirContext context) {
+           std::optional<PyType> swizzleObj, DefaultingPyMlirContext context) {
           MLIRContext *ctx = unwrap(context.get()->get());
           auto elemType = unwrap(elemTyObj);
+          Type rawElemType = getRawElemType(elemType);
+          if (!isa<IntegerType, FloatType>(rawElemType))
+            throw std::invalid_argument(
+                "element type must be an integer, float, or SparseElemType");
 
           Attribute addrAttr = getAddressSpaceFromObj(ctx, addressSpace, AddressSpace::Global);
 
           int32_t alignSize =
               alignment.value_or(AlignAttr::getTrivialAlignment(elemType).getAlignment());
-          int32_t elemByte = (elemType.getIntOrFloatBitWidth() + 7) / 8;
+          int32_t elemByte = (rawElemType.getIntOrFloatBitWidth() + 7) / 8;
           if (alignSize <= 0 || alignSize % elemByte != 0)
             throw std::invalid_argument(
                 "alignment must be a positive multiple of element byte size (" +
                 std::to_string(elemByte) + "), got " + std::to_string(alignSize));
 
-          return PyPointerType(
-              context->getRef(),
-              wrap(PointerType::get(elemType, addrAttr, AlignAttr::get(ctx, alignSize))));
+          SwizzleAttr swizzleAttr = SwizzleAttr::getTrivialSwizzle(ctx);
+          if (swizzleObj) {
+            Type swTy = unwrap(*swizzleObj);
+            auto swType = dyn_cast<SwizzleType>(swTy);
+            if (!swType)
+              throw std::invalid_argument("swizzle must be a SwizzleType");
+            swizzleAttr = swType.getAttr();
+          }
+
+          return PyPointerType(context->getRef(),
+                               wrap(PointerType::get(elemType, addrAttr,
+                                                     AlignAttr::get(ctx, alignSize), swizzleAttr)));
         },
-        "elem_ty"_a, "address_space"_a = nb::none(), "alignment"_a = nb::none(), nb::kw_only(),
-        "context"_a = nb::none(),
+        "elem_ty"_a, "address_space"_a = nb::none(), "alignment"_a = nb::none(),
+        "swizzle"_a = nb::none(), nb::kw_only(), "context"_a = nb::none(),
         "Create a PointerType. address_space accepts an int (Fly_AddressSpace "
         "case) or a target-specific MLIR Attribute (e.g. "
         "`#fly_rocdl.buffer_desc`).");
@@ -707,9 +762,13 @@ struct PyMemRefType : PyConcreteType<PyMemRefType> {
           Attribute addrAttr = getAddressSpaceFromObj(ctx, addressSpace, AddressSpace::Register);
 
           auto elemType = unwrap(elemTyObj);
+          Type rawElemType = getRawElemType(elemType);
+          if (!isa<IntegerType, FloatType>(rawElemType))
+            throw std::invalid_argument(
+                "element type must be an integer, float, or SparseElemType");
           int32_t alignSize =
               alignment.value_or(AlignAttr::getTrivialAlignment(elemType).getAlignment());
-          int32_t elemByte = (elemType.getIntOrFloatBitWidth() + 7) / 8;
+          int32_t elemByte = (rawElemType.getIntOrFloatBitWidth() + 7) / 8;
           if (alignSize <= 0 || alignSize % elemByte != 0)
             throw std::invalid_argument(
                 "alignment must be a positive multiple of element byte size (" +
@@ -883,17 +942,21 @@ struct PyCopyAtomType : PyConcreteType<PyCopyAtomType> {
   static void bindDerived(ClassTy &c) {
     c.def_static(
         "get",
-        [](PyType &copyOp, int32_t valBits, DefaultingPyMlirContext context) {
+        [](PyType &copyOp, int32_t valBits, int32_t sparsity, DefaultingPyMlirContext context) {
+          if (sparsity < 1)
+            throw std::invalid_argument("CopyAtomType requires sparsity >= 1, got " +
+                                        std::to_string(sparsity));
           return PyCopyAtomType(context->getRef(),
-                                wrap(CopyAtomType::get(unwrap(copyOp), valBits)));
+                                wrap(CopyAtomType::get(unwrap(copyOp), valBits, sparsity)));
         },
-        "copy_op"_a, "val_bits"_a, nb::kw_only(), "context"_a = nb::none(),
-        "Create a CopyAtomType with the given copy op type and value bits");
+        "copy_op"_a, "val_bits"_a, "sparsity"_a = 1, nb::kw_only(), "context"_a = nb::none(),
+        "Create a CopyAtomType with the given copy op type, value bits, and optional sparsity");
 
     c.def_prop_ro("copy_op", [](PyCopyAtomType &self) -> MlirType {
       return wrap(self.toCppType().getCopyOp());
     });
     c.def_prop_ro("val_bits", [](PyCopyAtomType &self) { return self.toCppType().getValBits(); });
+    c.def_prop_ro("sparsity", [](PyCopyAtomType &self) { return self.toCppType().getSparsity(); });
     c.def_prop_ro("thr_layout", [](PyCopyAtomType &self) -> MlirType {
       return wrap(LayoutType::get(cast<LayoutAttr>(self.toCppType().getThrLayout())));
     });
@@ -933,6 +996,22 @@ struct PyMmaAtomType : PyConcreteType<PyMmaAtomType> {
     c.def_prop_ro("shape_mnk", [](PyMmaAtomType &self) -> MlirType {
       return wrap(IntTupleType::get(cast<IntTupleAttr>(self.toCppType().getShapeMNK())));
     });
+    c.def_prop_ro("val_type_a", [](PyMmaAtomType &self) -> MlirType {
+      return wrap(self.toCppType().getValTypeA());
+    });
+    c.def_prop_ro("val_type_b", [](PyMmaAtomType &self) -> MlirType {
+      return wrap(self.toCppType().getValTypeB());
+    });
+    c.def_prop_ro("val_type_c", [](PyMmaAtomType &self) -> MlirType {
+      return wrap(self.toCppType().getValTypeC());
+    });
+    c.def_prop_ro("val_type_d", [](PyMmaAtomType &self) -> MlirType {
+      return wrap(self.toCppType().getValTypeD());
+    });
+    c.def_prop_ro("val_type_e", [](PyMmaAtomType &self) -> nb::object {
+      Type tyE = self.toCppType().getValTypeE();
+      return tyE ? nb::cast(wrap(tyE)) : nb::none();
+    });
     c.def_prop_ro("tv_layout_a", [](PyMmaAtomType &self) -> MlirType {
       return wrap(LayoutType::get(cast<LayoutAttr>(self.toCppType().getThrValLayoutA())));
     });
@@ -941,6 +1020,10 @@ struct PyMmaAtomType : PyConcreteType<PyMmaAtomType> {
     });
     c.def_prop_ro("tv_layout_c", [](PyMmaAtomType &self) -> MlirType {
       return wrap(LayoutType::get(cast<LayoutAttr>(self.toCppType().getThrValLayoutC())));
+    });
+    c.def_prop_ro("tv_layout_e", [](PyMmaAtomType &self) -> nb::object {
+      Attribute attrE = self.toCppType().getThrValLayoutE();
+      return attrE ? nb::cast(wrap(LayoutType::get(cast<LayoutAttr>(attrE)))) : nb::none();
     });
   }
 };
@@ -1014,6 +1097,13 @@ struct PyTiledMmaType : PyConcreteType<PyTiledMmaType> {
     c.def_prop_ro("tiled_tv_layout_c", [](PyTiledMmaType &self) -> MlirType {
       auto ty = self.toCppType();
       return wrap(LayoutType::get(LayoutAttr::get(ty.getContext(), ty.getRef().get_layoutC_TV())));
+    });
+    c.def_prop_ro("tiled_tv_layout_e", [](PyTiledMmaType &self) -> MlirType {
+      auto ty = self.toCppType();
+      auto ref = ty.getRef();
+      if (!ref.hasLayoutE())
+        throw std::invalid_argument("MMA atom does not define a sparse metadata E layout");
+      return wrap(LayoutType::get(LayoutAttr::get(ty.getContext(), ref.get_layoutE_TV())));
     });
   }
 };
@@ -1198,6 +1288,7 @@ NB_MODULE(_mlirDialectsFly, m) {
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PySwizzleType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PyCoordSwizzleType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PyComposedLayoutType::bind(m);
+  ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PySparseElemType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PyPointerType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PyMemRefType::bind(m);
   ::mlir::python::MLIR_BINDINGS_PYTHON_DOMAIN::fly::PyCoordTensorType::bind(m);

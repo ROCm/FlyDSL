@@ -114,6 +114,8 @@ LogicalResult CopyOpCDNA4LdsReadTransposeType::emitAtomCall(OpBuilder &builder, 
                                                             Type dstMemTyArg, Value atomVal,
                                                             Value src, Value dst) const {
   auto dstSSATy = fly::RegMem2SSAType(cast<fly::MemRefType>(dstMemTyArg), true);
+  if (!dstSSATy)
+    return failure();
   auto res = emitAtomCallSSA(builder, loc, dstSSATy, copyAtomTyArg, srcMemTyArg, Type{}, atomVal,
                              src, Value{});
   if (failed(res))
@@ -213,13 +215,13 @@ Attribute CopyOpCDNA4BufferLoadAsyncLDSType::getThrLayout() const {
 }
 
 Attribute CopyOpCDNA4BufferLoadAsyncLDSType::getThrBitLayoutSrc() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA4BufferLoadAsyncLDSType::getThrBitLayoutDst() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA4BufferLoadAsyncLDSType::getThrBitLayoutRef() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 
 FailureOr<Value>
@@ -261,23 +263,11 @@ LogicalResult CopyOpCDNA4BufferLoadAsyncLDSType::emitAtomCall(OpBuilder &builder
   Value immOffset = LLVM::ExtractValueOp::create(
       builder, loc, atomVal, ArrayRef<int64_t>{*getFieldIndex(AtomStateField::ImmOffset)});
 
-  int64_t elemBits = srcMemTy.getElemTy().getIntOrFloatBitWidth();
-  Value soffset;
-  if (elemBits == 8) {
-    soffset = soffsetRaw;
-  } else if (elemBits > 8 && elemBits % 8 == 0) {
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits / 8, 32);
-    soffset = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-  } else {
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits, 32);
-    Value bits = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-    Value eight = arith::ConstantIntOp::create(builder, loc, 8, 32);
-    soffset = arith::DivUIOp::create(builder, loc, bits, eight);
-  }
+  BufferFatPtr bp(srcMemTy.getPointerType(), src);
+  Value soffset = bp.elemOffsetToBytes(builder, loc, soffsetRaw);
 
   Value size = arith::ConstantIntOp::create(builder, loc, sizeBytes, 32);
 
-  BufferFatPtr bp(srcMemTy.getPointerType(), src);
   Value srcRsrc = bp.bufferRsrc(builder, loc);
   Value srcOff = bp.swizzleByteOffset(builder, loc);
 
@@ -328,13 +318,13 @@ Attribute CopyOpCDNA4GlobalLoadAsyncLDSType::getThrLayout() const {
 }
 
 Attribute CopyOpCDNA4GlobalLoadAsyncLDSType::getThrBitLayoutSrc() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA4GlobalLoadAsyncLDSType::getThrBitLayoutDst() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA4GlobalLoadAsyncLDSType::getThrBitLayoutRef() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 
 FailureOr<Value>

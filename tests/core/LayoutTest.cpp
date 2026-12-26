@@ -757,6 +757,48 @@ TEST(LayoutParity, CommonVectors) {
   EXPECT_EQ(toString(nullspace(make_layout(8_ct, 0_dt))), "1:0");
 }
 
+TEST(LayoutParity, SparseRecastLayout) {
+  // 1-bit layout (1, 128):(0, 1) recast to sparse<2, f16> (16/2 = 8 effective bits):
+  // 128 bits = 16 logical elements.
+  auto bits128 = make_layout(make_tuple(1_c, 128_c), make_tuple(0_c, 1_c));
+  EXPECT_EQ(toString(recast_layout(16, 2, 1, 1, bits128)), "(1,16):(0,1)");
+  // sparse<2, i4> (4/2 = 2 effective bits): 32 bits = 16 logical elements.
+  auto bits32 = make_layout(make_tuple(1_c, 32_c), make_tuple(0_c, 1_c));
+  EXPECT_EQ(toString(recast_layout(4, 2, 1, 1, bits32)), "(1,16):(0,1)");
+  // Rational <1 bit/elem: sparse<16, u8> (8/16 = 1/2 effective bit): 64 bits = 128 logical elems.
+  auto bits64 = make_layout(make_tuple(1_c, 64_c), make_tuple(0_c, 1_c));
+  EXPECT_EQ(toString(recast_layout(8, 16, 1, 1, bits64)), "(1,128):(0,1)");
+  auto bits32_fly = make_layout(make_tuple(1_c, 32_c), make_tuple(1_c, 1_c));
+  EXPECT_EQ(toString(recast_layout(8, 16, 1, 1, bits32_fly)), "(1,64):(1,1)");
+  EXPECT_EQ(toString(downcast(32, upcast(32, bits32_fly))), "(1,32):(1,1)");
+  // Canonical CuTe 0-stride broadcast `(4, 1):(0, 1)` scales the Val mode `(4, 2):(0, 1)` and
+  // validates as a 4-thread sub-bit CopyAtom; degenerate `(4, 1):(1, 1)` keeps `1:1` at extent 1
+  // and scales the active `4:1` mode to `(8, 1):(1, 1)`.
+  auto thr4_val1_cute = make_layout(make_tuple(4_c, 1_c), make_tuple(0_c, 1_c));
+  EXPECT_EQ(toString(downcast(2, thr4_val1_cute)), "(4,2):(0,1)");
+  EXPECT_TRUE(CopyAtom<Runtime>::isValid(8, make_layout(4_ct, 1_ct), thr4_val1_cute, thr4_val1_cute,
+                                         thr4_val1_cute, 16));
+  auto col4_deg1 = make_layout(make_tuple(4_c, 1_c), make_tuple(1_c, 1_c));
+  EXPECT_EQ(toString(downcast(2, col4_deg1)), "(8,1):(1,1)");
+  // Ambiguous layouts with multiple non-unit-extent unit-stride leaves are rejected instead of
+  // scaling size by n^2.
+  auto multiUnitDyn = make_layout(make_tuple(dyn(1, 1), 32_c), make_tuple(1_c, 1_c));
+  EXPECT_TRUE(downcast(2, multiUnitDyn).isError());
+  EXPECT_EQ(downcast(2, multiUnitDyn).errorCode(), ErrorCode::InvalidRecastFactor);
+  // Rational non-power-of-two effective width: sparse<4, f6> (6/4 = 3/2 effective bits/elem):
+  // 24 dense bits = 16 logical elements.
+  EXPECT_EQ(toString(recast_layout(6, 4, 24, 1, make_layout(3_ct, 1_ct))), "48:1");
+  // Recast sparse<2, f16> (8b) fragment 16:1 to dense i32 (32b): 4:1 (4 dwords = 128b).
+  EXPECT_EQ(toString(recast_layout(32, 1, 16, 2, make_layout(16_ct, 1_ct))), "4:1");
+  // Recast Swizzle across sparse<2, f16> <-> dense i32, and reject non-power-of-2 ratios cleanly.
+  EXPECT_EQ(toString(recast_layout(32, 1, 16, 2, Swz(3, 4, 3))), "S<3,2,3>");
+  EXPECT_FALSE(try_recast_layout(6, 1, 16, 2, Swz(3, 4, 3)).has_value());
+  auto compSwz = make_composed_layout(Swz(3, 4, 3), 0_ct, make_layout(64_ct, 1_ct));
+  EXPECT_TRUE(recast_layout(6, 1, 16, 2, compSwz).isError());
+  EXPECT_EQ(recast_layout(6, 1, 16, 2, compSwz).errorCode(), ErrorCode::InvalidRecastFactor);
+  EXPECT_TRUE(recast_layout(16, 0, 1, 1, bits128).isError());
+}
+
 // Cases where Fly does not reproduce the reference; the expected results are the reference's.  Run
 // with --gtest_also_run_disabled_tests to see them.
 TEST(LayoutParity, DISABLED_KnownDivergences) {
