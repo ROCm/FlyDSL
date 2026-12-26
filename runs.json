@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-26T06:31:32Z",
+ "updated": "2026-12-26T08:00:53Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51915295372,
+   "pr": 1680,
+   "commit": "a98519b0e711fac80c1c7d550df31adb90df6c52",
+   "branch": "feat/cdna-smfmac-sparse",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add CDNA3/CDNA4 SMFMAC 2:4 sparse MMA atom",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51915295372",
+   "created_at": "2026-12-26T07:25:38Z",
+   "updated_at": "2026-12-26T07:25:38Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
   {
    "run_id": 51908738690,
    "pr": 1681,
@@ -20,7 +35,7 @@
   },
   {
    "run_id": 51908734259,
-   "pr": 1680,
+   "pr": null,
    "commit": "2d91137811f5af9f4e22e78720a036512a8e89fa",
    "branch": "feat/cdna-smfmac-sparse",
    "event": "pull_request",
@@ -70,13 +85,44 @@
    "branch": "felix/codeowners-core-cpp",
    "event": "pull_request",
    "title": "[Doc] Add core maintainers to every CODEOWNERS rule and extend C++ core owners",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51907953474",
    "created_at": "2026-12-26T06:15:50Z",
-   "updated_at": "2026-12-26T06:17:31Z",
+   "updated_at": "2026-12-26T07:58:19Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-26T06:43:33Z",
+     "completed_at": "2026-12-26T07:38:40Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51907953474/job/160495529011"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-26T06:54:29Z",
+     "completed_at": "2026-12-26T07:30:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51907953474/job/160495529064"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-26T06:43:36Z",
+     "completed_at": "2026-12-26T07:09:44Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51907953474/job/160495529096",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 51828348684,
@@ -1871,43 +1917,6 @@
      "started_at": "2026-12-23T02:19:17Z",
      "completed_at": "2026-12-23T02:55:33Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51221474599/job/158229851262",
-     "machine": "gbt350-odcdh1-b13-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 51220033295,
-   "pr": null,
-   "commit": "6c582f802d733e3b51ed245da0c926f3b4bdc7db",
-   "branch": "qsa-sparse-decode-reference",
-   "event": "pull_request",
-   "title": "[Kernel] Add QSA sparse decode attention for gfx950",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51220033295",
-   "created_at": "2026-12-23T01:36:49Z",
-   "updated_at": "2026-12-23T03:15:24Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T01:49:42Z",
-     "completed_at": "2026-12-23T03:15:24Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51220033295/job/158214237939"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T01:49:46Z",
-     "completed_at": "2026-12-23T02:22:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51220033295/job/158214237947",
      "machine": "gbt350-odcdh1-b13-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
