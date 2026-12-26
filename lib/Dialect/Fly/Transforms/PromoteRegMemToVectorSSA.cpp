@@ -98,7 +98,9 @@ bool isRegOperandOrResult(Operation *op) {
 /// The bit width of the elements of a pointer, scalar or vector type.
 int64_t getElemBits(Type type) {
   if (auto ptrTy = dyn_cast<PointerType>(type))
-    type = ptrTy.getElemTy();
+    type = getRawElemType(ptrTy.getElemTy());
+  else
+    type = getRawElemType(type);
   return getElementTypeOrSelf(type).getIntOrFloatBitWidth();
 }
 
@@ -272,9 +274,15 @@ private:
         })
         .Case([&](AddOffsetOp addOffsetOp) {
           LeafAttr leaf = addOffsetOp.getOffset().getType().getAttr().getLeaf();
+          auto ptrTy = cast<PointerType>(addOffsetOp.getPtr().getType());
+          int32_t sparsity = getSparsity(ptrTy.getElemTy());
           std::optional<int64_t> delta;
-          if (leaf.isStatic())
-            delta = int64_t(leaf.getValue()) * getElemBits(addOffsetOp.getPtr().getType());
+          if (leaf.isStatic()) {
+            int64_t value = leaf.getValue();
+            if (value % sparsity != 0)
+              return RegAddress::untracked();
+            delta = (value / sparsity) * getElemBits(ptrTy);
+          }
           return sourceAddress(op, operands).advanced(delta);
         })
         .Case<MakeViewOp, GetIterOp, RecastIterOp>(
@@ -328,7 +336,7 @@ int64_t getAllocBits(Operation *root) {
 /// through the registers that cover each access, so that its sub-register
 /// fields can be accessed individually.
 bool isByteStorage(MakePtrOp root) {
-  return cast<PointerType>(root.getType()).getElemTy().isInteger(8);
+  return getRawElemType(cast<PointerType>(root.getType()).getElemTy()).isInteger(8);
 }
 
 class FlyPromoteRegMemToVectorSSAPass
@@ -372,8 +380,8 @@ private:
         return;
       auto allocSizeAttr = makePtrOp.getDictAttrs()->getAs<IntegerAttr>("allocSize");
       PointerType ptrTy = cast<PointerType>(makePtrOp.getType());
-      Type originElemTy = ptrTy.getElemTy();
-      Type ssaElemTy = projectToLLVMCompatibleElemTy(ptrTy.getElemTy());
+      Type originElemTy = getRawElemType(ptrTy.getElemTy());
+      Type ssaElemTy = projectToLLVMCompatibleElemTy(originElemTy);
       regAllocaInfos.try_emplace(
           makePtrOp, RegAllocaInfo{makePtrOp, static_cast<int32_t>(allocSizeAttr.getInt()),
                                    originElemTy, getElemBits(originElemTy),

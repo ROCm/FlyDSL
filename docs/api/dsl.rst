@@ -110,9 +110,12 @@ High-level classes for tiled copy and MMA partitioning:
 - **TiledCopy** -- multi-thread tiled copy; use ``get_slice(tid)`` → ``ThrCopy``
 - **TiledMma** -- multi-thread tiled MMA; use ``get_slice(tid)`` → ``ThrMma``
 - **ThrCopy** -- per-thread copy view: ``partition_S(src)``, ``partition_D(dst)``, ``retile(t)``
-- **ThrMma** -- per-thread MMA view: ``partition_A(a)``, ``partition_B(b)``, ``partition_C(c)``
+- **ThrMma** -- per-thread MMA view: ``partition_A(a)``, ``partition_B(b)``, ``partition_C(c)``, ``partition_E(e)``
 - **make_layout_tv(thr, val)** -- build thread-value layout
-- **make_tiled_copy_A/B/C(copy_atom, tiled_mma)** -- create TiledCopy matched to MMA operands
+- **make_tiled_copy_A/B/C/E(copy_atom, tiled_mma)** -- create TiledCopy matched to MMA operands (including sparse metadata ``E``)
+- **fx.make_sparse_ptr(sparsity, ptr)** -- wrap a pointer as ``SparseElem(sparsity, ptr.dtype)`` (``sparsity == 1`` is an identity)
+- **fx.recast(new_type, tensor)** / **Tensor.recast(new_type)** -- reinterpret a tensor as ``new_type`` over the same storage (``cute::recast``)
+- **fx.sizeof_bits(dtype)** -- effective logical bit width of a ``Numeric`` type or ``SparseElem`` (``raw_width / sparsity``, matching CuTe ``sizeof_bits_v``)
 - **fx.gather(copy_atom, base_iter, offset_tensor, dst_tensor, \*, pred=None)** -- indexed load ``dst = base[offset]`` via a copy atom (offset tensor is ``(TV, Rest...)``)
 - **fx.scatter(copy_atom, src_tensor, base_iter, offset_tensor, \*, pred=None)** -- indexed store ``base[offset] = src`` (see ``examples/05-gather_scatter.py``)
 
@@ -127,6 +130,7 @@ Type annotations
 - **fx.Stream** -- GPU stream argument
 - **fx.T** -- type namespace (``T.f32``, ``T.f16``, ``T.bf16``, ``T.i8``, ``T.index``, etc.)
 - **fx.Basis(value, modes)** / **fx.E(\*modes)** -- basis-stride leaves for by-mode layout construction (``E(0)`` → ``1E0``)
+- **fx.SparseElem(sparsity, raw_type)** / **fx.SparseElem[sparsity, raw_type]** -- CuTe-style sparse element descriptor representing ``sparsity`` logical elements per physical element of ``raw_type`` (e.g. ``fx.SparseElem(2, fx.Float16)`` for 2:4 structured sparsity)
 - **fx.SyncScope** -- target-neutral LLVM sync scopes (``SyncScope.System``, ``SyncScope.SingleThread``); AMDGPU scopes live in ``flydsl.expr.rocdl.enum.SyncScope``
 
 GPU intrinsics (``flydsl.expr.gpu``)
@@ -200,6 +204,7 @@ are useful for source-tree kernel development.
 
 - **fx.rocdl.make_buffer_tensor(tensor)** -- create buffer resource from tensor (CDNA buffer copy)
 - **fx.rocdl.BufferCopy32b** / **BufferCopy128b** -- buffer copy instruction atoms
+- **fx.rocdl.SMFMAC(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None, \*, cbsz=0, abid=0)** -- 2:4 structured-sparse SMFMAC MMA atom constructor (CDNA3 gfx942 / CDNA4 gfx95x wave64; also validated per architecture as ``fx.rocdl.cdna3.SMFMAC`` and ``fx.rocdl.cdna4.SMFMAC``). Uses logical ``fx.SparseElem(2, elem_ty_a)`` A partitioning and ``fx.SparseElem(8, fx.Int8)`` E metadata partitioning (``make_fragment_E`` / ``make_tiled_copy_E``); pass operand A as ``[frag_a, frag_e]`` (or an explicit per-lane ``i32`` selector)
 - **fx.rocdl.MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None)** -- MFMA instruction atom constructor (CDNA3/CDNA4; with two element types they are A/B and the accumulator, with three they are A, B and the accumulator; accumulator defaults to f32)
 - **fx.rocdl.WMMA(m, n, k, elem_ty_ab, elem_ty_acc=None, \*\*kwargs)** -- WMMA MMA atom constructor (arch-dispatched: gfx11 / gfx120x / gfx1250). ``elem_ty_b`` optionally selects a different B operand type. gfx1250 supports f32(K4), f16/bf16(K32), fp8/bf8(K64/128), i8(K64), i4(K32); integer paths take ``sign_a`` / ``sign_b`` / ``clamp``. gfx120x (RDNA4) supports 16x16x16 f16/bf16 and every fp8(E4M3FN)/bf8(E5M2) A/B combination to f32, on the v8 operand ABI
 - **fx.rocdl.WMMAScale(m, n, k, elem_ty_a, elem_ty_b=None, elem_ty_acc=None, \*, opsel_a=0, opsel_b=0, mod_c=0, reuse_a=False, reuse_b=False, block_size=32)** -- unstable, target-specific gfx1250 MX-scaled WMMA (E8M0 block scale, f8/f6/f4; ``16x16x128`` or ``32x16x128`` fp4-only). Per-operand scales are atom state (``scale_a`` / ``scale_b``)

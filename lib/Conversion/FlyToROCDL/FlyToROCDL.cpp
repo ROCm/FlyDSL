@@ -565,16 +565,20 @@ public:
                                 ConversionPatternRewriter &rewriter) const override {
     auto srcTy = cast<fly::PointerType>(op.getSrc().getType());
     auto dstTy = cast<fly::PointerType>(op.getResult().getType());
-    int64_t srcBits = srcTy.getRef().storageElementBitWidth();
-    int64_t dstBits = dstTy.getRef().storageElementBitWidth();
+    auto srcRef = srcTy.getRef();
+    auto dstRef = dstTy.getRef();
+    int64_t srcBits = srcRef.storageElementBitWidth();
+    int64_t srcSparsity = srcRef.sparsity();
+    int64_t dstBits = dstRef.storageElementBitWidth();
+    int64_t dstSparsity = dstRef.sparsity();
     if (!isTargetAddressSpace<BufferDescAddressAttr>(srcTy.getAddressSpace()) ||
-        srcBits == dstBits) {
+        srcBits * dstSparsity == dstBits * srcSparsity) {
       rewriter.replaceOp(op, adaptor.getSrc());
       return success();
     }
     auto loc = op.getLoc();
     BufferFatPtr bp(srcTy, adaptor.getSrc());
-    Value offset = bp.offsetInUnits(rewriter, loc, dstBits);
+    Value offset = bp.offsetInUnits(rewriter, loc, dstBits, dstSparsity);
     rewriter.replaceOp(op, BufferFatPtr::pack(rewriter, loc, bp.bufferRsrc(rewriter, loc), offset));
     return success();
   }
@@ -654,6 +658,62 @@ public:
       return failure();
 
     Type elemTy = projectToLLVMCompatibleElemTy(flyPtrTy.getElemTy());
+    int32_t sparsity = getSparsity(flyPtrTy.getElemTy());
+    if (sparsity > 1) {
+      int64_t storageBits = flyPtrTy.getRef().storageElementBitWidth();
+      if (storageBits >= 8 && storageBits % 8 == 0) {
+        Value physOffset;
+        if (offsetInt.isStatic()) {
+          int64_t staticVal = offsetInt.staticValue();
+          if (staticVal % sparsity != 0)
+            return rewriter.notifyMatchFailure(op,
+                                               "static sparse pointer offset must be a multiple of "
+                                               "sparsity");
+          int64_t physVal = staticVal / sparsity;
+          physOffset = arith::ConstantIntOp::create(rewriter, loc, physVal,
+                                                    llvm::isInt<32>(physVal) ? 32 : 64);
+        } else {
+          Value divCst = arith::ConstantIntOp::create(rewriter, loc, offsetVal.getType(), sparsity);
+          physOffset = arith::DivSIOp::create(rewriter, loc, offsetVal, divCst);
+        }
+        Value gep = LLVM::GEPOp::create(rewriter, loc, ptrTy, elemTy, base, ValueRange{physOffset});
+        rewriter.replaceOp(op, gep);
+        return success();
+      }
+      // Sub-byte raw elements (e.g., sparse_elem<2, i4>): LLVM GEP on i4 steps by
+      // 1 byte per element, so scale logical offsets directly into i8 byte offsets.
+      int64_t num = storageBits;
+      int64_t den = int64_t{8} * sparsity;
+      int64_t common = std::gcd(num, den);
+      int64_t mul = num / common;
+      int64_t div = den / common;
+      Value byteOffset;
+      if (offsetInt.isStatic()) {
+        int64_t staticVal = offsetInt.staticValue();
+        if (staticVal % div != 0)
+          return rewriter.notifyMatchFailure(
+              op, "static sub-byte sparse pointer offset must be byte-aligned");
+        int64_t bytes = (staticVal / div) * mul;
+        byteOffset =
+            arith::ConstantIntOp::create(rewriter, loc, bytes, llvm::isInt<32>(bytes) ? 32 : 64);
+      } else {
+        byteOffset = offsetVal;
+        if (mul != 1 && div != 1 && byteOffset.getType().getIntOrFloatBitWidth() < 64)
+          byteOffset = arith::ExtSIOp::create(rewriter, loc, rewriter.getI64Type(), byteOffset);
+        if (mul != 1) {
+          Value mulCst = arith::ConstantIntOp::create(rewriter, loc, byteOffset.getType(), mul);
+          byteOffset = arith::MulIOp::create(rewriter, loc, byteOffset, mulCst);
+        }
+        if (div != 1) {
+          Value divCst = arith::ConstantIntOp::create(rewriter, loc, byteOffset.getType(), div);
+          byteOffset = arith::DivSIOp::create(rewriter, loc, byteOffset, divCst);
+        }
+      }
+      Value gep = LLVM::GEPOp::create(rewriter, loc, ptrTy, rewriter.getI8Type(), base,
+                                      ValueRange{byteOffset});
+      rewriter.replaceOp(op, gep);
+      return success();
+    }
     Value gep = LLVM::GEPOp::create(rewriter, loc, ptrTy, elemTy, base, ValueRange{offsetVal});
     rewriter.replaceOp(op, gep);
     return success();
@@ -667,9 +727,9 @@ bool fitsSwizzleGranule(fly::PointerType ptrTy, Type accessTy) {
   auto swizzle = ptrTy.getSwizzle();
   if (!vecTy || swizzle.isTrivialSwizzle())
     return true;
-  int64_t vecBytes = vecTy.getNumElements() * vecTy.getElementType().getIntOrFloatBitWidth() / 8;
-  int64_t baseBytes = int64_t{1} << swizzle.getBase();
-  return baseBytes % vecBytes == 0;
+  int64_t vecBits = vecTy.getNumElements() * vecTy.getElementType().getIntOrFloatBitWidth();
+  int64_t baseBits = (int64_t{1} << swizzle.getBase()) * 8;
+  return vecBits > 0 && baseBits % vecBits == 0;
 }
 
 /// Loads `type` through the lowered Fly pointer `ptr`: a raw buffer load through a

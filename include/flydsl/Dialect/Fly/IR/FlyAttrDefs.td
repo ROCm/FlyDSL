@@ -32,7 +32,8 @@ def Fly_MmaOperand : Fly_I32EnumAttr<"MmaOperand", "", [
   I32EnumAttrCase<"A", 0, "a">,
   I32EnumAttrCase<"B", 1, "b">,
   I32EnumAttrCase<"C", 2, "c">,
-  I32EnumAttrCase<"D", 3, "d">
+  I32EnumAttrCase<"D", 3, "d">,
+  I32EnumAttrCase<"E", 4, "e">
 ]>;
 def Fly_MmaOperandAttr : Fly_EnumAttr<Fly_MmaOperand, "mma_operand"> {}
 
@@ -90,10 +91,7 @@ def Fly_AlignAttr : Fly_Attr<"Align", "align", []> {
         return {};
       return $_get($_ctxt, alignment);
     }]>,
-    AttrBuilderWithInferredContext<(ins "Type":$elemTy, "int32_t":$divisibility), [{
-      auto bits = int64_t{elemTy.getIntOrFloatBitWidth()} * std::max(divisibility, 1);
-      return getFromBitAlignment(elemTy.getContext(), bits);
-    }]>
+    AttrBuilderWithInferredContext<(ins "Type":$elemTy, "int32_t":$divisibility)>
   ];
   let extraClassDeclaration = [{
     int64_t getBitAlignment() const { return int64_t{getAlignment()} * 8; }

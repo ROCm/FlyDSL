@@ -166,6 +166,10 @@ void CoordTensorType::print(AsmPrinter &printer) const {
 
 static LogicalResult parseAlignAndSwizzle(AsmParser &parser, Type elemTy, AlignAttr &alignment,
                                           SwizzleAttr &swizzle) {
+  if (!isa<IntegerType, FloatType, SparseElemType>(elemTy))
+    return parser.emitError(parser.getCurrentLocation(),
+                            "expected an integer, float, or sparse_elem element, got ")
+           << elemTy;
   alignment = AlignAttr::getTrivialAlignment(elemTy);
   swizzle = SwizzleAttr::getTrivialSwizzle(elemTy.getContext());
   if (succeeded(parser.parseOptionalComma())) {
@@ -173,7 +177,7 @@ static LogicalResult parseAlignAndSwizzle(AsmParser &parser, Type elemTy, AlignA
       int32_t val;
       if (parser.parseLess() || parser.parseInteger(val) || parser.parseGreater())
         return failure();
-      int32_t elemByte = (elemTy.getIntOrFloatBitWidth() + 7) / 8;
+      int32_t elemByte = (getRawElemType(elemTy).getIntOrFloatBitWidth() + 7) / 8;
       if (val <= 0 || val % elemByte != 0)
         return parser.emitError(parser.getCurrentLocation(),
                                 "alignment must be a positive multiple of "
@@ -319,21 +323,24 @@ Attribute CopyAtomType::getThrValLayoutSrc() {
   auto layout = cast<LayoutAttr>(copyOp.getThrBitLayoutSrc());
   return getValBits() <= 0
              ? layout
-             : LayoutAttr::get(getContext(), core::recast_layout(getValBits(), 1, layout.getRef()));
+             : LayoutAttr::get(getContext(), core::recast_layout(getValBits(), getSparsity(), 1, 1,
+                                                                 layout.getRef()));
 }
 Attribute CopyAtomType::getThrValLayoutDst() {
   auto copyOp = cast<CopyOpTypeInterface>(getCopyOp());
   auto layout = cast<LayoutAttr>(copyOp.getThrBitLayoutDst());
   return getValBits() <= 0
              ? layout
-             : LayoutAttr::get(getContext(), core::recast_layout(getValBits(), 1, layout.getRef()));
+             : LayoutAttr::get(getContext(), core::recast_layout(getValBits(), getSparsity(), 1, 1,
+                                                                 layout.getRef()));
 }
 Attribute CopyAtomType::getThrValLayoutRef() {
   auto copyOp = cast<CopyOpTypeInterface>(getCopyOp());
   auto layout = cast<LayoutAttr>(copyOp.getThrBitLayoutRef());
   return getValBits() <= 0
              ? layout
-             : LayoutAttr::get(getContext(), core::recast_layout(getValBits(), 1, layout.getRef()));
+             : LayoutAttr::get(getContext(), core::recast_layout(getValBits(), getSparsity(), 1, 1,
+                                                                 layout.getRef()));
 }
 
 LogicalResult CopyAtomType::emitAtomCall(OpBuilder &builder, Location loc, Type copyAtomTy,
@@ -399,6 +406,7 @@ Type MmaAtomType::getValTypeA() const { return cast<MmaOpTypeInterface>(getMmaOp
 Type MmaAtomType::getValTypeB() const { return cast<MmaOpTypeInterface>(getMmaOp()).getValTypeB(); }
 Type MmaAtomType::getValTypeC() const { return cast<MmaOpTypeInterface>(getMmaOp()).getValTypeC(); }
 Type MmaAtomType::getValTypeD() const { return cast<MmaOpTypeInterface>(getMmaOp()).getValTypeD(); }
+Type MmaAtomType::getValTypeE() const { return cast<MmaOpTypeInterface>(getMmaOp()).getValTypeE(); }
 Attribute MmaAtomType::getThrValLayoutA() const {
   return cast<MmaOpTypeInterface>(getMmaOp()).getThrValLayoutA();
 }
@@ -407,6 +415,14 @@ Attribute MmaAtomType::getThrValLayoutB() const {
 }
 Attribute MmaAtomType::getThrValLayoutC() const {
   return cast<MmaOpTypeInterface>(getMmaOp()).getThrValLayoutC();
+}
+Attribute MmaAtomType::getThrValLayoutE() const {
+  return cast<MmaOpTypeInterface>(getMmaOp()).getThrValLayoutE();
+}
+
+LogicalResult MmaAtomType::verifyAtomCall(Location loc, Type dMemTy, TypeRange aMemTy,
+                                          TypeRange bMemTy, Type cMemTy) const {
+  return cast<MmaOpTypeInterface>(getMmaOp()).verifyAtomCall(loc, dMemTy, aMemTy, bMemTy, cMemTy);
 }
 
 LogicalResult MmaAtomType::emitAtomCall(OpBuilder &builder, Location loc, Type mmaAtomTy,
@@ -456,14 +472,30 @@ static FailureOr<core::AnyLayout<core::Trait>> getLayoutRef(Type type) {
 }
 
 /// i1 is stored in a whole byte; every other element is stored at its width.
-static int32_t storageBitWidth(Type elem) {
-  return elem.isInteger(1) ? 8 : elem.getIntOrFloatBitWidth();
+static int32_t storageBitWidth(Type elem) { return getElemStorageBitWidth(elem); }
+
+LogicalResult SparseElemType::verify(function_ref<InFlightDiagnostic()> emitError, int32_t sparsity,
+                                     Type rawElemTy) {
+  if (sparsity < 2)
+    return emitError() << "expected sparsity >= 2, got " << sparsity;
+  if (!rawElemTy || !isa<IntegerType, FloatType>(rawElemTy))
+    return emitError() << "expected an integer or float raw element type, got " << rawElemTy;
+  return success();
+}
+
+LogicalResult CopyAtomType::verify(function_ref<InFlightDiagnostic()> emitError, Type copyOp,
+                                   int32_t valBits, int32_t sparsity) {
+  if (!copyOp)
+    return emitError() << "expected a copy op type";
+  if (sparsity < 1)
+    return emitError() << "expected sparsity >= 1, got " << sparsity;
+  return success();
 }
 
 static LogicalResult verifyElement(function_ref<InFlightDiagnostic()> emitError, Type elemTy,
                                    Attribute addressSpace, AlignAttr alignment) {
-  if (!isa<IntegerType, FloatType>(elemTy))
-    return emitError() << "expected an integer or float element, got " << elemTy;
+  if (!isa<IntegerType, FloatType, SparseElemType>(elemTy))
+    return emitError() << "expected an integer, float, or sparse_elem element, got " << elemTy;
   if (!addressSpace)
     return emitError() << "expected an address space";
   if (!alignment || alignment.getAlignment() <= 0 || alignment.getBitAlignment() <= 0)
@@ -504,11 +536,12 @@ LogicalResult FastDivModType::verify(function_ref<InFlightDiagnostic()> emitErro
 
 core::Pointer<core::Trait> PointerType::getRef() const {
   Type elem = getElemTy();
+  Type raw = getRawElemType(elem);
   AlignAttr alignment = getAlignment();
   return core::Pointer<core::Trait>(
-      core::OpaqueValue::get(elem), elem.getIntOrFloatBitWidth(), alignment.getAlignment(),
+      core::OpaqueValue::get(elem), raw.getIntOrFloatBitWidth(), alignment.getAlignment(),
       alignment.getBitAlignment(), getSwizzle().getRef(), core::OpaqueValue::get(getAddressSpace()),
-      storageBitWidth(elem));
+      storageBitWidth(elem), getSparsity(elem));
 }
 
 namespace {
@@ -542,13 +575,19 @@ Attribute getOpaqueAddressSpace(MLIRContext *ctx, const core::OpaqueValue &value
 std::optional<PointerType::CoreParameters>
 PointerType::getCoreParameters(MLIRContext *ctx, const core::Pointer<core::Trait> &value) {
   Type elem = getOpaqueElementType(value.elementType());
-  if (!elem || !isa<IntegerType, FloatType>(elem) ||
-      static_cast<int32_t>(elem.getIntOrFloatBitWidth()) != value.elementBitWidth() ||
-      value.storageElementBitWidth() != storageBitWidth(elem))
+  if (!elem || !isa<IntegerType, FloatType, SparseElemType>(elem))
+    return std::nullopt;
+  Type raw = getRawElemType(elem);
+  if (static_cast<int32_t>(raw.getIntOrFloatBitWidth()) != value.elementBitWidth() ||
+      value.storageElementBitWidth() != storageBitWidth(elem) ||
+      value.sparsity() != getSparsity(elem))
     return std::nullopt;
   ctx = elem.getContext();
   Attribute addressSpace = getOpaqueAddressSpace(ctx, value.addressSpace());
   if (!addressSpace || addressSpace.getContext() != ctx)
+    return std::nullopt;
+  int32_t elemByte = (raw.getIntOrFloatBitWidth() + 7) / 8;
+  if (value.byteAlignment() <= 0 || value.byteAlignment() % elemByte != 0)
     return std::nullopt;
   auto alignment = AlignAttr::get(ctx, value.byteAlignment());
   if (!alignment)
@@ -566,23 +605,29 @@ core::CoordTensor<core::Trait> CoordTensorType::getRef() const {
 
 core::CopyAtom<core::Trait> CopyAtomType::getRef() const {
   auto operation = cast<CopyOpTypeInterface>(getCopyOp());
-  return core::CopyAtom<core::Trait>(core::OpaqueValue::get(getCopyOp()),
-                                     core::OpaqueValue::get(Type(*this)), getValBits(),
-                                     cast<LayoutAttr>(operation.getThrLayout()).getRef(),
-                                     cast<LayoutAttr>(operation.getThrBitLayoutSrc()).getRef(),
-                                     cast<LayoutAttr>(operation.getThrBitLayoutDst()).getRef(),
-                                     cast<LayoutAttr>(operation.getThrBitLayoutRef()).getRef());
+  return core::CopyAtom<core::Trait>(
+      core::OpaqueValue::get(getCopyOp()), core::OpaqueValue::get(Type(*this)), getValBits(),
+      cast<LayoutAttr>(operation.getThrLayout()).getRef(),
+      cast<LayoutAttr>(operation.getThrBitLayoutSrc()).getRef(),
+      cast<LayoutAttr>(operation.getThrBitLayoutDst()).getRef(),
+      cast<LayoutAttr>(operation.getThrBitLayoutRef()).getRef(), getSparsity());
 }
 
 core::MMAAtom<core::Trait> MmaAtomType::getRef() const {
+  std::optional<core::Layout<core::Trait>> layoutE;
+  if (auto attrE = dyn_cast_or_null<LayoutAttr>(getThrValLayoutE()))
+    layoutE = attrE.getRef();
+  std::optional<core::OpaqueValue> valTypeE;
+  if (Type tyE = getValTypeE())
+    valTypeE = core::OpaqueValue::get(tyE);
   return core::MMAAtom<core::Trait>(
       core::OpaqueValue::get(getMmaOp()), cast<LayoutAttr>(getThrLayout()).getRef(),
       cast<IntTupleAttr>(getShapeMNK()).getRef(),
       core::MMAValueTypeIdentities{
           core::OpaqueValue::get(getValTypeA()), core::OpaqueValue::get(getValTypeB()),
-          core::OpaqueValue::get(getValTypeC()), core::OpaqueValue::get(getValTypeD())},
+          core::OpaqueValue::get(getValTypeC()), core::OpaqueValue::get(getValTypeD()), valTypeE},
       cast<LayoutAttr>(getThrValLayoutA()).getRef(), cast<LayoutAttr>(getThrValLayoutB()).getRef(),
-      cast<LayoutAttr>(getThrValLayoutC()).getRef());
+      cast<LayoutAttr>(getThrValLayoutC()).getRef(), std::move(layoutE));
 }
 
 bool TiledCopyType::isValidRef() const {
@@ -596,7 +641,7 @@ bool TiledCopyType::isValidRef() const {
   auto ref = dyn_cast_or_null<LayoutAttr>(operation.getThrBitLayoutRef());
   if (!thr || !src || !dst || !ref ||
       !core::CopyAtom<core::Trait>::isValid(atomTy.getValBits(), thr.getRef(), src.getRef(),
-                                            dst.getRef(), ref.getRef()))
+                                            dst.getRef(), ref.getRef(), atomTy.getSparsity()))
     return false;
   return core::TiledCopy<core::Trait>::isValid(atomTy.getRef(), getLayoutThrVal().getRef());
 }

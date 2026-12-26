@@ -30,26 +30,34 @@ public:
   struct Storage;
 
   CopyAtom(OpaqueValue copyOperation, OpaqueValue copyInternalType, int32_t valueBitWidth,
-           Layout thrLayout, Layout thrBitLayoutSrc, Layout thrBitLayoutDst,
-           Layout thrBitLayoutRef);
+           Layout thrLayout, Layout thrBitLayoutSrc, Layout thrBitLayoutDst, Layout thrBitLayoutRef,
+           int32_t valueSparsity = 1);
 
   /// Whether these layouts form an atom: each bit layout, recast to values,
   /// spans the threads of `thrLayout`.
   static bool isValid(int32_t valueBitWidth, const Layout &thrLayout, const Layout &thrBitLayoutSrc,
-                      const Layout &thrBitLayoutDst, const Layout &thrBitLayoutRef);
+                      const Layout &thrBitLayoutDst, const Layout &thrBitLayoutRef,
+                      int32_t valueSparsity = 1);
 
   const OpaqueValue &copyOperation() const;
   const OpaqueValue &copyInternalType() const;
   int32_t valueBitWidth() const;
+  int32_t valueSparsity() const;
 
   const Layout &thrLayout() const;
   const Layout &thrBitLayoutSrc() const;
   const Layout &thrBitLayoutDst() const;
   const Layout &thrBitLayoutRef() const;
 
-  Layout valLayoutSrc() const { return recast_layout(valueBitWidth(), 1, thrBitLayoutSrc()); }
-  Layout valLayoutDst() const { return recast_layout(valueBitWidth(), 1, thrBitLayoutDst()); }
-  Layout valLayoutRef() const { return recast_layout(valueBitWidth(), 1, thrBitLayoutRef()); }
+  Layout valLayoutSrc() const {
+    return recast_layout(valueBitWidth(), valueSparsity(), 1, 1, thrBitLayoutSrc());
+  }
+  Layout valLayoutDst() const {
+    return recast_layout(valueBitWidth(), valueSparsity(), 1, 1, thrBitLayoutDst());
+  }
+  Layout valLayoutRef() const {
+    return recast_layout(valueBitWidth(), valueSparsity(), 1, 1, thrBitLayoutRef());
+  }
 
   auto atomNumThr() const { return size<0>(valLayoutRef()); }
   auto atomNumVal() const { return size<1>(valLayoutRef()); }
@@ -183,11 +191,13 @@ template <class Cat> struct TiledCopy<Cat>::Storage {
 
 template <class Cat> struct CopyAtom<Cat>::Storage {
   Storage(OpaqueValue copyOperation, OpaqueValue copyInternalType, int32_t valueBitWidth,
-          Layout thrLayout, Layout thrBitLayoutSrc, Layout thrBitLayoutDst, Layout thrBitLayoutRef);
+          int32_t valueSparsity, Layout thrLayout, Layout thrBitLayoutSrc, Layout thrBitLayoutDst,
+          Layout thrBitLayoutRef);
 
   OpaqueValue copyOperation;
   OpaqueValue copyInternalType;
   int32_t valueBitWidth;
+  int32_t valueSparsity;
   Layout thrLayout;
   Layout thrBitLayoutSrc;
   Layout thrBitLayoutDst;
@@ -196,12 +206,13 @@ template <class Cat> struct CopyAtom<Cat>::Storage {
 
 template <class Cat>
 CopyAtom<Cat>::Storage::Storage(OpaqueValue copyOperation, OpaqueValue copyInternalType,
-                                int32_t valueBitWidth, typename CopyAtom<Cat>::Layout thrLayout,
+                                int32_t valueBitWidth, int32_t valueSparsity,
+                                typename CopyAtom<Cat>::Layout thrLayout,
                                 typename CopyAtom<Cat>::Layout thrBitLayoutSrc,
                                 typename CopyAtom<Cat>::Layout thrBitLayoutDst,
                                 typename CopyAtom<Cat>::Layout thrBitLayoutRef)
     : copyOperation(std::move(copyOperation)), copyInternalType(std::move(copyInternalType)),
-      valueBitWidth(valueBitWidth), thrLayout(std::move(thrLayout)),
+      valueBitWidth(valueBitWidth), valueSparsity(valueSparsity), thrLayout(std::move(thrLayout)),
       thrBitLayoutSrc(std::move(thrBitLayoutSrc)), thrBitLayoutDst(std::move(thrBitLayoutDst)),
       thrBitLayoutRef(std::move(thrBitLayoutRef)) {}
 
@@ -210,11 +221,12 @@ CopyAtom<Cat>::CopyAtom(OpaqueValue copyOperation, OpaqueValue copyInternalType,
                         int32_t valueBitWidth, typename CopyAtom<Cat>::Layout thrLayout,
                         typename CopyAtom<Cat>::Layout thrBitLayoutSrc,
                         typename CopyAtom<Cat>::Layout thrBitLayoutDst,
-                        typename CopyAtom<Cat>::Layout thrBitLayoutRef) {
-  storage_ = std::make_shared<Storage>(
-      std::move(copyOperation), std::move(copyInternalType), valueBitWidth, std::move(thrLayout),
-      std::move(thrBitLayoutSrc), std::move(thrBitLayoutDst), std::move(thrBitLayoutRef));
-  FLYDSL_CORE_ASSERT(storage_->valueBitWidth > 0);
+                        typename CopyAtom<Cat>::Layout thrBitLayoutRef, int32_t valueSparsity) {
+  storage_ = std::make_shared<Storage>(std::move(copyOperation), std::move(copyInternalType),
+                                       valueBitWidth, valueSparsity, std::move(thrLayout),
+                                       std::move(thrBitLayoutSrc), std::move(thrBitLayoutDst),
+                                       std::move(thrBitLayoutRef));
+  FLYDSL_CORE_ASSERT(storage_->valueBitWidth > 0 && storage_->valueSparsity > 0);
   FLYDSL_CORE_ASSERT(storage_->thrBitLayoutSrc.rank() >= 2 &&
                      storage_->thrBitLayoutDst.rank() >= 2 &&
                      storage_->thrBitLayoutRef.rank() >= 2);
@@ -227,13 +239,13 @@ CopyAtom<Cat>::CopyAtom(OpaqueValue copyOperation, OpaqueValue copyInternalType,
 template <class Cat>
 bool CopyAtom<Cat>::isValid(int32_t valueBitWidth, const Layout &thrLayout,
                             const Layout &thrBitLayoutSrc, const Layout &thrBitLayoutDst,
-                            const Layout &thrBitLayoutRef) {
-  if (valueBitWidth <= 0)
+                            const Layout &thrBitLayoutRef, int32_t valueSparsity) {
+  if (valueBitWidth <= 0 || valueSparsity <= 0)
     return false;
   for (const Layout *bits : {&thrBitLayoutSrc, &thrBitLayoutDst, &thrBitLayoutRef}) {
     if (bits->rank() < 2)
       return false;
-    auto values = recast_layout(valueBitWidth, 1, *bits);
+    auto values = recast_layout(valueBitWidth, valueSparsity, 1, 1, *bits);
     if (values.isError() || !(size<0>(values) == thrLayout.size()))
       return false;
   }
@@ -250,6 +262,10 @@ template <class Cat> const OpaqueValue &CopyAtom<Cat>::copyInternalType() const 
 
 template <class Cat> int32_t CopyAtom<Cat>::valueBitWidth() const {
   return storage_->valueBitWidth;
+}
+
+template <class Cat> int32_t CopyAtom<Cat>::valueSparsity() const {
+  return storage_->valueSparsity;
 }
 
 template <class Cat> const typename CopyAtom<Cat>::Layout &CopyAtom<Cat>::thrLayout() const {
@@ -576,7 +592,10 @@ template <int... I, class Cat> auto tile_size(const TiledCopy<Cat> &copy) {
 template <class Cat> auto size(const TiledCopy<Cat> &copy) { return copy.tiledNumThr(); }
 
 template <class Cat> void print(const CopyAtom<Cat> &atom, llvm::raw_ostream &os) {
-  os << "copy_atom<bits=" << atom.valueBitWidth() << ",thr_layout=";
+  os << "copy_atom<bits=" << atom.valueBitWidth();
+  if (atom.valueSparsity() != 1)
+    os << ",sparsity=" << atom.valueSparsity();
+  os << ",thr_layout=";
   print(atom.thrLayout(), os);
   os << ",thr_bit_src=";
   print(atom.thrBitLayoutSrc(), os);

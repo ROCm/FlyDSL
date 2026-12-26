@@ -218,9 +218,28 @@ def Fly_MmaOpTypeInterface : TypeInterface<"MmaOpTypeInterface"> {
     InterfaceMethod<"", "::mlir::Type", "getValTypeB", (ins)>,
     InterfaceMethod<"", "::mlir::Type", "getValTypeC", (ins)>,
     InterfaceMethod<"", "::mlir::Type", "getValTypeD", (ins)>,
+    InterfaceMethod<
+      "Return the sparse metadata element type (ValTypeE) when supported, or null Type otherwise.",
+      "::mlir::Type", "getValTypeE", (ins), /*methodBody=*/"",
+      /*defaultImplementation=*/"return {};">,
     InterfaceMethod<"", "::mlir::Attribute", "getThrValLayoutA", (ins)>,
     InterfaceMethod<"", "::mlir::Attribute", "getThrValLayoutB", (ins)>,
     InterfaceMethod<"", "::mlir::Attribute", "getThrValLayoutC", (ins)>,
+    InterfaceMethod<
+      "Return the (Thr, Val) -> (M, K) layout for sparse metadata E (ELayout) when supported, or null Attribute otherwise.",
+      "::mlir::Attribute", "getThrValLayoutE", (ins), /*methodBody=*/"",
+      /*defaultImplementation=*/"return {};">,
+    InterfaceMethod<
+      "Verify target-specific operand types on an mma_atom_call before SSA promotion.",
+      "::mlir::LogicalResult",
+      "verifyAtomCall",
+      (ins "::mlir::Location":$loc,
+           "::mlir::Type":$dMemTy,
+           "::mlir::TypeRange":$aMemTy,
+           "::mlir::TypeRange":$bMemTy,
+           "::mlir::Type":$cMemTy),
+      /*methodBody=*/"",
+      /*defaultImplementation=*/"return ::mlir::success();"> ,
     InterfaceMethod<
       "Emit the lowering IR for an mma_atom_call with this MmaOp type.",
       "::mlir::LogicalResult",
