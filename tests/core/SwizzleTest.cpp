@@ -66,4 +66,8 @@ TEST(SwizzleParity, CoordSwizzle) {
   EXPECT_TRUE(swizzle != CSwz(3, 0, {1}, 0, {1, 2}));
   EXPECT_FALSE(CSwz::isValid(-1, 0, {}, 0, {}));
   EXPECT_FALSE(CSwz::isValid(3, 0, {0, 1, 2, 3, 4, 5, 6, 7}, 0, {}));
+  EXPECT_EQ(toString(recast_layout(16, 1, 16, 2, swizzle)), "CS<2,1,[1],0,[2]>");
+  EXPECT_EQ(toString(recast_layout(32, 1, 16, 2, swizzle)), "CS<1,2,[1],0,[2]>");
+  EXPECT_FALSE(try_recast_layout(6, 1, 16, 2, swizzle).has_value());
+  EXPECT_FALSE(try_recast_layout(16, 0, 16, 1, swizzle).has_value());
 }

@@ -9,7 +9,10 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdint>
+#include <numeric>
+#include <optional>
 #include <type_traits>
 
 #ifndef FLYDSL_CORE_ENABLE_ASSERTIONS
@@ -183,7 +186,8 @@ enum class ErrorCode : uint8_t {
   InvalidRecastFactor,
   UnsupportedSwizzleComposition,
   IncompatibleElementType,
-  Last = IncompatibleElementType,
+  MisalignedSparseOffset,
+  Last = MisalignedSparseOffset,
 };
 
 inline llvm::StringRef get_error_message(ErrorCode c) {
@@ -256,6 +260,8 @@ inline llvm::StringRef get_error_message(ErrorCode c) {
     return "!unsupported-swizzle-composition";
   case ErrorCode::IncompatibleElementType:
     return "!incompatible-element-type";
+  case ErrorCode::MisalignedSparseOffset:
+    return "!misaligned-sparse-offset";
   }
   return "!unknown";
 }
@@ -693,6 +699,31 @@ inline void print(ErrorInfo info, llvm::raw_ostream &os) {
   if (depth != 0)
     os << ')';
 }
+
+namespace detail {
+
+struct RecastRatio {
+  int32_t num;
+  int32_t den;
+};
+
+/// Reduces the rational element-width ratio `(newTypeBits / newSparsity) / (oldTypeBits /
+/// oldSparsity)` to lowest 32-bit positive terms, or returns `std::nullopt` if out of range.
+inline std::optional<RecastRatio> reduceRecastRatio(int32_t newTypeBits, int32_t newSparsity,
+                                                    int32_t oldTypeBits, int32_t oldSparsity) {
+  if (oldTypeBits <= 0 || newTypeBits <= 0 || oldSparsity <= 0 || newSparsity <= 0)
+    return std::nullopt;
+  int64_t num64 = int64_t{newTypeBits} * oldSparsity;
+  int64_t den64 = int64_t{oldTypeBits} * newSparsity;
+  int64_t divisor = std::gcd(num64, den64);
+  int64_t num = num64 / divisor;
+  int64_t den = den64 / divisor;
+  if (num > INT32_MAX || den > INT32_MAX)
+    return std::nullopt;
+  return RecastRatio{static_cast<int32_t>(num), static_cast<int32_t>(den)};
+}
+
+} // namespace detail
 
 } // namespace mlir::fly::core
 

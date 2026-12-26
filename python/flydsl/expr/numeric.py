@@ -55,6 +55,7 @@ __all__ = [
     "Int32",
     "Int64",
     "Int128",
+    "Uint4",
     "Uint8",
     "Uint16",
     "Uint32",
@@ -624,10 +625,12 @@ class Numeric(metaclass=NumericMeta):
                 T.si32(): Int32,
                 T.si16(): Int16,
                 T.si8(): Int8,
+                T.si(4): Int4,
                 T.ui64(): Uint64,
                 T.ui32(): Uint32,
                 T.ui16(): Uint16,
                 T.ui8(): Uint8,
+                T.ui(4): Uint4,
                 T.i(128): Int128,
                 T.si(128): Int128,
                 T.ui(128): Uint128,
@@ -956,6 +959,13 @@ class Int128(Integer, metaclass=NumericMeta, width=128, signed=True, ir_type=lam
 
     def __get_c_pointers__(self):
         raise TypeError("Int128 is not a JitArgument for now. ctypes has no support for 128b integers.")
+
+
+class Uint4(Integer, metaclass=NumericMeta, width=4, signed=False, ir_type=lambda: T.IntegerType.get_signless(4)):
+    """An unsigned 4-bit integer.
+
+    Neither ``Storable`` nor a host launch argument.
+    """
 
 
 class Uint8(Integer, metaclass=NumericMeta, width=8, signed=False, ir_type=T.i8):

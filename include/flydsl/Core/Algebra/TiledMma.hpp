@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "flydsl/Core/Algebra/LiteralMacro.hpp.inc"
@@ -26,6 +27,7 @@ struct MMAValueTypeIdentities {
   OpaqueValue valTypeB;
   OpaqueValue valTypeC;
   OpaqueValue valTypeD;
+  std::optional<OpaqueValue> valTypeE = std::nullopt;
 };
 
 template <class Cat> struct MMAAtom {
@@ -34,7 +36,7 @@ public:
 
   MMAAtom(OpaqueValue mmaOperation, Layout<Cat> thrLayout, IntTuple<Cat> shapeMNK,
           MMAValueTypeIdentities valueTypes, Layout<Cat> thrValLayoutA, Layout<Cat> thrValLayoutB,
-          Layout<Cat> thrValLayoutC);
+          Layout<Cat> thrValLayoutC, std::optional<Layout<Cat>> thrValLayoutE = std::nullopt);
 
   const OpaqueValue &mmaOperation() const;
   const MMAValueTypeIdentities &valueTypes() const;
@@ -46,10 +48,17 @@ public:
   const OpaqueValue &valTypeB() const { return valueTypes().valTypeB; }
   const OpaqueValue &valTypeC() const { return valueTypes().valTypeC; }
   const OpaqueValue &valTypeD() const { return valueTypes().valTypeD; }
+  bool hasValTypeE() const { return valueTypes().valTypeE.has_value(); }
+  const OpaqueValue &valTypeE() const {
+    FLYDSL_CORE_ASSERT(valueTypes().valTypeE.has_value());
+    return *valueTypes().valTypeE;
+  }
 
   const Layout<Cat> &thrValLayoutA() const;
   const Layout<Cat> &thrValLayoutB() const;
   const Layout<Cat> &thrValLayoutC() const;
+  bool hasThrValLayoutE() const;
+  const Layout<Cat> &thrValLayoutE() const;
 
 private:
   std::shared_ptr<const Storage> storage_;
@@ -79,6 +88,10 @@ public:
 
   template <class TensorOrLayout> auto thrfrg_C(const TensorOrLayout &ctensor) const;
 
+  template <class TensorOrLayout> auto thrfrg_E(const TensorOrLayout &etensor) const;
+
+  bool hasLayoutE() const { return mmaAtom().hasThrValLayoutE(); }
+
   template <class ThrIdx, std::enable_if_t<is_int_tuple_v<ThrIdx>, int> = 0>
   auto get_slice(const ThrIdx &thr_idx) const;
 
@@ -92,6 +105,8 @@ public:
   Layout<Cat> get_layoutA_TV() const;
 
   Layout<Cat> get_layoutB_TV() const;
+
+  Layout<Cat> get_layoutE_TV() const;
 
 private:
   std::shared_ptr<const Storage> storage_;
@@ -110,6 +125,8 @@ public:
   template <class Engine> auto partition_A(const Tensor<Cat, Engine> &atensor) const;
 
   template <class Engine> auto partition_B(const Tensor<Cat, Engine> &btensor) const;
+
+  template <class Engine> auto partition_E(const Tensor<Cat, Engine> &etensor) const;
 
   IntTuple<Cat> thr_vmnk_;
 };
@@ -139,6 +156,8 @@ template <class Cat, class Shape>
 IntTuple<Cat> partition_shape_A(const TiledMMA<Cat> &mma, const Shape &shape_MK);
 template <class Cat, class Shape>
 IntTuple<Cat> partition_shape_B(const TiledMMA<Cat> &mma, const Shape &shape_NK);
+template <class Cat, class Shape>
+IntTuple<Cat> partition_shape_E(const TiledMMA<Cat> &mma, const Shape &shape_MK);
 
 //===----------------------------------------------------------------------===//
 // Definitions
@@ -152,14 +171,15 @@ template <class Cat> struct MMAAtom<Cat>::Storage {
   Layout<Cat> thrValLayoutA;
   Layout<Cat> thrValLayoutB;
   Layout<Cat> thrValLayoutC;
+  std::optional<Layout<Cat>> thrValLayoutE;
 
   Storage(OpaqueValue mmaOperation, Layout<Cat> thrLayout, IntTuple<Cat> shapeMNK,
           MMAValueTypeIdentities valueTypes, Layout<Cat> thrValLayoutA, Layout<Cat> thrValLayoutB,
-          Layout<Cat> thrValLayoutC)
+          Layout<Cat> thrValLayoutC, std::optional<Layout<Cat>> thrValLayoutE)
       : mmaOperation(std::move(mmaOperation)), thrLayout(std::move(thrLayout)),
         shapeMNK(std::move(shapeMNK)), valueTypes(std::move(valueTypes)),
         thrValLayoutA(std::move(thrValLayoutA)), thrValLayoutB(std::move(thrValLayoutB)),
-        thrValLayoutC(std::move(thrValLayoutC)) {}
+        thrValLayoutC(std::move(thrValLayoutC)), thrValLayoutE(std::move(thrValLayoutE)) {}
 };
 
 template <class Cat> struct TiledMMA<Cat>::Storage {
@@ -177,16 +197,24 @@ template <class Cat> struct TiledMMA<Cat>::Storage {
 template <class Cat>
 MMAAtom<Cat>::MMAAtom(OpaqueValue mmaOperation, Layout<Cat> thrLayout, IntTuple<Cat> shapeMNK,
                       MMAValueTypeIdentities valueTypes, Layout<Cat> thrValLayoutA,
-                      Layout<Cat> thrValLayoutB, Layout<Cat> thrValLayoutC) {
-  storage_ = std::make_shared<Storage>(
-      std::move(mmaOperation), std::move(thrLayout), std::move(shapeMNK), std::move(valueTypes),
-      std::move(thrValLayoutA), std::move(thrValLayoutB), std::move(thrValLayoutC));
+                      Layout<Cat> thrValLayoutB, Layout<Cat> thrValLayoutC,
+                      std::optional<Layout<Cat>> thrValLayoutE) {
+  storage_ = std::make_shared<Storage>(std::move(mmaOperation), std::move(thrLayout),
+                                       std::move(shapeMNK), std::move(valueTypes),
+                                       std::move(thrValLayoutA), std::move(thrValLayoutB),
+                                       std::move(thrValLayoutC), std::move(thrValLayoutE));
   FLYDSL_CORE_ASSERT(storage_->shapeMNK.rank() == 3);
   FLYDSL_CORE_ASSERT(storage_->thrValLayoutA.rank() >= 2 && storage_->thrValLayoutB.rank() >= 2 &&
                      storage_->thrValLayoutC.rank() >= 2);
   FLYDSL_CORE_ASSERT(size<0>(storage_->thrValLayoutA) == storage_->thrLayout.size() &&
                      size<0>(storage_->thrValLayoutB) == storage_->thrLayout.size() &&
                      size<0>(storage_->thrValLayoutC) == storage_->thrLayout.size());
+  FLYDSL_CORE_ASSERT(storage_->valueTypes.valTypeE.has_value() ==
+                     storage_->thrValLayoutE.has_value());
+  if (storage_->thrValLayoutE.has_value()) {
+    FLYDSL_CORE_ASSERT(storage_->thrValLayoutE->rank() >= 2 &&
+                       size<0>(*storage_->thrValLayoutE) == storage_->thrLayout.size());
+  }
 }
 
 template <class Cat> const OpaqueValue &MMAAtom<Cat>::mmaOperation() const {
@@ -215,6 +243,15 @@ template <class Cat> const Layout<Cat> &MMAAtom<Cat>::thrValLayoutB() const {
 
 template <class Cat> const Layout<Cat> &MMAAtom<Cat>::thrValLayoutC() const {
   return storage_->thrValLayoutC;
+}
+
+template <class Cat> bool MMAAtom<Cat>::hasThrValLayoutE() const {
+  return storage_->thrValLayoutE.has_value();
+}
+
+template <class Cat> const Layout<Cat> &MMAAtom<Cat>::thrValLayoutE() const {
+  FLYDSL_CORE_ASSERT(storage_->thrValLayoutE.has_value());
+  return *storage_->thrValLayoutE;
 }
 
 template <class Cat>
@@ -332,6 +369,28 @@ auto TiledMMA<Cat>::thrfrg_B(const TensorOrLayout &btensor) const {
   return detail::tagError(zipped_divide(tv_tensor, thr_tile), AlgebraOp::TiledMmaPartition);
 }
 
+template <class Cat>
+template <class TensorOrLayout>
+auto TiledMMA<Cat>::thrfrg_E(const TensorOrLayout &etensor) const {
+  auto t_tile = make_tile(permutation_mnk<0>(), permutation_mnk<2>());
+  auto t_tensor = logical_divide(etensor, t_tile);
+
+  auto e_tile = make_tile(make_layout(size<0>(mmaAtom().shapeMNK())),
+                          make_layout(size<2>(mmaAtom().shapeMNK())));
+  auto e_tensor = zipped_divide(t_tensor, e_tile);
+
+  const auto &e_layout = mmaAtom().hasThrValLayoutE()
+                             ? mmaAtom().thrValLayoutE()
+                             : Layout<Cat>::getError(ErrorCode::InvalidLayout);
+  auto tv_tensor = e_tensor.compose(e_layout, _);
+
+  const auto &thr_layout_vmnk = get_thr_layout_vmnk();
+
+  auto thr_tile = make_tile(
+      _, make_tile(make_layout(size<1>(thr_layout_vmnk)), make_layout(size<3>(thr_layout_vmnk))));
+  return detail::tagError(zipped_divide(tv_tensor, thr_tile), AlgebraOp::TiledMmaPartition);
+}
+
 template <class Cat> Layout<Cat> TiledMMA<Cat>::get_layoutC_TV() const {
   auto ref_C = make_layout(make_tuple(tile_size_mnk<0>(), tile_size_mnk<1>()));
 
@@ -373,6 +432,24 @@ template <class Cat> Layout<Cat> TiledMMA<Cat>::get_layoutB_TV() const {
   return thrfrg_B(ref_B).compose(btile, _).compose(thridx_2_thrid, _);
 }
 
+template <class Cat> Layout<Cat> TiledMMA<Cat>::get_layoutE_TV() const {
+  if (!hasLayoutE())
+    return Layout<Cat>::getError(
+        ErrorInfo(ErrorCode::InvalidLayout).withFrame(AlgebraOp::TiledMmaPartition));
+  auto ref_E = make_layout(make_tuple(tile_size_mnk<0>(), tile_size_mnk<2>()));
+
+  const auto &thr_layout_vmnk = get_thr_layout_vmnk();
+
+  auto etile = make_tile(
+      _, make_tile(make_layout(make_tuple(size<1>(thr_layout_vmnk), size<2>(thr_layout_vmnk)),
+                               make_tuple(_1, _0)),
+                   _));
+  auto linear = make_layout(make_tuple(thr_layout_vmnk.size(), _1), make_tuple(_1, _0));
+  auto thridx_2_thrid =
+      composition(linear, right_inverse(make_layout(thr_layout_vmnk, complement(thr_layout_vmnk))));
+  return thrfrg_E(ref_E).compose(etile, _).compose(thridx_2_thrid, _);
+}
+
 template <class Cat>
 template <class Engine>
 auto ThrMMA<Cat>::partition_C(const Tensor<Cat, Engine> &ctensor) const {
@@ -404,6 +481,17 @@ auto ThrMMA<Cat>::partition_B(const Tensor<Cat, Engine> &btensor) const {
 
   auto thr_vnk = make_tuple(get<0>(thr_vmnk_), make_tuple(get<2>(thr_vmnk_), get<3>(thr_vmnk_)));
   return thr_tensor(thr_vnk, make_tuple(_, repeat(_, rank<1, 1>(thr_tensor))));
+}
+
+template <class Cat>
+template <class Engine>
+auto ThrMMA<Cat>::partition_E(const Tensor<Cat, Engine> &etensor) const {
+  auto thr_tensor = this->thrfrg_E(etensor);
+  if (thr_tensor.isError())
+    return thr_tensor;
+
+  auto thr_vmk = make_tuple(get<0>(thr_vmnk_), make_tuple(get<1>(thr_vmnk_), get<3>(thr_vmnk_)));
+  return thr_tensor(thr_vmk, make_tuple(_, repeat(_, rank<1, 1>(thr_tensor))));
 }
 
 template <class Cat>
@@ -475,6 +563,14 @@ IntTuple<Cat> partition_shape_B(const TiledMMA<Cat> &mma, const Shape &shape_NK)
   return dummy_v.shape();
 }
 
+template <class Cat, class Shape>
+IntTuple<Cat> partition_shape_E(const TiledMMA<Cat> &mma, const Shape &shape_MK) {
+  auto dummy = make_layout(shape(shape_MK));
+  auto dummy_tv = mma.thrfrg_E(dummy);
+  auto dummy_v = dummy_tv(_0, make_tuple(_, repeat(_, rank(dummy))));
+  return dummy_v.shape();
+}
+
 template <class Cat> void print(const MMAAtom<Cat> &atom, llvm::raw_ostream &os) {
   os << "mma_atom<shape_mnk=";
   print(atom.shapeMNK(), os);
@@ -486,6 +582,10 @@ template <class Cat> void print(const MMAAtom<Cat> &atom, llvm::raw_ostream &os)
   print(atom.thrValLayoutB(), os);
   os << ",thr_val_c=";
   print(atom.thrValLayoutC(), os);
+  if (atom.hasThrValLayoutE()) {
+    os << ",thr_val_e=";
+    print(atom.thrValLayoutE(), os);
+  }
   os << '>';
 }
 

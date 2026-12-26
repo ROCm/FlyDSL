@@ -8,6 +8,9 @@
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 
+#include <algorithm>
+#include <numeric>
+
 namespace mlir::fly {
 
 //===----------------------------------------------------------------------===//
@@ -53,10 +56,19 @@ Attribute AlignAttr::parse(AsmParser &parser, Type) {
 
 void AlignAttr::print(AsmPrinter &printer) const { printer << "align<" << getAlignment() << ">"; }
 
+AlignAttr AlignAttr::get(Type elemTy, int32_t divisibility) {
+  int32_t sparsity = getSparsity(elemTy);
+  int32_t div = std::max(divisibility, 1);
+  int32_t physDiv = div / std::gcd(div, sparsity);
+  auto bits = int64_t{getElemStorageBitWidth(elemTy)} * physDiv;
+  return getFromBitAlignment(elemTy.getContext(), bits);
+}
+
 AlignAttr AlignAttr::getTrivialAlignment(Type elemTy) {
-  assert((isa<IntegerType>(elemTy) || isa<FloatType>(elemTy)) &&
-         "Trivial alignment is only supported for integer and float types");
-  return get(elemTy.getContext(), (elemTy.getIntOrFloatBitWidth() + 7) / 8);
+  Type raw = getRawElemType(elemTy);
+  assert((isa<IntegerType>(raw) || isa<FloatType>(raw)) &&
+         "Trivial alignment is only supported for integer, float, and sparse_elem types");
+  return get(elemTy.getContext(), (getElemStorageBitWidth(elemTy) + 7) / 8);
 }
 
 //===----------------------------------------------------------------------===//

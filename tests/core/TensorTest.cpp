@@ -174,3 +174,56 @@ TEST(TensorParity, DynamicCoordinateTensor) {
   EXPECT_EQ(toString(part.data()), "(?17,?37)");
   EXPECT_EQ(toString(domain_offset(make_tuple(dyn(16, 16), 32_d), c).data()), "(?16{div=16},?32)");
 }
+
+TEST(TensorParity, SparseTensorOffsetAlignmentAndCommonVector) {
+  alignas(64) std::byte buf[1024];
+  auto sp2F16 = Pointer<Runtime>(OpaqueValue::getType<uint16_t>(), 16, 16, buf, Swz{}, 0,
+                                 OpaqueValue::getType<void>(), 16, 2);
+  auto denseF16 = Pointer<Runtime>(OpaqueValue::getType<uint16_t>(), 16, 16, buf);
+  auto a = make_tensor(sp2F16, make_layout(make_tuple(16_c, 32_c), make_tuple(32_c, 1_c)));
+  auto aDense = make_tensor(denseF16, make_layout(make_tuple(16_c, 32_c), make_tuple(32_c, 1_c)));
+
+  // Aligned slice at logical (1, _) -> offset 32 -> physical 16 f16s = 32 bytes.
+  auto aligned = a(1_c, _);
+  EXPECT_FALSE(aligned.isError());
+  EXPECT_EQ(aligned.data().value(), buf + 32);
+
+  // Misaligned static slice at logical (0, 1) -> offset 1 (not divisible by sparsity 2).
+  auto misaligned = a(0_c, 1_c);
+  EXPECT_TRUE(misaligned.isError());
+  EXPECT_EQ(misaligned.errorCode(), ErrorCode::MisalignedSparseOffset);
+
+  // max_alignment scales by effective bit width (16 / 2 = 8 bits per logical elem).
+  EXPECT_EQ(toString(max_alignment(make_tensor(sp2F16, make_layout(16_ct, 1_ct)))), "128");
+  EXPECT_EQ(toString(max_alignment(make_tensor(sp2F16, make_layout(2_ct, 1_ct)))), "16");
+
+  // Rational sub-1-bit sparsity: sparse<16, i8> -> 1/2 effective bit per logical elem.
+  auto sp16I8 = Pointer<Runtime>(OpaqueValue::getType<uint8_t>(), 8, 16, buf, Swz{}, 0,
+                                 OpaqueValue::getType<void>(), 8, 16);
+  EXPECT_EQ(toString(max_alignment(make_tensor(sp16I8, make_layout(32_ct, 1_ct)))), "16");
+
+  // Dense and sparse tensors are not directly vector-compatible.
+  EXPECT_TRUE(max_common_layout(a, aDense).isError());
+  EXPECT_TRUE(max_common_vector(a, aDense).isError());
+  EXPECT_EQ(toString(max_common_vector(a, a)), "512");
+
+  // Decomposing an aligned swizzled sparse tensor succeeds; misaligned static offset returns
+  // MisalignedSparseOffset; already-erroneous ComposedLayout preserves its original ErrorCode.
+  auto sp4F16 = Pointer<Runtime>(OpaqueValue::getType<uint16_t>(), 16, 16, buf, Swz{}, 0,
+                                 OpaqueValue::getType<void>(), 16, 4);
+  auto swzAligned = make_composed_layout(Swz(3, 4, 3), 0_ct, make_layout(16_ct, 1_ct));
+  auto alignedDec = decompose(make_tensor(sp4F16, swzAligned));
+  EXPECT_FALSE(alignedDec.isError());
+  EXPECT_EQ(toString(alignedDec.layout()), "16:1");
+
+  auto swzMisaligned = make_composed_layout(Swz(3, 4, 3), 1_ct, make_layout(16_ct, 1_ct));
+  auto badTensor = make_tensor(sp2F16, swzMisaligned);
+  EXPECT_TRUE(decompose(badTensor).isError());
+  EXPECT_EQ(decompose(badTensor).errorCode(), ErrorCode::MisalignedSparseOffset);
+
+  auto errComp = make_composed_layout(Swz(3, 4, 3), 0_ct,
+                                      Layout<Runtime>::getError(ErrorCode::InvalidRecastFactor));
+  auto errTensor = make_tensor(sp2F16, errComp);
+  EXPECT_TRUE(decompose(errTensor).isError());
+  EXPECT_EQ(decompose(errTensor).errorCode(), ErrorCode::InvalidRecastFactor);
+}

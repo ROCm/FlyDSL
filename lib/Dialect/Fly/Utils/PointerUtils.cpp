@@ -31,6 +31,7 @@ TypedValue<LLVM::LLVMPointerType> applySwizzleOnPtr(OpBuilder &b, Location loc,
 }
 
 Type projectToLLVMCompatibleElemTy(Type elemTy) {
+  elemTy = getRawElemType(elemTy);
   if (auto floatTy = dyn_cast<FloatType>(elemTy)) {
     unsigned width = floatTy.getWidth();
     if (width < 16)
@@ -42,14 +43,28 @@ Type projectToLLVMCompatibleElemTy(Type elemTy) {
 Type RegMem2SSAType(fly::MemRefType memRefTy, bool llvmCompatibleType) {
   if (!isGenericAddressSpace<AddressSpace::Register>(memRefTy.getAddressSpace()))
     return Type();
-  auto layoutAttr = cast<LayoutAttr>(memRefTy.getLayout());
-  auto cosize = core::cosize(layoutAttr.getRef()).staticValue();
+  auto layoutAttr = dyn_cast<LayoutAttr>(memRefTy.getLayout());
+  if (!layoutAttr)
+    return Type();
+  auto coalesced = core::coalesce(layoutAttr.getRef());
+  if (coalesced.isError() || !coalesced.shape().isLeaf() ||
+      !(coalesced.stride().isOne() || coalesced.shape().isOne()))
+    return Type();
+  auto cosizeLeaf = core::cosize(layoutAttr.getRef());
+  if (!cosizeLeaf.isStatic())
+    return Type();
+  auto cosize = cosizeLeaf.staticValue();
   Type elemTy = memRefTy.getElemTy();
+  int32_t sparsity = getSparsity(elemTy);
+  if (cosize <= 0 || cosize % sparsity != 0)
+    return Type();
+  int64_t physCount = cosize / sparsity;
+  Type rawElemTy = getRawElemType(elemTy);
   if (llvmCompatibleType)
-    elemTy = projectToLLVMCompatibleElemTy(elemTy);
-  if (cosize == 1)
-    return elemTy;
-  return VectorType::get({cosize}, elemTy);
+    rawElemTy = projectToLLVMCompatibleElemTy(rawElemTy);
+  if (physCount == 1)
+    return rawElemTy;
+  return VectorType::get({physCount}, rawElemTy);
 }
 
 } // namespace mlir::fly

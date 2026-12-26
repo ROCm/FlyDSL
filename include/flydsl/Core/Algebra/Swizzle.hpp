@@ -5,6 +5,7 @@
 #define FLYDSL_CORE_ALGEBRA_SWIZZLE_HPP
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -106,14 +107,50 @@ template <class Cat> std::optional<Swizzle<Cat>> composition(Swizzle<Cat> lhs, S
 template <class Cat> Swizzle<Cat> right_inverse(Swizzle<Cat> swizzle);
 template <class Cat> Swizzle<Cat> left_inverse(Swizzle<Cat> swizzle);
 
+template <class Cat> std::optional<Swizzle<Cat>> try_upcast(int32_t n, Swizzle<Cat> swizzle);
+template <class Cat> std::optional<Swizzle<Cat>> try_downcast(int32_t n, Swizzle<Cat> swizzle);
 template <class Cat> Swizzle<Cat> upcast(int32_t n, Swizzle<Cat> swizzle);
 template <class Cat> Swizzle<Cat> downcast(int32_t n, Swizzle<Cat> swizzle);
 
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_upcast(int32_t n, const CoordSwizzle<Cat> &swizzle);
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_downcast(int32_t n, const CoordSwizzle<Cat> &swizzle);
 template <class Cat> CoordSwizzle<Cat> upcast(int32_t n, const CoordSwizzle<Cat> &swizzle);
 template <class Cat> CoordSwizzle<Cat> downcast(int32_t n, const CoordSwizzle<Cat> &swizzle);
 
 template <class Cat>
+std::optional<Swizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t newSparsity,
+                                              int32_t oldTypeBits, int32_t oldSparsity,
+                                              Swizzle<Cat> swizzle);
+
+template <class Cat>
+std::optional<Swizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
+                                              Swizzle<Cat> swizzle);
+
+template <class Cat>
+Swizzle<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                           int32_t oldSparsity, Swizzle<Cat> swizzle);
+
+template <class Cat>
 Swizzle<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits, Swizzle<Cat> swizzle);
+
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t newSparsity,
+                                                   int32_t oldTypeBits, int32_t oldSparsity,
+                                                   const CoordSwizzle<Cat> &swizzle);
+
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
+                                                   const CoordSwizzle<Cat> &swizzle);
+
+template <class Cat>
+CoordSwizzle<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                                int32_t oldSparsity, const CoordSwizzle<Cat> &swizzle);
+
+template <class Cat>
+CoordSwizzle<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
+                                const CoordSwizzle<Cat> &swizzle);
 
 template <class T, class Cat = category_of<T>,
           std::enable_if_t<is_int_tuple_v<T> && std::is_same_v<Cat, category_of<T>>, int> = 0>
@@ -221,66 +258,153 @@ template <class Cat> Swizzle<Cat> right_inverse(Swizzle<Cat> swizzle) { return s
 
 template <class Cat> Swizzle<Cat> left_inverse(Swizzle<Cat> swizzle) { return swizzle; }
 
-template <class Cat> Swizzle<Cat> upcast(int32_t n, Swizzle<Cat> swizzle) {
-  FLYDSL_CORE_ASSERT(llvm::has_single_bit(static_cast<uint32_t>(n)));
-  auto shift = static_cast<int32_t>(llvm::Log2_32(n));
+template <class Cat> std::optional<Swizzle<Cat>> try_upcast(int32_t n, Swizzle<Cat> swizzle) {
+  if (n <= 0 || !llvm::has_single_bit(static_cast<uint32_t>(n)))
+    return std::nullopt;
+  auto shift = static_cast<int32_t>(llvm::Log2_32(static_cast<uint32_t>(n)));
   auto newBase = swizzle.base() - shift;
   if (newBase >= 0)
     return Swizzle<Cat>(swizzle.mask(), newBase, swizzle.shift());
-  else
-    return Swizzle<Cat>(std::max(swizzle.mask() + newBase, 0), 0, swizzle.shift());
+  return Swizzle<Cat>(std::max(swizzle.mask() + newBase, 0), 0, swizzle.shift());
 }
 
-template <class Cat> CoordSwizzle<Cat> upcast(int32_t n, const CoordSwizzle<Cat> &swizzle) {
-  FLYDSL_CORE_ASSERT(llvm::has_single_bit(static_cast<uint32_t>(n)));
-  auto shift = static_cast<int32_t>(llvm::Log2_32(n));
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_upcast(int32_t n, const CoordSwizzle<Cat> &swizzle) {
+  if (n <= 0 || !llvm::has_single_bit(static_cast<uint32_t>(n)))
+    return std::nullopt;
+  auto shift = static_cast<int32_t>(llvm::Log2_32(static_cast<uint32_t>(n)));
   auto dropped = std::max(shift - swizzle.colBase(), 0);
   return CoordSwizzle<Cat>(std::max(swizzle.mask() - dropped, 0), swizzle.rowBase() + dropped,
                            swizzle.rowModes(), swizzle.colBase() + dropped - shift,
                            swizzle.colModes());
 }
 
+template <class Cat> std::optional<Swizzle<Cat>> try_downcast(int32_t n, Swizzle<Cat> swizzle) {
+  if (n <= 0 || !llvm::has_single_bit(static_cast<uint32_t>(n)))
+    return std::nullopt;
+  auto shift = static_cast<int32_t>(llvm::Log2_32(static_cast<uint32_t>(n)));
+  if (swizzle.base() > 32 - shift)
+    return std::nullopt;
+  return Swizzle<Cat>(swizzle.mask(), swizzle.base() + shift, swizzle.shift());
+}
+
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_downcast(int32_t n, const CoordSwizzle<Cat> &swizzle) {
+  if (n <= 0 || !llvm::has_single_bit(static_cast<uint32_t>(n)))
+    return std::nullopt;
+  auto shift = static_cast<int32_t>(llvm::Log2_32(static_cast<uint32_t>(n)));
+  if (swizzle.colBase() > 32 - shift)
+    return std::nullopt;
+  // Downcasting multiplies only the column coordinate by n.
+  return CoordSwizzle<Cat>(swizzle.mask(), swizzle.rowBase(), swizzle.rowModes(),
+                           swizzle.colBase() + shift, swizzle.colModes());
+}
+
+template <class Cat> Swizzle<Cat> upcast(int32_t n, Swizzle<Cat> swizzle) {
+  auto result = try_upcast(n, swizzle);
+  if (!result)
+    llvm::report_fatal_error("Swizzle upcast factor must be a positive power of two");
+  return *result;
+}
+
+template <class Cat> CoordSwizzle<Cat> upcast(int32_t n, const CoordSwizzle<Cat> &swizzle) {
+  auto result = try_upcast(n, swizzle);
+  if (!result)
+    llvm::report_fatal_error("CoordSwizzle upcast factor must be a positive power of two");
+  return *result;
+}
+
 template <class Cat> Swizzle<Cat> downcast(int32_t n, Swizzle<Cat> swizzle) {
-  FLYDSL_CORE_ASSERT(llvm::has_single_bit(static_cast<uint32_t>(n)));
-  return Swizzle<Cat>(swizzle.mask(), swizzle.base() + llvm::Log2_32(n), swizzle.shift());
+  auto result = try_downcast(n, swizzle);
+  if (!result)
+    llvm::report_fatal_error("Swizzle downcast factor must be a positive power of two");
+  return *result;
 }
 
 template <class Cat> CoordSwizzle<Cat> downcast(int32_t n, const CoordSwizzle<Cat> &swizzle) {
-  FLYDSL_CORE_ASSERT(llvm::has_single_bit(static_cast<uint32_t>(n)));
-  // Downcasting multiplies only the column coordinate by n.
-  return CoordSwizzle<Cat>(swizzle.mask(), swizzle.rowBase(), swizzle.rowModes(),
-                           swizzle.colBase() + llvm::Log2_32(n), swizzle.colModes());
+  auto result = try_downcast(n, swizzle);
+  if (!result)
+    llvm::report_fatal_error("CoordSwizzle downcast factor must be a positive power of two");
+  return *result;
+}
+
+namespace detail {
+
+template <class SwizzleTy>
+std::optional<SwizzleTy> tryRecastSwizzle(int32_t newTypeBits, int32_t newSparsity,
+                                          int32_t oldTypeBits, int32_t oldSparsity,
+                                          const SwizzleTy &swizzle) {
+  auto ratio = reduceRecastRatio(newTypeBits, newSparsity, oldTypeBits, oldSparsity);
+  if (!ratio)
+    return std::nullopt;
+  if (ratio->num == 1 && ratio->den == 1)
+    return swizzle;
+  if (ratio->num == 1)
+    return try_downcast(ratio->den, swizzle);
+  if (ratio->den == 1)
+    return try_upcast(ratio->num, swizzle);
+  auto up = try_upcast(ratio->num, swizzle);
+  if (!up)
+    return std::nullopt;
+  return try_downcast(ratio->den, *up);
+}
+
+} // namespace detail
+
+template <class Cat>
+std::optional<Swizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t newSparsity,
+                                              int32_t oldTypeBits, int32_t oldSparsity,
+                                              Swizzle<Cat> swizzle) {
+  return detail::tryRecastSwizzle(newTypeBits, newSparsity, oldTypeBits, oldSparsity, swizzle);
+}
+
+template <class Cat>
+std::optional<Swizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
+                                              Swizzle<Cat> swizzle) {
+  return try_recast_layout(newTypeBits, 1, oldTypeBits, 1, swizzle);
+}
+
+template <class Cat>
+Swizzle<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                           int32_t oldSparsity, Swizzle<Cat> swizzle) {
+  auto result = try_recast_layout(newTypeBits, newSparsity, oldTypeBits, oldSparsity, swizzle);
+  if (!result)
+    llvm::report_fatal_error("Swizzle recast_layout requires positive power-of-two scale factors");
+  return *result;
 }
 
 template <class Cat>
 Swizzle<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits, Swizzle<Cat> swizzle) {
-  FLYDSL_CORE_ASSERT(oldTypeBits > 0 && newTypeBits > 0);
-  auto divisor = std::gcd(oldTypeBits, newTypeBits);
-  auto numerator = newTypeBits / divisor;
-  auto denominator = oldTypeBits / divisor;
-  if (numerator == 1 && denominator == 1)
-    return swizzle;
-  if (numerator == 1)
-    return downcast(denominator, swizzle);
-  if (denominator == 1)
-    return upcast(numerator, swizzle);
-  return downcast(denominator, upcast(numerator, swizzle));
+  return recast_layout(newTypeBits, 1, oldTypeBits, 1, swizzle);
+}
+
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t newSparsity,
+                                                   int32_t oldTypeBits, int32_t oldSparsity,
+                                                   const CoordSwizzle<Cat> &swizzle) {
+  return detail::tryRecastSwizzle(newTypeBits, newSparsity, oldTypeBits, oldSparsity, swizzle);
+}
+
+template <class Cat>
+std::optional<CoordSwizzle<Cat>> try_recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
+                                                   const CoordSwizzle<Cat> &swizzle) {
+  return try_recast_layout(newTypeBits, 1, oldTypeBits, 1, swizzle);
+}
+
+template <class Cat>
+CoordSwizzle<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                                int32_t oldSparsity, const CoordSwizzle<Cat> &swizzle) {
+  auto result = try_recast_layout(newTypeBits, newSparsity, oldTypeBits, oldSparsity, swizzle);
+  if (!result)
+    llvm::report_fatal_error(
+        "CoordSwizzle recast_layout requires positive power-of-two scale factors");
+  return *result;
 }
 
 template <class Cat>
 CoordSwizzle<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
                                 const CoordSwizzle<Cat> &swizzle) {
-  FLYDSL_CORE_ASSERT(oldTypeBits > 0 && newTypeBits > 0);
-  auto divisor = std::gcd(oldTypeBits, newTypeBits);
-  auto numerator = newTypeBits / divisor;
-  auto denominator = oldTypeBits / divisor;
-  if (numerator == 1 && denominator == 1)
-    return swizzle;
-  if (numerator == 1)
-    return downcast(denominator, swizzle);
-  if (denominator == 1)
-    return upcast(numerator, swizzle);
-  return downcast(denominator, upcast(numerator, swizzle));
+  return recast_layout(newTypeBits, 1, oldTypeBits, 1, swizzle);
 }
 
 template <class Cat> inline llvm::hash_code hash_value(Swizzle<Cat> value) {
