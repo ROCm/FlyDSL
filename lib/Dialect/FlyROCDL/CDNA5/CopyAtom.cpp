@@ -374,10 +374,11 @@ int32_t tdmNumBits(ArrayRef<int32_t> tileShape, int32_t elemBits, int32_t iterCo
 Attribute tdmThrBitLayout(MLIRContext *ctx, ArrayRef<int32_t> tileShape, int32_t elemBits,
                           int32_t iterCount) {
   using IntTuple = core::IntTuple<core::Trait>;
+  auto zero = IntTuple::getSInt(0);
   auto one = IntTuple::getSInt(1);
   auto bits = IntTuple::getSInt(tdmNumBits(tileShape, elemBits, iterCount));
   return LayoutAttr::get(
-      ctx, core::make_layout(core::make_tuple(one, bits), core::make_tuple(one, one)));
+      ctx, core::make_layout(core::make_tuple(one, bits), core::make_tuple(zero, one)));
 }
 
 // Shared verifier. `padInterval` / `padAmount` are always zero on the store type,
@@ -566,6 +567,9 @@ LogicalResult emitTdmAtomCall(OpBuilder &builder, Location loc, const TdmStatic 
   // element type, so the two are checked against each other in bits rather than by
   // width: what has to agree is how much data one call moves, not how it is counted.
   int32_t elemBits = cfg.elemBits;
+  if (!ldsMemTy.getElemTy().isIntOrFloat())
+    return emitError(loc) << "CDNA5 TDM requires a dense scalar LDS element type, got "
+                          << ldsMemTy.getElemTy();
   int32_t ldsElemBits = static_cast<int32_t>(ldsMemTy.getElemTy().getIntOrFloatBitWidth());
   int32_t elemBytes = elemBits / 8; // verified byte-granular, power-of-two
   int32_t dataSizeCode = llvm::Log2_32(static_cast<uint32_t>(elemBytes));

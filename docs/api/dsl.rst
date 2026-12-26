@@ -110,9 +110,12 @@ High-level classes for tiled copy and MMA partitioning:
 - **TiledCopy** -- multi-thread tiled copy; use ``get_slice(tid)`` → ``ThrCopy``
 - **TiledMma** -- multi-thread tiled MMA; use ``get_slice(tid)`` → ``ThrMma``
 - **ThrCopy** -- per-thread copy view: ``partition_S(src)``, ``partition_D(dst)``, ``retile(t)``
-- **ThrMma** -- per-thread MMA view: ``partition_A(a)``, ``partition_B(b)``, ``partition_C(c)``
+- **ThrMma** -- per-thread MMA view: ``partition_A(a)``, ``partition_B(b)``, ``partition_C(c)``, ``partition_E(e)``
 - **make_layout_tv(thr, val)** -- build thread-value layout
-- **make_tiled_copy_A/B/C(copy_atom, tiled_mma)** -- create TiledCopy matched to MMA operands
+- **make_tiled_copy_A/B/C/E(copy_atom, tiled_mma)** -- create TiledCopy matched to MMA operands (including sparse metadata ``E``)
+- **fx.make_sparse_ptr(sparsity, ptr)** -- wrap a pointer as ``SparseElem(sparsity, ptr.dtype)`` (``sparsity == 1`` is an identity)
+- **fx.recast(new_type, tensor)** / **Tensor.recast(new_type)** -- reinterpret a tensor as ``new_type`` over the same storage (``cute::recast``)
+- **fx.sizeof_bits(dtype)** -- effective logical bit width of a ``Numeric`` type or ``SparseElem`` (``raw_width / sparsity``, matching CuTe ``sizeof_bits_v``)
 - **fx.gather(copy_atom, base_iter, offset_tensor, dst_tensor, \*, pred=None)** -- indexed load ``dst = base[offset]`` via a copy atom (offset tensor is ``(TV, Rest...)``)
 - **fx.scatter(copy_atom, src_tensor, base_iter, offset_tensor, \*, pred=None)** -- indexed store ``base[offset] = src`` (see ``examples/05-gather_scatter.py``)
 
@@ -127,6 +130,7 @@ Type annotations
 - **fx.Stream** -- GPU stream argument
 - **fx.T** -- type namespace (``T.f32``, ``T.f16``, ``T.bf16``, ``T.i8``, ``T.index``, etc.)
 - **fx.Basis(value, modes)** / **fx.E(\*modes)** -- basis-stride leaves for by-mode layout construction (``E(0)`` → ``1E0``)
+- **fx.SparseElem(sparsity, raw_type)** / **fx.SparseElem[sparsity, raw_type]** -- CuTe-style sparse element descriptor representing ``sparsity`` logical elements per physical element of ``raw_type`` (e.g. ``fx.SparseElem(2, fx.Float16)`` for 2:4 structured sparsity)
 - **fx.SyncScope** -- target-neutral LLVM sync scopes (``SyncScope.System``, ``SyncScope.SingleThread``); AMDGPU scopes live in ``flydsl.expr.rocdl.enum.SyncScope``
 
 GPU intrinsics (``flydsl.expr.gpu``)
@@ -203,6 +207,7 @@ are useful for source-tree kernel development.
 - **fx.rocdl.MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None)** -- MFMA instruction atom constructor (CDNA3/CDNA4; with two element types they are A/B and the accumulator, with three they are A, B and the accumulator; accumulator defaults to f32)
 - **fx.rocdl.WMMA(m, n, k, elem_ty_ab, elem_ty_acc=None, \*\*kwargs)** -- WMMA MMA atom constructor (arch-dispatched: gfx11 / gfx120x / gfx1250). ``elem_ty_b`` optionally selects a different B operand type. gfx1250 supports f32(K4), f16/bf16(K32), fp8/bf8(K64/128), i8(K64), i4(K32); integer paths take ``sign_a`` / ``sign_b`` / ``clamp``. gfx120x (RDNA4) supports 16x16x16 f16/bf16 and every fp8(E4M3FN)/bf8(E5M2) A/B combination to f32, on the v8 operand ABI
 - **fx.rocdl.WMMAScale(m, n, k, elem_ty_a, elem_ty_b=None, elem_ty_acc=None, \*, opsel_a=0, opsel_b=0, mod_c=0, reuse_a=False, reuse_b=False, block_size=32)** -- unstable, target-specific gfx1250 MX-scaled WMMA (E8M0 block scale, f8/f6/f4; ``16x16x128`` or ``32x16x128`` fp4-only). Per-operand scales are atom state (``scale_a`` / ``scale_b``)
+- **fx.rocdl.SWMMAC(m, n, k, elem_ty_ab, elem_ty_acc=None, \*, elem_ty_b=None, sign_a=None, sign_b=None, clamp=False)** -- 2:4 structured-sparse SWMMAC MMA atom constructor (gfx120x RDNA4 wave32). Supports 16x16x32 f16 to f32/f16, bf16 to f32/bf16, and every fp8(E4M3FN)/bf8(E5M2) A/B combination to f32, plus 16x16x32 iu8 and 16x16x32/16x16x64 iu4 to signed i32 (``sign_a`` / ``sign_b`` inferred from ``Int8``/``Uint8``/``Int4``/``Uint4`` when ``None``). Uses logical ``fx.SparseElem(2, elem_ty_ab)`` A partitioning and ``fx.SparseElem(8, fx.Int8)`` E metadata partitioning (``make_fragment_E`` / ``make_tiled_copy_E``); operand A is passed as ``[frag_a, frag_e]`` (or an explicit per-lane ``i32`` selector)
 - **fx.rocdl.cdna5.make_tiled_tdm_atom(op, tensor, smem_layout, tdm_tile, num_warps=1, ...)** / **fx.rocdl.cdna5.tdm_partition(atom, warp_coord, warp_layout, stensor, gtensor)** -- unstable, target-specific gfx1250 TDM tiled copy atom; **preferred for new kernels**. The atom is built over the whole global tensor and returns ``(atom, coord_tensor)``; ``fx.zipped_divide`` selects the block's tile and ``tdm_partition`` cuts both sides into one warp's share, returning ``((ATOM, ITER), rest...)``. Padding is row slack in ``smem_layout``; out-of-bounds comes from the tensor extent plus ``boundary_check``; the K-loop advances by indexing the coordinate rest with an i32 tile number
 - **fx.rocdl.make_tdm_atom(tensor, tensor_extents, strides=None, \*, num_warps, ...)** -- unstable, target-specific, **legacy** (prefer the tiled atom above; kept for copies it cannot express) gfx1250 TDM (Tensor Data Mover) async Global↔LDS whole-tile copy atom (rank 1-5); the global base comes from the ``copy_atom_call`` operand pointer, while the per-dim extent (OOB), stride, ``imm_offset``, and MCAST ``workgroup_mask`` are atom state. ``fx.rocdl.TDM(rank, num_warps, ...)`` builds the atom type only. Advance the K-loop tile with ``fx.copy(atom, gt, dst, imm_offset=...)``
 - **fx.rocdl.sched_mfma(cnt)** -- insert MFMA scheduling barrier

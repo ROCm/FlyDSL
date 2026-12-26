@@ -211,6 +211,13 @@ FLY_INFER_RETURN_TYPES(MakeFragmentLikeOp) {
     auto result = core::make_fragment_like(layout);
     if (result.isError())
       return emitOptionalError(location, "MakeFragmentLikeOp: ", invalidResultMessage(result));
+    int32_t sparsity = getSparsity(elemTy);
+    if (sparsity > 1) {
+      auto cosize = core::cosize(result);
+      if (cosize.isStatic() && (cosize.staticValue() % sparsity) != 0)
+        return emitOptionalError(location, "MakeFragmentLikeOp: layout cosize ",
+                                 cosize.staticValue(), " must be divisible by sparsity ", sparsity);
+    }
     inferredReturnTypes.assign(
         {fly::MemRefType::get(elemTy, AddressSpaceAttr::get(context, AddressSpace::Register),
                               LayoutAttr::get(context, result))});
@@ -833,15 +840,20 @@ FLY_INFER_LAYOUT_PRODUCT(RakedProductOp, raked_product)
 #undef FLY_INFER_LAYOUT_PRODUCT
 
 FLY_INFER_RETURN_TYPES(RecastLayoutOp) {
-  int32_t newTypeBits = properties.as<Properties *>()->new_type_bits.getInt();
-  int32_t oldTypeBits = properties.as<Properties *>()->old_type_bits.getInt();
+  auto *props = properties.as<Properties *>();
+  int32_t newTypeBits = props->new_type_bits.getInt();
+  int32_t oldTypeBits = props->old_type_bits.getInt();
+  int32_t newSparsity = props->new_sparsity ? props->new_sparsity.getInt() : 1;
+  int32_t oldSparsity = props->old_sparsity ? props->old_sparsity.getInt() : 1;
   if (newTypeBits <= 0 || oldTypeBits <= 0)
     return emitOptionalError(location, "RecastLayoutOp: type bits must be positive");
+  if (newSparsity <= 0 || oldSparsity <= 0)
+    return emitOptionalError(location, "RecastLayoutOp: sparsity must be positive");
   return llvm::TypeSwitch<Type, LogicalResult>(operands[0].getType())
       .Case<LayoutType, ComposedLayoutType>([&](auto type) {
         return inferResultType<decltype(type)>(
             location, context, inferredReturnTypes,
-            core::recast_layout(newTypeBits, oldTypeBits, type.getRef()));
+            core::recast_layout(newTypeBits, newSparsity, oldTypeBits, oldSparsity, type.getRef()));
       })
       .Default([&](Type type) {
         return emitOptionalError(location, "RecastLayoutOp: unsupported input type ", type);
@@ -997,7 +1009,7 @@ FLY_INFER_RETURN_TYPES(TiledCopyRetileOp) {
   return inferResultType<fly::MemRefType>(location, context, inferredReturnTypes, result);
 }
 
-/// partition_A/B/C of `tensor` for thread `thr` of a tiled MMA; D uses C.
+/// partition_A/B/C/E of `tensor` for thread `thr` of a tiled MMA; D uses C.
 template <class Cat, class Engine>
 static auto partitionMma(const core::ThrMMA<Cat> &thr, MmaOperand operand,
                          const core::Tensor<Cat, Engine> &tensor) {
@@ -1009,6 +1021,8 @@ static auto partitionMma(const core::ThrMMA<Cat> &thr, MmaOperand operand,
   case MmaOperand::C:
   case MmaOperand::D:
     return thr.partition_C(tensor);
+  case MmaOperand::E:
+    return thr.partition_E(tensor);
   }
   llvm_unreachable("unknown MMA operand");
 }
@@ -1020,6 +1034,9 @@ FLY_INFER_RETURN_TYPES(TiledMmaPartitionOp) {
   if (!tiledMmaTy || !isa<MmaAtomType>(tiledMmaTy.getMmaAtom()) || !thrIdxTy)
     return emitOptionalError(location, "TiledMmaPartitionOp: expected a TiledMmaType and an "
                                        "IntTupleType thread index");
+  if (operandId == MmaOperand::E && !tiledMmaTy.getRef().hasLayoutE())
+    return emitOptionalError(
+        location, "TiledMmaPartitionOp: MMA atom does not define a sparse metadata E layout");
   auto thr = tiledMmaTy.getRef().get_slice(thrIdxTy.getRef());
   return llvm::TypeSwitch<Type, LogicalResult>(operands[1].getType())
       .Case<fly::MemRefType, CoordTensorType>([&](auto type) {
@@ -1051,6 +1068,13 @@ FLY_INFER_RETURN_TYPES(TiledMmaPartitionShapeOp) {
   case MmaOperand::D:
     return inferResultType<IntTupleType>(location, context, inferredReturnTypes,
                                          core::partition_shape_C(tiled, shape));
+  case MmaOperand::E:
+    if (!tiled.hasLayoutE())
+      return emitOptionalError(
+          location,
+          "TiledMmaPartitionShapeOp: MMA atom does not define a sparse metadata E layout");
+    return inferResultType<IntTupleType>(location, context, inferredReturnTypes,
+                                         core::partition_shape_E(tiled, shape));
   }
   llvm_unreachable("unknown MMA operand");
 }
@@ -1081,6 +1105,12 @@ FLY_INFER_RETURN_TYPES(MmaMakeFragmentOp) {
   case MmaOperand::D:
     elemTy = mmaAtom.getValTypeD();
     break;
+  case MmaOperand::E:
+    elemTy = mmaAtom.getValTypeE();
+    if (!elemTy || !mmaAtom.getThrValLayoutE())
+      return emitOptionalError(
+          location, "MmaMakeFragmentOp: MMA atom does not define a sparse metadata E operand");
+    break;
   }
 
   auto tensor = memrefTy.getRef();
@@ -1103,8 +1133,9 @@ FLY_INFER_RETURN_TYPES(MmaMakeFragmentOp) {
   // the tile would round up: the copies through the fragment would reach past the view, and a
   // K tail would add whatever lies there to every output.
   auto tiled = tiledMmaTy.getRef();
-  bool isA = operandId == MmaOperand::A, isB = operandId == MmaOperand::B;
-  int32_t dims[2] = {isB ? 1 : 0, isA || isB ? 2 : 1};
+  bool isMK = operandId == MmaOperand::A || operandId == MmaOperand::E;
+  bool isB = operandId == MmaOperand::B;
+  int32_t dims[2] = {isB ? 1 : 0, isMK || isB ? 2 : 1};
   for (int32_t mode = 0; mode < std::min<int32_t>(2, tensor.rank()); ++mode) {
     int32_t dim = dims[mode];
     auto extent = core::size(tensor, {mode});
@@ -1185,6 +1216,11 @@ FLY_INFER_RETURN_TYPES(AddOffsetOp) {
         if (!offset.isLeaf() || offset.isNone() || !offset.isInt())
           return emitOptionalError(
               location, "AddOffsetOp: offset must be a scalar (leaf int) IntTuple, got ", offsetTy);
+        int32_t sparsity = getSparsity(ptrTy.getElemTy());
+        if (sparsity > 1 && offset.isStatic() && (offset.getLeaf().staticValue() % sparsity) != 0)
+          return emitOptionalError(location, "AddOffsetOp: static offset ",
+                                   offset.getLeaf().staticValue(),
+                                   " must be a multiple of pointer sparsity ", sparsity);
         auto pointer = core::add_offset(ptrTy.getRef(), offset);
         auto result = PointerType::get(pointer);
         if (!result)
@@ -1233,13 +1269,135 @@ static LogicalResult verifyMmaOperandGroups(Operation *op, ValueRange a, ValueRa
   return success();
 }
 
-LogicalResult MmaAtomCall::verify() { return verifyMmaOperandGroups(*this, getA(), getB()); }
+LogicalResult MmaAtomCall::verify() {
+  if (failed(verifyMmaOperandGroups(*this, getA(), getB())))
+    return failure();
+  if (auto atomTy = dyn_cast<MmaAtomType>(getMmaAtom().getType()))
+    return atomTy.verifyAtomCall(getLoc(), getD().getType(), getA().getTypes(), getB().getTypes(),
+                                 getC().getType());
+  return success();
+}
 
 LogicalResult MmaAtomCallSSA::verify() { return verifyMmaOperandGroups(*this, getA(), getB()); }
 
+LogicalResult MakeCopyAtomOp::verify() {
+  auto atomTy = dyn_cast<CopyAtomType>(getResult().getType());
+  if (!atomTy)
+    return emitOpError("expected CopyAtomType result");
+  if (static_cast<int32_t>(getValBits()) != atomTy.getValBits())
+    return emitOpError("valBits attribute (")
+           << getValBits() << ") does not match result CopyAtomType valBits ("
+           << atomTy.getValBits() << ")";
+  if (static_cast<int32_t>(getSparsity()) != atomTy.getSparsity())
+    return emitOpError("sparsity attribute (")
+           << getSparsity() << ") does not match result CopyAtomType sparsity ("
+           << atomTy.getSparsity() << ")";
+  return success();
+}
+
+/// Validates that a sparse memref layout has a single non-singleton contiguous
+/// stride-1 segment whose static extent is divisible by `sparsity`, and that all
+/// other non-zero non-singleton strides are divisible by `sparsity`.
+static std::optional<std::string> checkSparseVecContigSegment(LayoutAttr layoutAttr,
+                                                              int32_t sparsity) {
+  auto flat = core::flatten(
+      core::Layout<core::Trait>(layoutAttr.getShape().getRef(), layoutAttr.getStride().getRef()));
+  if (flat.isError())
+    return std::string("invalid flattened layout for sparse vector access");
+  int count = 0;
+  int64_t vecWidth = 0;
+  for (int i = 0; i < flat.rank(); ++i) {
+    auto mode = core::get(flat, i);
+    if (mode.shape().isOne())
+      continue;
+    if (mode.stride().isOne()) {
+      if (++count > 1 || !mode.shape().isSInt())
+        return std::string("sparse vector access requires a single static unit-stride mode");
+      vecWidth = mode.shape().staticValue();
+    } else if (!mode.stride().isZero()) {
+      if (!mode.stride().isLeaf() || !mode.stride().isInt())
+        return std::string("sparse vector access requires integer strides");
+      if (mode.stride().isSInt()) {
+        int64_t st = mode.stride().staticValue();
+        if (st % sparsity != 0)
+          return "sparse non-unit static stride " + std::to_string(st) +
+                 " is not divisible by sparsity " + std::to_string(sparsity);
+      } else {
+        int64_t div = mode.stride().getLeaf().divisibility();
+        if (div % sparsity != 0)
+          return "sparse dynamic non-unit stride divisibility " + std::to_string(div) +
+                 " is not divisible by sparsity " + std::to_string(sparsity);
+      }
+    }
+  }
+  if (count == 0)
+    return std::string("sparse vector access requires a unit-stride contiguous segment");
+  if (vecWidth % sparsity != 0)
+    return "sparse contiguous segment width " + std::to_string(vecWidth) +
+           " is not divisible by sparsity " + std::to_string(sparsity);
+  return std::nullopt;
+}
+
+LogicalResult MemRefAllocaOp::verify() {
+  auto memrefTy = getResult().getType();
+  int32_t sparsity = getSparsity(memrefTy.getElemTy());
+  if (sparsity > 1) {
+    if (auto layoutAttr = dyn_cast<LayoutAttr>(memrefTy.getLayout())) {
+      auto cosize = core::cosize(layoutAttr.getRef());
+      if (cosize.isStatic() && (cosize.staticValue() % sparsity) != 0)
+        return emitOpError("layout cosize ")
+               << cosize.staticValue() << " must be divisible by sparsity " << sparsity;
+    }
+  }
+  return success();
+}
+
+LogicalResult MemRefStoreOp::verify() {
+  if (isa<SparseElemType>(getMemref().getType().getElemTy()))
+    return emitOpError("scalar store is not supported for sparse element type ")
+           << getMemref().getType().getElemTy()
+           << "; use memref.store_vec or recast_iter to the raw element type";
+  return success();
+}
+
+LogicalResult MemRefStoreVecOp::verify() {
+  auto memrefTy = getMemref().getType();
+  auto layoutAttr = dyn_cast<LayoutAttr>(memrefTy.getLayout());
+  if (!layoutAttr)
+    return emitOpError("MemRefType with ComposedLayout is not supported");
+  auto sparseTy = dyn_cast<SparseElemType>(memrefTy.getElemTy());
+  if (!sparseTy)
+    return success();
+  int32_t sparsity = sparseTy.getSparsity();
+  Type rawElemTy = sparseTy.getRawElemTy();
+  auto size = core::product(layoutAttr.getShape().getRef());
+  if (!size.isLeaf() || !size.isInt() || !size.isStatic())
+    return emitOpError("layout size must be static and leaf int");
+  int64_t logicalSize = size.staticValue();
+  if (logicalSize % sparsity != 0)
+    return emitOpError("layout size ")
+           << logicalSize << " must be divisible by sparsity " << sparsity;
+  if (auto err = checkSparseVecContigSegment(layoutAttr, sparsity))
+    return emitOpError(*err);
+  int64_t physCount = logicalSize / sparsity;
+  Type valTy = getVector().getType();
+  auto expectedVecTy = VectorType::get({physCount}, rawElemTy);
+  if (auto vecTy = dyn_cast<VectorType>(valTy)) {
+    if (vecTy.getElementType() != rawElemTy || vecTy.getNumElements() != physCount)
+      return emitOpError("expected ") << expectedVecTy << " for sparse memref, got " << valTy;
+  } else if (physCount != 1 || valTy != rawElemTy) {
+    return emitOpError("expected ") << expectedVecTy << " for sparse memref, got " << valTy;
+  }
+  return success();
+}
+
 FLY_INFER_RETURN_TYPES(MemRefLoadOp) {
   return llvm::TypeSwitch<Type, LogicalResult>(operands[0].getType())
-      .Case([&](fly::MemRefType memrefTy) {
+      .Case([&](fly::MemRefType memrefTy) -> LogicalResult {
+        if (isa<SparseElemType>(memrefTy.getElemTy()))
+          return emitOptionalError(
+              location, "MemRefLoadOp: scalar load is not supported for sparse element type ",
+              memrefTy.getElemTy(), "; use memref.load_vec or recast_iter to the raw element type");
         inferredReturnTypes.assign({memrefTy.getElemTy()});
         return success();
       })
@@ -1306,7 +1464,17 @@ FLY_INFER_RETURN_TYPES(MemRefLoadVecOp) {
     return emitOptionalError(
         location, "MemRefLoadVecOp: layout size must be static and leaf int, got ", size);
 
-  inferredReturnTypes.push_back(VectorType::get({size.getLeaf().getValue()}, memrefTy.getElemTy()));
+  int64_t logicalSize = size.getLeaf().getValue();
+  int32_t sparsity = getSparsity(memrefTy.getElemTy());
+  if (logicalSize % sparsity != 0)
+    return emitOptionalError(location, "MemRefLoadVecOp: layout size ", logicalSize,
+                             " is not divisible by sparsity ", sparsity);
+  if (sparsity > 1) {
+    if (auto err = checkSparseVecContigSegment(layoutAttr, sparsity))
+      return emitOptionalError(location, "MemRefLoadVecOp: ", *err);
+  }
+  inferredReturnTypes.push_back(
+      VectorType::get({logicalSize / sparsity}, getRawElemType(memrefTy.getElemTy())));
   return success();
 }
 

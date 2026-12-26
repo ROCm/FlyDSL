@@ -45,7 +45,15 @@ bool isEligibleToPromote(Type ty) {
     return false;
   if (!coalesced.shape().isLeaf())
     return false;
-  return coalesced.stride().isOne() || coalesced.shape().isOne();
+  if (!(coalesced.stride().isOne() || coalesced.shape().isOne()))
+    return false;
+  int32_t sparsity = getSparsity(memRefTy.getElemTy());
+  if (sparsity > 1) {
+    auto cosize = core::cosize(layoutAttr.getRef());
+    if (!cosize.isStatic() || (cosize.staticValue() % sparsity) != 0)
+      return false;
+  }
+  return true;
 }
 
 class FlyConvertAtomCallToSSAFormPass

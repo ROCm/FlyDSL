@@ -63,6 +63,26 @@ template <class TargetAddressSpace> bool isTargetAddressSpace(Attribute attr) {
   return llvm::isa_and_nonnull<TargetAddressSpace>(attr);
 }
 
+/// Unwraps `!fly.sparse_elem<S, T>` to `T`; returns `elemTy` unchanged otherwise.
+inline Type getRawElemType(Type elemTy) {
+  if (auto sparse = llvm::dyn_cast_if_present<SparseElemType>(elemTy))
+    return sparse.getRawElemTy();
+  return elemTy;
+}
+
+/// Returns `S` for `!fly.sparse_elem<S, T>` and `1` for dense element types.
+inline int32_t getSparsity(Type elemTy) {
+  if (auto sparse = llvm::dyn_cast_if_present<SparseElemType>(elemTy))
+    return sparse.getSparsity();
+  return 1;
+}
+
+/// Storage bit width of one physical element of `elemTy` (`i1` is stored in one byte).
+inline int32_t getElemStorageBitWidth(Type elemTy) {
+  Type raw = getRawElemType(elemTy);
+  return raw.isInteger(1) ? 8 : static_cast<int32_t>(raw.getIntOrFloatBitWidth());
+}
+
 /// Type trait marking a copy-atom op type that moves a whole N-D tile in a single
 /// copy_atom_call (e.g. the gfx1250 TDM DMA). The expand-copy lowering checks this
 /// to emit one whole-tile call instead of decomposing the tiled memref per

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         Layout,
         MmaAtom,
         Pointer,
+        SparseElem,
         Swizzle,
         Tensor,
         Tile,
@@ -59,6 +60,7 @@ __all__ = [
     "SwizzleType",
     "CoordSwizzleType",
     "ComposedLayoutType",
+    "SparseElemType",
     "PointerType",
     "MemRefType",
     "CoordTensorType",
@@ -628,7 +630,7 @@ def make_fragment_layout_like(tensor: Tensor | Layout) -> Layout:
 @dsl_loc_tracing
 def make_fragment_like(
     tensor: Tensor | Layout,
-    dtype: type[Numeric] | None = None,
+    dtype: type[Numeric] | SparseElem | None = None,
 ) -> Tensor:
     """Allocate a register tensor with ``tensor``'s ``make_fragment_layout_like`` layout and ``dtype`` (default its own).
 
@@ -1361,31 +1363,44 @@ def raked_product(
 @dsl_loc_tracing
 def recast_layout(
     layout: Layout | ComposedLayout,
-    old_type_bits: int | type[Numeric],
-    new_type_bits: int | type[Numeric],
+    old_type_bits: int | type[Numeric] | SparseElem | ir.Type,
+    new_type_bits: int | type[Numeric] | SparseElem | ir.Type,
 ) -> Layout | ComposedLayout:
     """Re-express ``layout`` in elements of ``new_type_bits`` instead of ``old_type_bits`` over the same bytes.
 
-    A width is a bit count or a scalar type (``fx.Float16`` is 16 bits). Halving
-    the width doubles the unit-stride mode: ``recast_layout((4, 8):(1, 4), 32, 16)``
-    is ``(8, 8):(1, 8)``.
+    A width is a bit count, a scalar type (``fx.Float16`` is 16 bits), or a ``SparseElem``
+    (whose effective bit width is ``raw_type.width / sparsity``). Halving the width doubles the
+    unit-stride mode: ``recast_layout((4, 8):(1, 4), 32, 16)`` is ``(8, 8):(1, 8)``.
     """
     from .numeric import Numeric
+    from .typing import SparseElem
 
-    def _to_static_bits(v):
-        if isinstance(v, int):
-            return v
+    def _to_bits_and_sparsity(v) -> tuple[int, int]:
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v, 1
+        if isinstance(v, SparseElem):
+            return v.raw_width, v.sparsity
         if isinstance(v, type) and issubclass(v, Numeric):
-            return v.width
+            return v.width, 1
+        if isinstance(v, fly.SparseElemType):
+            return int(v.raw_width), int(v.sparsity)
         if isinstance(v, ir.Type):
             if hasattr(v, "width"):
-                return int(v.width)
+                return int(v.width), 1
             raise TypeError(f"recast_layout only supports int/type-with-width, got type {v}")
-        raise TypeError(f"recast_layout takes a bit count or a scalar type, got {type(v)}")
+        raise TypeError(f"recast_layout takes a bit count, scalar type, or SparseElem, got {type(v)}")
 
-    old_type_bits = _to_static_bits(old_type_bits)
-    new_type_bits = _to_static_bits(new_type_bits)
-    return fly.recast_layout(new_type_bits=new_type_bits, old_type_bits=old_type_bits, src=layout)
+    old_bits, old_sparsity = _to_bits_and_sparsity(old_type_bits)
+    new_bits, new_sparsity = _to_bits_and_sparsity(new_type_bits)
+    if old_sparsity == 1 and new_sparsity == 1:
+        return fly.recast_layout(new_type_bits=new_bits, old_type_bits=old_bits, src=layout)
+    return fly.recast_layout(
+        new_type_bits=new_bits,
+        old_type_bits=old_bits,
+        src=layout,
+        new_sparsity=new_sparsity,
+        old_sparsity=old_sparsity,
+    )
 
 
 @dsl_loc_tracing
@@ -1420,24 +1435,36 @@ def make_mma_atom(mma_op_type: ir.Type) -> MmaAtom:
 @dsl_loc_tracing
 def make_copy_atom(
     copy_op_type: ir.Type,
-    elem_type: type[Numeric] | ir.Type | int,
+    elem_type: type[Numeric] | SparseElem | ir.Type | int,
 ) -> CopyAtom:
-    """Create a copy atom from the copy op ``copy_op_type`` for ``elem_type`` elements (a DSL type, ``ir.Type`` or bit width)."""
+    """Create a copy atom from ``copy_op_type`` for ``elem_type`` (DSL type, ``SparseElem``, ``ir.Type`` or bit width)."""
     from .numeric import NumericMeta
+    from .typing import SparseElem
 
-    if isinstance(elem_type, NumericMeta):
+    sparsity = 1
+    if isinstance(elem_type, SparseElem):
+        val_bits = elem_type.raw_width
+        sparsity = elem_type.sparsity
+    elif isinstance(elem_type, fly.SparseElemType):
+        val_bits = int(elem_type.raw_width)
+        sparsity = int(elem_type.sparsity)
+    elif isinstance(elem_type, NumericMeta):
         val_bits = elem_type.width
     elif isinstance(elem_type, ir.Type):
         if hasattr(elem_type, "width"):
             val_bits = int(elem_type.width)
         else:
             raise TypeError(f"make_copy_atom: elem_type must have a width, got {elem_type}")
-    elif isinstance(elem_type, int):
+    elif isinstance(elem_type, int) and not isinstance(elem_type, bool):
         val_bits = elem_type
     else:
-        raise TypeError(f"make_copy_atom: elem_type must be NumericType, ir.Type, or int, got {type(elem_type)}")
-    copy_atom_ty = CopyAtomType.get(copy_op=copy_op_type, val_bits=val_bits)
-    return fly.make_copy_atom(copy_atom_ty, [], val_bits=val_bits)
+        raise TypeError(
+            f"make_copy_atom: elem_type must be NumericType, SparseElem, ir.Type, or int, got {type(elem_type)}"
+        )
+    copy_atom_ty = CopyAtomType.get(copy_op=copy_op_type, val_bits=val_bits, sparsity=sparsity)
+    if sparsity == 1:
+        return fly.make_copy_atom(copy_atom_ty, [], val_bits=val_bits)
+    return fly.make_copy_atom(copy_atom_ty, [], val_bits=val_bits, sparsity=sparsity)
 
 
 @dsl_loc_tracing
@@ -1758,7 +1785,7 @@ def make_ptr(
 
 
 @dsl_loc_tracing
-def get_dyn_shared(dtype: type[Numeric] | None = None) -> Pointer:
+def get_dyn_shared(dtype: type[Numeric] | SparseElem | None = None) -> Pointer:
     """Return a pointer to the start of the kernel's dynamic shared memory, to ``dtype`` elements (default bytes).
 
     ``SharedAllocator(static=False)`` hands out offsets into this same block.
@@ -1859,10 +1886,14 @@ def ptr_load(
 
     :prefer: ``fx.Pointer.load``; the member form of the same operation
     """
-    from .typing import as_dsl_value
+    from .typing import SparseElem, as_dsl_value
 
     if result_type is None:
         result_type = ptr.element_type
+        if isinstance(result_type, SparseElem):
+            raise TypeError(
+                "ptr_load on a sparse pointer requires an explicit result_type or recast_iter to the raw element type"
+            )
     ir_result_type = result_type if isinstance(result_type, ir.Type) else result_type.ir_type
     return as_dsl_value(fly.ptr_load(ir_result_type, ptr), result_type)
 
@@ -1882,36 +1913,59 @@ def ptr_store(
     :prefer: ``fx.Pointer.store``; the member form of the same operation
     """
     from .numeric import Numeric
+    from .typing import SparseElem
 
     if isinstance(value, Numeric):
         value = value.ir_value()
     elif not isinstance(value, ir.Value):
-        value = ptr.element_type(value).ir_value()
+        elem_ty = ptr.element_type
+        if isinstance(elem_ty, SparseElem):
+            raise TypeError(
+                "ptr_store on a sparse pointer requires a vector value or recast_iter to the raw element type"
+            )
+        value = elem_ty(value).ir_value()
+    if isinstance(ptr.element_type, SparseElem) and not isinstance(value.type, ir.VectorType):
+        raise TypeError("ptr_store on a sparse pointer requires a vector value or recast_iter to the raw element type")
     return fly.ptr_store(value, ptr)
 
 
 @dsl_loc_tracing
 def recast_iter(
-    result_type: type[Numeric] | PointerType,
+    result_type: type[Numeric] | SparseElem | PointerType | ir.Type,
     src: Pointer,
 ) -> Pointer:
     """Return the pointer ``src`` reinterpreted as pointing to ``result_type`` at the same address, like ``reinterpret_cast``.
 
-    A DSL type keeps ``src``'s address space and alignment.
+    A DSL scalar type, ``SparseElem``, or scalar ``ir.Type`` keeps ``src``'s address space, alignment, and swizzle.
 
     Examples:
         smem_f32 = recast_iter(fx.Float32, get_dyn_shared())
     """
     from .numeric import Numeric
+    from .typing import SparseElem
 
-    if isinstance(result_type, type):
+    swizzle = src.type.swizzle
+
+    def _target_align(elem_ir_ty: ir.Type) -> int | None:
+        raw_ty = elem_ir_ty.raw_elem_type if isinstance(elem_ir_ty, fly.SparseElemType) else elem_ir_ty
+        elem_bytes = (int(raw_ty.width) + 7) // 8 if hasattr(raw_ty, "width") else 1
+        if src.memspace == AddressSpace.Register and src.alignment % elem_bytes != 0:
+            return None
+        return src.alignment
+
+    if isinstance(result_type, SparseElem):
+        elem_ir = result_type.ir_type
+        result_type = PointerType.get(elem_ir, src.memspace, _target_align(elem_ir), swizzle)
+    elif isinstance(result_type, ir.Type) and not isinstance(result_type, PointerType):
+        result_type = PointerType.get(result_type, src.memspace, _target_align(result_type), swizzle)
+    elif isinstance(result_type, type):
         if issubclass(result_type, Numeric):
             result_type = result_type.ir_type
         else:
             raise TypeError(
-                f"result_type must be a Numeric subclass or a fly Pointer, got unsupported class {result_type!r}"
+                f"result_type must be a Numeric subclass, SparseElem, or fly Pointer, got unsupported class {result_type!r}"
             )
-        result_type = PointerType.get(result_type, src.memspace, src.alignment)
+        result_type = PointerType.get(result_type, src.memspace, _target_align(result_type), swizzle)
     return fly.recast_iter(result_type, src)
 
 
@@ -1925,16 +1979,29 @@ def memref_alloca(memref_type, layout):
 
 
 @dsl_loc_tracing
-def memref_load_vec(memref: Tensor) -> Vector:
+def memref_load_vec(memref: Tensor, dtype: type[Numeric] | None = None) -> Vector:
     """Load all elements of the tensor ``memref`` into a ``Vector``, in the column-major order of its shape.
 
     :prefer: ``fx.Tensor.load``; the member form of the same operation
     """
-    from .typing import Vector
+    from .numeric import Numeric
+    from .typing import SparseElem, Vector
+
+    if dtype is not None and (not isinstance(dtype, type) or not issubclass(dtype, Numeric)):
+        raise TypeError(f"memref_load_vec dtype must be a Numeric subclass or None, got {dtype!r}")
 
     # A CoordTensor has no element type, so let Vector infer the dtype from the IR result type.
-    dtype = None if isinstance(memref.type, CoordTensorType) else memref.dtype
-    return Vector(fly.memref_load_vec(memref), memref.shape.unpack(), dtype)
+    raw_vec = fly.memref_load_vec(memref)
+    if isinstance(memref.type, CoordTensorType):
+        resolved_dtype = dtype
+        shape = memref.shape.unpack()
+    elif isinstance(memref.dtype, SparseElem):
+        resolved_dtype = dtype if dtype is not None else memref.dtype.raw_type
+        shape = tuple(ir.VectorType(raw_vec.type).shape)
+    else:
+        resolved_dtype = dtype if dtype is not None else memref.dtype
+        shape = memref.shape.unpack()
+    return Vector(raw_vec, shape, resolved_dtype)
 
 
 @dsl_loc_tracing
@@ -1949,10 +2016,12 @@ def memref_store_vec(
     :prefer: ``fx.Tensor.store``; the member form of the same operation
     """
     from .numeric import Boolean
-    from .typing import Vector
+    from .typing import SparseElem, Vector
 
     if isinstance(vector, Vector):
         dtype = memref.dtype
+        if isinstance(dtype, SparseElem):
+            dtype = dtype.raw_type
         # Skip implicit casts to Boolean until scalar and vector accesses agree on the storage layout.
         # An i1 vector store can pack bits even when scalar accesses expect one byte per element.
         if dtype is not Boolean:
@@ -1970,6 +2039,12 @@ def memref_load(
 
     :prefer: ``fx.Tensor.__getitem__``; ``tensor[coord]`` is the same load
     """
+    from .typing import SparseElem
+
+    if not isinstance(memref.type, CoordTensorType) and isinstance(memref.dtype, SparseElem):
+        raise TypeError(
+            "memref_load does not support scalar loads on sparse tensors; use load() for a vector or recast_iter"
+        )
     if isinstance(indices, ir.Value):
         if not _is_int_tuple_value(indices):
             indices = make_int_tuple(indices)
@@ -1990,6 +2065,12 @@ def memref_store(
 
     :prefer: ``fx.Tensor.__setitem__``; ``tensor[coord] = value`` is the same store
     """
+    from .typing import SparseElem
+
+    if isinstance(memref.dtype, SparseElem):
+        raise TypeError(
+            "memref_store does not support scalar stores on sparse tensors; use store() with a vector or recast_iter"
+        )
     value = memref.dtype(value).ir_value()
     if isinstance(indices, ir.Value):
         if not _is_int_tuple_value(indices):
@@ -2194,6 +2275,9 @@ LayoutType = fly.LayoutType
 """:meta private:"""
 
 ComposedLayoutType = fly.ComposedLayoutType
+""":meta private:"""
+
+SparseElemType = fly.SparseElemType
 """:meta private:"""
 
 MemRefType = fly.MemRefType

@@ -369,6 +369,33 @@ mma = fx.make_mma_atom(rocdl.WMMA(16, 16, 16, fx.Float8E4M3FN, fx.Float32,
                                   elem_ty_b=fx.Float8E5M2))  # RDNA4 FP8 x BF8
 ```
 
+**2:4 structured-sparse SWMMAC (RDNA4)** — `rocdl.SWMMAC(m, n, k, elem_ty_ab,
+elem_ty_acc=None, *, elem_ty_b=None, sign_a=None, sign_b=None, clamp=False)`
+builds `MmaOpGFX120X_SWMMACType` (`V_SWMMAC_*`) on `gfx1200` / `gfx1201`:
+`16x16x32` f16 accumulating to f32 or f16, bf16 accumulating to f32 or bf16, and
+every fp8(E4M3FN)/bf8(E5M2) A/B combination accumulating to f32, plus `16x16x32`
+iu8 and `16x16x32` / `16x16x64` iu4 accumulating to signed i32 (`sign_a` and
+`sign_b` are inferred from `fx.Int8`/`fx.Uint8`/`fx.Int4`/`fx.Uint4` when
+`None`; `clamp` saturates the i32 accumulator). Operand A and metadata E use
+CuTe-style logical sparsity (`fx.SparseElem(2, elem_ty_ab)` and
+`fx.SparseElem(8, fx.Int8)`), so `thr_mma.partition_A` / `make_fragment_A` /
+`fx.make_tiled_copy_A` and `thr_mma.partition_E` / `make_fragment_E` /
+`fx.make_tiled_copy_E` operate directly on logical `(M, K)` sparse tensors. Pass
+operand A to `fx.gemm` as `[frag_A, frag_E]`, where `frag_E` is either a
+`fx.SparseElem(8, fx.Int8)` metadata fragment created with
+`thr_mma.make_fragment_E` or an explicit per-lane `i32` selector fragment (with
+rank-3 shape `(1, MmaM, MmaK)` on `TiledMma`; on `K=32`, shifting `idx >> 16`
+selects the upper 16-bit half `index_key:1` in hardware).
+
+```python
+mma = fx.make_mma_atom(rocdl.SWMMAC(16, 16, 32, fx.Float16, fx.Float32))
+tiled_mma = fx.make_tiled_mma(mma, fx.make_layout((1, 1, 1), (0, 0, 0)))
+thr_mma = tiled_mma.thr_slice(tid)
+frag_A = thr_mma.make_fragment_A(bA)  # logical SparseElem(2, Float16)
+frag_E = thr_mma.make_fragment_E(bE)  # logical SparseElem(8, Int8)
+fx.gemm(tiled_mma, frag_C, [frag_A, frag_E], frag_B, frag_C)
+```
+
 **MX-scaled WMMA** — `rocdl.WMMAScale(m, n, k, elem_ty_a, elem_ty_b=None,
 elem_ty_acc=None, *, opsel_a=0, opsel_b=0, mod_c=0, reuse_a=False, reuse_b=False,
 block_size=32)` builds the E8M0 block-scaled WMMA (`V_WMMA_SCALE` /

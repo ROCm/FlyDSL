@@ -215,6 +215,10 @@ template <class Cat> ComposedLayout<Cat> upcast(int32_t n, const ComposedLayout<
 template <class Cat> ComposedLayout<Cat> downcast(int32_t n, const ComposedLayout<Cat> &value);
 
 template <class Cat>
+ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                                  int32_t oldSparsity, const ComposedLayout<Cat> &value);
+
+template <class Cat>
 ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
                                   const ComposedLayout<Cat> &value);
 
@@ -865,21 +869,25 @@ template <class Cat> ComposedLayout<Cat> downcast(int32_t n, const ComposedLayou
 }
 
 template <class Cat>
-ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
-                                  const ComposedLayout<Cat> &value) {
-  if (oldTypeBits <= 0 || newTypeBits <= 0)
+ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                                  int32_t oldSparsity, const ComposedLayout<Cat> &value) {
+  auto ratio = detail::reduceRecastRatio(newTypeBits, newSparsity, oldTypeBits, oldSparsity);
+  if (!ratio)
     return ComposedLayout<Cat>::getError(
         ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::RecastLayout));
-  auto divisor = std::gcd(oldTypeBits, newTypeBits);
-  auto numerator = newTypeBits / divisor;
-  auto denominator = oldTypeBits / divisor;
-  if (numerator == 1 && denominator == 1)
+  if (ratio->num == 1 && ratio->den == 1)
     return value;
-  if (numerator == 1)
-    return detail::tagError(downcast(denominator, value), AlgebraOp::RecastLayout);
-  if (denominator == 1)
-    return detail::tagError(upcast(numerator, value), AlgebraOp::RecastLayout);
-  return detail::tagError(downcast(denominator, upcast(numerator, value)), AlgebraOp::RecastLayout);
+  if (ratio->num == 1)
+    return detail::tagError(downcast(ratio->den, value), AlgebraOp::RecastLayout);
+  if (ratio->den == 1)
+    return detail::tagError(upcast(ratio->num, value), AlgebraOp::RecastLayout);
+  return detail::tagError(downcast(ratio->den, upcast(ratio->num, value)), AlgebraOp::RecastLayout);
+}
+
+template <class Cat>
+ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
+                                  const ComposedLayout<Cat> &value) {
+  return recast_layout(newTypeBits, 1, oldTypeBits, 1, value);
 }
 
 template <class Cat> auto max_alignment(const ComposedLayout<Cat> &value) {
