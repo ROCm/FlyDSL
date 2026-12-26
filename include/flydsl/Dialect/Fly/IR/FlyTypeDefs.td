@@ -184,6 +184,22 @@ def Fly_Tile : Fly_Type<"Tile", "tile", [
   ];
 }
 
+def Fly_SparseElem : Fly_Type<"SparseElem", "sparse_elem", []> {
+  let summary = "Sparse element type representing `sparsity` logical elements per physical element";
+  let parameters = (ins
+    "int32_t":$sparsity,
+    "Type":$rawElemTy
+  );
+  let assemblyFormat = "`<` $sparsity `,` $rawElemTy `>`";
+  let genVerifyDecl = 1;
+
+  let builders = [
+    TypeBuilderWithInferredContext<(ins "int32_t":$sparsity, "Type":$rawElemTy), [{
+      return $_get(rawElemTy.getContext(), sparsity, rawElemTy);
+    }]>
+  ];
+}
+
 def Fly_Pointer : Fly_Type<"Pointer", "ptr", []> {
   let parameters = (ins
     "Type":$elemTy,
@@ -369,9 +385,11 @@ def Fly_CopyAtom : Fly_Type<"CopyAtom", "copy_atom", [
 ]> {
   let parameters = (ins
     "Type":$copyOp,
-    "int32_t":$valBits
+    "int32_t":$valBits,
+    DefaultValuedParameter<"int32_t", "1">:$sparsity
   );
-  let assemblyFormat = "`<` $copyOp `,` $valBits `>`";
+  let assemblyFormat = "`<` $copyOp `,` $valBits (`,` $sparsity^)? `>`";
+  let genVerifyDecl = 1;
 
   let extraClassDeclaration = [{
     ::mlir::Attribute getThrLayout();
@@ -403,7 +421,10 @@ def Fly_CopyAtom : Fly_Type<"CopyAtom", "copy_atom", [
 
   let builders = [
     TypeBuilderWithInferredContext<(ins "Type":$copyOp, "int32_t":$valBits), [{
-      return $_get(copyOp.getContext(), copyOp, valBits);
+      return $_get(copyOp.getContext(), copyOp, valBits, 1);
+    }]>,
+    TypeBuilderWithInferredContext<(ins "Type":$copyOp, "int32_t":$valBits, "int32_t":$sparsity), [{
+      return $_get(copyOp.getContext(), copyOp, valBits, sparsity);
     }]>
   ];
 }
@@ -423,10 +444,14 @@ def Fly_MmaAtom : Fly_Type<"MmaAtom", "mma_atom", [
     ::mlir::Type getValTypeB() const;
     ::mlir::Type getValTypeC() const;
     ::mlir::Type getValTypeD() const;
+    ::mlir::Type getValTypeE() const;
     ::mlir::Attribute getThrValLayoutA() const;
     ::mlir::Attribute getThrValLayoutB() const;
     ::mlir::Attribute getThrValLayoutC() const;
+    ::mlir::Attribute getThrValLayoutE() const;
     core::MMAAtom<core::Trait> getRef() const;
+    ::mlir::LogicalResult verifyAtomCall(Location loc, Type dMemTy, TypeRange aMemTy,
+                                         TypeRange bMemTy, Type cMemTy) const;
     ::mlir::LogicalResult emitAtomCall(OpBuilder &builder, Location loc, Type mmaAtomTy,
                                        Type dMemTy, TypeRange aMemTy, TypeRange bMemTy, Type cMemTy, Value atomVal, Value d,
                                        ValueRange a, ValueRange b, Value c) const;

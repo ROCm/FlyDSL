@@ -339,7 +339,10 @@ def Fly_BlockedProductOp : Fly_LayoutProductOp<"blocked_product">;
 def Fly_RakedProductOp : Fly_LayoutProductOp<"raked_product">;
 
 def Fly_RecastLayoutOp : Fly_Op<"recast_layout", [Pure, DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
-  let arguments = (ins I32Attr:$new_type_bits, I32Attr:$old_type_bits, Fly_NarrowLayoutType:$src);
+  let arguments = (ins I32Attr:$new_type_bits, I32Attr:$old_type_bits,
+                       Fly_NarrowLayoutType:$src,
+                       DefaultValuedAttr<I32Attr, "1">:$new_sparsity,
+                       DefaultValuedAttr<I32Attr, "1">:$old_sparsity);
   let results = (outs Fly_NarrowLayoutType:$result);
 }
 
@@ -359,14 +362,17 @@ def Fly_MakeMmaAtomOp : Fly_Op<"make_mma_atom", [Pure]> {
 }
 
 def Fly_MakeCopyAtomOp : Fly_Op<"make_copy_atom", [Pure]> {
-  let arguments = (ins Variadic<AnyType>:$args, I32Attr:$valBits);
+  let hasVerifier = 1;
+  let arguments = (ins Variadic<AnyType>:$args, I32Attr:$valBits,
+                       DefaultValuedAttr<I32Attr, "1">:$sparsity);
   let results = (outs Fly_CopyAtom:$result);
   let assemblyFormat = [{
     (`(` $args^ `:` type($args) `)`)? attr-dict `:` qualified(type($result))
   }];
   let builders = [
-    OpBuilder<(ins "::mlir::Type":$result, "int32_t":$valBits), [{
-      build($_builder, $_state, result, ::mlir::ValueRange{}, valBits);
+    OpBuilder<(ins "::mlir::Type":$result, "int32_t":$valBits,
+                   CArg<"int32_t", "1">:$sparsity), [{
+      build($_builder, $_state, result, ::mlir::ValueRange{}, valBits, sparsity);
     }]>
   ];
 }
@@ -535,6 +541,7 @@ def Fly_RecastIterOp : Fly_Op<"recast_iter", [Pure]> {
 }
 
 def Fly_MemRefAllocaOp : Fly_Op<"memref.alloca", []> {
+  let hasVerifier = 1;
   let arguments = (ins Fly_Layout:$layout);
   let results = (outs Fly_MemRef:$result);
 }
@@ -543,7 +550,8 @@ def Fly_MemRefLoadVecOp : Fly_Op<"memref.load_vec", [DeclareOpInterfaceMethods<I
   let results = (outs AnyType:$result);
 }
 def Fly_MemRefStoreVecOp : Fly_Op<"memref.store_vec", []> {
-  let arguments = (ins AnyType:$vector, Fly_MemRef:$memref); 
+  let hasVerifier = 1;
+  let arguments = (ins AnyType:$vector, Fly_MemRef:$memref);
   let results = (outs);
 }
 
@@ -552,6 +560,7 @@ def Fly_MemRefLoadOp : Fly_Op<"memref.load", [DeclareOpInterfaceMethods<InferTyp
   let results = (outs AnyType:$result);
 }
 def Fly_MemRefStoreOp : Fly_Op<"memref.store", []> {
+  let hasVerifier = 1;
   let arguments = (ins AnyType:$value, Fly_MemRef:$memref, Fly_IntTuple:$indices);
 }
 

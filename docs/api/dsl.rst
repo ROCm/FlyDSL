@@ -110,9 +110,12 @@ High-level classes for tiled copy and MMA partitioning:
 - **TiledCopy** -- multi-thread tiled copy; use ``get_slice(tid)`` → ``ThrCopy``
 - **TiledMma** -- multi-thread tiled MMA; use ``get_slice(tid)`` → ``ThrMma``
 - **ThrCopy** -- per-thread copy view: ``partition_S(src)``, ``partition_D(dst)``, ``retile(t)``
-- **ThrMma** -- per-thread MMA view: ``partition_A(a)``, ``partition_B(b)``, ``partition_C(c)``
+- **ThrMma** -- per-thread MMA view: ``partition_A(a)``, ``partition_B(b)``, ``partition_C(c)``, ``partition_E(e)``
 - **make_layout_tv(thr, val)** -- build thread-value layout
-- **make_tiled_copy_A/B/C(copy_atom, tiled_mma)** -- create TiledCopy matched to MMA operands
+- **make_tiled_copy_A/B/C/E(copy_atom, tiled_mma)** -- create TiledCopy matched to MMA operands (including sparse metadata ``E``)
+- **fx.make_sparse_ptr(sparsity, ptr)** -- wrap a pointer as ``SparseElem(sparsity, ptr.dtype)`` (``sparsity == 1`` is an identity)
+- **fx.recast(new_type, tensor)** / **Tensor.recast(new_type)** -- reinterpret a tensor as ``new_type`` over the same storage (``cute::recast``)
+- **fx.sizeof_bits(dtype)** -- effective logical bit width of a ``Numeric`` type or ``SparseElem`` (``raw_width / sparsity``, matching CuTe ``sizeof_bits_v``)
 - **fx.gather(copy_atom, base_iter, offset_tensor, dst_tensor, \*, pred=None)** -- indexed load ``dst = base[offset]`` via a copy atom (offset tensor is ``(TV, Rest...)``)
 - **fx.scatter(copy_atom, src_tensor, base_iter, offset_tensor, \*, pred=None)** -- indexed store ``base[offset] = src`` (see ``examples/05-gather_scatter.py``)
 
@@ -127,6 +130,7 @@ Type annotations
 - **fx.Stream** -- GPU stream argument
 - **fx.T** -- type namespace (``T.f32``, ``T.f16``, ``T.bf16``, ``T.i8``, ``T.index``, etc.)
 - **fx.Basis(value, modes)** / **fx.E(\*modes)** -- basis-stride leaves for by-mode layout construction (``E(0)`` → ``1E0``)
+- **fx.SparseElem(sparsity, raw_type)** / **fx.SparseElem[sparsity, raw_type]** -- CuTe-style sparse element descriptor representing ``sparsity`` logical elements per physical element of ``raw_type`` (e.g. ``fx.SparseElem(2, fx.Float16)`` for 2:4 structured sparsity)
 - **fx.SyncScope** -- target-neutral LLVM sync scopes (``SyncScope.System``, ``SyncScope.SingleThread``); AMDGPU scopes live in ``flydsl.expr.rocdl.enum.SyncScope``
 
 GPU intrinsics (``flydsl.expr.gpu``)

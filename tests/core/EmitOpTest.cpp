@@ -639,6 +639,30 @@ TEST_F(EmitOpCategory, PointerByteBoolStorageSurvivesBindingAndOffset) {
   EXPECT_EQ(to_trait(*rebound), to_trait(shifted));
 }
 
+TEST_F(EmitOpCategory, SparsePointerAndCopyAtomSurviveBindingAndOffset) {
+  auto profile = Pointer<Trait>(OpaqueValue::get(builder.getF16Type()), 16, 16, int64_t{128},
+                                Swizzle<Trait>{}, OpaqueValue::getType<void>(), 16, 2);
+  auto bound = bind(profile, EmitBindings{{}, {entry->getArgument(6)}}, ctx);
+  ASSERT_TRUE(mlir::succeeded(bound));
+  EXPECT_EQ(to_trait(*bound), profile);
+  EXPECT_EQ(bound->sparsity(), 2);
+
+  auto shifted = add_offset(*bound, Leaf<EmitOp>::getSInt(16));
+  ASSERT_TRUE(shifted.isValid());
+  EXPECT_EQ(to_trait(shifted).sparsity(), 2);
+  EXPECT_EQ(to_trait(shifted).byteAlignment(), 16);
+  EXPECT_EQ(to_trait(shifted), add_offset(profile, Leaf<Trait>::getSInt(16)));
+
+  // CopyAtom sparsity survives bind() / to_trait() through ValueTransformer.
+  auto sparseCopy =
+      to_trait(make_tiled_copy(universalCopy(128, 16, 2), make_layout(make_tuple(32_c, 1_c)),
+                               make_layout(make_tuple(1_c, 16_c))));
+  auto emitSparseCopy = bind(sparseCopy, EmitBindings{}, ctx);
+  ASSERT_TRUE(mlir::succeeded(emitSparseCopy));
+  EXPECT_EQ(emitSparseCopy->copyAtom().valueSparsity(), 2);
+  EXPECT_EQ(toString(to_trait(*emitSparseCopy)), toString(sparseCopy));
+}
+
 TEST_F(EmitOpCategory, ComposedTraversalKeepsOuterOffsetInnerAndDynamicBasis) {
   auto outer = *Layout<Trait>::fromString("?:1");
   auto offset = *IntTuple<Trait>::fromString("?i64");
@@ -673,6 +697,61 @@ TEST_F(EmitOpCategory, AtomDescriptorsAndTiledObjectsRoundTripWithoutSSAState) {
   ASSERT_TRUE(mlir::succeeded(emitMma));
   EXPECT_EQ(toString(to_trait(*emitMma)), toString(mma));
   EXPECT_EQ(emitMma->mmaAtom().mmaOperation(), mma.mmaAtom().mmaOperation());
+  EXPECT_FALSE(emitMma->hasLayoutE());
+
+  // Sparse MMAAtom with distinct ValTypeE and ThrValLayoutE != ThrValLayoutA must preserve E
+  // across ValueTransformer (to_trait and bind).
+  struct SparseOp {};
+  struct Sp2F16 {};
+  struct Sp8I8 {};
+  auto thr32 = make_layout(32_ct, 1_ct);
+  auto mnk = make_tuple(16_c, 16_c, 64_c);
+  auto layoutA = make_layout(make_tuple(make_tuple(16_c, 2_c), make_tuple(16_c, 2_c)),
+                             make_tuple(make_tuple(1_c, 256_c), make_tuple(16_c, 512_c)));
+  auto layoutC =
+      make_layout(make_tuple(make_tuple(16_c, 2_c), 8_c), make_tuple(make_tuple(16_c, 8_c), 1_c));
+  auto layoutE = make_layout(make_tuple(make_tuple(16_c, 2_c), 32_c),
+                             make_tuple(make_tuple(1_c, 512_c), 16_c));
+  auto sparseRuntimeMma = make_tiled_mma(
+      MMAAtom<Runtime>(
+          OpaqueValue::getType<SparseOp>(), thr32, mnk,
+          MMAValueTypeIdentities{OpaqueValue::getType<Sp2F16>(), OpaqueValue::getType<uint16_t>(),
+                                 OpaqueValue::getType<float>(), OpaqueValue::getType<float>(),
+                                 OpaqueValue::getType<Sp8I8>()},
+          layoutA, layoutA, layoutC, layoutE),
+      make_layout(make_tuple(2_c, 2_c, 1_c)));
+  auto sparseTraitMma = to_trait(sparseRuntimeMma);
+  ASSERT_TRUE(sparseTraitMma.hasLayoutE());
+  ASSERT_TRUE(sparseTraitMma.mmaAtom().hasValTypeE());
+  ASSERT_TRUE(sparseTraitMma.mmaAtom().hasThrValLayoutE());
+  EXPECT_EQ(sparseTraitMma.mmaAtom().valTypeE(), OpaqueValue::getType<Sp8I8>());
+  EXPECT_EQ(toString(sparseTraitMma.get_layoutE_TV()), toString(sparseRuntimeMma.get_layoutE_TV()));
+  EXPECT_NE(
+      toString(sparseTraitMma.mmaAtom()),
+      toString(MMAAtom<Trait>(
+          OpaqueValue::getType<SparseOp>(), to_trait(thr32), to_trait(mnk),
+          MMAValueTypeIdentities{OpaqueValue::getType<Sp2F16>(), OpaqueValue::getType<uint16_t>(),
+                                 OpaqueValue::getType<float>(), OpaqueValue::getType<float>()},
+          to_trait(layoutA), to_trait(layoutA), to_trait(layoutC))));
+  auto boundSparseMma = bind(sparseTraitMma, EmitBindings{}, ctx);
+  ASSERT_TRUE(mlir::succeeded(boundSparseMma));
+  ASSERT_TRUE(boundSparseMma->hasLayoutE());
+  EXPECT_EQ(boundSparseMma->mmaAtom().valTypeE(), OpaqueValue::getType<Sp8I8>());
+  EXPECT_EQ(toString(to_trait(*boundSparseMma)), toString(sparseTraitMma));
+  EXPECT_EQ(toString(to_trait(boundSparseMma->get_layoutE_TV())),
+            toString(sparseRuntimeMma.get_layoutE_TV()));
+
+  // Direct EmitHooks::addOffset rejects static offsets not divisible by sparsity (even when byte
+  // scaling happens to divide evenly, e.g. sparse<3, f6> offset 4 where div == 4 but 4 % 3 != 0).
+  EmitHooks defaultHooks;
+  auto sp3F6Trait = Pointer<Trait>(OpaqueValue::getType<uint8_t>(), 6, 16, int64_t{128},
+                                   Swizzle<Trait>{}, OpaqueValue::getType<void>(), 6, 3);
+  auto sp3F6Ptr = Pointer<EmitOp>(sp3F6Trait, entry->getArgument(6), ctx);
+  auto off4 = IntTuple<EmitOp>::getSInt(4);
+  auto off12 = IntTuple<EmitOp>::getSInt(12);
+  EXPECT_TRUE(mlir::failed(defaultHooks.addOffset(ctx, sp3F6Ptr, off4.asRef(), sp3F6Trait)));
+  EXPECT_TRUE(mlir::succeeded(defaultHooks.addOffset(ctx, sp3F6Ptr, off12.asRef(), sp3F6Trait)));
+
   auto slice = emitCopy->get_slice(IntTuple<EmitOp>::fromLeaf(arg(2)));
   EXPECT_EQ(to_trait(slice).thr_idx(), IntTuple<Trait>::fromLeaf(to_trait(arg(2))));
 }

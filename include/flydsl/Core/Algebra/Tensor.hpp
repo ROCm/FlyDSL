@@ -460,6 +460,10 @@ Tensor<Cat, Engine> offset_tensor(const Tensor<Cat, Engine> &tensor, const IntTu
     if (!ref.isLeaf() || !ref.getLeaf().isInt())
       return Tensor<Cat, Engine>(tensor.data(),
                                  Layout<Cat>::getError(ErrorCode::IncompatibleElementType));
+    if (tensor.data().sparsity() > 1 && ref.isSInt() &&
+        ref.staticValue() % tensor.data().sparsity() != 0)
+      return Tensor<Cat, Engine>(tensor.data(),
+                                 Layout<Cat>::getError(ErrorCode::MisalignedSparseOffset));
   }
   return Tensor<Cat, Engine>(add_offset(tensor.data(), offset), std::move(layout));
 }
@@ -510,6 +514,13 @@ Tensor<Cat, Engine> decompose(const Tensor<Cat, Engine> &tensor) {
   const auto *linear = &tensor.layout();
   while (const auto *composed = std::get_if<ComposedLayout<Cat>>(linear))
     linear = &composed->outer();
+  if (std::get<Layout<Cat>>(*linear).isError())
+    return Tensor<Cat, Engine>(tensor.data(), *linear);
+  if constexpr (std::is_same_v<Engine, Pointer<Cat>>) {
+    auto offset = std::visit([](const auto &l) { return crd2idx(IntTuple<Cat>::getZero(), l); },
+                             tensor.layout());
+    return detail::offset_tensor(tensor, offset, *linear);
+  }
   return Tensor<Cat, Engine>(tensor[IntTuple<Cat>::getZero()], *linear);
 }
 
@@ -589,7 +600,8 @@ auto local_partition(const Tensor<Cat, Engine> &tensor, const TileLayout &tile, 
 
 template <class Cat> auto max_common_layout(const MemRef<Cat> &src, const MemRef<Cat> &dst) {
   if (src.data().elementType() != dst.data().elementType() ||
-      src.data().elementBitWidth() != dst.data().elementBitWidth())
+      src.data().elementBitWidth() != dst.data().elementBitWidth() ||
+      src.data().sparsity() != dst.data().sparsity())
     return Layout<Cat>::getError(
         ErrorInfo(ErrorCode::IncompatibleElementType).withFrame(AlgebraOp::MaxCommonLayout));
   const auto *srcLayout = std::get_if<Layout<Cat>>(&src.layout());
@@ -602,7 +614,8 @@ template <class Cat> auto max_common_layout(const MemRef<Cat> &src, const MemRef
 
 template <class Cat> auto max_common_vector(const MemRef<Cat> &src, const MemRef<Cat> &dst) {
   if (src.data().elementType() != dst.data().elementType() ||
-      src.data().elementBitWidth() != dst.data().elementBitWidth())
+      src.data().elementBitWidth() != dst.data().elementBitWidth() ||
+      src.data().sparsity() != dst.data().sparsity())
     return IntTuple<Cat>::getError(
         ErrorInfo(ErrorCode::IncompatibleElementType).withFrame(AlgebraOp::MaxCommonVector));
   const auto *srcLayout = std::get_if<Layout<Cat>>(&src.layout());
@@ -616,9 +629,21 @@ template <class Cat> auto max_common_vector(const MemRef<Cat> &src, const MemRef
 template <class Cat, class Engine> auto max_alignment(const Tensor<Cat, Engine> &tensor) {
   if constexpr (std::is_same_v<Engine, Pointer<Cat>>) {
     auto pointerBits = IntTuple<Cat>::getSInt(tensor.data().bitAlignment());
-    auto layoutBits =
-        std::visit([](const auto &layout) { return max_alignment(layout); }, tensor.layout()) *
-        IntTuple<Cat>::getSInt(tensor.data().storageElementBitWidth());
+    auto layoutElems =
+        std::visit([](const auto &layout) { return max_alignment(layout); }, tensor.layout());
+    int64_t elemBits = tensor.data().storageElementBitWidth();
+    int64_t sparsity = tensor.data().sparsity();
+    int64_t common = std::gcd(elemBits, sparsity);
+    int64_t num = elemBits / common;
+    int64_t den = sparsity / common;
+    auto layoutBits = [&]() {
+      if (den == 1)
+        return layoutElems * IntTuple<Cat>::getSInt(num);
+      auto scaled = leaf_safe_div(layoutElems, IntTuple<Cat>::getSInt(den));
+      if (scaled.isError())
+        return IntTuple<Cat>::getOne();
+      return scaled * IntTuple<Cat>::getSInt(num);
+    }();
     return leaf_gcd(pointerBits, layoutBits);
   } else {
     return IntTuple<Cat>::getZero();

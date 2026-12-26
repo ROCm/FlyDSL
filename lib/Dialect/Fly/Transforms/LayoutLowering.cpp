@@ -632,6 +632,9 @@ public:
     case MmaOperand::D:
       elemTy = mmaAtom.getValTypeD();
       break;
+    case MmaOperand::E:
+      elemTy = mmaAtom.getValTypeE();
+      break;
     }
 
     auto resultTy = cast<fly::MemRefType>(op.getType());
@@ -791,8 +794,12 @@ public:
     Value layout = GetLayoutOp::create(rewriter, loc, memref);
 
     Value result = arith::ConstantOp::create(rewriter, loc, rewriter.getZeroAttr(resVecTy));
+    int32_t sparsity = getSparsity(memrefTy.getElemTy());
 
     if (contigResult == ContigResult::Scalar) {
+      if (sparsity > 1)
+        return rewriter.notifyMatchFailure(
+            op, "sparse memref.load_vec requires contiguous vector segments divisible by sparsity");
       int64_t totalElems = staticLeafValue(core::product(shapeAttr.getRef()));
 
       Type scalarTy = resVecTy.getElementType();
@@ -820,10 +827,15 @@ public:
       return success();
     }
 
+    if (vecWidth % sparsity != 0)
+      return rewriter.notifyMatchFailure(
+          op, "sparse memref.load_vec contiguous segment width must be divisible by sparsity");
+    int64_t physVecWidth = vecWidth / sparsity;
+
     auto restShape = restFlatShape(flatShape.getRef(), flatRank, contigIdx);
 
     int64_t numChunks = staticLeafValue(core::product(restShape));
-    VectorType chunkVecTy = VectorType::get({vecWidth}, resVecTy.getElementType());
+    VectorType chunkVecTy = VectorType::get({physVecWidth}, resVecTy.getElementType());
 
     for (int64_t i = 0; i < numChunks; ++i) {
       auto coordAttr = chunkCoordAttr(ctx, shapeAttr.getRef(), restShape, flatRank, contigIdx, i);
@@ -834,12 +846,12 @@ public:
       Value ptr = AddOffsetOp::create(rewriter, loc, iter, offset);
       Value chunkVec = PtrLoadOp::create(rewriter, loc, chunkVecTy, ptr);
       result = vector::InsertStridedSliceOp::create(rewriter, loc, chunkVec, result,
-                                                    ArrayRef<int64_t>{i * vecWidth},
+                                                    ArrayRef<int64_t>{i * physVecWidth},
                                                     ArrayRef<int64_t>{1})
                    .getResult();
     }
 
-    result = permuteLoadedVec(rewriter, loc, result, flatShape, flatRank, contigIdx, vecWidth,
+    result = permuteLoadedVec(rewriter, loc, result, flatShape, flatRank, contigIdx, physVecWidth,
                               numChunks);
     rewriter.replaceOp(op, result);
     return success();
@@ -877,8 +889,13 @@ public:
 
     Value iter = GetIterOp::create(rewriter, loc, memref);
     Value layout = GetLayoutOp::create(rewriter, loc, memref);
+    int32_t sparsity = getSparsity(memrefTy.getElemTy());
 
     if (contigResult == ContigResult::Scalar) {
+      if (sparsity > 1)
+        return rewriter.notifyMatchFailure(
+            op,
+            "sparse memref.store_vec requires contiguous vector segments divisible by sparsity");
       int64_t totalElems = staticLeafValue(core::product(shapeAttr.getRef()));
       for (int64_t i = 0; i < totalElems; ++i) {
         auto coordAttr =
@@ -905,10 +922,25 @@ public:
       return success();
     }
 
+    if (vecWidth % sparsity != 0)
+      return rewriter.notifyMatchFailure(
+          op, "sparse memref.store_vec contiguous segment width must be divisible by sparsity");
+    int64_t physVecWidth = vecWidth / sparsity;
+
     auto restShape = restFlatShape(flatShape.getRef(), flatRank, contigIdx);
     int64_t numChunks = staticLeafValue(core::product(restShape));
 
-    vec = permuteForStore(rewriter, loc, vec, flatShape, flatRank, contigIdx, vecWidth, numChunks);
+    if (!isa<VectorType>(vec.getType())) {
+      if (numChunks != 1 || physVecWidth != 1)
+        return rewriter.notifyMatchFailure(
+            op, "scalar memref.store_vec requires a single physical element");
+      PtrStoreOp::create(rewriter, loc, vec, iter);
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    vec = permuteForStore(rewriter, loc, vec, flatShape, flatRank, contigIdx, physVecWidth,
+                          numChunks);
 
     for (int64_t i = 0; i < numChunks; ++i) {
       auto coordAttr = chunkCoordAttr(ctx, shapeAttr.getRef(), restShape, flatRank, contigIdx, i);
@@ -917,10 +949,10 @@ public:
           MakeIntTupleOp::create(rewriter, loc, IntTupleType::get(coordAttr), ValueRange{});
       Value offset = Crd2IdxOp::create(rewriter, loc, coord, layout);
       Value ptr = AddOffsetOp::create(rewriter, loc, iter, offset);
-      Value chunkVec =
-          vector::ExtractStridedSliceOp::create(rewriter, loc, vec, ArrayRef<int64_t>{i * vecWidth},
-                                                ArrayRef<int64_t>{vecWidth}, ArrayRef<int64_t>{1})
-              .getResult();
+      Value chunkVec = vector::ExtractStridedSliceOp::create(
+                           rewriter, loc, vec, ArrayRef<int64_t>{i * physVecWidth},
+                           ArrayRef<int64_t>{physVecWidth}, ArrayRef<int64_t>{1})
+                           .getResult();
       PtrStoreOp::create(rewriter, loc, chunkVec, ptr);
     }
 
@@ -1248,8 +1280,13 @@ public:
 
     assert(totalSize.isStatic() && totalSize.isLeaf());
 
-    auto ptrAttrs = rewriter.getDictionaryAttr({rewriter.getNamedAttr(
-        "allocSize", rewriter.getI64IntegerAttr(totalSize.getLeaf().getValue()))});
+    int64_t logicalSize = totalSize.getLeaf().getValue();
+    int32_t sparsity = getSparsity(memrefTy.getElemTy());
+    if (logicalSize % sparsity != 0)
+      return rewriter.notifyMatchFailure(op, "layout cosize is not divisible by sparsity");
+
+    auto ptrAttrs = rewriter.getDictionaryAttr(
+        {rewriter.getNamedAttr("allocSize", rewriter.getI64IntegerAttr(logicalSize / sparsity))});
     Value flyPtr =
         MakePtrOp::create(rewriter, loc, memrefTy.getPointerType(), ValueRange{}, ptrAttrs);
 
@@ -1835,8 +1872,11 @@ FLY_LAYOUT_LOWERING(LeftInverseOp, core::left_inverse)
   };
 
 FLY_NARROW_LAYOUT_LOWERING(RecastLayoutOp, getSrc, [&](const auto &layout) {
-  return replaceWithMaterialized(
-      op, core::recast_layout(op.getNewTypeBits(), op.getOldTypeBits(), layout), ctx, rewriter);
+  return replaceWithMaterialized(op,
+                                 core::recast_layout(op.getNewTypeBits(), op.getNewSparsity(),
+                                                     op.getOldTypeBits(), op.getOldSparsity(),
+                                                     layout),
+                                 ctx, rewriter);
 })
 FLY_NARROW_LAYOUT_LOWERING(TileToShapeOp, getBlock, [&](const auto &layout) {
   auto shape = importValue<IntTupleType>(adaptor.getTrgShape(), ctx);
@@ -1906,7 +1946,7 @@ struct TiledCopyRetileOpLowering : OpConversionPattern<TiledCopyRetileOp> {
   }
 };
 
-/// partition_A/B/C of `tensor` for one thread of a tiled MMA; D uses C.
+/// partition_A/B/C/E of `tensor` for one thread of a tiled MMA; D uses C.
 template <class Engine>
 auto partitionMma(const core::ThrMMA<core::EmitOp> &thr, MmaOperand operand,
                   const core::Tensor<core::EmitOp, Engine> &tensor) {
@@ -1918,6 +1958,8 @@ auto partitionMma(const core::ThrMMA<core::EmitOp> &thr, MmaOperand operand,
   case MmaOperand::C:
   case MmaOperand::D:
     return thr.partition_C(tensor);
+  case MmaOperand::E:
+    return thr.partition_E(tensor);
   }
   llvm_unreachable("unknown MMA operand");
 }
@@ -1961,6 +2003,8 @@ struct TiledMmaPartitionShapeOpLowering : OpConversionPattern<TiledMmaPartitionS
     case MmaOperand::C:
     case MmaOperand::D:
       return replaceWithMaterialized(op, core::partition_shape_C(*tiled, *shape), ctx, rewriter);
+    case MmaOperand::E:
+      return replaceWithMaterialized(op, core::partition_shape_E(*tiled, *shape), ctx, rewriter);
     }
     llvm_unreachable("unknown MMA operand");
   }

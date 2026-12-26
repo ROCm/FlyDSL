@@ -276,6 +276,7 @@ def make_buffer_ptr(ptr: Pointer, num_records_bytes=None):
         elem_ty=elem_ty.ir_type,
         address_space=TargetAddressSpace.BufferDesc,
         alignment=ptr.alignment,
+        swizzle=ptr.type.swizzle,
     )
     return make_ptr(
         buf_ptr_ty,
@@ -312,12 +313,16 @@ def make_buffer_tensor(
     layout = get_layout(tensor)
 
     if num_records_bytes is None and not max_size:
-        # Derive the byte count from the layout footprint.
-        elem_bits = elem_ty.width
-        if elem_bits % 8 == 0:
-            num_records_bytes = Int64(get_scalar(cosize(layout)) * (elem_bits // 8))
+        # Derive the byte count in Int64 from the physical layout footprint so
+        # large tensors do not overflow 32-bit cosize * raw_bits arithmetic.
+        raw_bits = getattr(elem_ty, "raw_width", elem_ty.width)
+        sparsity = getattr(elem_ty, "sparsity", 1)
+        den_bits = 8 * sparsity
+        cosize_elems = Int64(get_scalar(cosize(layout)))
+        if raw_bits % den_bits == 0:
+            num_records_bytes = cosize_elems * (raw_bits // den_bits)
         else:
-            num_records_bytes = Int64((get_scalar(cosize(layout)) * elem_bits + 7) // 8)
+            num_records_bytes = (cosize_elems * raw_bits + (den_bits - 1)) // den_bits
 
     buf_ptr = make_buffer_ptr(ptr, num_records_bytes=num_records_bytes)
     return make_view(buf_ptr, layout)

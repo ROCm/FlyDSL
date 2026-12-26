@@ -41,6 +41,7 @@ from .numeric import (  # noqa: F401
     Int128,
     Integer,
     Numeric,
+    Uint4,
     Uint8,
     Uint16,
     Uint32,
@@ -100,6 +101,8 @@ __all__ = [
     "Tuple3D",
     "Basis",
     "E",
+    "SparseElem",
+    "sizeof_bits",
     # Vector types
     "Vector",
     "ReductionOp",
@@ -529,7 +532,7 @@ class Constexpr:
 
     @staticmethod
     def _is_supported_annotation(param) -> bool:
-        return param in (int, bool, float, str) or Constexpr._is_tuple_annotation(param)
+        return param in (int, bool, float, str, SparseElem) or Constexpr._is_tuple_annotation(param)
 
     @staticmethod
     def _scalar_cache_signature(value):
@@ -592,6 +595,8 @@ class Constexpr:
             return scalar_sig
         if isinstance(value, tuple):
             return Constexpr._tuple_cache_signature(value)
+        if isinstance(value, SparseElem):
+            return ("SparseElem", value.sparsity, value.raw_type.__module__, value.raw_type.__qualname__)
         lambda_sig = Constexpr._lambda_cache_signature(value)
         if lambda_sig is not None:
             return lambda_sig
@@ -1128,13 +1133,14 @@ class Pointer(BuiltinDslType):
             raise TypeError("Pointer expects Pointer[dtype, space] or Pointer[dtype, space, alignment]")
         dtype, space = params[:2]
         alignment = params[2] if len(params) == 3 else None
-        if (
+        is_sparse = isinstance(dtype, SparseElem)
+        if not is_sparse and (
             not isinstance(dtype, type)
             or not issubclass(dtype, Numeric)
             or dtype._ir_type is None
             or issubclass(dtype, Index)
         ):
-            raise TypeError("Pointer dtype must be a concrete fixed-width Numeric type")
+            raise TypeError("Pointer dtype must be a concrete fixed-width Numeric type or SparseElem")
 
         if isinstance(space, bool):
             raise TypeError("Pointer address space must be Global or Shared")
@@ -1142,7 +1148,8 @@ class Pointer(BuiltinDslType):
         if space not in (AddressSpace.Global, AddressSpace.Shared):
             raise TypeError("Storable Pointer supports only Global and Shared address spaces")
 
-        elem_bytes = (dtype.width + 7) // 8
+        raw_bits = dtype.raw_width if is_sparse else dtype.width
+        elem_bytes = (raw_bits + 7) // 8
         if alignment is None:
             alignment = elem_bytes
         if isinstance(alignment, bool) or not isinstance(alignment, int):
@@ -1183,9 +1190,10 @@ class Pointer(BuiltinDslType):
         def __poke_into_ptr__(cls, ptr, value):
             ptr_store(cls.__coerce__(value), ptr)
 
+        dtype_name = repr(dtype) if is_sparse else dtype.__name__
         suffix = f", {alignment}" if alignment != elem_bytes else ""
         alias = type(
-            f"Pointer[{dtype.__name__}, {space}{suffix}]",
+            f"Pointer[{dtype_name}, {space}{suffix}]",
             (Pointer,),
             {
                 "__module__": Pointer.__module__,
@@ -1203,20 +1211,20 @@ class Pointer(BuiltinDslType):
         return alias
 
     @property
-    def element_type(self) -> type[Numeric]:
+    def element_type(self) -> type[Numeric] | SparseElem:
         """The element type, the same as ``dtype``.
 
         :prefer: ``fx.Pointer.dtype``; the same value; ``dtype`` is the common name
         """
-        return Numeric.from_ir_type(self.type.element_type)
+        return _element_type_from_ir(self.type.element_type)
 
     @property
-    def dtype(self) -> type[Numeric]:
-        """The element type, such as ``Float32``."""
+    def dtype(self) -> type[Numeric] | SparseElem:
+        """The element type, such as ``Float32`` or ``SparseElem(2, Float16)``."""
         return self.element_type
 
     @property
-    def value_type(self) -> type[Numeric]:
+    def value_type(self) -> type[Numeric] | SparseElem:
         """The element type, the same as ``dtype``.
 
         :prefer: ``fx.Pointer.dtype``; the same value; ``dtype`` is the common name
@@ -1252,10 +1260,15 @@ class Pointer(BuiltinDslType):
         return ptr_load(self, result_type=dtype)
 
     @dsl_loc_tracing
-    def store(self, value):
+    def store(self, value: Numeric | Vector | int | float | bool) -> fly.PtrStoreOp:
         """Store ``value``, a scalar or vector, at the pointer; a Python number is converted to the element type."""
         if isinstance(value, (bool, int, float)):
-            value = self.element_type(value)
+            elem_ty = self.element_type
+            if isinstance(elem_ty, SparseElem):
+                raise TypeError(
+                    "Pointer.store on a sparse pointer requires a vector value or recast_iter to the raw element type"
+                )
+            value = elem_ty(value)
         return ptr_store(value, self)
 
     @dsl_loc_tracing
@@ -1294,22 +1307,22 @@ class Tensor(BuiltinDslType):
     """A layout over an iterator: a ``Pointer`` to memory or registers, or a base coordinate (a coordinate tensor)."""
 
     @property
-    def element_type(self) -> type[Numeric]:
+    def element_type(self) -> type[Numeric] | SparseElem:
         """The element type, the same as ``dtype``.
 
         :prefer: ``fx.Tensor.dtype``; the same value; ``dtype`` is the common name
         """
         if isinstance(self.type, CoordTensorType):
             raise TypeError("CoordTensor doesn't have an element type")
-        return Numeric.from_ir_type(self.type.element_type)
+        return _element_type_from_ir(self.type.element_type)
 
     @property
-    def dtype(self) -> type[Numeric]:
-        """The element type, such as ``Float32``; raises ``TypeError`` for a coordinate tensor."""
+    def dtype(self) -> type[Numeric] | SparseElem:
+        """The element type, such as ``Float32`` or ``SparseElem(2, Float16)``; raises ``TypeError`` for a coordinate tensor."""
         return self.element_type
 
     @property
-    def value_type(self) -> type[Numeric]:
+    def value_type(self) -> type[Numeric] | SparseElem:
         """The element type, the same as ``dtype``.
 
         :prefer: ``fx.Tensor.dtype``; the same value; ``dtype`` is the common name
@@ -1419,9 +1432,9 @@ class Tensor(BuiltinDslType):
             memref_store(value, self, coord)
 
     @dsl_loc_tracing
-    def load(self) -> Vector:
-        """Read every element into a ``Vector`` shaped like the tensor."""
-        return memref_load_vec(self)
+    def load(self, dtype: type[Numeric] | None = None) -> Vector:
+        """Read every element into a ``Vector`` shaped like the tensor, optionally reinterpreting elements as ``dtype``."""
+        return memref_load_vec(self, dtype=dtype)
 
     @dsl_loc_tracing
     def store(self, vector: Vector) -> ir.OpView:
@@ -1429,8 +1442,25 @@ class Tensor(BuiltinDslType):
         return memref_store_vec(vector, self)
 
     @dsl_loc_tracing
+    def recast(self, new_type: type[Numeric] | SparseElem | ir.Type) -> Tensor:
+        """Reinterpret this tensor as holding elements of ``new_type`` over the same physical storage, like ``cute::recast``."""
+        from .derived import recast as _recast_tensor
+
+        return _recast_tensor(new_type, self)
+
+    @dsl_loc_tracing
     def fill(self, value: Numeric) -> ir.OpView:
         """Set every element to ``value``, converted to the element type."""
+        if isinstance(self.dtype, SparseElem):
+            logical_count = size(self).to_py_value()
+            if not isinstance(logical_count, int):
+                raise TypeError("Tensor.fill requires a static shape")
+            if logical_count % self.dtype.sparsity != 0:
+                raise ValueError(
+                    f"Tensor.fill logical size {logical_count} is not divisible by sparsity {self.dtype.sparsity}"
+                )
+            filled_vec = full((logical_count // self.dtype.sparsity,), value, self.dtype.raw_type)
+            return self.store(filled_vec)
         filled_vec = full(self.shape.to_py_value(), value, self.dtype)
         return self.store(filled_vec)
 
@@ -1443,6 +1473,11 @@ class CopyAtom(BuiltinDslType):
     def val_bits(self) -> int:
         """Bits per value that the (thread, value) layouts count in, a Python int."""
         return self.type.val_bits
+
+    @property
+    def sparsity(self) -> int:
+        """Sparsity factor of the copy atom's element type (1 for dense elements)."""
+        return self.type.sparsity
 
     @property
     def thr_layout(self) -> Layout:
@@ -1682,6 +1717,11 @@ class TiledMma(BuiltinDslType):
         """Static layout from (thread, value) to the column-major index of a C element in the ``M x N`` tile."""
         return static(self.type.tiled_tv_layout_c)
 
+    @property
+    def tv_layout_E_tiled(self) -> Layout:
+        """Static layout from (thread, value) to the column-major index of a sparse metadata E element in the ``M x K`` tile."""
+        return static(self.type.tiled_tv_layout_e)
+
     def get_slice(self, thr_idx: Int32) -> ThrMma:
         """Return the ``ThrMma`` of thread ``thr_idx``, which partitions the A, B and C tensors for it."""
         from .derived import ThrMma
@@ -1733,6 +1773,20 @@ class TiledMma(BuiltinDslType):
         buffers.
         """
         return mma_make_fragment(MmaOperand.C, self, c, stages=stages)
+
+    @dsl_loc_tracing
+    def make_fragment_E(
+        self,
+        e: Tensor,
+        *,
+        stages: int | None = None,
+    ) -> Tensor:
+        """Create the per-thread register fragment of sparse metadata E for the ``M x K`` tensor ``e``.
+
+        Uses the sparse MMA atom's ``ValTypeE`` (e.g. ``SparseElem(8, Int8)``) and ``ThrValLayoutE``; raises an error on
+        dense MMA atoms that do not define a metadata operand.
+        """
+        return mma_make_fragment(MmaOperand.E, self, e, stages=stages)
 
 
 @ir.register_value_caster(FastDivModType.static_typeid, replace=True)
@@ -1924,6 +1978,111 @@ def E(*mode: int | Sequence[int]) -> Basis | int:
     if any(isinstance(m, bool) or not isinstance(m, int) or m < 0 for m in mode):
         raise TypeError(f"E modes must be non-negative ints, got {mode!r}")
     return Basis(1, list(mode))
+
+
+class SparseElem:
+    """Sparse element descriptor representing ``sparsity`` logical elements per physical element of ``raw_type``.
+
+    Supports any fixed-width scalar integer or floating-point ``raw_type`` (including ``Float16``,
+    ``BFloat16``, ``Float8E4M3FN``, ``Float8E5M2``, ``Float8E4M3FNUZ``, ``Float8E5M2FNUZ``,
+    ``Float6E2M3FN``, ``Float4E2M1FN``, ``Float32``, ``Int8``, ``Uint8``, ``Int4``, and ``Uint4``).
+    Construct with ``SparseElem(sparsity, raw_type)`` or ``SparseElem[sparsity, raw_type]``, for
+    example ``fx.SparseElem(2, fx.Float16)`` for 2:4 structured sparsity. Because MLIR integer
+    element types are signless (``i8``, ``i4``), ``SparseElem`` values read back from MLIR types
+    (such as ``tensor.dtype``) reconstruct unsigned integer ``raw_type`` as its signless ``Int*``
+    counterpart, matching dense ``Uint8`` and ``Uint4``.
+    """
+
+    def __init__(self, sparsity: int, raw_type: type[Numeric] | ir.Type) -> None:
+        """Create a sparse element descriptor with integer ``sparsity >= 2`` over scalar ``raw_type``."""
+        if not isinstance(sparsity, int) or isinstance(sparsity, bool) or sparsity < 2:
+            raise ValueError(f"SparseElem requires an integer sparsity >= 2, got {sparsity!r}")
+        if isinstance(raw_type, type) and issubclass(raw_type, Numeric):
+            if raw_type._ir_type is None or issubclass(raw_type, Index):
+                raise TypeError(f"SparseElem requires a concrete fixed-width Numeric type, got {raw_type!r}")
+            resolved = raw_type
+        elif isinstance(raw_type, ir.Type):
+            if isinstance(raw_type, fly.SparseElemType):
+                raise TypeError("SparseElem cannot wrap another SparseElemType")
+            resolved = Numeric.from_ir_type(raw_type)
+            if issubclass(resolved, Index):
+                raise TypeError(f"SparseElem requires a concrete fixed-width Numeric type, got {raw_type!r}")
+        else:
+            raise TypeError(f"SparseElem raw_type must be a Numeric subclass or scalar ir.Type, got {raw_type!r}")
+        self._sparsity = sparsity
+        self._raw_type = resolved
+
+    def __class_getitem__(cls, params: tuple[int, type[Numeric] | ir.Type]) -> SparseElem:
+        """Construct ``SparseElem(sparsity, raw_type)`` using subscript syntax ``SparseElem[sparsity, raw_type]``."""
+        if not isinstance(params, tuple) or len(params) != 2:
+            raise TypeError("SparseElem expects SparseElem[sparsity, raw_type]")
+        sparsity, raw_type = params
+        return cls(sparsity, raw_type)
+
+    @property
+    def sparsity(self) -> int:
+        """Number of logical elements represented by one physical element."""
+        return self._sparsity
+
+    @property
+    def raw_type(self) -> type[Numeric]:
+        """Underlying physical scalar ``Numeric`` type."""
+        return self._raw_type
+
+    @property
+    def raw_width(self) -> int:
+        """Physical storage bit width of one element of ``raw_type``."""
+        return self._raw_type.width
+
+    @property
+    def width(self) -> int | Fraction:
+        """Effective logical bit width ``raw_type.width / sparsity``, matching CuTe ``sizeof_bits<sparse_elem<S, T>>``."""
+        raw_bits = self._raw_type.width
+        if raw_bits % self._sparsity == 0:
+            return raw_bits // self._sparsity
+        return Fraction(raw_bits, self._sparsity)
+
+    @property
+    def sizeof_bits(self) -> int | Fraction:
+        """Effective logical bit width ``raw_type.width / sparsity``, matching CuTe ``sizeof_bits<sparse_elem<S, T>>``."""
+        return self.width
+
+    @property
+    def ir_type(self) -> ir.Type:
+        """MLIR ``!fly.sparse_elem`` type for this descriptor in the active context."""
+        return fly.SparseElemType.get(self._sparsity, self._raw_type.ir_type)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, SparseElem):
+            return self._sparsity == other._sparsity and self._raw_type is other._raw_type
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((SparseElem, self._sparsity, self._raw_type))
+
+    def __repr__(self) -> str:
+        return f"SparseElem({self._sparsity}, {self._raw_type.__name__})"
+
+
+def sizeof_bits(dtype: type[Numeric] | SparseElem | ir.Type) -> int | Fraction:
+    """Return the effective bit width of ``dtype`` per logical element, matching CuTe ``sizeof_bits_v<T>``."""
+    if isinstance(dtype, SparseElem):
+        return dtype.width
+    if isinstance(dtype, type) and issubclass(dtype, Numeric):
+        if dtype._ir_type is None or issubclass(dtype, Index):
+            raise TypeError(f"sizeof_bits requires a fixed-width type, got {dtype!r}")
+        return dtype.width
+    if isinstance(dtype, fly.SparseElemType):
+        return dtype.width
+    if isinstance(dtype, ir.Type) and hasattr(dtype, "width"):
+        return int(dtype.width)
+    raise TypeError(f"sizeof_bits expects a Numeric subclass, SparseElem, or scalar ir.Type, got {dtype!r}")
+
+
+def _element_type_from_ir(ir_ty: ir.Type) -> type[Numeric] | SparseElem:
+    if isinstance(ir_ty, fly.SparseElemType):
+        return SparseElem(int(ir_ty.sparsity), Numeric.from_ir_type(ir_ty.raw_elem_type))
+    return Numeric.from_ir_type(ir_ty)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2896,9 +3055,11 @@ class Array:
             poke_into_ptr(self.dtype, self._element_ptr(offset), value)
 
         def view(self, layout: Layout | ComposedLayout) -> Tensor:
-            """Return a ``Tensor`` over the elements through ``layout``; numeric elements only."""
+            """Return a ``Tensor`` over the elements through ``layout``; numeric or ``SparseElem`` elements only."""
             if not self._is_numeric:
-                raise TypeError("Array.view(layout) requires Numeric elements; index the array directly")
+                raise TypeError(
+                    "Array.view(layout) requires Numeric elements (or SparseElem); index the array directly"
+                )
             return make_view(self._ptr_value, layout)
 
     def __class_getitem__(cls, params):
@@ -2915,24 +3076,42 @@ class Array:
 
         from ..compiler.protocol import Storable, dsl_align_of, dsl_size_of
 
-        if not isinstance(dtype, type) or not issubclass(dtype, Storable):
-            raise TypeError(f"Array element type must implement the Storable protocol, got {dtype!r}")
-        if not isinstance(size, int) or size <= 0:
+        is_sparse = isinstance(dtype, SparseElem)
+        if not is_sparse and (not isinstance(dtype, type) or not issubclass(dtype, Storable)):
+            raise TypeError(f"Array element type must implement the Storable protocol or be SparseElem, got {dtype!r}")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
             raise TypeError(f"Array size must be a positive integer, got {size!r}")
 
-        # Keep Numeric's packed layout and typed-pointer access unchanged.
-        # The protocol extends element support without redefining that path.
-        is_numeric = issubclass(dtype, Numeric)
-        elem_byte_size = max(1, dtype.width // 8) if is_numeric else dsl_size_of(dtype)
-        elem_align = elem_byte_size if is_numeric else dsl_align_of(dtype)
+        if is_sparse:
+            if size % dtype.sparsity != 0:
+                raise ValueError(
+                    f"Array[{dtype!r}, {size}] logical size {size} must be divisible by sparsity {dtype.sparsity}"
+                )
+            phys_count = size // dtype.sparsity
+            phys_bits = phys_count * dtype.raw_width
+            if phys_bits % 8 != 0:
+                raise ValueError(
+                    f"Array[{dtype!r}, {size}] physical storage ({phys_bits} bits) must be a whole number of bytes"
+                )
+            is_numeric = True
+            elem_byte_size = (dtype.raw_width + 7) // 8
+            elem_align = elem_byte_size
+            nbytes = max(1, phys_bits // 8)
+        else:
+            # Keep Numeric's packed layout and typed-pointer access unchanged.
+            # The protocol extends element support without redefining that path.
+            is_numeric = issubclass(dtype, Numeric)
+            elem_byte_size = max(1, dtype.width // 8) if is_numeric else dsl_size_of(dtype)
+            elem_align = elem_byte_size if is_numeric else dsl_align_of(dtype)
+            nbytes = max(1, dtype.width * size // 8) if is_numeric else elem_byte_size * size
         if align is None:
             align = elem_align
         else:
-            if not isinstance(align, int) or align <= 0:
+            if not isinstance(align, int) or isinstance(align, bool) or align <= 0:
                 raise TypeError(f"Array align must be a positive integer, got {align!r}")
-            if not is_numeric and align % elem_align != 0:
+            if (is_sparse or not is_numeric) and align % elem_align != 0:
                 raise ValueError(f"Array align must be a multiple of the element alignment {elem_align}, got {align}")
-        if not is_numeric and align & (align - 1):
+        if (is_sparse or not is_numeric) and align & (align - 1):
             raise ValueError(f"Array alignment must be a power of two, got {align}")
 
         cache_key = (dtype, size, align)
@@ -2952,7 +3131,7 @@ class Array:
                 "_is_numeric": is_numeric,
                 "_element_size": elem_byte_size,
                 "_element_align": elem_align,
-                "_nbytes": max(1, dtype.width * size // 8) if is_numeric else elem_byte_size * size,
+                "_nbytes": nbytes,
             },
         )
         cls._cache[cache_key] = array_type

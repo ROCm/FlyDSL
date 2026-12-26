@@ -25,7 +25,7 @@ from ..compiler.protocol import (
 )
 from .meta import dsl_loc_tracing
 from .primitive import add_offset
-from .typing import Array, Constexpr, Pointer
+from .typing import Array, Constexpr, Pointer, SparseElem
 
 __all__ = [
     "struct",
@@ -94,6 +94,8 @@ _RESERVED_FIELD_NAMES = frozenset(
 
 def _field_type_signature(dtype):
     """Stable field/specialization keys, without inspecting Python object state."""
+    if isinstance(dtype, SparseElem):
+        return ("sparse_elem", dtype.sparsity, _field_type_signature(dtype.raw_type))
     if is_composite_type(dtype):
         return dtype.__cache_signature__()
     if _is_constexpr_type(dtype) and dtype.is_specialized:
