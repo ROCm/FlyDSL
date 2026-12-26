@@ -74,3 +74,27 @@ func.func @permuted_m_tail(
   %frag = fly.mma.make_fragment(a, %tiled_mma, %input) : (!fly.tiled_mma<!fly.mma_atom<!fly_rocdl.cdna3.mfma<16x16x16, (f16, f16) -> f32>>, <(1,1,1):(0,1,2)>, !fly.tile<[64|16|16]>>, !fly.memref<f16, shared, (32,16):(1,32)>) -> !fly.memref<f16, register, (4,2,1):(1,4,0)>
   return
 }
+
+// -----
+
+func.func @mma_ssa_neither(
+    %a: !fly.mma_atom<!fly.universal_fma<1x1x1, (f32, f32) -> f32>>,
+    %f: f32) {
+  // expected-error@+1 {{must specify either a single SSA result or a 'dst' operand, not neither}}
+  fly.mma_atom_call_ssa(%a, %f, %f, %f)
+      : (!fly.mma_atom<!fly.universal_fma<1x1x1, (f32, f32) -> f32>>, f32, f32, f32) -> ()
+  return
+}
+
+// -----
+
+func.func @mma_ssa_both(
+    %a: !fly.mma_atom<!fly.universal_fma<1x1x1, (f32, f32) -> f32>>,
+    %f: f32,
+    %d: !fly.memref<f32, register, 1:1>) {
+  // expected-error@+1 {{must specify either a single SSA result or a 'dst' operand, not both}}
+  %r = fly.mma_atom_call_ssa(%a, %f, %f, %f) dst = %d
+      : (!fly.mma_atom<!fly.universal_fma<1x1x1, (f32, f32) -> f32>>,
+         !fly.memref<f32, register, 1:1>, f32, f32, f32) -> f32
+  return
+}

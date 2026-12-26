@@ -678,10 +678,10 @@ void print(Leaf<Symbol> l, llvm::raw_ostream &os) {
 
 Pointer<Symbol>::Pointer(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                          llvm::StringRef base, Swizzle<Symbol> swizzle, int64_t bitAlignment,
-                         OpaqueValue addressSpace, int32_t storageElementBitWidth)
+                         OpaqueValue addressSpace, int32_t storageElementBitWidth, int32_t sparsity)
     : PointerProperty(std::move(elemType), elemBitWidth, byteAlignment,
                       bitAlignment == 0 ? int64_t{byteAlignment} * 8 : bitAlignment, swizzle,
-                      std::move(addressSpace), storageElementBitWidth),
+                      std::move(addressSpace), storageElementBitWidth, sparsity),
       address_(symbol::getSym(base)) {}
 
 Leaf<Symbol> Pointer<Symbol>::value() const {
@@ -696,15 +696,25 @@ bool operator==(const Pointer<Symbol> &lhs, const Pointer<Symbol> &rhs) {
 
 Pointer<Symbol> add_offset(const Pointer<Symbol> &pointer, IntTupleRef<Symbol> offset) {
   FLYDSL_CORE_ASSERT(offset.isLeaf() && offset.isInt());
-  auto expr = symbol::embed(offset.getLeaf());
-  FLYDSL_CORE_ASSERT(expr);
+  auto leaf = offset.getLeaf();
+  symbol::SymbolExprRef expr;
+  if (pointer.sparsity() > 1 && leaf.isSInt()) {
+    FLYDSL_CORE_ASSERT(leaf.staticValue() % pointer.sparsity() == 0);
+    expr = symbol::getConst(leaf.staticValue() / pointer.sparsity());
+  } else {
+    expr = symbol::embed(leaf);
+    FLYDSL_CORE_ASSERT(expr);
+    if (pointer.sparsity() > 1)
+      expr = symbol::apply(symbol::SymbolOp::Div, std::move(expr),
+                           symbol::getConst(pointer.sparsity()));
+  }
   auto address =
       symbol::apply(symbol::SymbolOp::Add, symbol::SymbolAccess::address(pointer), std::move(expr));
   auto bitAlignment = detail::offsetBitAlignment(pointer, offset);
   return symbol::SymbolAccess::pointer(
       PointerProperty(pointer.elementType(), pointer.elementBitWidth(),
                       static_cast<int32_t>((bitAlignment + 7) / 8), bitAlignment, pointer.swizzle(),
-                      pointer.addressSpace(), pointer.storageElementBitWidth()),
+                      pointer.addressSpace(), pointer.storageElementBitWidth(), pointer.sparsity()),
       std::move(address));
 }
 

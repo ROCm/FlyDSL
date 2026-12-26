@@ -117,6 +117,11 @@ template <class Derived> struct ValueWalker {
     auto a = (*this)(value.thrValLayoutA());
     auto b = (*this)(value.thrValLayoutB());
     auto c = (*this)(value.thrValLayoutC());
+    if (value.hasThrValLayoutE()) {
+      auto e = (*this)(value.thrValLayoutE());
+      return self().build(value, std::move(thr), std::move(shape), std::move(a), std::move(b),
+                          std::move(c), std::move(e));
+    }
     return self().build(value, std::move(thr), std::move(shape), std::move(a), std::move(b),
                         std::move(c));
   }
@@ -227,7 +232,7 @@ struct ValueTransformer : detail::ValueWalker<ValueTransformer<To, LeafFn, Point
   template <class From, class Thr, class Src, class Dst, class Ref>
   CopyAtom<To> build(const CopyAtom<From> &v, Thr thr, Src src, Dst dst, Ref ref) {
     return CopyAtom<To>(v.copyOperation(), v.copyInternalType(), v.valueBitWidth(), std::move(thr),
-                        std::move(src), std::move(dst), std::move(ref));
+                        std::move(src), std::move(dst), std::move(ref), v.valueSparsity());
   }
 
   template <class From, class Atom, class LayoutTV, class Tiler>
@@ -239,6 +244,12 @@ struct ValueTransformer : detail::ValueWalker<ValueTransformer<To, LeafFn, Point
   MMAAtom<To> build(const MMAAtom<From> &v, Thr thr, Shape shape, A a, B b, C c) {
     return MMAAtom<To>(v.mmaOperation(), std::move(thr), std::move(shape), v.valueTypes(),
                        std::move(a), std::move(b), std::move(c));
+  }
+
+  template <class From, class Thr, class Shape, class A, class B, class C, class E>
+  MMAAtom<To> build(const MMAAtom<From> &v, Thr thr, Shape shape, A a, B b, C c, E e) {
+    return MMAAtom<To>(v.mmaOperation(), std::move(thr), std::move(shape), v.valueTypes(),
+                       std::move(a), std::move(b), std::move(c), std::move(e));
   }
 
   template <class From, class Atom, class AtomLayout, class Permutation>
