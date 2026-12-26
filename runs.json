@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-26T15:56:06Z",
+ "updated": "2026-12-26T18:24:04Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 51988823204,
+   "pr": null,
+   "commit": "de0a6bcf994844ab5af963ea8b0794a3304e6cfd",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51988823204",
+   "created_at": "2026-12-26T18:19:31Z",
+   "updated_at": "2026-12-26T18:20:09Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 51960837772,
    "pr": 1676,
@@ -1876,52 +1891,6 @@
    "updated_at": "2026-12-23T03:15:36Z",
    "actor": "dependabot[bot]",
    "jobs": []
-  },
-  {
-   "run_id": 51235750720,
-   "pr": 1596,
-   "commit": "1d86f42a4a9fb784b7beacec3cb3fd896d001c9a",
-   "branch": "dependabot/github_actions/rocm-security-gh-0ebe989308",
-   "event": "pull_request",
-   "title": "Bump ROCm/rocm-security-gh/.github/workflows/security-baseline.yml from 1.0.8 to 1.0.9 in the rocm-security-gh group across 1 directory",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51235750720",
-   "created_at": "2026-12-23T03:14:45Z",
-   "updated_at": "2026-12-23T05:02:55Z",
-   "actor": "dependabot[bot]",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T03:48:50Z",
-     "completed_at": "2026-12-23T04:02:07Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51235750720/job/158271257474"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T03:36:48Z",
-     "completed_at": "2026-12-23T04:04:40Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51235750720/job/158271257534",
-     "machine": "cv350-1e707-c03-2",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T03:36:56Z",
-     "completed_at": "2026-12-23T05:02:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51235750720/job/158271257543"
-    }
-   ]
   }
  ]
 }
