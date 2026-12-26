@@ -14,17 +14,17 @@
 /CMakeLists.txt                     @sjfeng1999 @xudoyuan @jli-melchior @Phil-amd @coderfeli @zhanglx13
 
 # Python DSL, compiler pipeline, runtime
-/python/flydsl/expr/                @coderfeli @sjfeng1999 @zhanglx13
-/python/flydsl/compiler/            @sjfeng1999 @jli-melchior @coderfeli @zhanglx13
-/python/flydsl/runtime/             @Phil-amd @sjfeng1999 @coderfeli @zhanglx13
-/python/flydsl/autotune.py          @Phil-amd @jhinpan @sjfeng1999 @coderfeli @zhanglx13
+/python/flydsl/expr/                @coderfeli @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
+/python/flydsl/compiler/            @sjfeng1999 @jli-melchior @coderfeli @zhanglx13 @Phil-amd
+/python/flydsl/runtime/             @Phil-amd @sjfeng1999 @coderfeli @zhanglx13 @jli-melchior
+/python/flydsl/autotune.py          @Phil-amd @jhinpan @sjfeng1999 @coderfeli @zhanglx13 @jli-melchior
 
 # LLVM pin and third-party
 /thirdparty/                        @jli-melchior @Phil-amd @coderfeli @sjfeng1999 @zhanglx13
 /cmake/                             @jli-melchior @Phil-amd @coderfeli @sjfeng1999 @zhanglx13
 
 # Kernels
-/kernels/gemm/                      @coderfeli @solinzby1 @sjfeng1999 @zhanglx13
+/kernels/gemm/                      @coderfeli @solinzby1 @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
 /kernels/moe/                       @yadaish @binding7012 @coderfeli @sjfeng1999 @zhanglx13
 /kernels/mega_moe/                  @yadaish @binding7012 @coderfeli @sjfeng1999 @zhanglx13
 /kernels/mega_moe_tp/               @yadaish @binding7012 @coderfeli @sjfeng1999 @zhanglx13
@@ -38,7 +38,7 @@
 # Tests: reviewed by the owners of the code under test. Kernel tests are matched by
 # file name; MoE comes after GEMM and topk_gating after softmax, so MoE tests go to the MoE owners.
 /tests/                             @coderfeli @sjfeng1999 @xudoyuan @jli-melchior @Phil-amd @zhanglx13
-/tests/kernels/*gemm*               @coderfeli @solinzby1 @sjfeng1999 @zhanglx13
+/tests/kernels/*gemm*               @coderfeli @solinzby1 @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
 /tests/kernels/*moe*                @yadaish @binding7012 @coderfeli @sjfeng1999 @zhanglx13
 /tests/kernels/*attn*               @yanguahe @binding7012 @fsx950223 @coderfeli @sjfeng1999 @zhanglx13
 /tests/kernels/*mla*                @yanguahe @binding7012 @fsx950223 @coderfeli @sjfeng1999 @zhanglx13
@@ -55,15 +55,15 @@
 /tests/kernels/*peer_buffer*        @yanboshao @GwilliamHu @coderfeli @sjfeng1999 @zhanglx13
 
 # CI, release, infrastructure
-/.github/                           @coderfeli @jhinpan @sjfeng1999 @zhanglx13
-/scripts/                           @coderfeli @jhinpan @sjfeng1999 @zhanglx13
-/setup.py                           @coderfeli @jhinpan @sjfeng1999 @zhanglx13
-/pyproject.toml                     @coderfeli @jhinpan @sjfeng1999 @zhanglx13
+/.github/                           @coderfeli @jhinpan @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
+/scripts/                           @coderfeli @jhinpan @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
+/setup.py                           @coderfeli @jhinpan @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
+/pyproject.toml                     @coderfeli @jhinpan @sjfeng1999 @zhanglx13 @jli-melchior @Phil-amd
 
 # Documentation and governance
-/docs/                              @coderfeli @sjfeng1999 @zhanglx13
-/README.md                          @coderfeli @sjfeng1999 @zhanglx13
-/CONTRIBUTING.md                    @coderfeli @sjfeng1999 @zhanglx13
+/docs/                              @coderfeli @sjfeng1999 @zhanglx13 @Phil-amd
+/README.md                          @coderfeli @sjfeng1999 @zhanglx13 @Phil-amd
+/CONTRIBUTING.md                    @coderfeli @sjfeng1999 @zhanglx13 @Phil-amd
 /GOVERNANCE.md                      @coderfeli @sjfeng1999 @zhanglx13
 /MAINTAINERS.md                     @coderfeli @sjfeng1999 @zhanglx13
 /.github/CODEOWNERS                 @coderfeli @sjfeng1999 @zhanglx13

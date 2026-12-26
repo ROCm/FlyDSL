@@ -34,21 +34,21 @@ every path. The module lists name them only where they work on the module day to
 
 `python/flydsl/expr/`
 
-* Maintainers: coderfeli, sjfeng1999
-* Reviewers: aoli26, jli-melchior, xudoyuan
+* Maintainers: coderfeli, jli-melchior, Phil-amd, sjfeng1999
+* Reviewers: aoli26, xudoyuan
 
 ### Compiler pipeline and JIT
 
 `python/flydsl/compiler/`
 
-* Maintainers: jli-melchior, sjfeng1999
-* Reviewers: coderfeli, Phil-amd, xudoyuan, zhiding512
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999
+* Reviewers: coderfeli, xudoyuan, zhiding512
 
 ### Runtime and autotuning
 
 `python/flydsl/runtime/`, `python/flydsl/autotune.py`
 
-* Maintainers: Phil-amd, sjfeng1999 (`autotune.py` also jhinpan)
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999 (`autotune.py` also jhinpan)
 * Reviewers: coderfeli, jhinpan
 
 ### LLVM pin and third-party
@@ -62,8 +62,8 @@ every path. The module lists name them only where they work on the module day to
 
 `kernels/gemm/`
 
-* Maintainers: coderfeli, solinzby1
-* Reviewers: aoli26, Phil-amd, xytpai
+* Maintainers: coderfeli, jli-melchior, Phil-amd, solinzby1
+* Reviewers: aoli26, xytpai
 
 ### MoE kernels
 
@@ -97,15 +97,15 @@ every path. The module lists name them only where they work on the module day to
 
 `.github/`, `scripts/`, `setup.py`, `pyproject.toml`
 
-* Maintainers: coderfeli, jhinpan
-* Reviewers: gyohuangxin, Phil-amd
+* Maintainers: coderfeli, jhinpan, jli-melchior, Phil-amd
+* Reviewers: gyohuangxin
 
 ### Documentation
 
 `docs/`, `README.md`, `CONTRIBUTING.md`
 
-* Maintainers: coderfeli, sjfeng1999
-* Reviewers: jhinpan, Phil-amd
+* Maintainers: coderfeli, Phil-amd, sjfeng1999
+* Reviewers: jhinpan
 
 ### Tests
 
