@@ -18,34 +18,37 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 * Feng Shijie (sjfeng1999)
 * Lixun Zhang (zhanglx13)
 
+Core maintainers are also maintainers of every module below, and are code owners of
+every path. The module lists name them only where they work on the module day to day.
+
 ## Module maintainers
 
 ### Fly dialect and C++ core
 
 `include/`, `lib/`, `python/mlir_flydsl/`, `tools/`, `CMakeLists.txt`
 
-* Maintainers: sjfeng1999, xudoyuan
-* Reviewers: coderfeli, jli-melchior, Phil-amd
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999, xudoyuan
+* Reviewers: coderfeli
 
 ### Python DSL (`flydsl.expr`)
 
 `python/flydsl/expr/`
 
-* Maintainers: coderfeli, sjfeng1999
-* Reviewers: aoli26, jli-melchior, xudoyuan
+* Maintainers: coderfeli, jli-melchior, Phil-amd, sjfeng1999
+* Reviewers: aoli26, xudoyuan
 
 ### Compiler pipeline and JIT
 
 `python/flydsl/compiler/`
 
-* Maintainers: jli-melchior, sjfeng1999
-* Reviewers: coderfeli, Phil-amd, xudoyuan, zhiding512
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999
+* Reviewers: coderfeli, xudoyuan, zhiding512
 
 ### Runtime and autotuning
 
 `python/flydsl/runtime/`, `python/flydsl/autotune.py`
 
-* Maintainers: Phil-amd, sjfeng1999 (`autotune.py` also jhinpan)
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999 (`autotune.py` also jhinpan)
 * Reviewers: coderfeli, jhinpan
 
 ### LLVM pin and third-party
@@ -59,8 +62,8 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `kernels/gemm/`
 
-* Maintainers: coderfeli, solinzby1
-* Reviewers: aoli26, Phil-amd, xytpai
+* Maintainers: coderfeli, jli-melchior, Phil-amd, solinzby1
+* Reviewers: aoli26, xytpai
 
 ### MoE kernels
 
@@ -94,15 +97,15 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 
 `.github/`, `scripts/`, `setup.py`, `pyproject.toml`
 
-* Maintainers: coderfeli, jhinpan
-* Reviewers: gyohuangxin, Phil-amd
+* Maintainers: coderfeli, jhinpan, jli-melchior, Phil-amd
+* Reviewers: gyohuangxin
 
 ### Documentation
 
 `docs/`, `README.md`, `CONTRIBUTING.md`
 
-* Maintainers: coderfeli, sjfeng1999
-* Reviewers: jhinpan, Phil-amd
+* Maintainers: coderfeli, Phil-amd, sjfeng1999
+* Reviewers: jhinpan
 
 ### Tests
 
@@ -111,7 +114,7 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 Changes to tests are reviewed by the maintainers of the module under test.
 [`.github/CODEOWNERS`](.github/CODEOWNERS) maps kernel tests in `tests/kernels/` to
 the kernel module by file name; other tests go to the Fly dialect and Python DSL
-maintainers (coderfeli, sjfeng1999, xudoyuan).
+maintainers (coderfeli, jli-melchior, Phil-amd, sjfeng1999, xudoyuan).
 
 ### Everything else
 
