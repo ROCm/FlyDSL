@@ -18,14 +18,17 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 * Feng Shijie (sjfeng1999)
 * Lixun Zhang (zhanglx13)
 
+Core maintainers are also maintainers of every module below, and are code owners of
+every path. The module lists name them only where they work on the module day to day.
+
 ## Module maintainers
 
 ### Fly dialect and C++ core
 
 `include/`, `lib/`, `python/mlir_flydsl/`, `tools/`, `CMakeLists.txt`
 
-* Maintainers: sjfeng1999, xudoyuan
-* Reviewers: coderfeli, jli-melchior, Phil-amd
+* Maintainers: jli-melchior, Phil-amd, sjfeng1999, xudoyuan
+* Reviewers: coderfeli
 
 ### Python DSL (`flydsl.expr`)
 
@@ -111,7 +114,7 @@ Names are listed by GitHub handle, in alphabetical order within each group.
 Changes to tests are reviewed by the maintainers of the module under test.
 [`.github/CODEOWNERS`](.github/CODEOWNERS) maps kernel tests in `tests/kernels/` to
 the kernel module by file name; other tests go to the Fly dialect and Python DSL
-maintainers (coderfeli, sjfeng1999, xudoyuan).
+maintainers (coderfeli, jli-melchior, Phil-amd, sjfeng1999, xudoyuan).
 
 ### Everything else
 
