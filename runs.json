@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-27T02:17:25Z",
+ "updated": "2026-12-27T02:51:04Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52046623484,
+   "pr": null,
+   "commit": "10dc25f74ce98515ff56fadf92e0c7e7f29daaec",
+   "branch": "main",
+   "event": "push",
+   "title": "[Dialect] Promote register memory across GPU control flow (#1672)",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52046623484",
+   "created_at": "2026-12-27T02:49:08Z",
+   "updated_at": "2026-12-27T02:49:44Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 52042989581,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Misc] Bump version to 0.6.1 (#1685)",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52042989581",
    "created_at": "2026-12-27T02:14:35Z",
-   "updated_at": "2026-12-27T02:15:13Z",
+   "updated_at": "2026-12-27T02:49:30Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -29,9 +44,37 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52042856585",
    "created_at": "2026-12-27T02:13:18Z",
-   "updated_at": "2026-12-27T02:15:08Z",
+   "updated_at": "2026-12-27T02:42:08Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-27T02:49:26Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52042856585/job/160925337497"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-27T02:42:37Z",
+     "completed_at": "2026-12-27T02:43:42Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52042856585/job/160925337512"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-27T02:42:08Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52042856585/job/160925337709"
+    }
+   ]
   },
   {
    "run_id": 52041934588,
@@ -59,9 +102,37 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52041753782",
    "created_at": "2026-12-27T02:03:10Z",
-   "updated_at": "2026-12-27T02:05:15Z",
+   "updated_at": "2026-12-27T02:40:22Z",
    "actor": "coderfeli",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-27T02:21:05Z",
+     "completed_at": "2026-12-27T02:22:08Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52041753782/job/160918008107"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-27T02:40:22Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52041753782/job/160918008122"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-27T02:21:03Z",
+     "completed_at": "2026-12-27T02:49:09Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52041753782/job/160918008127"
+    }
+   ]
   },
   {
    "run_id": 51988823204,
@@ -332,9 +403,28 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526",
    "created_at": "2026-12-25T09:06:42Z",
-   "updated_at": "2026-12-27T02:10:38Z",
+   "updated_at": "2026-12-27T02:27:16Z",
    "actor": "Peter9606",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-27T02:27:15Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526/job/160920145669"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-27T02:27:09Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526/job/160920145729"
+    }
+   ]
   },
   {
    "run_id": 51753458472,
@@ -1876,21 +1966,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51260112422/job/158357891469"
     }
    ]
-  },
-  {
-   "run_id": 51235886795,
-   "pr": 1647,
-   "commit": "6a2a1cc5e275bb57ecda17839b7726c76ddefa5b",
-   "branch": "dependabot/github_actions/github-actions-a83bf3dd36",
-   "event": "pull_request",
-   "title": "Bump aws-actions/configure-aws-credentials from 6.3.2 to 6.3.3 in the github-actions group",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51235886795",
-   "created_at": "2026-12-23T03:15:34Z",
-   "updated_at": "2026-12-23T03:15:53Z",
-   "actor": "dependabot[bot]",
-   "jobs": []
   }
  ]
 }
