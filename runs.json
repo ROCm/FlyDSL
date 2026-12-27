@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-27T05:54:46Z",
+ "updated": "2026-12-27T06:04:02Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -190,11 +190,11 @@
    "branch": "main",
    "event": "push",
    "title": "[Dialect] Promote register memory across GPU control flow (#1672)",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52046623484",
    "created_at": "2026-12-27T02:49:08Z",
-   "updated_at": "2026-12-27T03:17:25Z",
+   "updated_at": "2026-12-27T06:02:43Z",
    "actor": "coderfeli",
    "jobs": [
     {
