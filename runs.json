@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-27T15:23:02Z",
+ "updated": "2026-12-27T18:24:59Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52151438236,
+   "pr": null,
+   "commit": "10dc25f74ce98515ff56fadf92e0c7e7f29daaec",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52151438236",
+   "created_at": "2026-12-27T18:19:51Z",
+   "updated_at": "2026-12-27T18:20:24Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 52106223668,
    "pr": 1687,
@@ -1637,21 +1652,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51374260344/job/158742109729"
     }
    ]
-  },
-  {
-   "run_id": 51369927422,
-   "pr": 1608,
-   "commit": "cba4e6115bea10782945baf6d54ce3f5c9d28ce7",
-   "branch": "low-level-tuning-machine-ops",
-   "event": "pull_request",
-   "title": "[DSL][LLT] Enable explicit AMDGPU instruction selection in FlyDSL",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51369927422",
-   "created_at": "2026-12-23T15:32:38Z",
-   "updated_at": "2026-12-23T15:32:56Z",
-   "actor": "Phil-amd",
-   "jobs": []
   }
  ]
 }
