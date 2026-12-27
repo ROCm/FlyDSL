@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-27T02:51:04Z",
+ "updated": "2026-12-27T03:09:05Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,7 +14,7 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52046623484",
    "created_at": "2026-12-27T02:49:08Z",
-   "updated_at": "2026-12-27T02:49:44Z",
+   "updated_at": "2026-12-27T02:50:39Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -399,29 +399,32 @@
    "branch": "fix/universal-copy-alignment",
    "event": "pull_request",
    "title": "[Bugfix][Dialect] Preserve alignment in UniversalCopy SSA lowering",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526",
    "created_at": "2026-12-25T09:06:42Z",
-   "updated_at": "2026-12-27T02:27:16Z",
+   "updated_at": "2026-12-27T03:07:32Z",
    "actor": "Peter9606",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-27T02:27:15Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526/job/160920145669"
+     "completed_at": "2026-12-27T02:50:37Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526/job/160920145669",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-27T02:27:09Z",
-     "completed_at": null,
+     "completed_at": "2026-12-27T02:56:20Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51760231526/job/160920145729"
     }
    ]
