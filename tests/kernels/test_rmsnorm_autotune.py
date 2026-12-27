@@ -234,3 +234,41 @@ def test_rmsnorm_weight_dtype_has_distinct_tuning_identity():
     rmsnorm_autotuned(x, g_fp32, out, x.shape[0])
     torch.cuda.synchronize()
     _assert_close(out, mixed_ref)
+
+
+def _transposed(t):
+    """The same (M, N) values, stored with stride 1 along M instead of along N."""
+    return t.t().contiguous().t()
+
+
+@pytest.mark.parametrize(
+    "change,message",
+    [
+        (lambda x, out: (_transposed(x), out), "contiguous rows"),
+        (lambda x, out: (x, _transposed(out)), "contiguous rows"),
+        (lambda x, out: (x, out.to(torch.float16)), "dtype mismatch"),
+    ],
+    ids=["transposed_input", "transposed_output", "output_dtype"],
+)
+def test_rmsnorm_autotuned_rejects_tensors_it_would_misread(change, message):
+    x, g, _ = _inputs(M=4, N=8)
+    x, out = change(x, torch.empty_like(x))
+    with pytest.raises(ValueError, match=message):
+        rmsnorm_autotuned(x, g, out, x.shape[0])
+
+
+@pytest.mark.parametrize("layout", ["padded_rows", "transposed_f32", "transposed_short_rows"])
+def test_rmsnorm_autotuned_still_accepts_other_strided_layouts(layout):
+    x, g, ref = _inputs(M=4, N=7 if layout == "transposed_short_rows" else 64)
+    if layout == "padded_rows":
+        padded = torch.full((4, 80), float("nan"), device="cuda", dtype=x.dtype)
+        padded[:, :64] = x
+        x = padded[:, :64]
+    else:
+        if layout == "transposed_f32":
+            x, g = x.float(), g.float()
+        x = _transposed(x)
+    out = torch.empty(x.shape, device="cuda", dtype=x.dtype)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+    _assert_close(out, ref)
