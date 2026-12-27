@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-27T03:26:42Z",
+ "updated": "2026-12-27T03:45:29Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -98,11 +98,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-27T03:18:16Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52046623484/job/160937081875"
+     "completed_at": "2026-12-27T03:43:13Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52046623484/job/160937081875",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -186,11 +189,11 @@
    "branch": "low-level-tuning-framework",
    "event": "pull_request",
    "title": "[DSL][LLT] Introduce a low-level tuning framework for FlyDSL",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52041753782",
    "created_at": "2026-12-27T02:03:10Z",
-   "updated_at": "2026-12-27T02:40:22Z",
+   "updated_at": "2026-12-27T03:43:27Z",
    "actor": "coderfeli",
    "jobs": [
     {
@@ -205,10 +208,10 @@
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-27T02:40:22Z",
-     "completed_at": null,
+     "completed_at": "2026-12-27T03:43:26Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/52041753782/job/160918008122"
     },
     {
