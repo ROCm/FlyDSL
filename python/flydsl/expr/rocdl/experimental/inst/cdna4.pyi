@@ -349,7 +349,7 @@ class _BUFFER_ATOMIC_PK_ADD_BF16(_core.Instruction):
         """Atomic fadd at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata BFloat16x2, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, vdata: _Value, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -378,7 +378,7 @@ class _DS_READ_B64_TR_B16(_core.CopyInstruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Transposing LDS read of 64 bits per lane in 16-bit elements.
         (addr !llvm.ptr<3> (lds)) -> Int16x4, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -393,7 +393,7 @@ class _DS_READ_B64_TR_B4(_core.CopyInstruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Transposing LDS read of 64 bits per lane in 4-bit elements.
         (addr !llvm.ptr<3> (lds)) -> Int32x2, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -408,7 +408,7 @@ class _DS_READ_B64_TR_B8(_core.CopyInstruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Transposing LDS read of 64 bits per lane in 8-bit elements.
         (addr !llvm.ptr<3> (lds)) -> Int32x2, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -423,7 +423,7 @@ class _DS_READ_B96_TR_B6(_core.CopyInstruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Transposing LDS read of 96 bits per lane in 6-bit elements.
         (addr !llvm.ptr<3> (lds)) -> Int32x3, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload

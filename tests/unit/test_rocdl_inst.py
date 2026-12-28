@@ -403,25 +403,36 @@ def test_legacy_buffer_offset_and_explicit_immediate(instruction_module):
     x = cdna3.BUFFER_LOAD_DWORD(rsrc=rsrc, offset=byte_offset)
     assert x.ir_value().owner.name == cdna3.BUFFER_LOAD_DWORD.op
     assert x.ir_value().owner.operands[1] == byte_offset
-    y = cdna3.BUFFER_LOAD_DWORD(rsrc, byte_offset, offset=12, force=True)
+    y = cdna3.BUFFER_LOAD_DWORD(rsrc, byte_offset, offset=12)
     call = y.ir_value().owner
+    assert call.attributes["intrin"].value == cdna3.BUFFER_LOAD_DWORD.mir_intrinsic
     assert call.operands[0] == byte_offset
     assert call.operands[3].owner.attributes["value"].value == 12
 
 
-def test_force_only_fields_rejected_before_reads(instruction_module):
+def test_force_only_fields_select_the_machine_form_for_one_call(instruction_module):
     fma = cdna3.V_FMA_F32
     assert "clamp" not in fma.signature(force=False).parameters
     assert "clamp" in fma.signature(force=True).parameters
     x = fx.make_rmem_tensor(1, fx.Float32)
     before = str(instruction_module)
-    with pytest.raises(TypeError, match="V_FMA_F32.*clamp.*force=True"):
-        fma(x, x, x, clamp=False)
+    with pytest.raises(ValueError, match="V_FMA_F32.*clamp"):
+        fma(x, x, x, clamp=2)
     assert str(instruction_module) == before
-    with ScheduleRegion(mode=ScheduleMode.Manual):
+    with ScheduleRegion(mode=ScheduleMode.Group) as region:
         value = fma(Mod.ABS(x), 1.0, x, clamp=1)
+        assert fma(value, 1.0, x).ir_value().owner.name == "llvm.intr.fma"
+    assert not region.requests
     call = value.ir_value().owner
+    assert call.attributes["intrin"].value == fma.mir_intrinsic
     assert [call.operands[i].owner.attributes["value"].value for i in (0, 2, 4, 6, 7)] == [2, 0, 0, 1, 0]
+
+
+def test_explicit_default_only_forces_instructions_that_require_it():
+    fma = cdna3.V_FMA_F32(1.0, 2.0, 3.0, clamp=0, force=False)
+    assert fma.ir_value().owner.attributes["intrin"].value == cdna3.V_FMA_F32.mir_intrinsic
+    dot = cdna3.V_DOT4_I32_I8(1, 2, 3, clamp=False)
+    assert dot.ir_value().owner.name == "rocdl.sdot4"
 
 
 def test_literal_is_an_encoding_choice(instruction_module):

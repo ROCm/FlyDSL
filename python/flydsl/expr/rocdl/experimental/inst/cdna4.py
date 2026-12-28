@@ -9,7 +9,7 @@ classes, inspect the operands in ``op.forms``. A source named ``vdst`` or
 ``sdst`` supplies the previous destination value.
 Passing ``out=`` writes to register tensors and returns ``None``.
 Use ``dtype=`` to select a result of the same width.
-Fields marked ``forced`` require forced selection. See ``cdna4.pyi`` for overloads
+Supplying a field marked ``forced`` selects the machine form. See ``cdna4.pyi`` for overloads
 and ``cdna4.Mod`` for source modifiers. Use ``help(V_ADD_F32)`` for an example.
 """
 

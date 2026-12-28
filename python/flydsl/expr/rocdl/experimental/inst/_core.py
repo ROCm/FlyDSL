@@ -688,8 +688,8 @@ class Instruction:
             lines.append(f"Use ``inst.Literal(value)`` on {sources}. Forced selection emits a trailing literal word.")
         for imm in self.imms:
             if imm.fixed is None:
-                limit = " (force=True only)" if imm.force_only else ""
-                lines.append(f"``{imm.name}``{limit} accepts {imm.text()}.")
+                selection = " (implies force=True)" if imm.force_only else ""
+                lines.append(f"``{imm.name}``{selection} accepts {imm.text()}.")
         lines.append(f"Returns {self._result_text()}.")
         if self.return_flags:
             lines.extend(self._return_docs())
@@ -763,10 +763,7 @@ class Instruction:
         for pos, old, new in self._aliases:
             if old in kwargs and pos >= len(args) and new not in kwargs:
                 kwargs[new] = kwargs.pop(old)
-        if not force:
-            for name in self._force_only:
-                if name in kwargs:
-                    raise TypeError(f"{self.__name__}: '{name}' requires force=True on the call or a manual region")
+        force = force or any(name in kwargs for name in self._force_only)
         signature = self.signature(force)
         try:
             bound = signature.bind(*args, force=force, **kwargs)

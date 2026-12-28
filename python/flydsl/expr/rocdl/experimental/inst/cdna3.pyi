@@ -49,7 +49,7 @@ class _BUFFER_ATOMIC_ADD_F32(_core.Instruction):
         """Atomic fadd at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Float32, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only).
+        offset accepts 0..4095 (implies force=True).
         vdata accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to vdata before the instruction."""
     @_overload
@@ -63,7 +63,7 @@ class _BUFFER_ATOMIC_ADD_F64(_core.Instruction):
         """Atomic fadd at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Float64, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only).
+        offset accepts 0..4095 (implies force=True).
         vdata accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to vdata before the instruction."""
     @_overload
@@ -77,7 +77,7 @@ class _BUFFER_ATOMIC_CMPSWAP(_core.Instruction):
         """Store src where memory equals cmp. Returns the previous value.
         (src Int32, cmp type of src, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of src
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, src: _Scalar, cmp: _Value, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -89,7 +89,7 @@ class _BUFFER_ATOMIC_CMPSWAP_X2(_core.Instruction):
         """Store src where memory equals cmp. Returns the previous value.
         (src Int64, cmp type of src, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of src
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, src: _Scalar, cmp: _Value, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -101,7 +101,7 @@ class _BUFFER_ATOMIC_MAX_F64(_core.Instruction):
         """Atomic fmax at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Float64, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only).
+        offset accepts 0..4095 (implies force=True).
         vdata accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to vdata before the instruction."""
     @_overload
@@ -115,7 +115,7 @@ class _BUFFER_ATOMIC_PK_ADD_F16(_core.Instruction):
         """Atomic fadd at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Float16x2, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, vdata: _Value, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -127,7 +127,7 @@ class _BUFFER_ATOMIC_SMAX(_core.Instruction):
         """Atomic smax at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Int32, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, vdata: _Scalar, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -139,7 +139,7 @@ class _BUFFER_ATOMIC_SMAX_X2(_core.Instruction):
         """Atomic smax at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Int64, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, vdata: _Scalar, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -151,7 +151,7 @@ class _BUFFER_ATOMIC_UMIN(_core.Instruction):
         """Atomic umin at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Uint32, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, vdata: _Scalar, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -163,7 +163,7 @@ class _BUFFER_ATOMIC_UMIN_X2(_core.Instruction):
         """Atomic umin at srsrc + vaddr + soffset + offset. Returns the previous memory value.
         (vdata Uint64, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> type of vdata
         aux accepts flags sc0=1, nt=2, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, vdata: _Scalar, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, aux: _Immediate | str = 0, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -175,7 +175,7 @@ class _BUFFER_LOAD_DWORD(_core.Instruction):
         """Load 4 bytes per lane from srsrc + vaddr + soffset + offset. Out-of-range lanes read 0.
         (srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> Int32, or dtype of the same width
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, dtype: type[_T], aux: _Immediate | str = 0, offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -191,7 +191,7 @@ class _BUFFER_LOAD_DWORDX2(_core.Instruction):
         """Load 8 bytes per lane from srsrc + vaddr + soffset + offset. Out-of-range lanes read 0.
         (srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> Int32x2, or dtype of the same width
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, dtype: type[_T], aux: _Immediate | str = 0, offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -207,7 +207,7 @@ class _BUFFER_LOAD_DWORDX3(_core.Instruction):
         """Load 12 bytes per lane from srsrc + vaddr + soffset + offset. Out-of-range lanes read 0.
         (srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> Int32x3, or dtype of the same width
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, dtype: type[_T], aux: _Immediate | str = 0, offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -223,7 +223,7 @@ class _BUFFER_LOAD_DWORDX4(_core.Instruction):
         """Load 16 bytes per lane from srsrc + vaddr + soffset + offset. Out-of-range lanes read 0.
         (srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> Int32x4, or dtype of the same width
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, dtype: type[_T], aux: _Immediate | str = 0, offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -248,7 +248,7 @@ class _BUFFER_LOAD_UBYTE(_core.Instruction):
         """Load 1 bytes per lane from srsrc + vaddr + soffset + offset. Out-of-range lanes read 0.
         (srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> Uint8, or dtype of the same width
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, dtype: type[_T], aux: _Immediate | str = 0, offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -273,7 +273,7 @@ class _BUFFER_LOAD_USHORT(_core.Instruction):
         """Load 2 bytes per lane from srsrc + vaddr + soffset + offset. Out-of-range lanes read 0.
         (srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> Uint16, or dtype of the same width
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
     @_overload
     def __call__(self, srsrc: _Address, vaddr: _Scalar, soffset: _Scalar = 0, *, dtype: type[_T], aux: _Immediate | str = 0, offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -297,7 +297,7 @@ class _BUFFER_STORE_BYTE(_core.Instruction):
         """Store vdata to srsrc + vaddr + soffset + offset. Out-of-range lanes are dropped.
         (vdata Int8, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> None
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
 
 BUFFER_STORE_BYTE: _BUFFER_STORE_BYTE
 
@@ -306,7 +306,7 @@ class _BUFFER_STORE_DWORD(_core.Instruction):
         """Store vdata to srsrc + vaddr + soffset + offset. Out-of-range lanes are dropped.
         (vdata Int32, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> None
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
 
 BUFFER_STORE_DWORD: _BUFFER_STORE_DWORD
 
@@ -315,7 +315,7 @@ class _BUFFER_STORE_DWORDX2(_core.Instruction):
         """Store vdata to srsrc + vaddr + soffset + offset. Out-of-range lanes are dropped.
         (vdata Int32x2, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> None
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
 
 BUFFER_STORE_DWORDX2: _BUFFER_STORE_DWORDX2
 
@@ -324,7 +324,7 @@ class _BUFFER_STORE_DWORDX3(_core.Instruction):
         """Store vdata to srsrc + vaddr + soffset + offset. Out-of-range lanes are dropped.
         (vdata Int32x3, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> None
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
 
 BUFFER_STORE_DWORDX3: _BUFFER_STORE_DWORDX3
 
@@ -333,7 +333,7 @@ class _BUFFER_STORE_DWORDX4(_core.Instruction):
         """Store vdata to srsrc + vaddr + soffset + offset. Out-of-range lanes are dropped.
         (vdata Int32x4, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> None
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
 
 BUFFER_STORE_DWORDX4: _BUFFER_STORE_DWORDX4
 
@@ -342,7 +342,7 @@ class _BUFFER_STORE_SHORT(_core.Instruction):
         """Store vdata to srsrc + vaddr + soffset + offset. Out-of-range lanes are dropped.
         (vdata Int16, srsrc !llvm.ptr<8> (buffer), vaddr Int32, soffset Int32) -> None
         aux accepts flags sc0=1, nt=2, swz=8, sc1=16.
-        offset accepts 0..4095 (force=True only)."""
+        offset accepts 0..4095 (implies force=True)."""
 
 BUFFER_STORE_SHORT: _BUFFER_STORE_SHORT
 
@@ -350,7 +350,7 @@ class _DS_ADD_F32(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fadd of data0 into LDS at addr.
         (data0 Float32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
 
@@ -360,7 +360,7 @@ class _DS_ADD_F64(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fadd of data0 into LDS at addr.
         (data0 Float64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
 
@@ -371,7 +371,7 @@ class _DS_ADD_RTN_F32(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fadd of data0 into LDS at addr. Returns the previous value.
         (data0 Float32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
     @_overload
@@ -384,7 +384,7 @@ class _DS_ADD_RTN_F64(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fadd of data0 into LDS at addr. Returns the previous value.
         (data0 Float64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
     @_overload
@@ -397,7 +397,7 @@ class _DS_ADD_RTN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic add of data0 into LDS at addr. Returns the previous value.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -408,7 +408,7 @@ class _DS_ADD_RTN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic add of data0 into LDS at addr. Returns the previous value.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -418,7 +418,7 @@ class _DS_ADD_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic add of data0 into LDS at addr.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_ADD_U32: _DS_ADD_U32
 
@@ -426,7 +426,7 @@ class _DS_ADD_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic add of data0 into LDS at addr.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_ADD_U64: _DS_ADD_U64
 
@@ -434,7 +434,7 @@ class _DS_AND_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic and of data0 into LDS at addr.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_AND_B32: _DS_AND_B32
 
@@ -442,7 +442,7 @@ class _DS_AND_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic and of data0 into LDS at addr.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_AND_B64: _DS_AND_B64
 
@@ -451,7 +451,7 @@ class _DS_AND_RTN_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic and of data0 into LDS at addr. Returns the previous value.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -462,7 +462,7 @@ class _DS_AND_RTN_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic and of data0 into LDS at addr. Returns the previous value.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -483,7 +483,7 @@ class _DS_CMPST_RTN_B32(_core.Instruction):
     def __call__(self, data1: _Scalar, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """In LDS at addr store data1 if memory equals data0. Returns the previous value.
         (data1 Int32, data0 type of data1, addr !llvm.ptr<3> (lds)) -> type of data1
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data1: _Scalar, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -494,7 +494,7 @@ class _DS_CMPST_RTN_B64(_core.Instruction):
     def __call__(self, data1: _Scalar, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """In LDS at addr store data1 if memory equals data0. Returns the previous value.
         (data1 Int64, data0 type of data1, addr !llvm.ptr<3> (lds)) -> type of data1
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data1: _Scalar, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -505,7 +505,7 @@ class _DS_DEC_RTN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic udec_wrap of data0 into LDS at addr. Returns the previous value.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -516,7 +516,7 @@ class _DS_DEC_RTN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic udec_wrap of data0 into LDS at addr. Returns the previous value.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -526,7 +526,7 @@ class _DS_DEC_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic udec_wrap of data0 into LDS at addr.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_DEC_U32: _DS_DEC_U32
 
@@ -534,7 +534,7 @@ class _DS_DEC_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic udec_wrap of data0 into LDS at addr.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_DEC_U64: _DS_DEC_U64
 
@@ -543,7 +543,7 @@ class _DS_INC_RTN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic uinc_wrap of data0 into LDS at addr. Returns the previous value.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -554,7 +554,7 @@ class _DS_INC_RTN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic uinc_wrap of data0 into LDS at addr. Returns the previous value.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -564,7 +564,7 @@ class _DS_INC_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic uinc_wrap of data0 into LDS at addr.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_INC_U32: _DS_INC_U32
 
@@ -572,7 +572,7 @@ class _DS_INC_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic uinc_wrap of data0 into LDS at addr.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_INC_U64: _DS_INC_U64
 
@@ -580,7 +580,7 @@ class _DS_MAX_F32(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fmax of data0 into LDS at addr.
         (data0 Float32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
 
@@ -590,7 +590,7 @@ class _DS_MAX_F64(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fmax of data0 into LDS at addr.
         (data0 Float64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
 
@@ -600,7 +600,7 @@ class _DS_MAX_I32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic max of data0 into LDS at addr.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MAX_I32: _DS_MAX_I32
 
@@ -608,7 +608,7 @@ class _DS_MAX_I64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic max of data0 into LDS at addr.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MAX_I64: _DS_MAX_I64
 
@@ -617,7 +617,7 @@ class _DS_MAX_RTN_F32(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fmax of data0 into LDS at addr. Returns the previous value.
         (data0 Float32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
     @_overload
@@ -630,7 +630,7 @@ class _DS_MAX_RTN_F64(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fmax of data0 into LDS at addr. Returns the previous value.
         (data0 Float64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
     @_overload
@@ -643,7 +643,7 @@ class _DS_MAX_RTN_I32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic max of data0 into LDS at addr. Returns the previous value.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -654,7 +654,7 @@ class _DS_MAX_RTN_I64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic max of data0 into LDS at addr. Returns the previous value.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -665,7 +665,7 @@ class _DS_MAX_RTN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic umax of data0 into LDS at addr. Returns the previous value.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -676,7 +676,7 @@ class _DS_MAX_RTN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic umax of data0 into LDS at addr. Returns the previous value.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -686,7 +686,7 @@ class _DS_MAX_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic umax of data0 into LDS at addr.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MAX_U32: _DS_MAX_U32
 
@@ -694,7 +694,7 @@ class _DS_MAX_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic umax of data0 into LDS at addr.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MAX_U64: _DS_MAX_U64
 
@@ -702,7 +702,7 @@ class _DS_MIN_F32(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fmin of data0 into LDS at addr.
         (data0 Float32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
 
@@ -712,7 +712,7 @@ class _DS_MIN_F64(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fmin of data0 into LDS at addr.
         (data0 Float64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
 
@@ -722,7 +722,7 @@ class _DS_MIN_I32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic min of data0 into LDS at addr.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MIN_I32: _DS_MIN_I32
 
@@ -730,7 +730,7 @@ class _DS_MIN_I64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic min of data0 into LDS at addr.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MIN_I64: _DS_MIN_I64
 
@@ -739,7 +739,7 @@ class _DS_MIN_RTN_F32(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fmin of data0 into LDS at addr. Returns the previous value.
         (data0 Float32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
     @_overload
@@ -752,7 +752,7 @@ class _DS_MIN_RTN_F64(_core.Instruction):
     def __call__(self, data0: _Scalar | _operands.SourceModifier, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fmin of data0 into LDS at addr. Returns the previous value.
         (data0 Float64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only).
+        offset accepts 0..65535 (implies force=True).
         data0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         Forced selection warns and applies the modifier to data0 before the instruction."""
     @_overload
@@ -765,7 +765,7 @@ class _DS_MIN_RTN_I32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic min of data0 into LDS at addr. Returns the previous value.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -776,7 +776,7 @@ class _DS_MIN_RTN_I64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic min of data0 into LDS at addr. Returns the previous value.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -787,7 +787,7 @@ class _DS_MIN_RTN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic umin of data0 into LDS at addr. Returns the previous value.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -798,7 +798,7 @@ class _DS_MIN_RTN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic umin of data0 into LDS at addr. Returns the previous value.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -808,7 +808,7 @@ class _DS_MIN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic umin of data0 into LDS at addr.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MIN_U32: _DS_MIN_U32
 
@@ -816,7 +816,7 @@ class _DS_MIN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic umin of data0 into LDS at addr.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_MIN_U64: _DS_MIN_U64
 
@@ -824,7 +824,7 @@ class _DS_OR_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic or of data0 into LDS at addr.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_OR_B32: _DS_OR_B32
 
@@ -832,7 +832,7 @@ class _DS_OR_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic or of data0 into LDS at addr.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_OR_B64: _DS_OR_B64
 
@@ -841,7 +841,7 @@ class _DS_OR_RTN_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic or of data0 into LDS at addr. Returns the previous value.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -852,7 +852,7 @@ class _DS_OR_RTN_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic or of data0 into LDS at addr. Returns the previous value.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -872,7 +872,7 @@ class _DS_PK_ADD_BF16(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fadd of data0 into LDS at addr.
         (data0 BFloat16x2, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_PK_ADD_BF16: _DS_PK_ADD_BF16
 
@@ -880,7 +880,7 @@ class _DS_PK_ADD_F16(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic fadd of data0 into LDS at addr.
         (data0 Float16x2, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_PK_ADD_F16: _DS_PK_ADD_F16
 
@@ -889,7 +889,7 @@ class _DS_PK_ADD_RTN_BF16(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fadd of data0 into LDS at addr. Returns the previous value.
         (data0 BFloat16x2, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -900,7 +900,7 @@ class _DS_PK_ADD_RTN_F16(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic fadd of data0 into LDS at addr. Returns the previous value.
         (data0 Float16x2, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -911,7 +911,7 @@ class _DS_READ_B128(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Load 16 bytes per lane from LDS at addr.
         (addr !llvm.ptr<3> (lds)) -> Int32x4, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -926,7 +926,7 @@ class _DS_READ_B32(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Load 4 bytes per lane from LDS at addr.
         (addr !llvm.ptr<3> (lds)) -> Int32, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -941,7 +941,7 @@ class _DS_READ_B64(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Load 8 bytes per lane from LDS at addr.
         (addr !llvm.ptr<3> (lds)) -> Int32x2, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -956,7 +956,7 @@ class _DS_READ_B96(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Load 12 bytes per lane from LDS at addr.
         (addr !llvm.ptr<3> (lds)) -> Int32x3, or dtype of the same width
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -971,7 +971,7 @@ class _DS_READ_I16(_core.Instruction):
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Load 2 bytes per lane from LDS at addr, extended to 32 bits.
         (addr !llvm.ptr<3> (lds)) -> Int32
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -982,7 +982,7 @@ class _DS_READ_I8(_core.Instruction):
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Load 1 bytes per lane from LDS at addr, extended to 32 bits.
         (addr !llvm.ptr<3> (lds)) -> Int32
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -993,7 +993,7 @@ class _DS_READ_U16(_core.Instruction):
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Uint32:
         """Load 2 bytes per lane from LDS at addr, extended to 32 bits.
         (addr !llvm.ptr<3> (lds)) -> Uint32
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1004,7 +1004,7 @@ class _DS_READ_U8(_core.Instruction):
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Uint32:
         """Load 1 bytes per lane from LDS at addr, extended to 32 bits.
         (addr !llvm.ptr<3> (lds)) -> Uint32
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1015,7 +1015,7 @@ class _DS_SUB_RTN_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic sub of data0 into LDS at addr. Returns the previous value.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1026,7 +1026,7 @@ class _DS_SUB_RTN_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic sub of data0 into LDS at addr. Returns the previous value.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1036,7 +1036,7 @@ class _DS_SUB_U32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic sub of data0 into LDS at addr.
         (data0 Uint32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_SUB_U32: _DS_SUB_U32
 
@@ -1044,7 +1044,7 @@ class _DS_SUB_U64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic sub of data0 into LDS at addr.
         (data0 Uint64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_SUB_U64: _DS_SUB_U64
 
@@ -1063,7 +1063,7 @@ class _DS_WRITE_B128(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 16 bytes per lane (data0) to LDS at addr.
         (data0 Int32x4, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_WRITE_B128: _DS_WRITE_B128
 
@@ -1071,7 +1071,7 @@ class _DS_WRITE_B16(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 2 bytes per lane (data0) to LDS at addr.
         (data0 Int16, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_WRITE_B16: _DS_WRITE_B16
 
@@ -1079,7 +1079,7 @@ class _DS_WRITE_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 4 bytes per lane (data0) to LDS at addr.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_WRITE_B32: _DS_WRITE_B32
 
@@ -1087,7 +1087,7 @@ class _DS_WRITE_B64(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 8 bytes per lane (data0) to LDS at addr.
         (data0 Int32x2, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_WRITE_B64: _DS_WRITE_B64
 
@@ -1095,7 +1095,7 @@ class _DS_WRITE_B8(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 1 bytes per lane (data0) to LDS at addr.
         (data0 Int8, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_WRITE_B8: _DS_WRITE_B8
 
@@ -1103,7 +1103,7 @@ class _DS_WRITE_B96(_core.Instruction):
     def __call__(self, data0: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 12 bytes per lane (data0) to LDS at addr.
         (data0 Int32x3, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_WRITE_B96: _DS_WRITE_B96
 
@@ -1112,7 +1112,7 @@ class _DS_WRXCHG_RTN_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic xchg of data0 into LDS at addr. Returns the previous value.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1123,7 +1123,7 @@ class _DS_WRXCHG_RTN_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic xchg of data0 into LDS at addr. Returns the previous value.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1133,7 +1133,7 @@ class _DS_XOR_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic xor of data0 into LDS at addr.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_XOR_B32: _DS_XOR_B32
 
@@ -1141,7 +1141,7 @@ class _DS_XOR_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Atomic xor of data0 into LDS at addr.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> None
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
 
 DS_XOR_B64: _DS_XOR_B64
 
@@ -1150,7 +1150,7 @@ class _DS_XOR_RTN_B32(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic xor of data0 into LDS at addr. Returns the previous value.
         (data0 Int32, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1161,7 +1161,7 @@ class _DS_XOR_RTN_B64(_core.Instruction):
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Numeric | _types.Vector:
         """Atomic xor of data0 into LDS at addr. Returns the previous value.
         (data0 Int64, addr !llvm.ptr<3> (lds)) -> type of data0
-        offset accepts 0..65535 (force=True only)."""
+        offset accepts 0..65535 (implies force=True)."""
     @_overload
     def __call__(self, data0: _Scalar, addr: _Address, *, offset: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -1172,7 +1172,7 @@ class _GLOBAL_LOAD_DWORD(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Load 4 bytes at a global pointer aligned to 4 bytes. In normal mode a wave-uniform address can select a scalar load.
         (addr !llvm.ptr<1> (global)) -> Int32, or dtype of the same width
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1187,7 +1187,7 @@ class _GLOBAL_LOAD_DWORDX2(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Load 8 bytes at a global pointer aligned to 4 bytes. In normal mode a wave-uniform address can select a scalar load.
         (addr !llvm.ptr<1> (global)) -> Int32x2, or dtype of the same width
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1202,7 +1202,7 @@ class _GLOBAL_LOAD_DWORDX3(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Load 12 bytes at a global pointer aligned to 4 bytes. In normal mode a wave-uniform address can select a scalar load.
         (addr !llvm.ptr<1> (global)) -> Int32x3, or dtype of the same width
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1217,7 +1217,7 @@ class _GLOBAL_LOAD_DWORDX4(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Load 16 bytes at a global pointer aligned to 4 bytes. In normal mode a wave-uniform address can select a scalar load.
         (addr !llvm.ptr<1> (global)) -> Int32x4, or dtype of the same width
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1259,7 +1259,7 @@ class _GLOBAL_LOAD_UBYTE(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Uint8:
         """Load 1 bytes at a global pointer aligned to 1 bytes. In normal mode a wave-uniform address can select a scalar load.
         (addr !llvm.ptr<1> (global)) -> Uint8, or dtype of the same width
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1274,7 +1274,7 @@ class _GLOBAL_LOAD_USHORT(_core.Instruction):
     def __call__(self, addr: _Address, *, dtype: None = None, offset: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Uint16:
         """Load 2 bytes at a global pointer aligned to 2 bytes. In normal mode a wave-uniform address can select a scalar load.
         (addr !llvm.ptr<1> (global)) -> Uint16, or dtype of the same width
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
     @_overload
     def __call__(self, addr: _Address, *, dtype: type[_T], offset: _Immediate = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1288,7 +1288,7 @@ class _GLOBAL_STORE_BYTE(_core.Instruction):
     def __call__(self, data: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 1 bytes at a global pointer aligned to 1 bytes.
         (data Uint8, addr !llvm.ptr<1> (global)) -> None
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
 
 GLOBAL_STORE_BYTE: _GLOBAL_STORE_BYTE
 
@@ -1296,7 +1296,7 @@ class _GLOBAL_STORE_DWORD(_core.Instruction):
     def __call__(self, data: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 4 bytes at a global pointer aligned to 4 bytes.
         (data Int32, addr !llvm.ptr<1> (global)) -> None
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
 
 GLOBAL_STORE_DWORD: _GLOBAL_STORE_DWORD
 
@@ -1304,7 +1304,7 @@ class _GLOBAL_STORE_DWORDX2(_core.Instruction):
     def __call__(self, data: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 8 bytes at a global pointer aligned to 4 bytes.
         (data Int32x2, addr !llvm.ptr<1> (global)) -> None
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
 
 GLOBAL_STORE_DWORDX2: _GLOBAL_STORE_DWORDX2
 
@@ -1312,7 +1312,7 @@ class _GLOBAL_STORE_DWORDX3(_core.Instruction):
     def __call__(self, data: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 12 bytes at a global pointer aligned to 4 bytes.
         (data Int32x3, addr !llvm.ptr<1> (global)) -> None
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
 
 GLOBAL_STORE_DWORDX3: _GLOBAL_STORE_DWORDX3
 
@@ -1320,7 +1320,7 @@ class _GLOBAL_STORE_DWORDX4(_core.Instruction):
     def __call__(self, data: _Value, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 16 bytes at a global pointer aligned to 4 bytes.
         (data Int32x4, addr !llvm.ptr<1> (global)) -> None
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
 
 GLOBAL_STORE_DWORDX4: _GLOBAL_STORE_DWORDX4
 
@@ -1328,7 +1328,7 @@ class _GLOBAL_STORE_SHORT(_core.Instruction):
     def __call__(self, data: _Scalar, addr: _Address, *, offset: _Immediate = 0, force: bool = False) -> None:
         """Store 2 bytes at a global pointer aligned to 2 bytes.
         (data Uint16, addr !llvm.ptr<1> (global)) -> None
-        offset accepts -4096..4095 (force=True only)."""
+        offset accepts -4096..4095 (implies force=True)."""
 
 GLOBAL_STORE_SHORT: _GLOBAL_STORE_SHORT
 
@@ -1818,7 +1818,7 @@ class _V_ADD_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_ADD_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -1831,7 +1831,7 @@ class _V_ADD_F64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float64:
         """Compute floating-point addition per lane.
         (src0 Float64, src1 Float64) -> Float64
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -1844,7 +1844,7 @@ class _V_ADD_F64_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float64:
         """Select V_ADD_F64_e64 in every scheduling mode.
         (src0 Float64, src1 Float64) -> Float64
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -1879,7 +1879,7 @@ class _V_ADD_U32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar, src1: _Scalar, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Uint32:
         """Select V_ADD_U32_e64 in every scheduling mode.
         (src0 Int32, src1 Int32) -> Uint32
-        clamp accepts 0..1 (force=True only)."""
+        clamp accepts 0..1 (implies force=True)."""
     @_overload
     def __call__(self, src0: _Scalar, src1: _Scalar, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -2342,7 +2342,7 @@ class _V_EXP_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_EXP_F32_e64 in every scheduling mode.
         (src0 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
@@ -2388,7 +2388,7 @@ class _V_FMA_F16(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float16:
         """Compute llvm.intr.fma per lane.
         (src0 Float16, src1 Float16, src2 Float16) -> Float16
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2402,8 +2402,8 @@ class _V_FMA_F16_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, op_sel: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Select V_FMA_F16_gfx9_e64 in every scheduling mode.
         (src0 Int32, src1 Int32, src2 Int32) -> Int32
-        clamp accepts 0..1 (force=True only).
-        op_sel accepts 0..15 (force=True only).
+        clamp accepts 0..1 (implies force=True).
+        op_sel accepts 0..15 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2417,7 +2417,7 @@ class _V_FMA_F32(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Compute llvm.intr.fma per lane.
         (src0 Float32, src1 Float32, src2 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2431,7 +2431,7 @@ class _V_FMA_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_FMA_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32, src2 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2445,7 +2445,7 @@ class _V_FMA_F64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float64:
         """Compute llvm.intr.fma per lane.
         (src0 Float64, src1 Float64, src2 Float64) -> Float64
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2459,7 +2459,7 @@ class _V_FMA_F64_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float64:
         """Select V_FMA_F64_e64 in every scheduling mode.
         (src0 Float64, src1 Float64, src2 Float64) -> Float64
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2498,7 +2498,7 @@ class _V_LOG_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_LOG_F32_e64 in every scheduling mode.
         (src0 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
@@ -2554,7 +2554,7 @@ class _V_MAX3_F32(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Compute llvm.maxnum per lane.
         (src0 Float32, src1 Float32, src2 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2568,7 +2568,7 @@ class _V_MAX3_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, src2: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_MAX3_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32, src2 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src2 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
@@ -2610,7 +2610,7 @@ class _V_MAX_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_MAX_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -3239,7 +3239,7 @@ class _V_MIN_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_MIN_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -3354,7 +3354,7 @@ class _V_MUL_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_MUL_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -3367,7 +3367,7 @@ class _V_MUL_F64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float64:
         """Compute floating-point multiplication per lane.
         (src0 Float64, src1 Float64) -> Float64
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -3380,7 +3380,7 @@ class _V_MUL_F64_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float64:
         """Select V_MUL_F64_e64 in every scheduling mode.
         (src0 Float64, src1 Float64) -> Float64
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -3516,7 +3516,7 @@ class _V_RCP_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_RCP_F32_e64 in every scheduling mode.
         (src0 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
@@ -3586,7 +3586,7 @@ class _V_RSQ_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_RSQ_F32_e64 in every scheduling mode.
         (src0 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
@@ -3833,7 +3833,7 @@ class _V_SQRT_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_SQRT_F32_e64 in every scheduling mode.
         (src0 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
     def __call__(self, src0: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
@@ -3895,7 +3895,7 @@ class _V_SUB_F32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar | _operands.SourceModifier, src1: _Scalar | _operands.SourceModifier, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Float32:
         """Select V_SUB_F32_e64 in every scheduling mode.
         (src0 Float32, src1 Float32) -> Float32
-        clamp accepts 0..1 (force=True only).
+        clamp accepts 0..1 (implies force=True).
         src0 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS.
         src1 accepts Mod.ABS, Mod.NEG, Mod.NEG_ABS."""
     @_overload
@@ -3908,7 +3908,7 @@ class _V_SUB_I32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar, src1: _Scalar, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Select V_SUB_I32_e64 in every scheduling mode.
         (src0 Int32, src1 Int32) -> Int32
-        clamp accepts 0..1 (force=True only)."""
+        clamp accepts 0..1 (implies force=True)."""
     @_overload
     def __call__(self, src0: _Scalar, src1: _Scalar, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
@@ -3941,7 +3941,7 @@ class _V_SUB_U32_e64(_core.Instruction):
     def __call__(self, src0: _Scalar, src1: _Scalar, *, clamp: _Immediate = 0, out: None = None, force: bool = False) -> _numeric.Uint32:
         """Select V_SUB_U32_e64 in every scheduling mode.
         (src0 Int32, src1 Int32) -> Uint32
-        clamp accepts 0..1 (force=True only)."""
+        clamp accepts 0..1 (implies force=True)."""
     @_overload
     def __call__(self, src0: _Scalar, src1: _Scalar, *, clamp: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 

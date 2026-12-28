@@ -54,6 +54,12 @@ Regions cannot nest. Passing `force=True` to an individual instruction selects i
 implementation under the current schedule. In `Manual`, even calls that pass `force=False`
 inherit the region's machine selection.
 
+Supplying a keyword supported only by the machine form also selects that form for the
+current call, even with `force=False`. For example, `cdna3.V_FMA_F32(a, b, c, clamp=1)`
+selects the machine FMA. Passing `clamp=0` also requests machine selection. Omitting
+`clamp` leaves selection to the call and region settings. On `cdna3.V_DOT4_I32_I8`,
+both implementations support `clamp`, so passing it leaves selection unchanged.
+
 `Manual` records requests automatically. Read `region.requests` after the block. `Auto` and
 `Group` leave the list empty. When a `Manual` region consists of one multi-block
 `scf.execute_region`, the scheduler requests the MLIR block order and keeps the MIR
