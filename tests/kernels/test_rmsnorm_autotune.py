@@ -272,3 +272,17 @@ def test_rmsnorm_autotuned_still_accepts_other_strided_layouts(layout):
     rmsnorm_autotuned(x, g, out, x.shape[0])
     torch.cuda.synchronize()
     _assert_close(out, ref)
+
+
+@pytest.mark.parametrize(
+    "in_dtype,out_dtype,N",
+    [(torch.float32, torch.bfloat16, 64), (torch.bfloat16, torch.float16, 7)],
+    ids=["f32_input", "short_rows"],
+)
+def test_rmsnorm_autotuned_converts_the_output_dtype(in_dtype, out_dtype, N):
+    x, g, _ = _inputs(M=4, N=N)
+    x, g = x.to(in_dtype), g.to(in_dtype)
+    out = torch.empty(x.shape, device="cuda", dtype=out_dtype)
+    rmsnorm_autotuned(x, g, out, x.shape[0])
+    torch.cuda.synchronize()
+    _assert_close(out, _reference(x, g))

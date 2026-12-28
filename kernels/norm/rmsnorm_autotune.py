@@ -64,10 +64,11 @@ def rmsnorm_autotuned(
     if dtype_str is not None and dtype_str != input_dtype_str:
         raise ValueError(f"dtype_str={dtype_str!r} does not match input dtype {input_dtype_str!r}")
     dtype_str = input_dtype_str
-    if input_t.dtype != output.dtype:
+    # The f16/bf16 path copies VEC_WIDTH adjacent elements at once: no dtype conversion, no stride inside the row.
+    copies_vectors = dtype_str != "f32" and input_t.shape[-1] >= VEC_WIDTH
+    if copies_vectors and input_t.dtype != output.dtype:
         raise ValueError(f"dtype mismatch: input {input_t.dtype} vs output {output.dtype}")
-    # The f16/bf16 path copies VEC_WIDTH adjacent elements at once and ignores a stride inside the row.
-    if dtype_str != "f32" and input_t.shape[-1] >= VEC_WIDTH and (input_t.stride(-1) != 1 or output.stride(-1) != 1):
+    if copies_vectors and (input_t.stride(-1) != 1 or output.stride(-1) != 1):
         raise ValueError(
             f"rmsnorm_autotuned requires contiguous rows for {dtype_str}, "
             f"got strides {tuple(input_t.stride())} for input and {tuple(output.stride())} for output"
