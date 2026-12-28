@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-28T15:45:56Z",
+ "updated": "2026-12-28T18:25:41Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52357075009,
+   "pr": null,
+   "commit": "4d23c56544678dc738ce1162580aaf61f11e512a",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52357075009",
+   "created_at": "2026-12-28T18:21:48Z",
+   "updated_at": "2026-12-28T18:22:27Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 52323996330,
    "pr": 1687,
@@ -1579,21 +1594,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488048492",
    "created_at": "2026-12-24T02:04:08Z",
    "updated_at": "2026-12-24T02:06:19Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 51487671181,
-   "pr": null,
-   "commit": "9cae576a199df6992b20903d14e980ae6a3e9879",
-   "branch": "main",
-   "event": "push",
-   "title": "[DSL] Add Tensor.ref and Tensor.view for zero-copy tensor views (#1648)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51487671181",
-   "created_at": "2026-12-24T02:01:38Z",
-   "updated_at": "2026-12-24T02:04:14Z",
    "actor": "coderfeli",
    "jobs": []
   }
