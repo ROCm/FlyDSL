@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-28T09:30:31Z",
+ "updated": "2026-12-28T11:16:54Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52276741827,
+   "pr": 1673,
+   "commit": "f5cec2940e7bc9534de51628894375becf06b954",
+   "branch": "fix/universal-copy-alignment",
+   "event": "pull_request",
+   "title": "[Bugfix][Dialect] Preserve alignment in UniversalCopy SSA lowering",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52276741827",
+   "created_at": "2026-12-28T10:33:26Z",
+   "updated_at": "2026-12-28T10:33:26Z",
+   "actor": "Peter9606",
+   "jobs": []
+  },
   {
    "run_id": 52253021060,
    "pr": 1689,
@@ -11,20 +26,32 @@
    "event": "pull_request",
    "title": "[DSL] Unify instruction scheduling modes in ScheduleRegion",
    "status": "completed",
-   "conclusion": "cancelled",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060",
    "created_at": "2026-12-28T08:03:12Z",
-   "updated_at": "2026-12-28T09:28:55Z",
+   "updated_at": "2026-12-28T11:14:30Z",
    "actor": "Phil-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
      "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-28T08:26:59Z",
-     "completed_at": "2026-12-28T08:28:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113784"
+     "conclusion": "success",
+     "started_at": "2026-12-28T09:30:01Z",
+     "completed_at": "2026-12-28T09:54:09Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161632609076"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T10:48:23Z",
+     "completed_at": "2026-12-28T11:14:29Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161632609178",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-navi-2",
@@ -33,16 +60,7 @@
      "conclusion": "success",
      "started_at": "2026-12-28T08:26:53Z",
      "completed_at": "2026-12-28T08:39:26Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113892"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "cancelled",
-     "started_at": "2026-12-28T08:26:39Z",
-     "completed_at": "2026-12-28T09:28:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113963"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161632610480"
     }
    ]
   },
@@ -922,7 +940,7 @@
   },
   {
    "run_id": 51760231526,
-   "pr": 1673,
+   "pr": null,
    "commit": "0ea24b1ac1a2cbf434377b50541f60817623cfc0",
    "branch": "fix/universal-copy-alignment",
    "event": "pull_request",
@@ -1663,43 +1681,6 @@
      "started_at": "2026-12-24T17:58:40Z",
      "completed_at": "2026-12-24T18:27:47Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433809445/job/159547321804"
-    }
-   ]
-  },
-  {
-   "run_id": 51433796658,
-   "pr": 1659,
-   "commit": "4e8aa100a744c40db2da0fd1313fe39239251cda",
-   "branch": "fix-fp8-gemm-8wave-b0-refill",
-   "event": "pull_request",
-   "title": "[Bugfix] Retire LDS reads before the fp8_gemm_8wave B0 refill barrier",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658",
-   "created_at": "2026-12-23T20:43:35Z",
-   "updated_at": "2026-12-24T16:50:03Z",
-   "actor": "francois141",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T15:57:51Z",
-     "completed_at": "2026-12-24T16:50:02Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658/job/159540452209"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T15:45:38Z",
-     "completed_at": "2026-12-24T16:09:34Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658/job/159540452213",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
