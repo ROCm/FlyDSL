@@ -16,6 +16,33 @@
 
 namespace mlir::fly_rocdl {
 
+/// Scales an integer offset `off` by the rational factor `num / den` (reduced by gcd),
+/// widening to i64 when both multiplier and divisor remain > 1 to avoid intermediate overflow.
+inline Value scaleRationalOffset(OpBuilder &b, Location loc, Value off, int64_t num, int64_t den,
+                                 bool isSigned = false, bool preserveWidth = true) {
+  assert(num > 0 && den > 0 && "scaleRationalOffset expects positive rational factor");
+  int64_t common = std::gcd(num, den);
+  int64_t mul = num / common;
+  int64_t div = den / common;
+  Type offsetType = off.getType();
+  // A fractional scale such as 6/8 can overflow i32 before the division.
+  bool widen = mul != 1 && div != 1 && offsetType.getIntOrFloatBitWidth() < 64;
+  if (widen)
+    off = isSigned ? Value(arith::ExtSIOp::create(b, loc, b.getI64Type(), off))
+                   : Value(arith::ExtUIOp::create(b, loc, b.getI64Type(), off));
+  auto constant = [&](int64_t value) {
+    return arith::ConstantIntOp::create(b, loc, off.getType(), value);
+  };
+  if (mul != 1)
+    off = arith::MulIOp::create(b, loc, off, constant(mul));
+  if (div != 1)
+    off = isSigned ? Value(arith::DivSIOp::create(b, loc, off, constant(div)))
+                   : Value(arith::DivUIOp::create(b, loc, off, constant(div)));
+  if (widen && preserveWidth)
+    off = arith::TruncIOp::create(b, loc, offsetType, off);
+  return off;
+}
+
 class BufferFatPtr {
   static constexpr unsigned kRsrcAddrSpace = 8;   // BufferDesc
   static constexpr unsigned kOffsetBitWidth = 32; // constrained by BufferCopy instruction
@@ -55,26 +82,20 @@ public:
     return LLVM::ExtractValueOp::create(b, loc, fatPtr, ArrayRef<int64_t>{1});
   }
 
-  Value offsetInUnits(OpBuilder &b, Location loc, int64_t unitBits) const {
-    int64_t elemBits = ptrTy.getRef().storageElementBitWidth();
-    int64_t common = std::gcd(elemBits, unitBits);
-    int64_t mul = elemBits / common, div = unitBits / common;
-    Value off = valOffset(b, loc);
-    Type offsetType = off.getType();
-    // A fractional scale such as 6/8 can overflow i32 before the division.
-    bool widen = mul != 1 && div != 1;
-    if (widen)
-      off = arith::ExtUIOp::create(b, loc, b.getI64Type(), off);
-    auto constant = [&](int64_t value) {
-      return arith::ConstantIntOp::create(b, loc, off.getType(), value);
-    };
-    if (mul != 1)
-      off = arith::MulIOp::create(b, loc, off, constant(mul));
-    if (div != 1)
-      off = arith::DivUIOp::create(b, loc, off, constant(div));
-    if (widen)
-      off = arith::TruncIOp::create(b, loc, offsetType, off);
-    return off;
+  Value offsetInUnits(OpBuilder &b, Location loc, int64_t unitBits,
+                      int64_t unitSparsity = 1) const {
+    auto ref = ptrTy.getRef();
+    int64_t elemBits = ref.storageElementBitWidth();
+    int64_t elemSparsity = ref.sparsity();
+    return scaleRationalOffset(b, loc, valOffset(b, loc), elemBits * unitSparsity,
+                               unitBits * elemSparsity);
+  }
+
+  /// Scales a logical-element offset `elemOff` (e.g., buffer soffset) to bytes.
+  Value elemOffsetToBytes(OpBuilder &b, Location loc, Value elemOff) const {
+    auto ref = ptrTy.getRef();
+    return scaleRationalOffset(b, loc, elemOff, ref.storageElementBitWidth(),
+                               int64_t{8} * ref.sparsity());
   }
 
   Value swizzleByteOffset(OpBuilder &b, Location loc) const {

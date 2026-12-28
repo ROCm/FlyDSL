@@ -54,6 +54,7 @@ The Fly dialect defines several custom MLIR types for layout algebra:
 | `!fly.int_tuple` | `!fly.int_tuple<(8, 16)>` | Integer tuple — can be nested |
 | `!fly.layout` | `!fly.layout<(8, 16):(1, 8)>` | Layout = (Shape, Stride) pair |
 | `!fly.pointer` | `!fly.pointer<f16>` | Typed pointer |
+| `!fly.sparse_elem` | `!fly.sparse_elem<2, f16>` | Sparse element type (logical elements per physical element) |
 | `!fly.memref` | `!fly.memref<...>` | Memory reference with layout |
 | `!fly.swizzle` | `!fly.swizzle<...>` | Swizzle descriptor |
 | `!fly.copy_atom` | `!fly.copy_atom_universal_copy<...>` | Copy atom type |

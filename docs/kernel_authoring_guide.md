@@ -427,6 +427,27 @@ When a callback is present, the callback receives the original atom with its run
 tuple of integer tile indices `(m, n, k)`, and returns the atom for that tile. Rank-2 operands use
 `k=0`; rank-1 calls use `(0, 0, 0)`.
 
+**2:4 structured-sparse SWMMAC (gfx1250)** — `rocdl.SWMMAC(m, n, k, elem_ty_ab,
+elem_ty_acc=None, *, elem_ty_b=None, sign_a=None, sign_b=None, clamp=False,
+reuse_a=False, reuse_b=False)` builds `MmaOpGFX1250_SWMMACType` (`V_SWMMAC_*`)
+on `gfx1250`: `16x16x64` f16/bf16 accumulating to f32 or f16/bf16 (32-bit
+selector per lane), and `16x16x128` OCP fp8/bf8 accumulating to f32 or f16 plus
+`16x16x128` iu8 accumulating to signed i32 (64-bit selector per lane; `sign_a`
+and `sign_b` infer signedness from `fx.Int8` / `fx.Uint8` when `None`). Operand
+A uses interleaved `fx.SparseElem(2, elem_ty_ab)` (`make_fragment_A` /
+`make_tiled_copy_A`), while metadata E uses contiguous half-wave
+`fx.SparseElem(8, fx.Int8)` (`make_fragment_E` / `make_tiled_copy_E`); pass
+`[frag_A, frag_E]` to `fx.gemm`.
+
+```python
+mma = fx.make_mma_atom(rocdl.SWMMAC(16, 16, 64, fx.Float16, fx.Float32))
+tiled_mma = fx.make_tiled_mma(mma, fx.make_layout((1, 1, 1), (0, 0, 0)))
+thr_mma = tiled_mma.thr_slice(tid)
+frag_A = thr_mma.make_fragment_A(bA)
+frag_E = thr_mma.make_fragment_E(bE)
+fx.gemm(tiled_mma, frag_C, [frag_A, frag_E], frag_B, frag_C)
+```
+
 **TDM tiled copy atom (preferred)** — build the atom over the **whole** global
 tensor with `rocdl.cdna5.make_tiled_tdm_atom`; it returns the atom plus a
 coordinate tensor. `fx.zipped_divide` picks this block's tile and
