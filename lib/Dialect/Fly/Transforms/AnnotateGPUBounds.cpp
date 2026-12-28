@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 FlyDSL Project Contributors
 //
-// Annotate gpu.thread_id, gpu.block_dim, gpu.block_id, and gpu.grid_dim ops with the
-// `upper_bound` implied by the launch limits of the gpu.module targets
-// (GPUTargetInfoAttrInterface).
+// Annotate gpu.thread_id and gpu.block_dim ops, and with `annotate-grid` also
+// gpu.block_id and gpu.grid_dim, with the `upper_bound` implied by the launch limits of
+// the gpu.module targets (GPUTargetInfoAttrInterface).
 
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/IR/Builders.h"
@@ -81,7 +81,8 @@ public:
             annotateDimension(indexOp, gpu::DimensionKind::Block, targets, builder);
           })
           .Case<gpu::BlockIdOp, gpu::GridDimOp>([&](auto indexOp) {
-            annotateDimension(indexOp, gpu::DimensionKind::Grid, targets, builder);
+            if (annotateGrid)
+              annotateDimension(indexOp, gpu::DimensionKind::Grid, targets, builder);
           });
       return WalkResult::advance();
     });

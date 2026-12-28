@@ -227,10 +227,12 @@ when their corresponding options are enabled.
 
 **Stage A — `pre_binary_fragments`** (Fly dialect → ROCDL lowering)
 
-1. `gpu.module(fly-annotate-gpu-bounds)` adds target bounds to GPU IDs and
-   dimensions unless their sizes are already known. Grid bounds require a known
-   block size on the same axis. Layout lowering can use these bounds to remove
-   lossless round trips through i32. GPU lowering propagates them to LLVM ranges.
+1. `gpu.module(fly-annotate-gpu-bounds)` adds target bounds to thread IDs and
+   block dimensions unless their sizes are already known. Layout lowering can use
+   these bounds to remove lossless round trips through i32. GPU lowering propagates
+   them to LLVM ranges. `annotate-grid=true` also bounds block IDs and grid
+   dimensions when the block size is known on the same axis; it is off by default
+   because the LLVM range on the workgroup ID can regress AMDGPU codegen.
 1. `fly-canonicalize` rebuilds static-typed results as `fly.static` so static
    layout algebra folds away. Producers with side effects stay in the IR.
 1. `fly-rocdl-expand-ops` expands target-specific FlyROCDL operations while

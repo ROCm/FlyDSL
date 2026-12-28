@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 FlyDSL Project Contributors
 
-// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds))" | FileCheck %s
-// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds),fly-layout-lowering)" | FileCheck %s --check-prefix=LAYOUT
-// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds,convert-gpu-to-rocdl{chipset=gfx942 index-bitwidth=32 runtime=HIP}))" | FileCheck %s --check-prefix=ROCDL
+// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds{annotate-grid=true}))" | FileCheck %s
+// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds{annotate-grid=true}),fly-layout-lowering)" | FileCheck %s --check-prefix=LAYOUT
+// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds{annotate-grid=true},convert-gpu-to-rocdl{chipset=gfx942 index-bitwidth=32 runtime=HIP}))" | FileCheck %s --check-prefix=ROCDL
+// RUN: %fly-opt %s --split-input-file --pass-pipeline="builtin.module(gpu.module(fly-annotate-gpu-bounds))" | FileCheck %s --check-prefix=DEFAULT
+
+// Grid bounds are opt-in; by default only thread IDs and block dimensions are annotated.
+// DEFAULT-LABEL: gpu.func @target_limits
+// DEFAULT: gpu.thread_id  x upper_bound 1024
+// DEFAULT: gpu.block_dim  x upper_bound 1024
+// DEFAULT-LABEL: gpu.func @known_block
+// DEFAULT-NOT: upper_bound
+// DEFAULT-LABEL: gpu.func @existing
 
 // Without a known block size, only the block limit tightens the implicit bounds.
 module attributes {gpu.container_module} {
