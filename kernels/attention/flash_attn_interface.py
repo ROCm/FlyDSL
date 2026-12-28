@@ -724,10 +724,16 @@ def _flydsl_flash_attn_paged(
     # Per-batch KV lengths differ in general → bottom-right cross-length masking. Varlen
     # paged always uses cross masking (per-batch seqlen_q/seqlen_kv come from cu_seqlens).
     _kv_lens = None
-    if max_seqlen_kv is None or (bias is not None and not varlen):
+    if max_seqlen_kv is None or not varlen:
         with torch.cuda.stream(stream):
             _kv_lens = seqlen_k.reshape(-1).tolist()
     skv = int(max_seqlen_kv) if max_seqlen_kv is not None else int(max(_kv_lens, default=0))
+    if not varlen and any(kv_len != skv for kv_len in _kv_lens):
+        raise NotImplementedError(
+            f"flydsl_flash_attn_func: dense paged KV requires uniform seqlen_k equal to max_seqlen_kv={skv}, "
+            f"got lengths in [{min(_kv_lens)}, {max(_kv_lens)}]; the dense paged kernel receives only "
+            f"max_seqlen_kv. Use the varlen paged path (cu_seqlens_q/cu_seqlens_kv) for ragged KV lengths."
+        )
     if paged_fp8 and skv < 0:
         raise ValueError("flydsl_flash_attn_func: paged FP8 max_seqlen_kv must be nonnegative")
     max_kv_pages = (skv + page_size - 1) // page_size
@@ -744,14 +750,6 @@ def _flydsl_flash_attn_paged(
     else:
         cross = skv != Sq
     if bias is not None:
-        if not varlen:
-            if min(_kv_lens) != max(_kv_lens):
-                raise NotImplementedError(
-                    f"flydsl_flash_attn_func: dense paged bias requires uniform seqlen_k, got lengths in "
-                    f"[{min(_kv_lens)}, {max(_kv_lens)}]; the dense paged kernel receives only "
-                    f"max_seqlen_kv. Use the varlen paged path (cu_seqlens_q/cu_seqlens_kv) for "
-                    f"ragged KV lengths."
-                )
         # Same convention as non-paged: rows are q tokens, columns are batch-local
         # logical key positions (the block table only redirects the K/V fetch).
         _bias_rows = int(q.shape[0]) if varlen else Sq
