@@ -23,6 +23,7 @@ from ..expr.typing import (
     Int32,
     Pointer,
     PointerType,
+    SparseElem,
     Stream,
     Tensor,
     address_space_from_attr,
@@ -594,7 +595,7 @@ class TorchTensorJitArg(MemRefJitArg):
 class PointerJitArg:
     def __init__(
         self,
-        element_type: Type[Numeric],
+        element_type: Type[Numeric] | SparseElem,
         pointer: ctypes.c_void_p | int | None,
         address_space=AddressSpace.Global,
         alignment: Optional[int] = None,
@@ -610,16 +611,20 @@ class PointerJitArg:
     @staticmethod
     def _trivial_alignment_bytes(element_type) -> int:
         # Matches AlignAttr::getTrivialAlignment
-        if isinstance(element_type, type) and issubclass(element_type, Numeric):
+        if hasattr(element_type, "raw_width"):
+            width = int(element_type.raw_width)
+        elif isinstance(element_type, type) and issubclass(element_type, Numeric):
             width = element_type.width
+        elif hasattr(element_type, "width"):
+            width = int(element_type.width)
         else:
             width = element_type.getIntOrFloatBitWidth()
         return (width + 7) // 8
 
     def __get_ir_types__(self):
         ir_type = self.element_type
-        if isinstance(ir_type, type) and issubclass(ir_type, Numeric):
-            ir_type = self.element_type.ir_type
+        if hasattr(ir_type, "ir_type"):
+            ir_type = ir_type.ir_type
         return [PointerType.get(ir_type, self.address_space, self.alignment)]
 
     def __cache_signature__(self):
@@ -656,7 +661,7 @@ def from_torch_tensor(
 
 
 def from_c_void_p(
-    element_type: Type[Numeric],
+    element_type: Type[Numeric] | SparseElem,
     pointer: ctypes.c_void_p | int | None,
     *,
     address_space=AddressSpace.Global,

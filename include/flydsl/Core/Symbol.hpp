@@ -119,7 +119,7 @@ public:
   Pointer(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment, llvm::StringRef base,
           Swizzle<Symbol> swizzle = {}, int64_t bitAlignment = 0,
           OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-          int32_t storageElementBitWidth = 0);
+          int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
   /// The address as a symbolic i64: `base` plus every offset added since.
   Leaf<Symbol> value() const;

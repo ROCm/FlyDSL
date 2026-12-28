@@ -1123,8 +1123,8 @@ Pointer<Trait> add_offset(const Pointer<Trait> &pointer, IntTupleRef<Trait> offs
   auto bitAlignment = detail::offsetBitAlignment(pointer, offset);
   return Pointer<Trait>(pointer.elementType(), pointer.elementBitWidth(),
                         static_cast<int32_t>((bitAlignment + 7) / 8), bitAlignment,
-                        pointer.swizzle(), pointer.addressSpace(),
-                        pointer.storageElementBitWidth());
+                        pointer.swizzle(), pointer.addressSpace(), pointer.storageElementBitWidth(),
+                        pointer.sparsity());
 }
 
 bool operator==(const Pointer<Trait> &lhs, const Pointer<Trait> &rhs) {

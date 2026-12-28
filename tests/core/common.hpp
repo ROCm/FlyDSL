@@ -55,12 +55,13 @@ inline MMAAtom<Runtime> MMAAtom_CDNA3Mfma16x16x16F16() {
                           layoutAB, layoutAB, layoutC);
 }
 
-inline CopyAtom<Runtime> universalCopy(int64_t copyBits, int32_t valueBits) {
+inline CopyAtom<Runtime> universalCopy(int64_t copyBits, int32_t valueBits,
+                                       int32_t valueSparsity = 1) {
   struct Op {};
   struct Value {};
-  auto bits = make_layout(make_tuple(1_c, RT::getSInt(copyBits)), make_tuple(1_c, 1_c));
+  auto bits = make_layout(make_tuple(1_c, RT::getSInt(copyBits)), make_tuple(0_c, 1_c));
   return CopyAtom<Runtime>(OpaqueValue::getType<Op>(), OpaqueValue::getType<Value>(), valueBits,
-                           make_layout(1_ct, 1_ct), bits, bits, bits);
+                           make_layout(1_ct, 1_ct), bits, bits, bits, valueSparsity);
 }
 
 } // namespace core_test

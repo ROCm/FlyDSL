@@ -274,4 +274,64 @@ def FlyROCDL_MmaOpGFX120X_WMMA : FlyROCDL_MmaOp<"MmaOpGFX120X_WMMA", "gfx120x.wm
   let genVerifyDecl = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// MmaOp GFX120X — SWMMAC wave32 (RDNA4: gfx1200, gfx1201)
+//===----------------------------------------------------------------------===//
+//
+// 2:4 structured sparse WMMA on RDNA4 wave32 (`V_SWMMAC_*`).
+//   * Floating-point (16x16x32): f16 -> f32/f16, bf16 -> f32/bf16, and every
+//     fp8(f8E4M3FN) / bf8(f8E5M2) A/B combination -> f32.
+//   * Integer (-> i32): iu8 16x16x32, and iu4 16x16x32 or 16x16x64.
+// Following CuTe/CUTLASS, `getValTypeA()` is `!fly.sparse_elem<2, elemTyA>`,
+// `getValTypeE()` is `!fly.sparse_elem<8, i8>`, and `tv_layout_a` /
+// `tv_layout_e` map `(thr, val)` bijectively over the full logical `(16, K)`
+// tile (interleaved 8-element K blocks across half-waves for f16/bf16;
+// contiguous half-waves for fp8/bf8/iu8/iu4), enabling generic `TiledMma` and
+// `TiledCopy` partitioning (`partition_A`/`partition_E`,
+// `make_fragment_A`/`make_fragment_E`, `make_tiled_copy_A`/`make_tiled_copy_E`).
+// The 2:4 selector metadata is passed as the second A-group operand
+// (`[a, sparse_index]`) on `fly.mma_atom_call_ssa` / `fly.mma_atom_call` /
+// `fly.gemm` (either a partitioned `!fly.sparse_elem<8, i8>` fragment or a
+// per-lane `i32` word).
+
+def FlyROCDL_MmaOpGFX120X_SWMMAC
+    : TypeDef<FlyROCDL_Dialect, "MmaOpGFX120X_SWMMAC", [
+        DeclareTypeInterfaceMethods<Fly_MayStaticTypeInterface>,
+        DeclareTypeInterfaceMethods<Fly_MmaOpTypeInterface, ["getValTypeE", "getThrValLayoutE"]>
+      ]> {
+  let mnemonic = "gfx120x.swmmac";
+  let parameters = (ins
+    "int32_t":$m,
+    "int32_t":$n,
+    "int32_t":$k,
+    "Type":$elemTyA,
+    "Type":$elemTyB,
+    "Type":$elemTyAcc,
+    // Integer-SWMMAC controls, forwarded to the ROCDL iu8/iu4 intrinsic.
+    // Rejected when true on the floating-point paths. Always printed.
+    "bool":$signA,
+    "bool":$signB,
+    "bool":$clamp
+  );
+  let assemblyFormat = "`<` custom<MNKDimensionList>($m, $n, $k) `,` "
+                       "`(` $elemTyA `,` $elemTyB `)` `->` $elemTyAcc `,` "
+                       "`signA` `=` $signA `,` `signB` `=` $signB `,` `clamp` `=` $clamp `>`";
+
+  let builders = [
+    TypeBuilderWithInferredContext<
+        (ins "int32_t":$m, "int32_t":$n, "int32_t":$k,
+             "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc,
+                   /*signA=*/false, /*signB=*/false, /*clamp=*/false);
+    }]>,
+    TypeBuilderWithInferredContext<
+        (ins "int32_t":$m, "int32_t":$n, "int32_t":$k,
+             "Type":$elemTyA, "Type":$elemTyB, "Type":$elemTyAcc,
+             "bool":$signA, "bool":$signB, "bool":$clamp), [{
+      return $_get(elemTyA.getContext(), m, n, k, elemTyA, elemTyB, elemTyAcc, signA, signB, clamp);
+    }]>
+  ];
+  let genVerifyDecl = 1;
+}
+
 #endif // FLYROCDL_MMAATOM

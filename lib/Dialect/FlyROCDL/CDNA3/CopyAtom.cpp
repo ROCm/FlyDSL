@@ -56,13 +56,13 @@ Value CopyOpCDNA3BufferCopyType::setAtomState(OpBuilder &builder, Location loc, 
 Attribute CopyOpCDNA3BufferCopyType::getThrLayout() const { return FxLayout(FxC(1), FxC(1)); }
 
 Attribute CopyOpCDNA3BufferCopyType::getThrBitLayoutSrc() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA3BufferCopyType::getThrBitLayoutDst() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA3BufferCopyType::getThrBitLayoutRef() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 
 FailureOr<Value> CopyOpCDNA3BufferCopyType::emitAtomCallSSA(OpBuilder &builder, Location loc,
@@ -75,19 +75,6 @@ FailureOr<Value> CopyOpCDNA3BufferCopyType::emitAtomCallSSA(OpBuilder &builder, 
   Value soffsetRaw = LLVM::ExtractValueOp::create(
       builder, loc, atomVal, ArrayRef<int64_t>{*getFieldIndex(AtomStateField::Soffset)});
 
-  auto computeSoffset = [&](int64_t elemBits) -> Value {
-    if (elemBits == 8)
-      return soffsetRaw;
-    if (elemBits > 8 && elemBits % 8 == 0) {
-      Value scale = arith::ConstantIntOp::create(builder, loc, elemBits / 8, 32);
-      return arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-    }
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits, 32);
-    Value bits = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-    Value eight = arith::ConstantIntOp::create(builder, loc, 8, 32);
-    return arith::DivUIOp::create(builder, loc, bits, eight);
-  };
-
   // raw buffer load/store cachepolicy (0=cached, 2=nt)
   auto aux = builder.getI32IntegerAttr(getCacheModifier());
   ArrayAttr noAttrs;
@@ -97,8 +84,8 @@ FailureOr<Value> CopyOpCDNA3BufferCopyType::emitAtomCallSSA(OpBuilder &builder, 
 
   if (srcMemTy && isTargetAddressSpace<BufferDescAddressAttr>(srcMemTy.getAddressSpace())) {
     // buffer -> reg
-    Value soffset = computeSoffset(srcMemTy.getElemTy().getIntOrFloatBitWidth());
     BufferFatPtr bp(srcMemTy.getPointerType(), src);
+    Value soffset = bp.elemOffsetToBytes(builder, loc, soffsetRaw);
     Value srcRsrc = bp.bufferRsrc(builder, loc);
     Value srcOff = bp.swizzleByteOffset(builder, loc);
 
@@ -111,8 +98,8 @@ FailureOr<Value> CopyOpCDNA3BufferCopyType::emitAtomCallSSA(OpBuilder &builder, 
 
   if (dstMemTy && isTargetAddressSpace<BufferDescAddressAttr>(dstMemTy.getAddressSpace())) {
     // reg -> buffer
-    Value soffset = computeSoffset(dstMemTy.getElemTy().getIntOrFloatBitWidth());
     BufferFatPtr bp(dstMemTy.getPointerType(), dst);
+    Value soffset = bp.elemOffsetToBytes(builder, loc, soffsetRaw);
     Value dstRsrc = bp.bufferRsrc(builder, loc);
     Value dstOff = bp.swizzleByteOffset(builder, loc);
 
@@ -170,6 +157,8 @@ LogicalResult CopyOpCDNA3BufferCopyType::emitAtomCall(OpBuilder &builder, Locati
 
   if (srcIsBuffer) {
     auto dstSSATy = fly::RegMem2SSAType(dstMemTy, true);
+    if (!dstSSATy)
+      return failure();
     auto res = emitAtomCallSSA(builder, loc, dstSSATy, copyAtomTyArg, srcMemTyArg, Type{}, atomVal,
                                src, Value{});
     if (failed(res))
@@ -177,6 +166,8 @@ LogicalResult CopyOpCDNA3BufferCopyType::emitAtomCall(OpBuilder &builder, Locati
     LLVM::StoreOp::create(builder, loc, *res, dst);
   } else {
     auto srcSSATy = fly::RegMem2SSAType(srcMemTy, true);
+    if (!srcSSATy)
+      return failure();
     Value srcVal = LLVM::LoadOp::create(builder, loc, srcSSATy, src);
     auto res = emitAtomCallSSA(builder, loc, Type{}, copyAtomTyArg, srcSSATy, dstMemTyArg, atomVal,
                                srcVal, dst);
@@ -260,13 +251,13 @@ Value CopyOpCDNA3BufferCopyLDSType::setAtomState(OpBuilder &builder, Location lo
 Attribute CopyOpCDNA3BufferCopyLDSType::getThrLayout() const { return FxLayout(FxC(1), FxC(1)); }
 
 Attribute CopyOpCDNA3BufferCopyLDSType::getThrBitLayoutSrc() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA3BufferCopyLDSType::getThrBitLayoutDst() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA3BufferCopyLDSType::getThrBitLayoutRef() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 
 FailureOr<Value> CopyOpCDNA3BufferCopyLDSType::emitAtomCallSSA(OpBuilder &builder, Location loc,
@@ -309,24 +300,12 @@ LogicalResult CopyOpCDNA3BufferCopyLDSType::emitAtomCall(OpBuilder &builder, Loc
   Value immOffset = LLVM::ExtractValueOp::create(
       builder, loc, atomVal, ArrayRef<int64_t>{*getFieldIndex(AtomStateField::ImmOffset)});
 
-  int64_t elemBits = srcMemTy.getElemTy().getIntOrFloatBitWidth();
-  Value soffset;
-  if (elemBits == 8) {
-    soffset = soffsetRaw;
-  } else if (elemBits > 8 && elemBits % 8 == 0) {
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits / 8, 32);
-    soffset = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-  } else {
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits, 32);
-    Value bits = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-    Value eight = arith::ConstantIntOp::create(builder, loc, 8, 32);
-    soffset = arith::DivUIOp::create(builder, loc, bits, eight);
-  }
+  BufferFatPtr bp(srcMemTy.getPointerType(), src);
+  Value soffset = bp.elemOffsetToBytes(builder, loc, soffsetRaw);
 
   Value zero = arith::ConstantIntOp::create(builder, loc, 0, 32);
   Value size = arith::ConstantIntOp::create(builder, loc, sizeBytes, 32);
 
-  BufferFatPtr bp(srcMemTy.getPointerType(), src);
   Value srcRsrc = bp.bufferRsrc(builder, loc);
   Value srcOff = bp.swizzleByteOffset(builder, loc);
 
@@ -398,15 +377,15 @@ Attribute CopyOpCDNA3BufferAtomicType::getThrLayout() const { return FxLayout(Fx
 
 Attribute CopyOpCDNA3BufferAtomicType::getThrBitLayoutSrc() const {
   int32_t bits = getAtomicValueBitWidth(getValType());
-  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA3BufferAtomicType::getThrBitLayoutDst() const {
   int32_t bits = getAtomicValueBitWidth(getValType());
-  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpCDNA3BufferAtomicType::getThrBitLayoutRef() const {
   int32_t bits = getAtomicValueBitWidth(getValType());
-  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(0), FxC(1)));
 }
 
 FailureOr<Value> CopyOpCDNA3BufferAtomicType::emitAtomCallSSA(OpBuilder &builder, Location loc,
@@ -431,19 +410,7 @@ FailureOr<Value> CopyOpCDNA3BufferAtomicType::emitAtomCallSSA(OpBuilder &builder
   Value soffsetRaw = LLVM::ExtractValueOp::create(
       builder, loc, atomVal, ArrayRef<int64_t>{*getFieldIndex(AtomStateField::Soffset)});
 
-  int64_t elemBits = dstMemTy.getElemTy().getIntOrFloatBitWidth();
-  Value soffset;
-  if (elemBits == 8) {
-    soffset = soffsetRaw;
-  } else if (elemBits > 8 && elemBits % 8 == 0) {
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits / 8, 32);
-    soffset = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-  } else {
-    Value scale = arith::ConstantIntOp::create(builder, loc, elemBits, 32);
-    Value bits = arith::MulIOp::create(builder, loc, soffsetRaw, scale);
-    Value eight = arith::ConstantIntOp::create(builder, loc, 8, 32);
-    soffset = arith::DivUIOp::create(builder, loc, bits, eight);
-  }
+  Value soffset = bp.elemOffsetToBytes(builder, loc, soffsetRaw);
 
   auto auxAttr = builder.getI32IntegerAttr(0);
   ArrayAttr noAttrs;
@@ -510,6 +477,8 @@ LogicalResult CopyOpCDNA3BufferAtomicType::emitAtomCall(OpBuilder &builder, Loca
                                                         Value dst) const {
   auto srcMemTy = cast<fly::MemRefType>(srcMemTyArg);
   auto srcSSATy = fly::RegMem2SSAType(srcMemTy, /*llvmCompatibleType=*/true);
+  if (!srcSSATy)
+    return failure();
   Value srcVal = LLVM::LoadOp::create(builder, loc, srcSSATy, src);
   auto res = emitAtomCallSSA(builder, loc, Type{}, copyAtomTyArg, srcSSATy, dstMemTyArg, atomVal,
                              srcVal, dst);

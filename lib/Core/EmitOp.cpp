@@ -817,10 +817,10 @@ void print(Leaf<EmitOp> leaf, llvm::raw_ostream &os) { print(Leaf<Trait>(leaf), 
 
 Pointer<EmitOp>::Pointer(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                          mlir::Value value, Swizzle<EmitOp> swizzle, int64_t bitAlignment,
-                         OpaqueValue addressSpace, int32_t storageElementBitWidth)
+                         OpaqueValue addressSpace, int32_t storageElementBitWidth, int32_t sparsity)
     : PointerProperty(std::move(elemType), elemBitWidth, byteAlignment,
                       bitAlignment == 0 ? int64_t{byteAlignment} * 8 : bitAlignment, swizzle,
-                      std::move(addressSpace), storageElementBitWidth),
+                      std::move(addressSpace), storageElementBitWidth, sparsity),
       value_(value) {}
 
 Pointer<EmitOp>::Pointer(PointerProperty property, mlir::Value value, EmitContext &context)
@@ -834,15 +834,37 @@ bool operator==(const Pointer<EmitOp> &lhs, const Pointer<EmitOp> &rhs) {
          lhs.value() == rhs.value();
 }
 
+/// Scales a logical-element `offset` on `pointer` into an `i8` LLVM GEP byte offset.
+/// For sparse pointers (`sparsity > 1`), static offsets must be divisible by `sparsity`,
+/// and callers must guarantee dynamic offsets are runtime multiples of `sparsity` (and of
+/// `div` when sub-byte storage requires whole-byte addressing).
 mlir::FailureOr<mlir::Value> EmitHooks::addOffset(EmitContext &ctx, const Pointer<EmitOp> &pointer,
                                                   IntTupleRef<EmitOp> offset,
                                                   const Pointer<Trait> &) const {
-  if (!mlir::isa<mlir::LLVM::LLVMPointerType>(pointer.value().getType()) ||
-      pointer.storageElementBitWidth() % 8 != 0)
+  if (!mlir::isa<mlir::LLVM::LLVMPointerType>(pointer.value().getType()))
+    return mlir::failure();
+  int64_t storageBits = pointer.storageElementBitWidth();
+  int64_t sparsity = pointer.sparsity();
+  if (sparsity == 1 && storageBits % 8 != 0)
+    return mlir::failure();
+  if (sparsity > 1 && offset.isStatic() && (offset.getLeaf().staticValue() % sparsity) != 0)
+    return mlir::failure();
+  int64_t num = storageBits;
+  int64_t den = int64_t{8} * sparsity;
+  int64_t common = std::gcd(num, den);
+  int64_t mul = num / common;
+  int64_t div = den / common;
+  if (offset.isStatic() && (offset.getLeaf().staticValue() % div) != 0)
     return mlir::failure();
   auto index = emit_op::emitScalar(ctx, offset.getLeaf(), 64);
-  auto bytes = emit_op::emitConstant(ctx, pointer.storageElementBitWidth() / 8, 64);
-  index = mlir::arith::MulIOp::create(ctx.builder, ctx.location, index, bytes);
+  if (mul != 1) {
+    auto mulVal = emit_op::emitConstant(ctx, mul, 64);
+    index = mlir::arith::MulIOp::create(ctx.builder, ctx.location, index, mulVal);
+  }
+  if (div != 1) {
+    auto divVal = emit_op::emitConstant(ctx, div, 64);
+    index = mlir::arith::DivSIOp::create(ctx.builder, ctx.location, index, divVal);
+  }
   return mlir::LLVM::GEPOp::create(ctx.builder, ctx.location, pointer.value().getType(),
                                    ctx.builder.getI8Type(), pointer.value(),
                                    mlir::ValueRange{index})
@@ -861,13 +883,15 @@ Pointer<EmitOp> add_offset(const Pointer<EmitOp> &pointer, IntTupleRef<EmitOp> o
     return Pointer<EmitOp>(pointer.elementType(), pointer.elementBitWidth(),
                            pointer.byteAlignment(), {}, pointer.swizzle(),
                            pointer.storageBitAlignment(), pointer.addressSpace(),
-                           pointer.storageElementBitWidth());
+                           pointer.storageElementBitWidth(), pointer.sparsity());
   };
   if (!pointer.isValid() || !offset.isInt() || offset.isNone() ||
       (pointer.context() && offset.context() && pointer.context() != offset.context()))
     return fail("invalid pointer/offset binding");
   if (offset.isZero())
     return pointer;
+  if (pointer.sparsity() > 1 && offset.isSInt() && offset.staticValue() % pointer.sparsity() != 0)
+    return fail("sparse pointer offset must be a multiple of sparsity");
   if (!ctx)
     return fail("pointer arithmetic requires an EmitContext");
   auto typedOffset = IntTuple<EmitOp>::fromLeaf(offset);
