@@ -276,6 +276,12 @@ class CallState:
             return dispatch(args_tuple)
 
 
+def _current_device_id() -> int:
+    from ..runtime.device_runtime import get_device_runtime
+
+    return get_device_runtime().current_device_id()
+
+
 class CompiledArtifact:
     def __init__(
         self,
@@ -292,10 +298,9 @@ class CompiledArtifact:
         self._post_load_processors = post_load_processors or []
         self._link_libs = link_libs or []
         self._uses_explicit_module = uses_explicit_module
-        self._module = None
-        self._engine = None
-        self._jit_module = None
-        self._func_exe = None
+        self._device_engines: Dict[int, tuple] = {}
+        self._device_func_exes: Dict[int, Callable] = {}
+        self._dispatch_exe = None
         self._lock = threading.Lock()
         self._ktrace_names: dict = {}
         self._ktrace_traced: bool = False
@@ -376,18 +381,24 @@ class CompiledArtifact:
             raise pickle.UnpicklingError(
                 "CompiledArtifact could not resolve required post-load " f"processors: {missing}"
             )
-        self._module = None
-        self._engine = None
-        self._jit_module = None
-        self._func_exe = None
+        self._device_engines = {}
+        self._device_func_exes = {}
+        self._dispatch_exe = None
         self._lock = threading.Lock()
 
-    def _ensure_engine(self):
-        with self._lock:
-            if self._engine is not None:
-                return
+    def _ensure_engine(self, device_id: Optional[int] = None):
+        if device_id is None:
+            device_id = _current_device_id()
+        func_exe = self._device_func_exes.get(device_id)
+        if func_exe is not None:
+            return func_exe
 
-            # Keep the Context alive on self._ctx: destroying it
+        with self._lock:
+            func_exe = self._device_func_exes.get(device_id)
+            if func_exe is not None:
+                return func_exe
+
+            # Keep the Context alive per device: destroying it
             # while ExecutionEngine still holds HSA code objects
             # causes GPU memory access faults.
             from .jit_function import _create_mlir_context
@@ -428,18 +439,27 @@ class CompiledArtifact:
             else:
                 jit_module = None
 
-            self._module = module
-            self._engine = engine
-            self._jit_module = jit_module
-            self._ctx = ctx
+            func_ptr = engine.raw_lookup(self._entry)
+            func_exe = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(func_ptr)
+            self._device_engines[device_id] = (ctx, module, engine, jit_module, func_exe)
+            self._device_func_exes[device_id] = func_exe
+            return func_exe
 
     def _get_func_exe(self):
-        if self._func_exe is None:
-            if self._engine is None:
-                self._ensure_engine()
-            func_ptr = self._engine.raw_lookup(self._entry)
-            self._func_exe = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(func_ptr)
-        return self._func_exe
+        self._ensure_engine()
+        if self._dispatch_exe is None:
+            func_exes = self._device_func_exes
+            ensure_engine = self._ensure_engine
+
+            def _dispatch_current_device(packed_args):
+                dev = _current_device_id()
+                fn = func_exes.get(dev)
+                if fn is None:
+                    fn = ensure_engine(dev)
+                return fn(packed_args)
+
+            self._dispatch_exe = _dispatch_current_device
+        return self._dispatch_exe
 
     def dump(self, compiled: bool = True):
         if compiled:
