@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-28T08:05:54Z",
+ "updated": "2026-12-28T08:56:11Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -9,14 +9,42 @@
    "commit": "da750060f0cec06edfadc2d37a815f1e80c8a58f",
    "branch": "dev/schedule-region-modes",
    "event": "pull_request",
-   "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
-   "status": "in_progress",
+   "title": "[DSL] Unify instruction scheduling modes in ScheduleRegion",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060",
    "created_at": "2026-12-28T08:03:12Z",
-   "updated_at": "2026-12-28T08:03:59Z",
+   "updated_at": "2026-12-28T08:26:39Z",
    "actor": "Phil-amd",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-28T08:26:59Z",
+     "completed_at": "2026-12-28T08:28:18Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113784"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T08:26:53Z",
+     "completed_at": "2026-12-28T08:39:26Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113892"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-28T08:26:39Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113963"
+    }
+   ]
   },
   {
    "run_id": 52251558532,
@@ -24,7 +52,7 @@
    "commit": "170b6c202d058b45c6753d611af9936f3020eba3",
    "branch": "dev/schedule-region-modes",
    "event": "pull_request",
-   "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
+   "title": "[DSL] Unify instruction scheduling modes in ScheduleRegion",
    "status": "completed",
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52251558532",
@@ -40,13 +68,44 @@
    "branch": "pr/inst-isa-first",
    "event": "pull_request",
    "title": "[DSL] Expose assembly-level control in experimental.inst",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52249287435",
    "created_at": "2026-12-28T07:36:45Z",
-   "updated_at": "2026-12-28T07:38:30Z",
+   "updated_at": "2026-12-28T08:53:56Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T08:04:49Z",
+     "completed_at": "2026-12-28T08:16:15Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52249287435/job/161589151991"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T08:04:55Z",
+     "completed_at": "2026-12-28T08:29:50Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52249287435/job/161589152032"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T08:28:40Z",
+     "completed_at": "2026-12-28T08:53:55Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52249287435/job/161589152090",
+     "machine": "smci350-rck-g03-b05-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 52217631407,
@@ -54,7 +113,7 @@
    "commit": "3fb3c9ccadd93fa905bbba95ec46b29c437ba277",
    "branch": "dev/schedule-region-modes",
    "event": "pull_request",
-   "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
+   "title": "[DSL] Unify instruction scheduling modes in ScheduleRegion",
    "status": "completed",
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407",
@@ -100,13 +159,22 @@
    "branch": "low-level-tuning-machine-ops",
    "event": "pull_request",
    "title": "[DSL][LLT] Enable explicit AMDGPU instruction selection in FlyDSL",
-   "status": "completed",
-   "conclusion": "failure",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416",
    "created_at": "2026-12-28T03:04:07Z",
-   "updated_at": "2026-12-28T07:13:47Z",
+   "updated_at": "2026-12-28T08:25:42Z",
    "actor": "Phil-amd",
    "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-28T08:25:41Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161599475189"
+    },
     {
      "runner": "linux-flydsl-navi-2",
      "arch": "gfx1201",
@@ -114,16 +182,7 @@
      "conclusion": "success",
      "started_at": "2026-12-28T03:36:06Z",
      "completed_at": "2026-12-28T03:46:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161477127226"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-28T06:33:58Z",
-     "completed_at": "2026-12-28T06:34:27Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161477127234"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161599477195"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
@@ -132,7 +191,7 @@
      "conclusion": "success",
      "started_at": "2026-12-28T06:48:28Z",
      "completed_at": "2026-12-28T07:13:46Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161477127274",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161599520693",
      "machine": "smci350-rck-g03-d14-21",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
