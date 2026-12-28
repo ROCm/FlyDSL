@@ -263,6 +263,40 @@ def test_f16_gemm_autotuned_matches_the_heuristic_path(M, N, K):
     assert gemm_autotune._resolved[signature] is resolved
 
 
+def test_rdna3_autotuned_fp16_dtypes():
+    _requires_rdna3()
+    from kernels.gemm.rdna3_f16_gemm_autotune import rdna3_gemm_autotuned
+
+    # Reserve space for a 32-bit store if the dtype check fails.
+    c = torch.empty((2, 256, 256), device="cuda", dtype=torch.float16)[0]
+    a = torch.ones_like(c)
+    b = torch.ones_like(c)
+    with pytest.raises(ValueError, match="A.dtype"):
+        rdna3_gemm_autotuned(c, a, b)
+
+    rdna3_gemm_autotuned(c, a, b, in_dtype="f16", out_dtype="f16")
+    torch.testing.assert_close(c, a @ b.T, atol=0, rtol=0)
+    with pytest.raises(ValueError, match="B_T.dtype"):
+        rdna3_gemm_autotuned(c, a, b.bfloat16(), in_dtype="f16", out_dtype="f16")
+    with pytest.raises(ValueError, match="C.dtype"):
+        rdna3_gemm_autotuned(c.float(), a, b, in_dtype="f16", out_dtype="f16")
+    with pytest.raises(ValueError, match="C.dtype"):
+        rdna3_gemm_autotuned(c, a, b, in_dtype="f16", out_dtype="f32")
+
+
+def test_rdna3_autotuned_fp16_input_spelling():
+    _requires_rdna3()
+    from kernels.gemm.rdna3_f16_gemm_autotune import rdna3_gemm_autotuned
+
+    torch.manual_seed(404)
+    a, b = [torch.randn(256, 256, dtype=torch.float16, device="cuda") * 0.1 for _ in range(2)]
+    expected = torch.empty_like(a, dtype=torch.bfloat16)
+    actual = torch.empty_like(expected)
+    rdna3_gemm_autotuned(expected, a, b, in_dtype="f16")
+    rdna3_gemm_autotuned(actual, a, b, in_dtype="fp16")
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
 def test_f16_gemm_autotuned_keys_the_cache_on_the_row_strides():
     """A padded and a tight operand of one shape must not share a built module.
 

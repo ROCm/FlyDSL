@@ -20,6 +20,7 @@ import torch
 
 from flydsl.autotune import Config, autotune, do_bench
 from kernels.gemm.rdna3_f16_gemm import K_PAD, WAVE_SIZE, WMMA_K, WMMA_M, WMMA_N, create_wmma_gemm_module
+from kernels.gemm.rdna3_gemm_dtypes import FLOAT_INPUT_TYPES, FLOAT_OUTPUT_TYPES, check_gemm_dtypes
 
 # gfx1100 CU count; thresholds shift one ladder step if this is off.
 NUM_CU = 96
@@ -299,6 +300,7 @@ def rdna3_gemm_autotuned(
     sr_seed=0,
 ):
     """``C = A @ B_T.T`` on the tile chosen for this shape."""
+    check_gemm_dtypes(A, B_T, C, in_dtype, out_dtype, FLOAT_INPUT_TYPES, FLOAT_OUTPUT_TYPES)
     M, K = A.shape
     N = B_T.shape[0]
     M, N, K = int(M), int(N), int(K)

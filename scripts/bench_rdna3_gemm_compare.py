@@ -16,6 +16,7 @@ import argparse
 import os
 import sys
 import time
+from functools import partial
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _REPO not in sys.path:
@@ -146,7 +147,8 @@ def main() -> int:
     if not args.skip_flydsl:
         from kernels.gemm.rdna3_f16_gemm_autotune import rdna3_gemm_autotuned
 
-        flydsl_launch = rdna3_gemm_autotuned
+        kernel_dtype = "f16" if args.dtype == "fp16" else "bf16"
+        flydsl_launch = partial(rdna3_gemm_autotuned, in_dtype=kernel_dtype, out_dtype=kernel_dtype)
 
     header = f"{'shape':>14s} {'impl':22s} {'us':>10s} {'TFLOPS':>8s} {'vs FlyDSL-TN':>12s}"
     print("\n" + "=" * len(header))
