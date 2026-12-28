@@ -13,6 +13,9 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
+#if __has_include("llvm/Target/AMDGPUFlyMachineOp.h")
+#include "llvm/Target/AMDGPUFlyMachineOp.h"
+#endif
 
 #include <cstdio>
 
@@ -115,3 +118,17 @@ void flydsl_register_rocdl_passes(void) {
 }
 
 MlirStringRef mlirFlyROCDLGetROCMPath(void) { return wrap(mlir::ROCDL::getROCMPath()); }
+
+MlirStringRef flydsl_lookup_mir(MlirStringRef name, MlirStringRef *dst, bool *secondMask,
+                                bool *sideEffects) {
+#if __has_include("llvm/Target/AMDGPUFlyMachineOp.h")
+  mlir::ROCDL::SerializeGPUModuleBase::init();
+  auto info = llvm::AMDGPU::lookupFlyMachineOp(unwrap(name));
+  *dst = wrap(info.DstVT);
+  *secondMask = info.SecondMask;
+  *sideEffects = info.SideEffects;
+  return wrap(info.Opcode);
+#else
+  return {};
+#endif
+}

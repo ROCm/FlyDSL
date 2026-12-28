@@ -56,6 +56,12 @@
         "file": "fly-region-check.patch",
         "description": "Requires fly-region-modes.patch. Derive scheduling from the lowered markers. Only an explicit report prefix enables snapshots and order diagnostics. tools/region_check.py replays a dump with a private prefix and checks it against the original ISA.",
         "upstream_status": "FlyDSL-specific, not for upstream"
+      },
+      {
+        "file": "fly-machine-op.patch",
+        "switch": ["-amdgpu-fly-machine-op"],
+        "description": "Select rocdl.fly.mir and rocdl.fly.mir.se as named AMDGPU machine instructions. The optional keep property preserves the requested encoding. Enabled by FlyDSL for modules using these operations.",
+        "upstream_status": "FlyDSL-specific experimental instruction selection interface"
       }
     ]
   }

@@ -43,6 +43,10 @@ MLIR_CAPI_EXPORTED void flydsl_register_rocdl_passes(void);
 /// (ROCM_PATH, ROCM_ROOT, ROCM_HOME, then the build's default).
 MLIR_CAPI_EXPORTED MlirStringRef mlirFlyROCDLGetROCMPath(void);
 
+/// Resolve a MIR spelling and return its canonical opcode, or an empty string.
+MLIR_CAPI_EXPORTED MlirStringRef flydsl_lookup_mir(MlirStringRef name, MlirStringRef *dst,
+                                                   bool *secondMask, bool *sideEffects);
+
 #ifdef __cplusplus
 }
 #endif

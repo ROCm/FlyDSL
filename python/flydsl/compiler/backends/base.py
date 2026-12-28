@@ -99,6 +99,10 @@ class BaseBackend(metaclass=ABCMeta):
         """Optionally materialize backend-specific hints before the pipeline."""
         return None
 
+    def llvm_options(self, module, asm: str, *, compile_hints: dict) -> dict | None:
+        """Resolve LLVM options for the prepared module before computing its cache key."""
+        return compile_hints.get("llvm_options")
+
     @classmethod
     def ktrace_backend(cls) -> KtraceBackend:
         raise NotImplementedError(f"ktrace is not supported by {cls.__name__}")
