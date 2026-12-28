@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-28T07:55:27Z",
+ "updated": "2026-12-28T08:05:54Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52253021060,
+   "pr": 1689,
+   "commit": "da750060f0cec06edfadc2d37a815f1e80c8a58f",
+   "branch": "dev/schedule-region-modes",
+   "event": "pull_request",
+   "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060",
+   "created_at": "2026-12-28T08:03:12Z",
+   "updated_at": "2026-12-28T08:03:59Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
   {
    "run_id": 52251558532,
    "pr": 1689,
@@ -10,11 +25,11 @@
    "branch": "dev/schedule-region-modes",
    "event": "pull_request",
    "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52251558532",
    "created_at": "2026-12-28T07:52:50Z",
-   "updated_at": "2026-12-28T07:53:13Z",
+   "updated_at": "2026-12-28T08:03:43Z",
    "actor": "Phil-amd",
    "jobs": []
   },
@@ -1624,43 +1639,6 @@
      "completed_at": "2026-12-24T16:09:34Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433796658/job/159540452213",
      "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 51433784677,
-   "pr": 1657,
-   "commit": "4e21f8db07218c34cc08705ffe6c40651b11b605",
-   "branch": "fix-moe-gemm1-doweight-after-silu",
-   "event": "pull_request",
-   "title": "[Bugfix] Apply the moe_gemm_2stage stage-1 routed weight after SiLU",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677",
-   "created_at": "2026-12-23T20:43:31Z",
-   "updated_at": "2026-12-24T15:57:01Z",
-   "actor": "francois141",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T15:15:58Z",
-     "completed_at": "2026-12-24T15:57:00Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677/job/159525126495"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T15:09:42Z",
-     "completed_at": "2026-12-24T15:36:30Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677/job/159525126515",
-     "machine": "cv350-1e707-c03-2",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
