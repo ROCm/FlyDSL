@@ -19,13 +19,13 @@ bool CopyOpUniversalCopyType::isStatic() const { return true; }
 Attribute CopyOpUniversalCopyType::getThrLayout() const { return FxLayout(FxC(1), FxC(1)); }
 
 Attribute CopyOpUniversalCopyType::getThrBitLayoutSrc() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpUniversalCopyType::getThrBitLayoutDst() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpUniversalCopyType::getThrBitLayoutRef() const {
-  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(getBitSize())), FxStride(FxC(0), FxC(1)));
 }
 
 bool CopyOpUniversalAtomicType::isStatic() const { return true; }
@@ -34,15 +34,15 @@ Attribute CopyOpUniversalAtomicType::getThrLayout() const { return FxLayout(FxC(
 
 Attribute CopyOpUniversalAtomicType::getThrBitLayoutSrc() const {
   int32_t bits = getValType().getIntOrFloatBitWidth();
-  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpUniversalAtomicType::getThrBitLayoutDst() const {
   int32_t bits = getValType().getIntOrFloatBitWidth();
-  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpUniversalAtomicType::getThrBitLayoutRef() const {
   int32_t bits = getValType().getIntOrFloatBitWidth();
-  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(bits)), FxStride(FxC(0), FxC(1)));
 }
 
 bool MmaOpUniversalFMAType::isStatic() const { return true; }
@@ -264,6 +264,8 @@ LogicalResult CopyOpUniversalAtomicType::emitAtomCall(OpBuilder &builder, Locati
                                                       Value dst) const {
   auto srcMemTy = cast<fly::MemRefType>(srcMemTyArg);
   auto srcSSATy = fly::RegMem2SSAType(srcMemTy, /*llvmCompatibleType=*/true);
+  if (!srcSSATy)
+    return failure();
   Value srcVal = LLVM::LoadOp::create(builder, loc, srcSSATy, src);
   auto res = emitAtomCallSSA(builder, loc, Type{}, copyAtomTyArg, srcSSATy, dstMemTyArg, atomVal,
                              srcVal, dst);

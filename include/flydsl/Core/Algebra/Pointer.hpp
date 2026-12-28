@@ -22,22 +22,22 @@ struct PointerProperty {
 public:
   PointerProperty(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                   OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-                  int32_t storageElementBitWidth = 0);
+                  int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
   PointerProperty(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                   int64_t bitAlignment, OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-                  int32_t storageElementBitWidth = 0);
+                  int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
   template <class Cat>
   PointerProperty(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                   Swizzle<Cat> swizzle, OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-                  int32_t storageElementBitWidth = 0);
+                  int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
   template <class Cat>
   PointerProperty(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                   int64_t bitAlignment, Swizzle<Cat> swizzle,
                   OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-                  int32_t storageElementBitWidth = 0);
+                  int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
 private:
   void validate() const;
@@ -49,6 +49,8 @@ public:
   int32_t elementBitWidth() const { return elemBitWidth_; }
   /// Physical bit stride of adjacent stored elements; defaults to logical width.
   int32_t storageElementBitWidth() const { return storageElemBitWidth_; }
+  /// Logical elements represented per physical element (1 for dense).
+  int32_t sparsity() const { return sparsity_; }
   int32_t byteAlignment() const { return byteAlignment_; }
   int64_t storageBitAlignment() const { return bitAlignment_; }
   int32_t swizzleMask() const { return swizzleMask_; }
@@ -63,7 +65,7 @@ public:
   friend bool operator==(const PointerProperty &lhs, const PointerProperty &rhs) {
     return lhs.elemType_ == rhs.elemType_ && lhs.addressSpace_ == rhs.addressSpace_ &&
            lhs.elemBitWidth_ == rhs.elemBitWidth_ &&
-           lhs.storageElemBitWidth_ == rhs.storageElemBitWidth_ &&
+           lhs.storageElemBitWidth_ == rhs.storageElemBitWidth_ && lhs.sparsity_ == rhs.sparsity_ &&
            lhs.byteAlignment_ == rhs.byteAlignment_ && lhs.bitAlignment_ == rhs.bitAlignment_ &&
            lhs.swizzleMask_ == rhs.swizzleMask_ && lhs.swizzleBase_ == rhs.swizzleBase_ &&
            lhs.swizzleShift_ == rhs.swizzleShift_;
@@ -77,6 +79,7 @@ private:
   OpaqueValue addressSpace_;
   int32_t elemBitWidth_;
   int32_t storageElemBitWidth_;
+  int32_t sparsity_ = 1;
   int32_t byteAlignment_;
   int64_t bitAlignment_;
   int32_t swizzleMask_ = 0;
@@ -98,21 +101,23 @@ int64_t offsetBitAlignment(const Pointer<Cat> &pointer, const Offset &offset);
 
 inline PointerProperty::PointerProperty(OpaqueValue elemType, int32_t elemBitWidth,
                                         int32_t byteAlignment, OpaqueValue addressSpace,
-                                        int32_t storageElementBitWidth)
+                                        int32_t storageElementBitWidth, int32_t sparsity)
     : elemType_(std::move(elemType)), addressSpace_(std::move(addressSpace)),
       elemBitWidth_(elemBitWidth),
       storageElemBitWidth_(storageElementBitWidth ? storageElementBitWidth : elemBitWidth),
-      byteAlignment_(byteAlignment), bitAlignment_(int64_t{byteAlignment} * 8) {
+      sparsity_(sparsity), byteAlignment_(byteAlignment),
+      bitAlignment_(int64_t{byteAlignment} * 8) {
   validate();
 }
 
 inline PointerProperty::PointerProperty(OpaqueValue elemType, int32_t elemBitWidth,
                                         int32_t byteAlignment, int64_t bitAlignment,
-                                        OpaqueValue addressSpace, int32_t storageElementBitWidth)
+                                        OpaqueValue addressSpace, int32_t storageElementBitWidth,
+                                        int32_t sparsity)
     : elemType_(std::move(elemType)), addressSpace_(std::move(addressSpace)),
       elemBitWidth_(elemBitWidth),
       storageElemBitWidth_(storageElementBitWidth ? storageElementBitWidth : elemBitWidth),
-      byteAlignment_(byteAlignment), bitAlignment_(bitAlignment) {
+      sparsity_(sparsity), byteAlignment_(byteAlignment), bitAlignment_(bitAlignment) {
   validate();
   FLYDSL_CORE_ASSERT(bitAlignment > 0 && bitAlignment <= int64_t{byteAlignment} * 8);
 }
@@ -120,25 +125,27 @@ inline PointerProperty::PointerProperty(OpaqueValue elemType, int32_t elemBitWid
 template <class Cat>
 PointerProperty::PointerProperty(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                                  Swizzle<Cat> swizzle, OpaqueValue addressSpace,
-                                 int32_t storageElementBitWidth)
+                                 int32_t storageElementBitWidth, int32_t sparsity)
     : PointerProperty(std::move(elemType), elemBitWidth, byteAlignment, int64_t{byteAlignment} * 8,
-                      swizzle, std::move(addressSpace), storageElementBitWidth) {}
+                      swizzle, std::move(addressSpace), storageElementBitWidth, sparsity) {}
 
 template <class Cat>
 PointerProperty::PointerProperty(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                                  int64_t bitAlignment, Swizzle<Cat> swizzle,
-                                 OpaqueValue addressSpace, int32_t storageElementBitWidth)
+                                 OpaqueValue addressSpace, int32_t storageElementBitWidth,
+                                 int32_t sparsity)
     : elemType_(std::move(elemType)), addressSpace_(std::move(addressSpace)),
       elemBitWidth_(elemBitWidth),
       storageElemBitWidth_(storageElementBitWidth ? storageElementBitWidth : elemBitWidth),
-      byteAlignment_(byteAlignment), bitAlignment_(bitAlignment), swizzleMask_(swizzle.mask()),
-      swizzleBase_(swizzle.base()), swizzleShift_(swizzle.shift()) {
+      sparsity_(sparsity), byteAlignment_(byteAlignment), bitAlignment_(bitAlignment),
+      swizzleMask_(swizzle.mask()), swizzleBase_(swizzle.base()), swizzleShift_(swizzle.shift()) {
   validate();
   FLYDSL_CORE_ASSERT(bitAlignment > 0 && bitAlignment <= int64_t{byteAlignment} * 8);
 }
 
 inline void PointerProperty::validate() const {
   FLYDSL_CORE_ASSERT(elemBitWidth_ > 0 && storageElemBitWidth_ > 0);
+  FLYDSL_CORE_ASSERT(sparsity_ >= 1);
   FLYDSL_CORE_ASSERT(byteAlignment_ > 0);
 }
 
@@ -156,6 +163,8 @@ inline void print(const PointerProperty &pointer, llvm::raw_ostream &os) {
   os << "ptr<opaque:" << pointer.elementBitWidth() << ", alignment=" << pointer.byteAlignment();
   if (pointer.storageElementBitWidth() != pointer.elementBitWidth())
     os << ", storage_bits=" << pointer.storageElementBitWidth();
+  if (pointer.sparsity() != 1)
+    os << ", sparsity=" << pointer.sparsity();
   if (pointer.storageBitAlignment() != int64_t{pointer.byteAlignment()} * 8)
     os << ", bit_alignment=" << pointer.storageBitAlignment();
   if (pointer.swizzleMask() != 0)
@@ -173,13 +182,17 @@ int64_t offsetBitAlignment(const Pointer<Cat> &pointer, const Offset &offset) {
   if (value.isSInt(0))
     return pointer.storageBitAlignment();
 
+  auto sparsity = static_cast<uint64_t>(pointer.sparsity());
   auto elementOffsetDivisibility = [&] {
     if (value.isSInt()) {
       auto staticOffset = value.staticValue();
       auto magnitude = static_cast<uint64_t>(staticOffset);
-      return staticOffset < 0 ? uint64_t{0} - magnitude : magnitude;
+      auto absOffset = staticOffset < 0 ? uint64_t{0} - magnitude : magnitude;
+      FLYDSL_CORE_ASSERT(absOffset % sparsity == 0);
+      return absOffset / sparsity;
     }
-    return static_cast<uint64_t>(value.divisibility());
+    auto div = static_cast<uint64_t>(value.divisibility());
+    return div / std::gcd(div, sparsity);
   }();
   auto pointerBitAlignment = static_cast<uint64_t>(pointer.storageBitAlignment());
   auto elementBitWidth = static_cast<uint64_t>(pointer.storageElementBitWidth());

@@ -86,7 +86,7 @@ public:
   Pointer(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment, void *value,
           Swizzle<Runtime> swizzle = {}, int64_t bitAlignment = 0,
           OpaqueValue addressSpace = OpaqueValue::getType<void>(),
-          int32_t storageElementBitWidth = 0);
+          int32_t storageElementBitWidth = 0, int32_t sparsity = 1);
 
   void *value() const { return value_; }
   Swizzle<Runtime> swizzle() const { return PointerProperty::swizzle<Runtime>(); }

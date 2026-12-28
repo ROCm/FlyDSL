@@ -190,13 +190,13 @@ Value CopyOpGFX1250TDMType::setAtomState(OpBuilder &builder, Location loc, Value
 Attribute CopyOpGFX1250TDMType::getThrLayout() const { return FxLayout(FxC(1), FxC(1)); }
 
 Attribute CopyOpGFX1250TDMType::getThrBitLayoutSrc() const {
-  return FxLayout(FxShape(FxC(1), FxC(1)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(1)), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpGFX1250TDMType::getThrBitLayoutDst() const {
-  return FxLayout(FxShape(FxC(1), FxC(1)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(1)), FxStride(FxC(0), FxC(1)));
 }
 Attribute CopyOpGFX1250TDMType::getThrBitLayoutRef() const {
-  return FxLayout(FxShape(FxC(1), FxC(1)), FxStride(FxC(1), FxC(1)));
+  return FxLayout(FxShape(FxC(1), FxC(1)), FxStride(FxC(0), FxC(1)));
 }
 
 LogicalResult CopyOpGFX1250TDMType::verify(function_ref<InFlightDiagnostic()> emitError,
@@ -283,6 +283,9 @@ LogicalResult CopyOpGFX1250TDMType::emitAtomCall(OpBuilder &builder, Location lo
     tileShape[i] = layout.getShape().at(i).getLeaf().getValue();
   bool hasStaticStride = layout.isStaticStride();
 
+  if (!glbMemTy.getElemTy().isIntOrFloat())
+    return emitError(loc) << "GFX1250 TDM requires a dense scalar element type, got "
+                          << glbMemTy.getElemTy();
   int32_t elemBits = glbMemTy.getElemTy().getIntOrFloatBitWidth();
   if (elemBits % 8 != 0)
     return failure(); // TDM operates on byte-granular elements

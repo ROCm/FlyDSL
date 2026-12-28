@@ -67,10 +67,11 @@ std::optional<Leaf<Runtime>> Leaf<Runtime>::fromString(llvm::StringRef text) {
 
 Pointer<Runtime>::Pointer(OpaqueValue elemType, int32_t elemBitWidth, int32_t byteAlignment,
                           void *value, Swizzle<Runtime> swizzle, int64_t bitAlignment,
-                          OpaqueValue addressSpace, int32_t storageElementBitWidth)
+                          OpaqueValue addressSpace, int32_t storageElementBitWidth,
+                          int32_t sparsity)
     : PointerProperty(std::move(elemType), elemBitWidth, byteAlignment,
                       bitAlignment == 0 ? int64_t{byteAlignment} * 8 : bitAlignment, swizzle,
-                      std::move(addressSpace), storageElementBitWidth),
+                      std::move(addressSpace), storageElementBitWidth, sparsity),
       value_(value) {}
 
 //===----------------------------------------------------------------------===//
@@ -202,7 +203,9 @@ bool operator==(const Pointer<Runtime> &lhs, const Pointer<Runtime> &rhs) {
 
 Pointer<Runtime> add_offset(const Pointer<Runtime> &pointer, IntTupleRef<Runtime> offset) {
   FLYDSL_CORE_ASSERT(offset.isLeaf() && offset.isInt());
-  auto bitOffset = pointer.storageElementBitWidth() * offset.getLeaf().value;
+  auto rawOffset = offset.getLeaf().value;
+  FLYDSL_CORE_ASSERT(rawOffset % pointer.sparsity() == 0);
+  auto bitOffset = pointer.storageElementBitWidth() * (rawOffset / pointer.sparsity());
   FLYDSL_CORE_ASSERT(bitOffset % 8 == 0);
   auto *address = static_cast<std::byte *>(pointer.value());
   if (bitOffset != 0) {
@@ -212,7 +215,8 @@ Pointer<Runtime> add_offset(const Pointer<Runtime> &pointer, IntTupleRef<Runtime
   auto bitAlignment = detail::offsetBitAlignment(pointer, offset);
   return Pointer<Runtime>(pointer.elementType(), pointer.elementBitWidth(),
                           static_cast<int32_t>((bitAlignment + 7) / 8), address, pointer.swizzle(),
-                          bitAlignment, pointer.addressSpace(), pointer.storageElementBitWidth());
+                          bitAlignment, pointer.addressSpace(), pointer.storageElementBitWidth(),
+                          pointer.sparsity());
 }
 
 } // namespace mlir::fly::core

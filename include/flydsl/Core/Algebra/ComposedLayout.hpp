@@ -215,6 +215,10 @@ template <class Cat> ComposedLayout<Cat> upcast(int32_t n, const ComposedLayout<
 template <class Cat> ComposedLayout<Cat> downcast(int32_t n, const ComposedLayout<Cat> &value);
 
 template <class Cat>
+ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                                  int32_t oldSparsity, const ComposedLayout<Cat> &value);
+
+template <class Cat>
 ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
                                   const ComposedLayout<Cat> &value);
 
@@ -832,8 +836,22 @@ template <class Cat> ComposedLayout<Cat> upcast(int32_t n, const ComposedLayout<
   if (n <= 0 || (hasSwizzle && (n & (n - 1)) != 0))
     return ComposedLayout<Cat>::getError(
         ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::Upcast));
-  auto inner = std::visit([&](const auto &item) -> ComposedInner<Cat> { return upcast(n, item); },
-                          value.inner());
+  std::optional<ComposedInner<Cat>> innerOpt = std::visit(
+      [&](const auto &item) -> std::optional<ComposedInner<Cat>> {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<T, Swizzle<Cat>> || std::is_same_v<T, CoordSwizzle<Cat>>) {
+          auto res = try_upcast(n, item);
+          if (!res)
+            return std::nullopt;
+          return ComposedInner<Cat>(std::move(*res));
+        } else {
+          return ComposedInner<Cat>(upcast(n, item));
+        }
+      },
+      value.inner());
+  if (!innerOpt)
+    return ComposedLayout<Cat>::getError(
+        ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::Upcast));
   auto factor = IntTuple<Cat>::getSInt(n);
   auto offset = transform_leaf(value.offset(),
                                [&](IntTupleRef<Cat> leaf) { return leaf_safe_div(leaf, factor); });
@@ -841,7 +859,7 @@ template <class Cat> ComposedLayout<Cat> upcast(int32_t n, const ComposedLayout<
     return ComposedLayout<Cat>::getError(offset.errorInfo().withFrame(AlgebraOp::Upcast));
   auto outer = std::visit([&](const auto &item) -> AnyLayout<Cat> { return upcast(n, item); },
                           value.outer());
-  auto result = make_composed_layout(std::move(inner), std::move(offset), std::move(outer));
+  auto result = make_composed_layout(std::move(*innerOpt), std::move(offset), std::move(outer));
   return detail::tagError(std::move(result), AlgebraOp::Upcast);
 }
 
@@ -853,33 +871,51 @@ template <class Cat> ComposedLayout<Cat> downcast(int32_t n, const ComposedLayou
   if (n <= 0 || (hasSwizzle && (n & (n - 1)) != 0))
     return ComposedLayout<Cat>::getError(
         ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::Downcast));
-  auto inner = std::visit([&](const auto &item) -> ComposedInner<Cat> { return downcast(n, item); },
-                          value.inner());
+  std::optional<ComposedInner<Cat>> innerOpt = std::visit(
+      [&](const auto &item) -> std::optional<ComposedInner<Cat>> {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<T, Swizzle<Cat>> || std::is_same_v<T, CoordSwizzle<Cat>>) {
+          auto res = try_downcast(n, item);
+          if (!res)
+            return std::nullopt;
+          return ComposedInner<Cat>(std::move(*res));
+        } else {
+          return ComposedInner<Cat>(downcast(n, item));
+        }
+      },
+      value.inner());
+  if (!innerOpt)
+    return ComposedLayout<Cat>::getError(
+        ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::Downcast));
   auto factor = IntTuple<Cat>::getSInt(n);
   auto offset =
       transform_leaf(value.offset(), [&](IntTupleRef<Cat> leaf) { return leaf * factor; });
   auto outer = std::visit([&](const auto &item) -> AnyLayout<Cat> { return downcast(n, item); },
                           value.outer());
-  auto result = make_composed_layout(std::move(inner), std::move(offset), std::move(outer));
+  auto result = make_composed_layout(std::move(*innerOpt), std::move(offset), std::move(outer));
   return detail::tagError(std::move(result), AlgebraOp::Downcast);
+}
+
+template <class Cat>
+ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t newSparsity, int32_t oldTypeBits,
+                                  int32_t oldSparsity, const ComposedLayout<Cat> &value) {
+  auto ratio = detail::reduceRecastRatio(newTypeBits, newSparsity, oldTypeBits, oldSparsity);
+  if (!ratio)
+    return ComposedLayout<Cat>::getError(
+        ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::RecastLayout));
+  if (ratio->num == 1 && ratio->den == 1)
+    return value;
+  if (ratio->num == 1)
+    return detail::tagError(downcast(ratio->den, value), AlgebraOp::RecastLayout);
+  if (ratio->den == 1)
+    return detail::tagError(upcast(ratio->num, value), AlgebraOp::RecastLayout);
+  return detail::tagError(downcast(ratio->den, upcast(ratio->num, value)), AlgebraOp::RecastLayout);
 }
 
 template <class Cat>
 ComposedLayout<Cat> recast_layout(int32_t newTypeBits, int32_t oldTypeBits,
                                   const ComposedLayout<Cat> &value) {
-  if (oldTypeBits <= 0 || newTypeBits <= 0)
-    return ComposedLayout<Cat>::getError(
-        ErrorInfo(ErrorCode::InvalidRecastFactor).withFrame(AlgebraOp::RecastLayout));
-  auto divisor = std::gcd(oldTypeBits, newTypeBits);
-  auto numerator = newTypeBits / divisor;
-  auto denominator = oldTypeBits / divisor;
-  if (numerator == 1 && denominator == 1)
-    return value;
-  if (numerator == 1)
-    return detail::tagError(downcast(denominator, value), AlgebraOp::RecastLayout);
-  if (denominator == 1)
-    return detail::tagError(upcast(numerator, value), AlgebraOp::RecastLayout);
-  return detail::tagError(downcast(denominator, upcast(numerator, value)), AlgebraOp::RecastLayout);
+  return recast_layout(newTypeBits, 1, oldTypeBits, 1, value);
 }
 
 template <class Cat> auto max_alignment(const ComposedLayout<Cat> &value) {
