@@ -7,7 +7,7 @@ Build FlyDSL with the region extensions and put the matching Python package on t
 
 | Example | Target | What to inspect |
 | --- | --- | --- |
-| [Written order](01-written_order.py) | gfx950 | An ordinary baseline and two manual schedules with two or three loads before the first MFMA |
+| [Written order](01-written_order.py) | gfx950 | The same instructions in auto, group and manual modes, then an earlier A1 load in manual mode |
 | [GEMM hot loop](02-gemm_hot_loop.py) | gfx942 or gfx950 | Two regions with 128 MFMAs each. The last pair of stages skips eight prefetches. |
 
 The examples compile with CPU tensors and check numerical results when a compatible GPU is visible.
@@ -21,4 +21,4 @@ python3 tools/region_check.py "$dump/manual_a1_late" --listing
 python3 tools/region_check.py "$dump/manual_a1_early" --listing
 ```
 
-The `auto_baseline` directory has no manual markers. Inspect its final assembly directly.
+Inspect the final assembly of `auto_baseline` and `group_a1_late` directly. Only manual kernels emit region markers.

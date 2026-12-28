@@ -40,7 +40,7 @@ def tile_pair(cdna, v, k, *, last=False):
         offsets.append((k2 * v.stride_a, k2 * v.stride_b))
 
     # This is a plain Python function. Its loops unroll while FlyDSL traces the kernel.
-    with ScheduleRegion(force=True):
+    with ScheduleRegion(mode="manual"):
         for stage in range(STAGES):
             # Read A from LDS and B from registers while filling the other buffer pair.
             other = 1 - stage

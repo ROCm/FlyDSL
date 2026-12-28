@@ -5,25 +5,30 @@ orphan: true
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright (c) 2026 FlyDSL Project Contributors -->
 
-# Manual AMDGPU scheduling and offline checks
+# AMDGPU scheduling and offline checks
 
-Use an ordinary kernel for compiler scheduling. To request a particular issue order for a hot loop,
-wrap its body in the existing `ScheduleRegion(force=True)` context. Keep the context out of the
-baseline kernel.
+Choose a mode for each block of a kernel. Regions cannot nest.
+
+| Mode | Scheduling |
+| --- | --- |
+| `auto` (default) | Leave the block to the compiler without markers or scheduling barriers. |
+| `group` | Use group barriers for instruction wrappers. Other operations of the same class can take a group's slot. |
+| `manual` | Request written order within each basic block using the LLVM region extension. |
+
+To migrate existing code, use `mode="group"` for the former default and `mode="manual"` for
+`force=True` in GPU kernels. The `force` argument and statement barrier fallback have been removed.
+Manual mode requires matching LLVM and FlyDSL bindings built with the
+[region extensions](../../../thirdparty/llvm-build-info.json). Explicit wave priority settings
+still apply in all modes.
 
 ```python
 from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna4
 
-with ScheduleRegion(force=True):
+with ScheduleRegion(mode="manual"):
     a = cdna4.BUFFER_LOAD_DWORDX4(src_a, offset, dtype=fx.Vector[fx.BFloat16, 8])
     b = cdna4.BUFFER_LOAD_DWORDX4(src_b, offset, dtype=fx.Vector[fx.BFloat16, 8])
     acc = cdna4.V_MFMA_F32_16X16X32_BF16(a, b, acc)
 ```
-
-The two LLVM extensions in [llvm-build-info.json](../../../thirdparty/llvm-build-info.json) enable this
-path. Build LLVM and the FlyDSL bindings together. On builds without the extensions the existing
-statement-barrier implementation of `force=True` remains available. It cannot produce region reports.
-`ScheduleRegion()` still requests instruction-class grouping. Neither form supports nesting.
 
 ## Compile and check separately
 
@@ -73,7 +78,7 @@ removed. Repeat `--auto-region` for several IDs or omit it to remove all pairs. 
 each kernel in the dump. This comparison isolates backend scheduling and retains the original
 MLIR optimizations. For an end-to-end baseline, compile the source without a scheduling context.
 The [written order example](../../../examples/experimental/inst/01-written_order.py)
-builds that baseline and two manual variants.
+compares auto, group and two manual variants.
 
 ## Read the report
 

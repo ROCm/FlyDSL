@@ -199,7 +199,7 @@ def test_transcendental_schedule_region_interleaves_with_mfma(tmp_path, monkeypa
         x0 = cdna4.BUFFER_LOAD_DWORD(rx, tid * 4, dtype=fx.Float32)
         x1 = cdna4.BUFFER_LOAD_DWORD(rx, (tid + 64) * 4, dtype=fx.Float32)
         acc = fx.Vector[fx.Float32, 4].from_elements([fx.Float32(0.0)] * 4)
-        with ScheduleRegion():
+        with ScheduleRegion(mode="group"):
             acc = cdna4.V_MFMA_F32_16X16X32_BF16(a, a, acc)
             e0 = cdna4.V_EXP_F32(x0)
             acc = cdna4.V_MFMA_F32_16X16X32_BF16(a, a, acc)

@@ -2,13 +2,11 @@
 # Copyright (c) 2026 FlyDSL Project Contributors
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 
 import pytest
 
 import flydsl.expr as fx
 from flydsl._mlir import ir
-from flydsl._mlir._mlir_libs._mlir import globals as _mlir_globals
 from flydsl._mlir.dialects import llvm
 from flydsl._mlir.passmanager import PassManager
 from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3, cdna4
@@ -188,7 +186,7 @@ def test_lds_dma_offsets(arch):
 
 
 def test_schedule_region_concurrent_traces(instruction_module):
-    region = ScheduleRegion()
+    region = ScheduleRegion(mode="group")
 
     def trace():
         with ir.Context(), ir.Location.unknown():
@@ -206,37 +204,20 @@ def test_schedule_region_concurrent_traces(instruction_module):
     assert "rocdl.sched.group.barrier" not in str(instruction_module)
 
 
-def test_overlapping_forced_regions():
-    entered = Event()
-    resume = Event()
-    region = ScheduleRegion(force=True)
-
-    def trace():
-        with ir.Context(), ir.Location.unknown():
-            module = ir.Module.create()
-            with ir.InsertionPoint(module.body), region:
-                entered.set()
-                assert resume.wait(timeout=10)
-                fx.rocdl.cdna3.s_waitcnt(vmcnt=0)
-                fx.rocdl.cdna3.s_waitcnt(lgkmcnt=0)
-            assert module.operation.verify()
-            return [op.operation.name for op in module.body.operations]
-
-    old_limit = _mlir_globals.loc_tracebacks_frame_limit()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        try:
-            with region:
-                worker = pool.submit(trace)
-                assert entered.wait(timeout=10)
-        finally:
-            resume.set()
-        barrier = "rocdl.sched.barrier"
-        assert worker.result() == [barrier, "rocdl.s.waitcnt", barrier, "rocdl.s.waitcnt", barrier]
-    assert _mlir_globals.loc_tracebacks_frame_limit() == old_limit
+def test_schedule_region_auto(instruction_module):
+    with ScheduleRegion():
+        rsrc = llvm.mlir_undef(ir.Type.parse("!llvm.ptr<8>"))
+        cdna3.BUFFER_LOAD_DWORD(rsrc, 0)
+        with pytest.raises(RuntimeError, match="do not nest"), ScheduleRegion(mode="group"):
+            pass
+    text = str(instruction_module)
+    assert "rocdl.sched" not in text and "rocdl.fly.region" not in text
+    with pytest.raises(ValueError, match="mode"):
+        ScheduleRegion(mode="invalid")
 
 
 def test_schedule_region_checks_only_enclosed_barriers():
-    region = ScheduleRegion(force=True)
+    region = ScheduleRegion(mode="group")
     following = fx.rocdl.sched_barrier(0)
     with ir.InsertionPoint(following), region:
         fx.rocdl.cdna3.s_waitcnt(vmcnt=0)
@@ -245,10 +226,8 @@ def test_schedule_region_checks_only_enclosed_barriers():
 
 
 def test_schedule_region_exception_cleanup(instruction_module):
-    old_enabled = _mlir_globals.loc_tracebacks_enabled()
-    with pytest.raises(ValueError, match="trace failed"), ScheduleRegion(priority=2, force=True):
+    with pytest.raises(ValueError, match="trace failed"), ScheduleRegion(mode="group", priority=2):
         raise ValueError("trace failed")
-    assert _mlir_globals.loc_tracebacks_enabled() == old_enabled
     assert str(instruction_module).count("rocdl.sched.barrier") == 2
     assert "rocdl.s.setprio 0" in str(instruction_module)
     with ScheduleRegion():
