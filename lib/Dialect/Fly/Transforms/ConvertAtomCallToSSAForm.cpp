@@ -33,19 +33,7 @@ Value getIter(OpBuilder &builder, Location loc, Value tensor) {
 // position, not storage), and such an operand is never register-promotable.
 bool isEligibleToPromote(Type ty) {
   auto memRefTy = dyn_cast<fly::MemRefType>(ty);
-  if (!memRefTy)
-    return false;
-  if (!isGenericAddressSpace<AddressSpace::Register>(memRefTy.getAddressSpace()))
-    return false;
-  auto layoutAttr = dyn_cast<LayoutAttr>(memRefTy.getLayout());
-  if (!layoutAttr)
-    return false;
-  auto coalesced = core::coalesce(layoutAttr.getRef());
-  if (coalesced.isError())
-    return false;
-  if (!coalesced.shape().isLeaf())
-    return false;
-  return coalesced.stride().isOne() || coalesced.shape().isOne();
+  return memRefTy && static_cast<bool>(RegMem2SSAType(memRefTy, /*llvmCompatibleType=*/false));
 }
 
 class FlyConvertAtomCallToSSAFormPass

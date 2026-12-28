@@ -7,6 +7,7 @@ from ..._mlir.dialects.fly_rocdl import (
     CopyOpCDNA4BufferLoadAsyncLDSType,
     CopyOpCDNA4GlobalLoadAsyncLDSType,
     CopyOpCDNA4LdsReadTransposeType,
+    MmaOpCDNA3_SMFMACType,
     MmaOpCDNA4_MFMAScaleType,
 )
 from ..._mlir.extras import types as T
@@ -21,6 +22,7 @@ from ..numeric import (
     Float16,
     Float32,
     Int8,
+    Numeric,
     Uint32,
 )
 from ..typing import BFloat16x2
@@ -53,6 +55,7 @@ from .utils import _check_mfma_shape, _check_numeric_type
 __all__ = [
     # Atoms
     "MFMA",
+    "SMFMAC",
     "MFMAScale",
     "MFMA_Scale",
     "BufferCopy",
@@ -99,6 +102,12 @@ _MFMA_SHAPES = {
     (Int8, Int8): ((16, 16, 32), (32, 32, 16), (16, 16, 64), (32, 32, 32)),
     **{(a, b): ((16, 16, 32), (32, 32, 16)) for a in _FP8 for b in _FP8},
 }
+_SMFMAC_SHAPES = {
+    (Float16, Float16): ((16, 16, 32), (32, 32, 16), (16, 16, 64), (32, 32, 32)),
+    (BFloat16, BFloat16): ((16, 16, 32), (32, 32, 16), (16, 16, 64), (32, 32, 32)),
+    (Int8, Int8): ((16, 16, 64), (32, 32, 32), (16, 16, 128), (32, 32, 64)),
+    **{(a, b): ((16, 16, 64), (32, 32, 32), (16, 16, 128), (32, 32, 64)) for a in _FP8 for b in _FP8},
+}
 _F8F6F4 = (*_FP8, Float6E2M3FN, Float6E3M2FN, Float4E2M1FN)
 _MFMA_SCALE_SHAPES = {(a, b): ((16, 16, 128), (32, 32, 64)) for a in _F8F6F4 for b in _F8F6F4}
 
@@ -117,6 +126,30 @@ def MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc=None, elem_ty_acc=None):
     elem_ty_b = elem_ty_ab if elem_ty_acc is None or elem_ty_b_or_acc is None else elem_ty_b_or_acc
     _check_mfma_shape("MFMA on gfx950", _MFMA_SHAPES, m, n, k, elem_ty_ab, elem_ty_b)
     return universal.MFMA(m, n, k, elem_ty_ab, elem_ty_b_or_acc, elem_ty_acc)
+
+
+def SMFMAC(
+    m: int,
+    n: int,
+    k: int,
+    elem_ty_ab: type[Numeric] | ir.Type,
+    elem_ty_b_or_acc: type[Numeric] | ir.Type | None = None,
+    elem_ty_acc: type[Numeric] | ir.Type | None = None,
+    *,
+    abid: int = 0,
+) -> MmaOpCDNA3_SMFMACType:
+    """Create a ``gfx950`` (CDNA4) 2:4 sparse SMFMAC MMA op type; see :func:`flydsl.expr.rocdl.SMFMAC`."""
+    return universal._build_smfmac_type(
+        m,
+        n,
+        k,
+        elem_ty_ab,
+        elem_ty_b_or_acc,
+        elem_ty_acc,
+        abid=abid,
+        what="SMFMAC on gfx950",
+        shapes=_SMFMAC_SHAPES,
+    )
 
 
 def LDSReadTrans(trans_granularity, bit_size):

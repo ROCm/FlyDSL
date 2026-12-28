@@ -5,12 +5,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .._mlir import ir
 from .._mlir.dialects import fly
 from .._mlir.dialects._fly_enum_gen import MmaOperand
 from .meta import dsl_loc_tracing
 from .numeric import Numeric
 from .primitive import *
-from .typing import Layout, Tensor, TiledCopy, TiledMma
+from .typing import IntTuple, Layout, SparseElem, Tensor, TiledCopy, TiledMma, sizeof_bits
 
 if TYPE_CHECKING:
     from .numeric import Int32
@@ -27,6 +28,9 @@ __all__ = [
     "make_tiled_copy_A",
     "make_tiled_copy_B",
     "make_tiled_copy_C",
+    "make_tiled_copy_E",
+    "make_sparse_ptr",
+    "recast",
     "gather",
     "scatter",
 ]
@@ -129,11 +133,16 @@ class ThrMma(TiledMma):
         """Return the view of the ``(M, N)`` tensor ``c`` this thread holds, as ``(MmaV, MmaM, MmaN)``."""
         return tiled_mma_partition(MmaOperand.C, self.tiled_mma, c, self._thr_idx_int)
 
+    @dsl_loc_tracing
+    def partition_E(self, e: Tensor) -> Tensor:
+        """Return the view of the ``(M, K)`` sparse metadata tensor ``e`` this thread holds, as ``(MmaV, MmaM, MmaK)``."""
+        return tiled_mma_partition(MmaOperand.E, self.tiled_mma, e, self._thr_idx_int)
+
 
 @dsl_loc_tracing
 def make_rmem_tensor(
     shape_or_layout: IntTuple | Layout,
-    dtype: type[Numeric],
+    dtype: type[Numeric] | SparseElem,
 ) -> Tensor:
     """Allocate an uninitialized per-thread register tensor of ``dtype``; a shape gets a compact column-major layout.
 
@@ -143,8 +152,8 @@ def make_rmem_tensor(
         tensor = make_rmem_tensor(8, fx.Float32)
         tensor = make_rmem_tensor(make_layout(4, 1), fx.Float16)
     """
-    if not (isinstance(dtype, type) and issubclass(dtype, Numeric)):
-        raise TypeError(f"dtype must be a Numeric subclass, but got {dtype!r}")
+    if not (isinstance(dtype, SparseElem) or (isinstance(dtype, type) and issubclass(dtype, Numeric))):
+        raise TypeError(f"dtype must be a Numeric subclass or SparseElem, but got {dtype!r}")
 
     if not isinstance(shape_or_layout, Layout):
         layout = make_ordered_layout(shape_or_layout, 0)
@@ -273,6 +282,166 @@ def make_tiled_copy_C(
         make_layout(tile_size[1], 1),
     )
     return make_tiled_copy(copy_atom, layout_tv, tile_mn)
+
+
+@dsl_loc_tracing
+def make_tiled_copy_E(
+    copy_atom: CopyAtom,
+    tiled_mma: TiledMma,
+) -> TiledCopy:
+    """Create a ``TiledCopy`` of ``copy_atom`` in which each thread copies the sparse metadata E values of ``tiled_mma``.
+
+    Uses ``tiled_mma.tv_layout_E_tiled`` over the ``(M, K)`` tile of ``tiled_mma.tile_size_mnk``, matching CUTLASS
+    ``get_layoutE_TV`` so targets whose metadata layout differs from ``tv_layout_A_tiled`` (such as ``gfx1250``) still
+    partition and copy ``E`` accurately.
+    """
+    layout_tv = tiled_mma.tv_layout_E_tiled
+    tile_size = tiled_mma.tile_size_mnk
+    tile_mn = make_tile(
+        make_layout(tile_size[0], 1),
+        make_layout(tile_size[2], 1),
+    )
+    return make_tiled_copy(copy_atom, layout_tv, tile_mn)
+
+
+@dsl_loc_tracing
+def make_sparse_ptr(
+    sparsity: int,
+    ptr: Pointer,
+) -> Pointer:
+    """Wrap ``ptr`` as a ``SparseElem(sparsity, ptr.dtype)`` pointer; ``sparsity == 1`` returns ``ptr`` unchanged."""
+    if not isinstance(sparsity, int) or isinstance(sparsity, bool) or sparsity < 1:
+        raise ValueError(f"make_sparse_ptr requires an integer sparsity >= 1, got {sparsity!r}")
+    if sparsity == 1:
+        return ptr
+    if isinstance(ptr.element_type, SparseElem):
+        raise TypeError(f"make_sparse_ptr expects a non-sparse pointer, got element type {ptr.element_type!r}")
+    return recast_iter(SparseElem(sparsity, ptr.element_type), ptr)
+
+
+def _has_static_negative_stride(stride_ty: IntTupleType) -> bool:
+    if stride_ty.is_leaf:
+        return stride_ty.is_static and IntTuple._static_leaf_to_py(stride_ty) < 0
+    return any(_has_static_negative_stride(stride_ty.at(i)) for i in range_constexpr(stride_ty.rank))
+
+
+def _int_tuple_static_leaves(ty: IntTupleType) -> list[int | None]:
+    if ty.is_leaf:
+        return [IntTuple._static_leaf_to_py(ty) if ty.is_static else None]
+    leaves: list[int | None] = []
+    for i in range_constexpr(ty.rank):
+        leaves.extend(_int_tuple_static_leaves(ty.at(i)))
+    return leaves
+
+
+@dsl_loc_tracing
+def recast(
+    new_type: type[Numeric] | SparseElem | ir.Type,
+    tensor: Tensor,
+) -> Tensor:
+    """Reinterpret ``tensor`` as holding elements of ``new_type`` over the same storage.
+
+    For static negative-stride layouts, follows ``recast_layout``'s ``upcast(N)`` then ``downcast(M)``
+    decomposition (``sizeof_bits(new_type) / sizeof_bits(old_type) == N / M``): upcast shifts the
+    source pointer by ``(min(s, N // abs(d)) - 1) * d`` per sub-packed negative-stride leaf before
+    ``recast_iter``, and downcast shifts the recasted pointer by ``+(M - 1)`` for an expanded
+    ``d == -1`` leaf after ``recast_iter``, preserving the exact byte footprint on round-trips.
+    """
+    from fractions import Fraction
+
+    if isinstance(tensor.type, CoordTensorType):
+        raise TypeError("recast requires a memory-backed Tensor, not a CoordTensor")
+    old_type = tensor.dtype
+    old_layout = tensor.layout
+    new_layout = recast_layout(old_layout, old_type, new_type)
+    ptr = tensor.iter
+    old_bits = sizeof_bits(old_type)
+    new_bits = sizeof_bits(new_type)
+    ratio = Fraction(new_bits, old_bits)
+    n_up, m_down = ratio.numerator, ratio.denominator
+    offset_new = 0
+    if n_up != 1 or m_down != 1:
+        layout_ty = old_layout.type
+        is_composed = isinstance(layout_ty, fly.ComposedLayoutType)
+        outer_ty = layout_ty
+        while isinstance(outer_ty, fly.ComposedLayoutType):
+            outer_ty = outer_ty.outer
+        if isinstance(outer_ty, fly.LayoutType):
+            stride_ty = IntTupleType(outer_ty.stride)
+            if _has_static_negative_stride(stride_ty):
+                mid_shapes = _int_tuple_static_leaves(IntTupleType(outer_ty.shape))
+                mid_strides = _int_tuple_static_leaves(stride_ty)
+                if n_up > 1:
+                    offset_old = 0
+                    next_shapes: list[int | None] = []
+                    next_strides: list[int | None] = []
+                    for s_old, d_old in zip(mid_shapes, mid_strides):
+                        if not isinstance(d_old, int) or d_old == 0:
+                            next_shapes.append(s_old)
+                            next_strides.append(d_old)
+                            continue
+                        abs_d = abs(d_old)
+                        pack = (n_up + abs_d - 1) // abs_d
+                        next_shapes.append(None if s_old is None else (s_old + pack - 1) // pack)
+                        next_strides.append((1 if d_old > 0 else -1) * ((abs_d + n_up - 1) // n_up))
+                        if d_old < 0 and abs_d < n_up:
+                            if is_composed:
+                                raise ValueError(
+                                    "recast with sub-packed negative strides is not supported on ComposedLayout"
+                                )
+                            if m_down != 1:
+                                raise ValueError(
+                                    "recast with negative sub-packed strides requires "
+                                    + (
+                                        "new_type bit width to be an integer multiple of old_type bit width"
+                                        if old_bits < new_bits
+                                        else "old_type bit width to be an integer multiple of new_type bit width"
+                                    )
+                                )
+                            if s_old is None:
+                                raise ValueError("recast with sub-packed negative strides requires a static leaf shape")
+                            packed = min(s_old, pack)
+                            if packed > 1:
+                                offset_old += (packed - 1) * d_old
+                    if offset_old != 0:
+                        old_sparsity = int(old_type.sparsity) if isinstance(old_type, SparseElem) else 1
+                        if old_sparsity > 1 and offset_old % old_sparsity != 0:
+                            raise ValueError(
+                                f"recast with negative-stride base offset {offset_old} is not aligned to "
+                                f"old_type.sparsity ({old_sparsity}); the negative-stride logical "
+                                "footprint does not start on a physical sparse packet boundary"
+                            )
+                        ptr = add_offset(ptr, offset_old)
+                    mid_shapes, mid_strides = next_shapes, next_strides
+                if m_down > 1:
+                    has_non_unit = any(d in (1, -1) and s != 1 for s, d in zip(mid_shapes, mid_strides))
+                    last_unit_idx = max((i for i, d in enumerate(mid_strides) if d in (1, -1)), default=-1)
+                    expanded_neg = [
+                        i
+                        for i, (s, d) in enumerate(zip(mid_shapes, mid_strides))
+                        if d == -1 and (s != 1 if has_non_unit else i == last_unit_idx)
+                    ]
+                    if expanded_neg:
+                        if is_composed:
+                            raise ValueError(
+                                "recast with sub-packed negative strides is not supported on ComposedLayout"
+                            )
+                        if len(expanded_neg) > 1:
+                            raise ValueError("recast with multiple negative unit-stride modes is not supported")
+                        offset_new = m_down - 1
+                        new_sparsity = (
+                            int(new_type.sparsity) if isinstance(new_type, (SparseElem, fly.SparseElemType)) else 1
+                        )
+                        if new_sparsity > 1 and offset_new % new_sparsity != 0:
+                            raise ValueError(
+                                f"recast with negative-stride base offset {offset_new} is not aligned to "
+                                f"new_type.sparsity ({new_sparsity}); the downcast logical footprint does not "
+                                "start on a physical sparse packet boundary"
+                            )
+    new_iter = recast_iter(new_type, ptr)
+    if offset_new != 0:
+        new_iter = add_offset(new_iter, offset_new)
+    return make_view(new_iter, new_layout)
 
 
 def _gather_scatter_expand(offset_tensor, operand, pred):

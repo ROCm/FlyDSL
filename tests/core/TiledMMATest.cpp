@@ -119,3 +119,73 @@ TEST(TiledMMAParity, DynamicCoordinateTensor) {
   EXPECT_EQ(toString(thrC.data()), "(?24{div=4},?5)");
   EXPECT_EQ(toString(thrC.layout()), "((4,1),?2,(2,?2)):((1E0,1E1),32E0,(32E1,64E1))");
 }
+
+// Sparse MMA metadata E layout (ELayout != ALayout, e.g. GFX1250 interleaved A vs contiguous E).
+TEST(TiledMMAParity, SparseMetadataELayout) {
+  // Dense MMA atom has no E layout, and thrfrg_E / partition_shape_E fail cleanly.
+  EXPECT_FALSE(tiledMMA().hasLayoutE());
+  EXPECT_TRUE(tiledMMA().get_layoutE_TV().isError());
+  EXPECT_TRUE(tiledMMA().thrfrg_E(make_layout(make_tuple(32_c, 16_c))).isError());
+  EXPECT_TRUE(partition_shape_E(tiledMMA(), make_tuple(32_c, 16_c)).isError());
+
+  // 16x16x64 wave32 sparse atom: interleaved A ((16,2),(16,2)):((1,256),(16,512)),
+  // contiguous half-wave E ((16,2),32):((1,512),16).
+  auto thrLayout = make_layout(32_ct, 1_ct);
+  auto shapeMNK = make_tuple(16_c, 16_c, 64_c);
+  auto layoutA = make_layout(make_tuple(make_tuple(16_c, 2_c), make_tuple(16_c, 2_c)),
+                             make_tuple(make_tuple(1_c, 256_c), make_tuple(16_c, 512_c)));
+  auto layoutB = layoutA;
+  auto layoutC =
+      make_layout(make_tuple(make_tuple(16_c, 2_c), 8_c), make_tuple(make_tuple(16_c, 8_c), 1_c));
+  auto layoutE = make_layout(make_tuple(make_tuple(16_c, 2_c), 32_c),
+                             make_tuple(make_tuple(1_c, 512_c), 16_c));
+  MMAAtom<Runtime> sparseAtom(
+      OpaqueValue::getType<void>(), thrLayout, shapeMNK,
+      MMAValueTypeIdentities{OpaqueValue::getType<uint16_t>(), OpaqueValue::getType<uint16_t>(),
+                             OpaqueValue::getType<float>(), OpaqueValue::getType<float>(),
+                             OpaqueValue::getType<uint8_t>()},
+      layoutA, layoutB, layoutC, layoutE);
+
+  auto mma = make_tiled_mma(sparseAtom, make_layout(make_tuple(2_c, 2_c, 1_c)));
+  EXPECT_TRUE(mma.hasLayoutE());
+  EXPECT_NE(toString(mma.get_layoutA_TV()), toString(mma.get_layoutE_TV()));
+  EXPECT_EQ(toString(partition_shape_E(mma, make_tuple(64_c, 128_c))), "(32,2,2)");
+  // ValueTransformer (to_trait) preserves E layout and print representation.
+  auto traitMma = to_trait(mma);
+  EXPECT_TRUE(traitMma.hasLayoutE());
+  EXPECT_EQ(toString(traitMma), toString(mma));
+  EXPECT_EQ(toString(traitMma.get_layoutE_TV()), toString(mma.get_layoutE_TV()));
+
+  uint8_t eStorage[2048] = {};
+  auto ePtr = Pointer<Runtime>(OpaqueValue::getType<uint8_t>(), 8, 16, eStorage, Swz{}, 0,
+                               OpaqueValue::getType<void>(), 8, 8);
+  auto gE = make_tensor(ePtr, make_layout(make_tuple(32_c, 64_c), make_tuple(64_c, 1_c)));
+  // N-broadcast (atomLayoutMNK = (2, 2, 1)): wave (0, 0) lane 0 (thr 0) and wave (0, 1) lane 0
+  // (thr 64) share identical E slice & offset, and wave (1, 0) (thr 32) matches wave (1, 1) (thr
+  // 96).
+  auto thrE_w00 = mma.get_slice(0_ct).partition_E(gE);
+  auto thrE_w01 = mma.get_slice(64_ct).partition_E(gE);
+  EXPECT_EQ(thrE_w00.data().value(), thrE_w01.data().value());
+  EXPECT_EQ(toString(thrE_w00.layout()), toString(thrE_w01.layout()));
+
+  // Wave (1, 0) lane 0 = thread 32 -> row 16, contiguous K=0..31 (byte offset 16 * 64 / 8 = 128).
+  auto thrE0 = mma.get_slice(32_ct).partition_E(gE);
+  auto thrE_w11 = mma.get_slice(96_ct).partition_E(gE);
+  EXPECT_EQ(toString(thrE0.layout()), "(32,1,1):(1,0,0)");
+  EXPECT_EQ(static_cast<const uint8_t *>(thrE0.data().value()) - eStorage, 128);
+  EXPECT_EQ(thrE0.data().value(), thrE_w11.data().value());
+  EXPECT_EQ(toString(thrE0.layout()), toString(thrE_w11.layout()));
+  // Wave (1, 0) lane 16 = thread 48 -> row 16, contiguous K=32..63 (byte offset 128 + 32/8 = 132).
+  auto thrE16 = mma.get_slice(48_ct).partition_E(gE);
+  EXPECT_EQ(static_cast<const uint8_t *>(thrE16.data().value()) - eStorage, 132);
+
+  // K-split (atomLayoutMNK = (1, 1, 2)) over (16, 128): wave 0 (thr 0) reads K=0..31 (offset 0),
+  // wave 1 (thr 32) reads K=64..95 (byte offset 64 / 8 = 8).
+  auto mmaK2 = make_tiled_mma(sparseAtom, make_layout(make_tuple(1_c, 1_c, 2_c)));
+  auto gEK2 = make_tensor(ePtr, make_layout(make_tuple(16_c, 128_c), make_tuple(128_c, 1_c)));
+  auto kWave0 = mmaK2.get_slice(0_ct).partition_E(gEK2);
+  auto kWave1 = mmaK2.get_slice(32_ct).partition_E(gEK2);
+  EXPECT_EQ(toString(kWave0.layout()), "(32,1,1):(1,0,0)");
+  EXPECT_EQ(static_cast<const uint8_t *>(kWave0.data().value()) - eStorage, 0);
+  EXPECT_EQ(static_cast<const uint8_t *>(kWave1.data().value()) - eStorage, 8);
+}

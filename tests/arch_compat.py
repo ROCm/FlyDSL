@@ -10,6 +10,7 @@ Referenced by:
 # Reasons: MFMA instructions, hardcoded wave64, or imports from CDNA-only kernels.
 CDNA_ONLY_TESTS = frozenset(
     {
+        "test_cdna_smfmac_atom.py",  # CDNA3/CDNA4 wave64 SMFMAC 2:4 sparse MMA atoms
         "test_flash_attn_fwd.py",  # MFMA + hardcoded wave64 FMHA kernels
         "test_gemm_a16w16_gfx950.py",  # gfx950-only A16W16 GEMM kernel
         "test_preshuffle_gemm.py",
