@@ -201,12 +201,12 @@ def test_f16_gemm_grid_m_not_a_multiple_of_the_group_width(M, N, K):
     the grid happens to be mapped, so the silent wrong answer is the common case.
 
     At the default 128x128 tile these give grid_m of 3, 9 and 20, none of them a
-    multiple of the group width of 8.
+    multiple of the group width of 8. The gfx12 kernel had the same swizzle.
     """
-    _requires_rdna3()
+    _requires_rdna_wmma()
     torch.manual_seed(42)
 
-    launch_fn, BLOCK_M, _, _ = _create_wmma_gemm_module_gfx11(M, N, K, in_dtype="bf16", out_dtype="bf16")
+    launch_fn, BLOCK_M, _, _ = create_wmma_gemm_module(M, N, K, in_dtype="bf16", out_dtype="bf16")
     grid_m = M // BLOCK_M
     assert grid_m % 8, f"grid_m={grid_m} divides the default group width; shape no longer covers the fault"
 
@@ -359,6 +359,8 @@ def _run_fp8_gemm(M, N, K, tile_m=32, tile_n=None, tile_k=32):
         pytest.param(32, 128, 128, id="32x128x128"),
         pytest.param(32, 128, 256, id="32x128x256"),
         pytest.param(32, 256, 256, id="32x256x256"),
+        # 12 M-tiles at the default tile_m=32: not a multiple of the swizzle group of 8.
+        pytest.param(384, 256, 256, id="384x256x256"),
     ],
 )
 def test_fp8_gemm_correctness(M, N, K):
