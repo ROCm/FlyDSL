@@ -58,12 +58,21 @@ def rmsnorm_autotuned(
 ):
     import torch
 
-    from kernels.norm.rmsnorm_common import torch_dtype_to_str
+    from kernels.norm.rmsnorm_common import VEC_WIDTH, torch_dtype_to_str
 
     input_dtype_str = torch_dtype_to_str(input_t.dtype)
     if dtype_str is not None and dtype_str != input_dtype_str:
         raise ValueError(f"dtype_str={dtype_str!r} does not match input dtype {input_dtype_str!r}")
     dtype_str = input_dtype_str
+    # The f16/bf16 path copies VEC_WIDTH adjacent elements at once: no dtype conversion, no stride inside the row.
+    copies_vectors = dtype_str != "f32" and input_t.shape[-1] >= VEC_WIDTH
+    if copies_vectors and input_t.dtype != output.dtype:
+        raise ValueError(f"dtype mismatch: input {input_t.dtype} vs output {output.dtype}")
+    if copies_vectors and (input_t.stride(-1) != 1 or output.stride(-1) != 1):
+        raise ValueError(
+            f"rmsnorm_autotuned requires contiguous rows for {dtype_str}, "
+            f"got strides {tuple(input_t.stride())} for input and {tuple(output.stride())} for output"
+        )
 
     gamma_dtype_str = torch_dtype_to_str(gamma.dtype)
     if weight_dtype_str is not None and weight_dtype_str != gamma_dtype_str:
