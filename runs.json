@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-28T21:23:29Z",
+ "updated": "2026-12-28T22:14:10Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "main",
    "event": "schedule",
    "title": "Fly DSL test",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52357075009",
    "created_at": "2026-12-28T18:21:48Z",
-   "updated_at": "2026-12-28T18:41:10Z",
+   "updated_at": "2026-12-28T22:12:31Z",
    "actor": "coderfeli",
    "jobs": []
   },
