@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-28T07:15:36Z",
+ "updated": "2026-12-28T07:55:27Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52251558532,
+   "pr": 1689,
+   "commit": "170b6c202d058b45c6753d611af9936f3020eba3",
+   "branch": "dev/schedule-region-modes",
+   "event": "pull_request",
+   "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52251558532",
+   "created_at": "2026-12-28T07:52:50Z",
+   "updated_at": "2026-12-28T07:53:13Z",
+   "actor": "Phil-amd",
+   "jobs": []
+  },
+  {
+   "run_id": 52249287435,
+   "pr": 1675,
+   "commit": "e079cd189b0a4aafa4ef07b15833b2bc23799761",
+   "branch": "pr/inst-isa-first",
+   "event": "pull_request",
+   "title": "[DSL] Expose assembly-level control in experimental.inst",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52249287435",
+   "created_at": "2026-12-28T07:36:45Z",
+   "updated_at": "2026-12-28T07:38:30Z",
+   "actor": "sjfeng1999",
+   "jobs": []
+  },
   {
    "run_id": 52217631407,
    "pr": 1689,
@@ -10,11 +40,11 @@
    "branch": "dev/schedule-region-modes",
    "event": "pull_request",
    "title": "[DSL] Unify auto, group, and manual scheduling in ScheduleRegion",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407",
    "created_at": "2026-12-28T03:32:42Z",
-   "updated_at": "2026-12-28T03:49:39Z",
+   "updated_at": "2026-12-28T07:53:13Z",
    "actor": "Phil-amd",
    "jobs": [
     {
@@ -38,11 +68,13 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-28T07:13:59Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407/job/161482401524"
+     "completed_at": "2026-12-28T07:40:28Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407/job/161482401524",
+     "machine": "smci355-ccs-aus-m12-29",
+     "host_model": "MI355"
     }
    ]
   },
@@ -1629,80 +1661,6 @@
      "completed_at": "2026-12-24T15:36:30Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51433784677/job/159525126515",
      "machine": "cv350-1e707-c03-2",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 51432134712,
-   "pr": 1655,
-   "commit": "dc8c47ba5da941b40a111b9c5776e4daafaf0432",
-   "branch": "fix-generic-fa-n128-pad-mask",
-   "event": "pull_request",
-   "title": "[Bugfix] Pick the unmasked generic flash attention build by the KV tile width",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712",
-   "created_at": "2026-12-23T20:34:52Z",
-   "updated_at": "2026-12-24T18:40:35Z",
-   "actor": "francois141",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T17:48:59Z",
-     "completed_at": "2026-12-24T18:40:35Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712/job/159549976780"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T16:25:41Z",
-     "completed_at": "2026-12-24T17:02:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51432134712/job/159549976870",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 51431986255,
-   "pr": 1653,
-   "commit": "8b475280ee679fecd264fc786ae3704e763b72ca",
-   "branch": "fix-monokernel-hti-gemm-waits",
-   "event": "pull_request",
-   "title": "[Bugfix] Port the #1269 and #1502 HTI waits to the monokernel gemm_a16w16 copy",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255",
-   "created_at": "2026-12-23T20:34:06Z",
-   "updated_at": "2026-12-24T17:58:25Z",
-   "actor": "francois141",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T17:33:39Z",
-     "completed_at": "2026-12-24T17:58:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255/job/159549834454"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T16:53:21Z",
-     "completed_at": "2026-12-24T17:20:26Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51431986255/job/159549834547",
-     "machine": "smci350-rck-g03-d14-21",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
