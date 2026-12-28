@@ -1,8 +1,83 @@
 {
  "schema": 1,
- "updated": "2026-12-28T13:54:04Z",
+ "updated": "2026-12-28T15:23:59Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52323996330,
+   "pr": 1687,
+   "commit": "cc0e1f7b4497185adec6ba226d0e787f88132c6a",
+   "branch": "rmsnorm-autotuned-reject-misread",
+   "event": "pull_request",
+   "title": "[Kernel][Bugfix] Reject bf16/f16 rows with a stride or another output dtype in rmsnorm_autotuned",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52323996330",
+   "created_at": "2026-12-28T15:16:38Z",
+   "updated_at": "2026-12-28T15:16:38Z",
+   "actor": "johnodin99",
+   "jobs": []
+  },
+  {
+   "run_id": 52322732314,
+   "pr": 1681,
+   "commit": "0b47edd051f851f11d153713f4a4bb8eeedc68cd",
+   "branch": "feat/gfx1250-swmmac-sparse",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add GFX1250 SWMMAC 2:4 sparse MMA atom",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52322732314",
+   "created_at": "2026-12-28T15:09:54Z",
+   "updated_at": "2026-12-28T15:09:54Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
+  {
+   "run_id": 52322732081,
+   "pr": 1679,
+   "commit": "683b23c92a09f1ba4fbf2d1f254c5dd2ad47d90a",
+   "branch": "feat/gfx120x-swmmac-sparse",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add GFX120X SWMMAC 2:4 sparse MMA atom",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52322732081",
+   "created_at": "2026-12-28T15:09:54Z",
+   "updated_at": "2026-12-28T15:09:54Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
+  {
+   "run_id": 52322730319,
+   "pr": 1678,
+   "commit": "d451403220ba56766b1931d9d7de1f29207f8245",
+   "branch": "feat/core-sparsity",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add CuTe-style sparsity abstraction (SparseElem)",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52322730319",
+   "created_at": "2026-12-28T15:09:53Z",
+   "updated_at": "2026-12-28T15:09:53Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
+  {
+   "run_id": 52322728937,
+   "pr": 1680,
+   "commit": "d856798b0fa0bcdf67ad1cead54d26ec9646577e",
+   "branch": "feat/cdna-smfmac-sparse",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Add CDNA3/CDNA4 SMFMAC 2:4 sparse MMA atom",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52322728937",
+   "created_at": "2026-12-28T15:09:53Z",
+   "updated_at": "2026-12-28T15:09:53Z",
+   "actor": "dimitri91209",
+   "jobs": []
+  },
   {
    "run_id": 52308841733,
    "pr": 1675,
@@ -10,13 +85,41 @@
    "branch": "pr/inst-isa-first",
    "event": "pull_request",
    "title": "[DSL] Expose assembly-level control in experimental.inst",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52308841733",
    "created_at": "2026-12-28T13:51:31Z",
-   "updated_at": "2026-12-28T13:52:01Z",
+   "updated_at": "2026-12-28T15:09:23Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-28T15:09:22Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52308841733/job/161793295520"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T14:34:16Z",
+     "completed_at": "2026-12-28T14:44:06Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52308841733/job/161793295600"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T14:24:45Z",
+     "completed_at": "2026-12-28T14:50:21Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52308841733/job/161793295841"
+    }
+   ]
   },
   {
    "run_id": 52307617359,
@@ -370,11 +473,11 @@
   },
   {
    "run_id": 52106223668,
-   "pr": 1687,
+   "pr": null,
    "commit": "08df0124d6230c33afcb3495dd14f047501d40b2",
    "branch": "rmsnorm-autotuned-reject-misread",
    "event": "pull_request",
-   "title": "[Kernel][Bugfix] Reject strided bf16/f16 rows and mixed output dtypes in rmsnorm_autotuned",
+   "title": "[Kernel][Bugfix] Reject bf16/f16 rows with a stride or another output dtype in rmsnorm_autotuned",
    "status": "completed",
    "conclusion": "action_required",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52106223668",
@@ -385,7 +488,7 @@
   },
   {
    "run_id": 52058680941,
-   "pr": 1680,
+   "pr": null,
    "commit": "0bb23621420a444d2a7139a038646c0cf8f89cb4",
    "branch": "feat/cdna-smfmac-sparse",
    "event": "pull_request",
@@ -400,7 +503,7 @@
   },
   {
    "run_id": 52058679627,
-   "pr": 1681,
+   "pr": null,
    "commit": "e9000f4b25e0644b473454ccfca143ef845130d5",
    "branch": "feat/gfx1250-swmmac-sparse",
    "event": "pull_request",
@@ -415,7 +518,7 @@
   },
   {
    "run_id": 52058679208,
-   "pr": 1679,
+   "pr": null,
    "commit": "e97f53107ada411440a156edb4f614dae5d7537c",
    "branch": "feat/gfx120x-swmmac-sparse",
    "event": "pull_request",
@@ -430,7 +533,7 @@
   },
   {
    "run_id": 52058678255,
-   "pr": 1678,
+   "pr": null,
    "commit": "e24c5db546c644fdc8d818d81ac5884524ead748",
    "branch": "feat/core-sparsity",
    "event": "pull_request",
@@ -1490,134 +1593,6 @@
    "updated_at": "2026-12-24T02:04:14Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 51487269730,
-   "pr": null,
-   "commit": "97d499e894694759cc1e5c075dac967d55b0e03b",
-   "branch": "main",
-   "event": "push",
-   "title": "[Dialect] Annotate GPU IDs and dimensions with target bounds (#1646)",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51487269730",
-   "created_at": "2026-12-24T01:59:04Z",
-   "updated_at": "2026-12-24T02:01:56Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 51486949541,
-   "pr": null,
-   "commit": "695528beb6313692aab41d19eb1a0b195c8bab99",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL][Bugfix] Guard experimental.inst wrappers against mismatched c\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51486949541",
-   "created_at": "2026-12-24T01:56:49Z",
-   "updated_at": "2026-12-24T01:59:07Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 51484145473,
-   "pr": 1608,
-   "commit": "8d6871aa54c87c6dbf32a214ee5d3c68f0fe8741",
-   "branch": "low-level-tuning-machine-ops",
-   "event": "pull_request",
-   "title": "[DSL][LLT] Enable explicit AMDGPU instruction selection in FlyDSL",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473",
-   "created_at": "2026-12-24T01:38:03Z",
-   "updated_at": "2026-12-24T02:41:55Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T02:02:15Z",
-     "completed_at": "2026-12-24T02:11:14Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620791"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T02:02:51Z",
-     "completed_at": "2026-12-24T02:36:01Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620908",
-     "machine": "gbt350-odcdh1-b09-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T02:02:26Z",
-     "completed_at": "2026-12-24T02:29:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51484145473/job/159115620936"
-    }
-   ]
-  },
-  {
-   "run_id": 51434017429,
-   "pr": 1669,
-   "commit": "a524ed246207c924738dc4d5f36515236827ae3a",
-   "branch": "fix-dense-paged-ragged-seqlen-k",
-   "event": "pull_request",
-   "title": "[Bugfix] Reject ragged seqlen_k on the dense paged flash attention path",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434017429",
-   "created_at": "2026-12-23T20:44:46Z",
-   "updated_at": "2026-12-23T20:44:46Z",
-   "actor": "francois141",
-   "jobs": []
-  },
-  {
-   "run_id": 51434007041,
-   "pr": 1667,
-   "commit": "c47d2462f6d6421552cb1ce8e87e5c4f09be52e6",
-   "branch": "fix-a16wmix-tile-k-128",
-   "event": "pull_request",
-   "title": "[Bugfix] Reject a16wmix MoE GEMM tiles with TILE_K below 128",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041",
-   "created_at": "2026-12-23T20:44:43Z",
-   "updated_at": "2026-12-24T18:07:07Z",
-   "actor": "francois141",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T17:23:40Z",
-     "completed_at": "2026-12-24T18:07:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814407"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T17:10:22Z",
-     "completed_at": "2026-12-24T17:37:30Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51434007041/job/159553814514",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
   }
  ]
 }
