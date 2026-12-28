@@ -12,7 +12,6 @@ import flydsl.expr as fx
 from flydsl.expr import const_expr, gpu, range_constexpr
 from flydsl.expr.typing import T
 from kernels.common.kernels_common import get_warp_size
-from kernels.common.mem_ops import buffer_atomic_add
 
 # One MFMA instruction's output tile, and how many accumulator values of it a
 # lane holds. gfx950's bf16 MFMA is 16x16x16 with 4 values per lane.
@@ -653,8 +652,8 @@ def unit_divisors(param, geom):
     """Which of (d, wo, hw_o, dhw) are 1, and so keep the folded divisor.
 
     These follow the resolution, not only the layer: one layer run at D=1 and
-    at D>1 compiles to two artifacts, which is why they are part of
-    ``_dyn_hw_closure_key``.
+    at D>1 compiles to two artifacts, which is why they are part of the
+    dyn_hw kernel's closure.
     """
     return (param.d == 1, geom.wo == 1, geom.hw_o == 1, geom.dhw == 1)
 
@@ -798,6 +797,7 @@ class BlockCoords(NamedTuple):
     n_local: object
     ch_base: object
     k_off: object
+    split_idx: object
 
 
 def block_coords(grid, grid_m=None):
@@ -839,6 +839,7 @@ def block_coords(grid, grid_m=None):
             split_idx = fx.Int64(gpu.block_id("z"))
         k_off = split_idx * (grid.tiles_per_split * grid.tile_k)
     else:
+        split_idx = None
         k_off = 0
 
     return BlockCoords(
@@ -847,14 +848,21 @@ def block_coords(grid, grid_m=None):
         n_local=n_local,
         ch_base=ch_base,
         k_off=k_off,
+        split_idx=split_idx,
     )
 
 
-# Scatter: (npq, K) tile back to NCDHW / NDHWC, plus split-K atomics.
+# Scatter: (npq, K) tile back to NCDHW / NDHWC, or to a split-K workspace slice.
 
 
-# Split-K staging must fit a 32-bit buffer num_records (unsigned voffset).
-SPLITK_MAX_STAGING_BYTES = 0xFFFFFFFF
+# Split-K writes each split's fp32 partial to its own slice of a workspace,
+# (splitk, *y.shape), and ``conv3d_splitk_reduce`` sums the slices into y. A
+# masked partial is routed to this fp32 element, whose byte offset still fits
+# the unsigned 32-bit voffset and lies past any workspace no larger than it.
+SPLITK_OOB_ELEM = 0x3FFFFFE0
+
+# The whole workspace, every split, sits under that sentinel.
+SPLITK_MAX_STAGING_BYTES = SPLITK_OOB_ELEM * 4
 
 # Heuristic cap: auto splitK stays under 2**31; explicit splitK may use the rest.
 SPLITK_AUTO_MAX_STAGING_BYTES = 0x7FFFFFFF
@@ -880,6 +888,7 @@ class OutputScatterPlan(NamedTuple):
 
     # How the store is done, decided once below. Booleans, so they cost a
     # constant number of artifacts rather than one per resolution.
+    splitk: int
     use_splitk: bool
     big_out: bool
     row_chk: bool
@@ -904,24 +913,21 @@ def make_output_scatter_plan(param, geom, cfg, grid):
 
     big_out = (n * k * geom.do * geom.ho * geom.wo * BF16_BYTES) > 0x7FFFFFFF
 
+    ws_bytes = grid.splitk * npq * k * 4
     assert (
-        not use_splitk or npq * k * 4 <= SPLITK_MAX_STAGING_BYTES
-    ), f"split-K staging {npq * k * 4}B exceeds the {SPLITK_MAX_STAGING_BYTES}B buffer window"
+        not use_splitk or ws_bytes <= SPLITK_MAX_STAGING_BYTES
+    ), f"split-K workspace {ws_bytes}B exceeds the {SPLITK_MAX_STAGING_BYTES}B buffer window"
 
     need_chk = row_chk or n_tail
     # A tail is masked by routing the store to the OOB sentinel, which needs a
-    # buffer descriptor to land in. Split-K accumulates through atomics and
-    # BIG_OUT addresses y flat, so neither has one, and ``OutputScatter.store``
-    # would have to branch on a runtime predicate it cannot evaluate at trace
-    # time. ``_resolve_splitk`` never auto-splits a shape with a tail (it wants
-    # npq % tile_m == 0 and kg % tile_n == 0 first), so this is only reachable
-    # through an explicit ``splitk=`` -- named here
-    # rather than left to fail inside the trace with no shape to point at.
-    assert not need_chk or not (use_splitk or big_out), (
-        f"{'split-K' if use_splitk else 'BIG_OUT'} cannot mask a tile tail, and this "
-        f"launch has one (row_chk={row_chk}, n_tail={n_tail}): npq={npq} against "
-        f"tile_m={cfg.tile_m}, kg={kg} against tile_n={cfg.tile_n}. Use a tile that "
-        "divides the problem, or drop the split."
+    # buffer descriptor to land in. BIG_OUT addresses y flat, so it has none,
+    # and ``OutputScatter.store`` would have to branch on a runtime predicate it
+    # cannot evaluate at trace time. (A split-K workspace is never BIG_OUT: it
+    # is held under SPLITK_MAX_STAGING_BYTES above.)
+    assert not need_chk or not big_out, (
+        f"BIG_OUT cannot mask a tile tail, and this launch has one (row_chk={row_chk}, "
+        f"n_tail={n_tail}): npq={npq} against tile_m={cfg.tile_m}, kg={kg} against "
+        f"tile_n={cfg.tile_n}. Use a tile that divides the problem."
     )
     return OutputScatterPlan(
         k=k,
@@ -931,6 +937,7 @@ def make_output_scatter_plan(param, geom, cfg, grid):
         has_bias=param.has_bias,
         mi_m=mi_m,
         mi_n=mi_n,
+        splitk=grid.splitk,
         use_splitk=use_splitk,
         big_out=big_out,
         row_chk=row_chk,
@@ -938,9 +945,9 @@ def make_output_scatter_plan(param, geom, cfg, grid):
         need_chk=need_chk,
         # Routing a masked element to the OOB sentinel drops it without a
         # branch, but only where the store goes through a buffer descriptor:
-        # split-K atomics and the 64-bit BIG_OUT path have no such address.
-        route_store=need_chk and not use_splitk and not big_out,
-        vec_store=((not use_splitk) and (dhw % MFMA_C_VALUES == 0) and (not big_out) and (not out_ndhwc)),
+        # the 64-bit BIG_OUT path has no such address.
+        route_store=need_chk and not big_out,
+        vec_store=((dhw % MFMA_C_VALUES == 0) and (not big_out) and (not out_ndhwc)),
     )
 
 
@@ -956,30 +963,34 @@ class OutputScatter:
         self._plan = plan
         self._ext = ext
         self._y = y
-        self._elem_ty = elem_ty
 
-        # fp32 while split-K stages through it, bf16 once it is the output.
-        y_elems = ext.npq * plan.k
-        y_bytes = y_elems * (4 if plan.use_splitk else BF16_BYTES)
-        y_buf = fx.rocdl.make_buffer_tensor(y, num_records_bytes=y_bytes)
+        # Under split-K, y is the fp32 workspace, one output-shaped slice per
+        # split, and the partials go out unrounded and without the bias.
+        self._y_elems = ext.npq * plan.k
         if const_expr(plan.use_splitk):
-            # buffer_atomic_add needs the raw !llvm.ptr<8> descriptor, not a tensor.
-            self._y_rsrc = fx.rocdl.get_buffer_rsrc(fx.get_iter(y_buf))
+            st_ty, st_bytes, st_atom_1, st_atom_4 = fx.Float32, 4, fx.rocdl.BufferCopy32b, fx.rocdl.BufferCopy128b
+            buf_elems = self._y_elems * plan.splitk
+            self._sentinel = SPLITK_OOB_ELEM
         else:
-            self._y_div = fx.logical_divide(
-                fx.Tensor(
-                    fx.make_view(
-                        fx.get_iter(y_buf),
-                        fx.make_layout(y_elems, 1),
-                    )
-                ),
-                fx.make_layout(1, 1),
-            )
-            self._y_atom_1 = fx.make_copy_atom(fx.rocdl.BufferCopy16b(), elem_ty)
-            self._y_reg_1 = fx.make_rmem_tensor(1, elem_ty)
-            if const_expr(plan.vec_store):
-                self._y_atom_4 = fx.make_copy_atom(fx.rocdl.BufferCopy64b(), elem_ty)
-                self._y_reg_4 = fx.make_rmem_tensor(MFMA_C_VALUES, elem_ty)
+            st_ty, st_bytes, st_atom_1, st_atom_4 = elem_ty, BF16_BYTES, fx.rocdl.BufferCopy16b, fx.rocdl.BufferCopy64b
+            buf_elems = self._y_elems
+            self._sentinel = OOB_SENTINEL_ELEM
+        self._elem_ty = st_ty
+        y_buf = fx.rocdl.make_buffer_tensor(y, num_records_bytes=buf_elems * st_bytes)
+        self._y_div = fx.logical_divide(
+            fx.Tensor(
+                fx.make_view(
+                    fx.get_iter(y_buf),
+                    fx.make_layout(buf_elems, 1),
+                )
+            ),
+            fx.make_layout(1, 1),
+        )
+        self._y_atom_1 = fx.make_copy_atom(st_atom_1(), st_ty)
+        self._y_reg_1 = fx.make_rmem_tensor(1, st_ty)
+        if const_expr(plan.vec_store):
+            self._y_atom_4 = fx.make_copy_atom(st_atom_4(), st_ty)
+            self._y_reg_4 = fx.make_rmem_tensor(MFMA_C_VALUES, st_ty)
         if const_expr(plan.has_bias):
             self._bias_div = fx.logical_divide(fx.rocdl.make_buffer_tensor(bias), fx.make_layout(1, 1))
             self._bias_atom = fx.make_copy_atom(fx.rocdl.BufferCopy32b(), fx.Float32)
@@ -988,19 +999,23 @@ class OutputScatter:
         # A type, not an operation: constructing it emits no IR.
         self._big_st_ptr_ty = fx.PointerType.get(elem_ty.ir_type, fx.AddressSpace.Global, BF16_BYTES)
 
-    def store(self, acc, *, m_offset, n_offset, n_local, c_row, c_col):
+    def store(self, acc, *, m_offset, n_offset, n_local, c_row, c_col, split_idx=None):
         """Write this block's accumulator out.
 
         ``c_row`` / ``c_col`` are the tile-local coordinates of the
         accumulator's elements, taken from the same tiled_mma that owns
         ``acc`` so the epilogue cannot drift from the MMA's own partitioning.
+        ``split_idx`` picks the workspace slice under split-K.
         """
         plan = self._plan
         elem_ty = self._elem_ty
         if const_expr(plan.big_out):
             self._y_elem_base = fx.Int64(fx.ptrtoint(fx.get_iter(self._y)))
+        self._slice_base = fx.Int64(split_idx) * fx.Int64(self._y_elems) if const_expr(plan.use_splitk) else None
+        # Split-K leaves the bias to the reduction, which adds it once.
+        add_bias = plan.has_bias and not plan.use_splitk
 
-        if const_expr(plan.has_bias and not plan.use_splitk):
+        if const_expr(add_bias):
             bias_vals = self._load_bias(n_offset, n_local, c_col)
 
         for mi in range_constexpr(plan.mi_m):
@@ -1008,17 +1023,17 @@ class OutputScatter:
             for ni in range_constexpr(plan.mi_n):
                 col, col_loc = self._cols(ni, n_offset, n_local, c_col)
                 a = fx.Vector(acc[None, mi, ni].load())
-                if const_expr(plan.has_bias and not plan.use_splitk):
+                if const_expr(add_bias):
                     bias_val = bias_vals[ni]
 
                 if const_expr(plan.vec_store):
                     row0 = fx.Int64(row_base)
-                    off_nk0 = self._off_nk(row0, col, None)
+                    off_nk0 = self._in_slice(self._off_nk(row0, col, None))
 
                     def _emit_vec():
                         vals = []
                         for i in range_constexpr(MFMA_C_VALUES):
-                            cval = (a[i] + bias_val) if const_expr(plan.has_bias) else a[i]
+                            cval = (a[i] + bias_val) if const_expr(add_bias) else a[i]
                             vals.append(cval.to(elem_ty))
                         v4 = fx.Vector.from_elements(vals, dtype=elem_ty)
                         fx.memref_store_vec(v4, self._y_reg_4)
@@ -1041,27 +1056,22 @@ class OutputScatter:
                 for i in range_constexpr(MFMA_C_VALUES):
                     row = fx.Int64(row_base + i)
                     off_sk = row * plan.k + col
-                    off_nk = self._off_nk(row, col, off_sk)
+                    off_nk = self._in_slice(self._off_nk(row, col, off_sk))
 
                     def _emit():
-                        if const_expr(plan.use_splitk):
-                            off_b = fx.Int32(off_sk * 4)
-                            z0 = fx.Int32(0)
-                            buffer_atomic_add(a[i], self._y_rsrc, off_b, z0, z0)
+                        cval = (a[i] + bias_val).to(elem_ty) if const_expr(add_bias) else a[i].to(elem_ty)
+                        if const_expr(plan.big_out):
+                            self._big_store(fx.Int64(off_nk), cval)
                         else:
-                            cval = (a[i] + bias_val).to(elem_ty) if const_expr(plan.has_bias) else a[i].to(elem_ty)
-                            if const_expr(plan.big_out):
-                                self._big_store(fx.Int64(off_nk), cval)
-                            else:
-                                fx.memref_store_vec(fx.full(1, cval, elem_ty), self._y_reg_1)
-                                fx.copy(
-                                    self._y_atom_1,
-                                    self._y_reg_1,
-                                    fx.slice(
-                                        self._y_div,
-                                        (None, self._route(off_nk, row, col_loc)),
-                                    ),
-                                )
+                            fx.memref_store_vec(fx.full(1, cval, elem_ty), self._y_reg_1)
+                            fx.copy(
+                                self._y_atom_1,
+                                self._y_reg_1,
+                                fx.slice(
+                                    self._y_div,
+                                    (None, self._route(off_nk, row, col_loc)),
+                                ),
+                            )
 
                     if const_expr(plan.need_chk and not plan.route_store):
                         if self._valid(row, col_loc):
@@ -1099,6 +1109,10 @@ class OutputScatter:
         n_idx, row_in_sample = ext.div_dhw.divmod(row)
         return n_idx * (fx.Int64(plan.k) * dhw) + col * dhw + row_in_sample
 
+    def _in_slice(self, off):
+        """``off`` within this split's workspace slice; unchanged without split-K."""
+        return off if const_expr(self._slice_base is None) else self._slice_base + off
+
     def _valid(self, row, col_loc):
         plan = self._plan
         if const_expr(plan.row_chk and plan.n_tail):
@@ -1110,7 +1124,7 @@ class OutputScatter:
     def _route(self, off, row, col_loc):
         if const_expr(not self._plan.route_store):
             return fx.Int32(off)
-        return self._valid(row, col_loc).select(fx.Int32(off), fx.Int32(OOB_SENTINEL_ELEM))
+        return self._valid(row, col_loc).select(fx.Int32(off), fx.Int32(self._sentinel))
 
     def _big_store(self, off_nk_i64, value):
         # BIG_OUT means y is past what a buffer descriptor's 32-bit voffset
