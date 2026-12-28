@@ -7,7 +7,7 @@ orphan: true
 
 # Manual AMDGPU scheduling and offline checks
 
-The [FMHA optimization guide](../../../examples/experimental/inst/fmha-progressive.md)
+The [FMHA optimization guide](https://github.com/ROCm/FlyDSL/blob/main/examples/experimental/inst/fmha-progressive.md)
 compares three schedules for the same gfx950 HD128 pipeline and reports MI355X timings.
 Use the [comparison script](../../../examples/experimental/inst/fmha-progressive.py)
 to run the kernels on the same inputs.
