@@ -340,7 +340,7 @@ def product(r, phase, *, drain=False):
     sparse = groups(r.sparse, 4, fx.Float8E4M3FN).ref(None, 0)
     partial = fx.make_rmem_tensor(4, fx.Float32)
     partial.fill(0.0)
-    cdna4.V_SMFMAC_F32_16X16X128_FP8_FP8(sparse, prob, partial, r.index, out=partial)
+    cdna4.V_SMFMAC_F32_16X16X128_FP8_FP8(sparse, prob, r.index, partial, out=partial)
     unit = fx.Int32(0x7F7F7F7F)  # E8M0 scales of 1.0
     for j, acc in enumerate(r.output_tiles):
         fx.gemm(r.pv, acc, values.ref(None, j), prob, acc, scale_a=unit, scale_b=unit)

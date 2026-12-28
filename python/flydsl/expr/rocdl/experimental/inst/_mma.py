@@ -158,13 +158,13 @@ def smfmac(spec, elem_a, elem_b=None):
     index_sets = 32 // (2 * a.__dsl_size_of__() * 8 // elem_a.width)
     return MatrixInstruction(
         form.api_name,
-        normal=Ods(op, names={"src0": "a", "src1": "b", "vdst": "c", "src2": "index"}, types={"src0": a, "src1": b}),
+        normal=Ods(op, names={"src0": "a", "src1": "b", "src2": "index", "vdst": "c"}, types={"src0": a, "src1": b}),
         forced=Machine(form),
         args=(
             Arg("src0", fragment(a, elem_a)),
             Arg("src1", fragment(b, elem_b or elem_a)),
-            Arg("vdst", acc),
             Arg("src2", Int32),
+            Arg("vdst", acc),
         ),
         imms=(
             Imm("cbsz", Int32, 0, values=range(4 if index_sets > 1 else 1)),

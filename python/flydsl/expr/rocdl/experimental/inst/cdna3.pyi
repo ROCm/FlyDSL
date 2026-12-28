@@ -3595,211 +3595,211 @@ V_RSQ_F32_e64: _V_RSQ_F32_e64
 
 class _V_SMFMAC_F32_16X16X32_BF16(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 BFloat16x4, src1 BFloat16x8, vdst Float32x4, src2 Int32) -> type of vdst
+        (src0 BFloat16x4, src1 BFloat16x8, src2 Int32, vdst Float32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..3."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_16X16X32_BF16: _V_SMFMAC_F32_16X16X32_BF16
 
 class _V_SMFMAC_F32_16X16X32_F16(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float16x4, src1 Float16x8, vdst Float32x4, src2 Int32) -> type of vdst
+        (src0 Float16x4, src1 Float16x8, src2 Int32, vdst Float32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..3."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_16X16X32_F16: _V_SMFMAC_F32_16X16X32_F16
 
 class _V_SMFMAC_F32_16X16X64_BF8_BF8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E5M2FNUZx8, src1 Float8E5M2FNUZx16, vdst Float32x4, src2 Int32) -> type of vdst
+        (src0 Float8E5M2FNUZx8, src1 Float8E5M2FNUZx16, src2 Int32, vdst Float32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_16X16X64_BF8_BF8: _V_SMFMAC_F32_16X16X64_BF8_BF8
 
 class _V_SMFMAC_F32_16X16X64_BF8_FP8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E5M2FNUZx8, src1 Float8E4M3FNUZx16, vdst Float32x4, src2 Int32) -> type of vdst
+        (src0 Float8E5M2FNUZx8, src1 Float8E4M3FNUZx16, src2 Int32, vdst Float32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_16X16X64_BF8_FP8: _V_SMFMAC_F32_16X16X64_BF8_FP8
 
 class _V_SMFMAC_F32_16X16X64_FP8_BF8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E4M3FNUZx8, src1 Float8E5M2FNUZx16, vdst Float32x4, src2 Int32) -> type of vdst
+        (src0 Float8E4M3FNUZx8, src1 Float8E5M2FNUZx16, src2 Int32, vdst Float32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_16X16X64_FP8_BF8: _V_SMFMAC_F32_16X16X64_FP8_BF8
 
 class _V_SMFMAC_F32_16X16X64_FP8_FP8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E4M3FNUZx8, src1 Float8E4M3FNUZx16, vdst Float32x4, src2 Int32) -> type of vdst
+        (src0 Float8E4M3FNUZx8, src1 Float8E4M3FNUZx16, src2 Int32, vdst Float32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_16X16X64_FP8_FP8: _V_SMFMAC_F32_16X16X64_FP8_FP8
 
 class _V_SMFMAC_F32_32X32X16_BF16(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 BFloat16x4, src1 BFloat16x8, vdst Float32x16, src2 Int32) -> type of vdst
+        (src0 BFloat16x4, src1 BFloat16x8, src2 Int32, vdst Float32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..3."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_32X32X16_BF16: _V_SMFMAC_F32_32X32X16_BF16
 
 class _V_SMFMAC_F32_32X32X16_F16(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float16x4, src1 Float16x8, vdst Float32x16, src2 Int32) -> type of vdst
+        (src0 Float16x4, src1 Float16x8, src2 Int32, vdst Float32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..3."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_32X32X16_F16: _V_SMFMAC_F32_32X32X16_F16
 
 class _V_SMFMAC_F32_32X32X32_BF8_BF8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E5M2FNUZx8, src1 Float8E5M2FNUZx16, vdst Float32x16, src2 Int32) -> type of vdst
+        (src0 Float8E5M2FNUZx8, src1 Float8E5M2FNUZx16, src2 Int32, vdst Float32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_32X32X32_BF8_BF8: _V_SMFMAC_F32_32X32X32_BF8_BF8
 
 class _V_SMFMAC_F32_32X32X32_BF8_FP8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E5M2FNUZx8, src1 Float8E4M3FNUZx16, vdst Float32x16, src2 Int32) -> type of vdst
+        (src0 Float8E5M2FNUZx8, src1 Float8E4M3FNUZx16, src2 Int32, vdst Float32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_32X32X32_BF8_FP8: _V_SMFMAC_F32_32X32X32_BF8_FP8
 
 class _V_SMFMAC_F32_32X32X32_FP8_BF8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E4M3FNUZx8, src1 Float8E5M2FNUZx16, vdst Float32x16, src2 Int32) -> type of vdst
+        (src0 Float8E4M3FNUZx8, src1 Float8E5M2FNUZx16, src2 Int32, vdst Float32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_32X32X32_FP8_BF8: _V_SMFMAC_F32_32X32X32_FP8_BF8
 
 class _V_SMFMAC_F32_32X32X32_FP8_FP8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Float8E4M3FNUZx8, src1 Float8E4M3FNUZx16, vdst Float32x16, src2 Int32) -> type of vdst
+        (src0 Float8E4M3FNUZx8, src1 Float8E4M3FNUZx16, src2 Int32, vdst Float32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_F32_32X32X32_FP8_FP8: _V_SMFMAC_F32_32X32X32_FP8_FP8
 
 class _V_SMFMAC_I32_16X16X64_I8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Int8x8, src1 Int8x16, vdst Int32x4, src2 Int32) -> type of vdst
+        (src0 Int8x8, src1 Int8x16, src2 Int32, vdst Int32x4) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_I32_16X16X64_I8: _V_SMFMAC_I32_16X16X64_I8
 
 class _V_SMFMAC_I32_32X32X32_I8(_core.MatrixInstruction):
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Sparse matrix multiply-add with 2:4 compressed src0, dense src1 and per-lane sparsity metadata src2.
         The hardware updates the registers holding vdst. The out tensor receives the result.
         Use vdst=acc, out=acc for an in-place update. Keeping the old value live may require a copy.
         With cbsz=0, abid selects the sparse index set. Nonzero cbsz uses the first set and requires abid=0.
-        (src0 Int8x8, src1 Int8x16, vdst Int32x16, src2 Int32) -> type of vdst
+        (src0 Int8x8, src1 Int8x16, src2 Int32, vdst Int32x16) -> type of vdst
         cbsz accepts 0..3.
         abid accepts 0..1."""
     @_overload
-    def __call__(self, src0: _Fragment, src1: _Fragment, vdst: _Fragment, src2: _Scalar, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
+    def __call__(self, src0: _Fragment, src1: _Fragment, src2: _Scalar, vdst: _Fragment, *, cbsz: _Immediate = 0, abid: _Immediate = 0, out: _types.Tensor, force: bool = False) -> None: ...
 
 V_SMFMAC_I32_32X32X32_I8: _V_SMFMAC_I32_32X32X32_I8
 

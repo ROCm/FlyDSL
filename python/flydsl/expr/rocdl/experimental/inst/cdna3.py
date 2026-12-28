@@ -1059,58 +1059,58 @@ V_MFMA_I32_32X32X16_I8 = matrix.mfma(
 
 # Sparse matrix operations
 V_SMFMAC_F32_16X16X32_BF16 = matrix.smfmac(m.V_SMFMAC_F32_16X16X32_BF16, BFloat16)
-"""(src0: BFloat16x4, src1: BFloat16x8, vdst: Float32x4, src2: Int32,
+"""(src0: BFloat16x4, src1: BFloat16x8, src2: Int32, vdst: Float32x4,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X32_F16 = matrix.smfmac(m.V_SMFMAC_F32_16X16X32_F16, Float16)
-"""(src0: Float16x4, src1: Float16x8, vdst: Float32x4, src2: Int32,
+"""(src0: Float16x4, src1: Float16x8, src2: Int32, vdst: Float32x4,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_BF8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_BF8_BF8, Float8E5M2FNUZ)
-"""(src0: Float8E5M2FNUZx8, src1: Float8E5M2FNUZx16, vdst: Float32x4, src2: Int32,
+"""(src0: Float8E5M2FNUZx8, src1: Float8E5M2FNUZx16, src2: Int32, vdst: Float32x4,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_BF8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_BF8_FP8, Float8E5M2FNUZ, Float8E4M3FNUZ)
-"""(src0: Float8E5M2FNUZx8, src1: Float8E4M3FNUZx16, vdst: Float32x4, src2: Int32,
+"""(src0: Float8E5M2FNUZx8, src1: Float8E4M3FNUZx16, src2: Int32, vdst: Float32x4,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_FP8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_FP8_BF8, Float8E4M3FNUZ, Float8E5M2FNUZ)
-"""(src0: Float8E4M3FNUZx8, src1: Float8E5M2FNUZx16, vdst: Float32x4, src2: Int32,
+"""(src0: Float8E4M3FNUZx8, src1: Float8E5M2FNUZx16, src2: Int32, vdst: Float32x4,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_FP8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_FP8_FP8, Float8E4M3FNUZ)
-"""(src0: Float8E4M3FNUZx8, src1: Float8E4M3FNUZx16, vdst: Float32x4, src2: Int32,
+"""(src0: Float8E4M3FNUZx8, src1: Float8E4M3FNUZx16, src2: Int32, vdst: Float32x4,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_32X32X16_BF16 = matrix.smfmac(m.V_SMFMAC_F32_32X32X16_BF16, BFloat16)
-"""(src0: BFloat16x4, src1: BFloat16x8, vdst: Float32x16, src2: Int32,
+"""(src0: BFloat16x4, src1: BFloat16x8, src2: Int32, vdst: Float32x16,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X16_F16 = matrix.smfmac(m.V_SMFMAC_F32_32X32X16_F16, Float16)
-"""(src0: Float16x4, src1: Float16x8, vdst: Float32x16, src2: Int32,
+"""(src0: Float16x4, src1: Float16x8, src2: Int32, vdst: Float32x16,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_BF8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_BF8_BF8, Float8E5M2FNUZ)
-"""(src0: Float8E5M2FNUZx8, src1: Float8E5M2FNUZx16, vdst: Float32x16, src2: Int32,
+"""(src0: Float8E5M2FNUZx8, src1: Float8E5M2FNUZx16, src2: Int32, vdst: Float32x16,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_BF8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_BF8_FP8, Float8E5M2FNUZ, Float8E4M3FNUZ)
-"""(src0: Float8E5M2FNUZx8, src1: Float8E4M3FNUZx16, vdst: Float32x16, src2: Int32,
+"""(src0: Float8E5M2FNUZx8, src1: Float8E4M3FNUZx16, src2: Int32, vdst: Float32x16,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_FP8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_FP8_BF8, Float8E4M3FNUZ, Float8E5M2FNUZ)
-"""(src0: Float8E4M3FNUZx8, src1: Float8E5M2FNUZx16, vdst: Float32x16, src2: Int32,
+"""(src0: Float8E4M3FNUZx8, src1: Float8E5M2FNUZx16, src2: Int32, vdst: Float32x16,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_FP8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_FP8_FP8, Float8E4M3FNUZ)
-"""(src0: Float8E4M3FNUZx8, src1: Float8E4M3FNUZx16, vdst: Float32x16, src2: Int32,
+"""(src0: Float8E4M3FNUZx8, src1: Float8E4M3FNUZx16, src2: Int32, vdst: Float32x16,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_I32_16X16X64_I8 = matrix.smfmac(m.V_SMFMAC_I32_16X16X64_I8, Int8)
-"""(src0: Int8x8, src1: Int8x16, vdst: Int32x4, src2: Int32, *, cbsz=0, abid=0, out=None, force=False) -> Int32x4"""
+"""(src0: Int8x8, src1: Int8x16, src2: Int32, vdst: Int32x4, *, cbsz=0, abid=0, out=None, force=False) -> Int32x4"""
 
 V_SMFMAC_I32_32X32X32_I8 = matrix.smfmac(m.V_SMFMAC_I32_32X32X32_I8, Int8)
-"""(src0: Int8x8, src1: Int8x16, vdst: Int32x16, src2: Int32, *, cbsz=0, abid=0, out=None, force=False) -> Int32x16"""
+"""(src0: Int8x8, src1: Int8x16, src2: Int32, vdst: Int32x16, *, cbsz=0, abid=0, out=None, force=False) -> Int32x16"""
 
 # FP8 and BF8 matrix operations (FNUZ)
 V_MFMA_F32_16X16X32_BF8_BF8 = matrix.mfma(

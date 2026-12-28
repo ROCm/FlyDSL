@@ -708,7 +708,7 @@ def product(r, phase, *, waits, drain=False):
     values = groups(r.kv, 8, fx.Float8E4M3FN)
     partial = floats(r.partial)
     sparse = groups(r.sparse, 4, fx.Float8E4M3FN).ref(None, 0)
-    cdna4.V_SMFMAC_F32_16X16X128_FP8_FP8(sparse, prob, partial, r.index, out=partial)
+    cdna4.V_SMFMAC_F32_16X16X128_FP8_FP8(sparse, prob, r.index, partial, out=partial)
     for j, acc in enumerate(r.output_tiles):
         cdna4.S_WAITCNT(lgkmcnt=waits[j])
         cdna4.V_MFMA_F32_32X32X64_F8F6F4(values.ref(None, j), prob, acc, out=acc)

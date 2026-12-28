@@ -637,7 +637,7 @@ def test_sparse_accumulator_and_writeback_can_use_separate_tensors(instruction_m
     a, b = (llvm.mlir_undef(fx.Vector[fx.Float16, n].ir_type) for n in (4, 8))
     acc = fx.make_rmem_tensor(4, fx.Float32)
     dst = fx.make_rmem_tensor(4, fx.Float32)
-    assert cdna3.V_SMFMAC_F32_16X16X32_F16(a, b, vdst=acc, src2=0, out=dst, force=force) is None
+    assert cdna3.V_SMFMAC_F32_16X16X32_F16(a, b, src2=0, vdst=acc, out=dst, force=force) is None
     ops = list(instruction_module.body.operations)
     assert [op.operands[0] for op in ops if op.operation.name == "fly.memref.load_vec"] == [acc]
     assert [op.operands[1] for op in ops if op.operation.name == "fly.memref.store_vec"] == [dst]
@@ -648,8 +648,8 @@ def test_sparse_bf16_operand_packing(instruction_module, force):
     a, b, c = (fx.make_rmem_tensor(n, fx.BFloat16) for n in (4, 8, 16))
     acc = fx.make_rmem_tensor(4, fx.Float32)
     with ScheduleRegion(mode=ScheduleMode.Manual if force else ScheduleMode.Group):
-        value = cdna4.V_SMFMAC_F32_16X16X32_BF16(a, b, vdst=acc, src2=0)
-        cdna4.V_SMFMAC_F32_16X16X64_BF16(b, c, value, 0, out=acc)
+        value = cdna4.V_SMFMAC_F32_16X16X32_BF16(a, b, src2=0, vdst=acc)
+        cdna4.V_SMFMAC_F32_16X16X64_BF16(b, c, 0, value, out=acc)
     if force:
         ops = [
             op
@@ -944,11 +944,11 @@ def test_matrix_immediates_depend_on_block_count_and_index_sets():
     sparse = cdna4.V_SMFMAC_F32_16X16X64_BF16
     a, b = (fx.make_rmem_tensor(n, fx.BFloat16) for n in (8, 16))
     c = fx.make_rmem_tensor(4, fx.Float32)
-    sparse(a, b, c, 0, abid=1, force=True)
+    sparse(a, b, 0, c, abid=1, force=True)
     with pytest.raises(ValueError, match="abid"):
-        sparse(a, b, c, 0, abid=2)
+        sparse(a, b, 0, c, abid=2)
     with pytest.raises(ValueError, match="abid"):
-        sparse(a, b, c, 0, cbsz=1, abid=1)
+        sparse(a, b, 0, c, cbsz=1, abid=1)
 
 
 def test_cache_policy_attribute_and_scalar_hints():
