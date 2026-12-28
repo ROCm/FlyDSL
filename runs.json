@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-28T09:28:39Z",
+ "updated": "2026-12-28T09:30:31Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "dev/schedule-region-modes",
    "event": "pull_request",
    "title": "[DSL] Unify instruction scheduling modes in ScheduleRegion",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060",
    "created_at": "2026-12-28T08:03:12Z",
-   "updated_at": "2026-12-28T08:26:39Z",
+   "updated_at": "2026-12-28T09:28:55Z",
    "actor": "Phil-amd",
    "jobs": [
     {
@@ -38,10 +38,10 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-28T08:26:39Z",
-     "completed_at": null,
+     "completed_at": "2026-12-28T09:28:54Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/52253021060/job/161600113963"
     }
    ]
