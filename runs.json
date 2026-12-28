@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-28T00:43:11Z",
+ "updated": "2026-12-28T02:19:18Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52201746946,
+   "pr": 1688,
+   "commit": "8535ed603739e4becd265d820907af1f12f4989b",
+   "branch": "fix/annotate-grid-default-off",
+   "event": "pull_request",
+   "title": "[Dialect][Bugfix] Stop annotating grid bounds by default",
+   "status": "completed",
+   "conclusion": "success",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946",
+   "created_at": "2026-12-28T01:22:25Z",
+   "updated_at": "2026-12-28T02:17:12Z",
+   "actor": "coderfeli",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T01:42:24Z",
+     "completed_at": "2026-12-28T02:06:28Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946/job/161432424081"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T01:42:14Z",
+     "completed_at": "2026-12-28T01:54:31Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946/job/161432424098"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-28T01:42:26Z",
+     "completed_at": "2026-12-28T02:17:11Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946/job/161432424111",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 52151438236,
    "pr": null,
@@ -1615,43 +1661,6 @@
    "updated_at": "2026-12-23T19:29:25Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 51374260344,
-   "pr": 1649,
-   "commit": "e584a78e6cdde20d9d0facd96d8f2b01d7b39e83",
-   "branch": "pr/mxfp4-moe-stage1-scale-stride",
-   "event": "pull_request",
-   "title": "[Bugfix] Round up the shuffled scale stride in MXFP4 MoE stage 1",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51374260344",
-   "created_at": "2026-12-23T15:52:49Z",
-   "updated_at": "2026-12-23T17:10:11Z",
-   "actor": "Arist12",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T16:13:28Z",
-     "completed_at": "2026-12-23T16:39:49Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51374260344/job/158742109641",
-     "machine": "smci350-rck-g03-f12-31",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-23T16:14:21Z",
-     "completed_at": "2026-12-23T16:40:40Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51374260344/job/158742109729"
-    }
-   ]
   }
  ]
 }
