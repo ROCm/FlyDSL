@@ -9,13 +9,15 @@ import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import llvm
 from flydsl._mlir.passmanager import PassManager
+from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3, cdna4
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
 
 @pytest.fixture(autouse=True)
-def instruction_module():
+def instruction_module(monkeypatch):
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.create()
         with ir.InsertionPoint(module.body):
@@ -214,6 +216,26 @@ def test_schedule_region_auto(instruction_module):
     assert "rocdl.sched" not in text and "rocdl.fly.region" not in text
     with pytest.raises(ValueError, match="mode"):
         ScheduleRegion(mode="invalid")
+
+
+def test_schedule_region_overrides(monkeypatch, instruction_module):
+    hot = ScheduleRegion(name="hot")
+    with pytest.raises(ValueError, match="name"):
+        ScheduleRegion(name="*")
+    monkeypatch.setenv("FLYDSL_REGION_MODE", "hot=group,*=auto")
+    with CompilationContext.create():
+        with hot:
+            pass
+        assert str(instruction_module).count("rocdl.sched.barrier") == 2
+        monkeypatch.delenv("FLYDSL_REGION_MODE")
+        with ScheduleRegion(name="tail", mode="manual"):
+            pass
+    with CompilationContext.create(), hot:
+        pass
+    assert str(instruction_module).count("rocdl.sched.barrier") == 2
+    monkeypatch.setenv("FLYDSL_REGION_MODE", "hot=typo")
+    with pytest.raises(ValueError, match="FLYDSL_REGION_MODE"), hot:
+        pass
 
 
 def test_schedule_region_checks_only_enclosed_barriers():

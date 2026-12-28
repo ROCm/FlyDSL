@@ -14,6 +14,7 @@ def test_standalone_region_report(tmp_path):
     path = tmp_path / "kernel.gfx942.regions.json"
     region = {
         "id": 1,
+        "name": "hot",
         "mode": "manual",
         "status": "ok",
         "order": {"result": "ok"},
@@ -32,6 +33,7 @@ def test_standalone_region_report(tmp_path):
 
     success = run()
     assert success.returncode == 0, success.stderr
+    assert 'region #1 "hot"' in success.stdout
     assert "1+1" in success.stdout and "lgkmcnt(0)" in success.stdout
     region["violations"] = [{"check": "removed", "message": "missing load"}]
     failure = run()

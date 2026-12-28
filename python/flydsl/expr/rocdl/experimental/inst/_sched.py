@@ -38,11 +38,13 @@ one-sided ``if`` keep the control flow as written; ``==`` tests fold into a ``sw
 or an if-else flow blocks several times longer.
 """
 
+import re
 from contextvars import ContextVar
 
 from ....._mlir import ir
 from ....._mlir.dialects import _rocdl_ops_gen as _rocdl
 from ....._mlir.dialects import scf
+from .....utils import env
 from ....meta import capture_user_location
 from ....numeric import Int32
 from ....typing import as_ir_value
@@ -52,11 +54,32 @@ _GROUP_ID = 0
 _GROUP_BARRIER = "rocdl.sched.group.barrier"
 _BARRIER = "rocdl.sched.barrier"
 
+_MODES = ("auto", "group", "manual")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+
 _open = ContextVar("open_schedule_region", default=None)
 
 
 def _mask(names):
     return ir.Attribute.parse(f"#rocdl.sched_group_mask<{names}>")
+
+
+def _resolve_mode(name, mode):
+    """Use the trace snapshot, or the live setting for standalone IR construction."""
+    from .....compiler.kernel_function import CompilationContext
+
+    ctx = CompilationContext.get_current()
+    spec = ctx.region_mode_spec if ctx is not None else env.region.mode
+    if not spec:
+        return mode
+    overrides = {}
+    for item in spec.split(","):
+        key, _, value = item.partition("=")
+        key, value = key.strip(), value.strip()
+        if (key != "*" and not _NAME.fullmatch(key)) or value not in _MODES or key in overrides:
+            raise ValueError(f"Invalid or duplicate FLYDSL_REGION_MODE entry {item!r}, expected e.g. *=auto,hot=manual")
+        overrides[key] = value
+    return overrides.get(name, overrides.get("*", mode))
 
 
 class ScheduleRegion:
@@ -68,6 +91,8 @@ class ScheduleRegion:
       memory, matrix and synchronization instructions within each basic block.
       Check an IR dump with ``tools/region_check.py`` to verify the result.
 
+    An optional ``name`` selects a per-region override in ``FLYDSL_REGION_MODE``.
+    A named override takes precedence over ``*`` and the source mode.
     Regions cannot nest. Explicit wave priority applies independently of the mode.
     In group mode, avoid other operations of the same classes (including
     ``fx.copy``, ``fx.gemm`` and LDS loads) as they can occupy a group's slot. ::
@@ -90,9 +115,12 @@ class ScheduleRegion:
             ...
     """
 
-    def __init__(self, *, mode="auto", priority=None, max_priority=3):
-        if mode not in ("auto", "group", "manual"):
+    def __init__(self, *, mode="auto", name=None, priority=None, max_priority=3):
+        if name is not None and (not isinstance(name, str) or not _NAME.fullmatch(name)):
+            raise ValueError(f"ScheduleRegion: invalid name {name!r}, expected {_NAME.pattern}")
+        if mode not in _MODES:
             raise ValueError(f"ScheduleRegion: expected mode auto, group or manual, got {mode!r}")
+        self.name = name
         self.mode = mode
         self.priority = priority
         self.max_priority = max_priority
@@ -100,7 +128,7 @@ class ScheduleRegion:
     def __enter__(self):
         if _open.get() is not None:
             raise RuntimeError("ScheduleRegion: regions do not nest")
-        region = _ActiveRegion(self, self.mode)
+        region = _ActiveRegion(self, _resolve_mode(self.name, self.mode))
         region.token = _open.set(region)
         return self
 
@@ -142,6 +170,8 @@ class _ActiveRegion:
             if self._region_id is not None
             else _rocdl.SchedBarrier(_mask("none"))
         )
+        if mode == "manual" and config.name is not None:
+            self._entry.operation.attributes["fly.region_name"] = ir.StringAttr.get(config.name)
         self._emitted = {_GROUP_BARRIER: 0, _BARRIER: 0}  # barriers the region has in the block
         self._span = None  # (block, closing wall or None) of the open span of explicit VALUs
 
@@ -150,13 +180,14 @@ class _ActiveRegion:
             if exc_type is not None:
                 return
             raise RuntimeError("ScheduleRegion: the block ends in another block than it started")
+        end = None
         if self.mode == "manual":
             end = _rocdl.fly_region_end(self._region_id)
         elif self.mode == "group":
             end = _rocdl.SchedBarrier(_mask("none"))
         if self.priority is not None:
             _rocdl.s_setprio(0)
-        if self.mode != "auto" and exc_type is None:
+        if end is not None and exc_type is None:
             ops = [op.operation for op in self._block.operations]
             self._finish(ops[ops.index(self._entry.operation) + 1 : ops.index(end.operation)])
 

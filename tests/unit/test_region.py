@@ -25,6 +25,7 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def _dump(monkeypatch, tmp_path):
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
     monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
@@ -190,6 +191,7 @@ def test_gfx950_gemm_hot_loop(monkeypatch, tmp_path):
     assert report["status"] == "ok", report["violations"]
     assert auto.read_text().count("v_mfma_f32_16x16x16_f16") == 256
     hot, tail = report["regions"]
+    assert (hot["name"], tail["name"]) == ("hot", "tail")
     _check_listing(hot, True, example)
     _check_listing(tail, False, example)
 

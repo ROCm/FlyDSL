@@ -184,6 +184,8 @@ def test_all_exported_insts_compile_to_expected_isa(mod, arch):
 def test_transcendental_schedule_region_interleaves_with_mfma(tmp_path, monkeypatch):
     import torch
 
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
+
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     monkeypatch.setenv("FLYDSL_DUMP_IR", "1")

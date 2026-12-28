@@ -12,6 +12,7 @@ from .._mlir.dialects import arith, gpu
 from ..expr.meta import capture_user_location, func_def_location, tracing_context
 from ..expr.numeric import Index, Integer
 from ..expr.typing import Constexpr, as_ir_value
+from ..utils import env
 from .ast_rewriter import ASTRewriter
 from .diagnostics import install_excepthook, warn_annotation_value_mismatch, warn_invalid_annotations
 from .jit_argument import is_type_param_annotation, resolve_signature
@@ -187,6 +188,8 @@ class CompilationContext:
     def __init__(self):
         self.gpu_module_op = None
         self.kernel_counter = 0
+        # Keep one scheduling policy across all kernel launches in this trace.
+        self.region_mode_spec = env.region.mode
         self._kernel_names: set[str] = set()
         self.stream_arg = None
         self.link_libs: list = []
