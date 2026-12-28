@@ -96,10 +96,8 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDG
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -1835,6 +1835,9 @@
-                     amdgcn_s_waitcnt,
-+                    amdgcn_fly_region_begin,
-+                    amdgcn_fly_region_end,
+@@ -1837,6 +1837,7 @@
+                     amdgcn_fly_region_end,
                      amdgcn_sched_barrier,
                      amdgcn_sched_group_barrier,
 +                    amdgcn_sched_mir,

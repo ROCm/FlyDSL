@@ -4,11 +4,13 @@
 """CDNA4 (gfx950) instruction declarations.
 
 Each generated signature shows the logical operand types and default result.
+Input keywords follow the ISA fields of the default encoding. For register
+classes, inspect the operands in ``op.forms``. A source named ``vdst`` or
+``sdst`` supplies the previous destination value.
 Passing ``out=`` writes to register tensors and returns ``None``.
 Use ``dtype=`` to select a result of the same width.
 Fields marked ``forced`` require forced selection. See ``cdna4.pyi`` for overloads
-and ``cdna4.mod`` for source modifiers. Inspect ``INSTRUCTIONS`` for callables and
-``CATALOG`` for the machine forms selected by ``force=True``.
+and ``cdna4.Mod`` for source modifiers. Use ``help(V_ADD_F32)`` for an example.
 """
 
 from ....._mlir.dialects import _rocdl_ops_gen as _rocdl
@@ -23,12 +25,12 @@ from ....numeric import (
     Int32,
     Int64,
 )
-from . import _cdna4_mod
 from . import _copy as mem
+from . import _core, _operands
 from . import _generated as m
 from . import _mma as matrix
 from . import _valu as valu
-from ._core import Arg, Imm, instruction_catalog, instruction_table
+from ._core import Arg, Imm
 from ._generated import (
     BFloat16x2,
     BFloat16x8,
@@ -51,7 +53,6 @@ from ._generated import (
     Int32x6,
     Int32x16,
 )
-from ._sched import ScheduleRegion as ScheduleRegion
 from .cdna3 import (  # noqa: F401
     ASYNCMARK,
     BUFFER_ATOMIC_ADD_F32,
@@ -175,7 +176,6 @@ from .cdna3 import (  # noqa: F401
     GLOBAL_STORE_DWORDX3,
     GLOBAL_STORE_DWORDX4,
     GLOBAL_STORE_SHORT,
-    S_ADD_CO_U32,
     S_ADD_I32,
     S_ADD_U32,
     S_ADDC_U32,
@@ -361,10 +361,19 @@ from .cdna3 import (  # noqa: F401
     V_XOR_B32_e64,
 )
 
+
+class Mod:
+    """CDNA4 (gfx950) source modifiers."""
+
+    ABS = _operands.ABS
+    NEG = _operands.NEG
+    NEG_ABS = _operands.NEG_ABS
+
+
 # Buffer atomics
 BUFFER_ATOMIC_PK_ADD_BF16 = mem.buffer_atomic(m.BUFFER_ATOMIC_PK_ADD_BF16, "fadd", BFloat16x2)
-"""(vdata_in: BFloat16x2, srsrc: Ptr.BUFFER, vaddr: Int32, soffset: Int32 = 0,
-    *, aux=0, offset=0, out=None, force=False) -> type(vdata_in) [forced: offset]"""
+"""(vdata: BFloat16x2, srsrc: Ptr.BUFFER, vaddr: Int32, soffset: Int32 = 0,
+    *, aux=0, offset=0, out=None, force=False) -> type(vdata) [forced: offset]"""
 
 # Async LDS transfers
 BUFFER_LOAD_DWORDX3_LDS = mem.lds_dma(m.BUFFER_LOAD_DWORDX3_LDS)
@@ -374,10 +383,10 @@ BUFFER_LOAD_DWORDX4_LDS = mem.lds_dma(m.BUFFER_LOAD_DWORDX4_LDS)
 """(srsrc: Ptr.BUFFER, lds_ptr: Ptr.LDS, vaddr: Int32, soffset: Int32 = 0, *, offset=0, aux=0, force=False) -> None"""
 
 GLOBAL_LOAD_LDS_DWORDX3 = mem.lds_dma(m.GLOBAL_LOAD_LDS_DWORDX3)
-"""(global_ptr: Ptr.GLOBAL, lds_ptr: Ptr.LDS, *, offset=0, aux=0, force=False) -> None"""
+"""(addr: Ptr.GLOBAL, lds_ptr: Ptr.LDS, *, offset=0, aux=0, force=False) -> None"""
 
 GLOBAL_LOAD_LDS_DWORDX4 = mem.lds_dma(m.GLOBAL_LOAD_LDS_DWORDX4)
-"""(global_ptr: Ptr.GLOBAL, lds_ptr: Ptr.LDS, *, offset=0, aux=0, force=False) -> None"""
+"""(addr: Ptr.GLOBAL, lds_ptr: Ptr.LDS, *, offset=0, aux=0, force=False) -> None"""
 
 # LDS transpose reads
 DS_READ_B64_TR_B4 = mem.ds_read_tr(m.DS_READ_B64_TR_B4, 4, Int32x2)
@@ -445,90 +454,90 @@ V_MFMA_SCALE_F32_32X32X64_F8F6F4 = matrix.scale_mfma(
 
 # Sparse matrix operations
 V_SMFMAC_F32_16X16X128_BF8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X128_BF8_BF8, Float8E5M2)
-"""(src0: Float8E5M2x16, src1: Float8E5M2x32, src2: Float32x4, idx: Int32,
+"""(src0: Float8E5M2x16, src1: Float8E5M2x32, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X128_BF8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X128_BF8_FP8, Float8E5M2, Float8E4M3FN)
-"""(src0: Float8E5M2x16, src1: Float8E4M3FNx32, src2: Float32x4, idx: Int32,
+"""(src0: Float8E5M2x16, src1: Float8E4M3FNx32, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X128_FP8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X128_FP8_BF8, Float8E4M3FN, Float8E5M2)
-"""(src0: Float8E4M3FNx16, src1: Float8E5M2x32, src2: Float32x4, idx: Int32,
+"""(src0: Float8E4M3FNx16, src1: Float8E5M2x32, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X128_FP8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X128_FP8_FP8, Float8E4M3FN)
-"""(src0: Float8E4M3FNx16, src1: Float8E4M3FNx32, src2: Float32x4, idx: Int32,
+"""(src0: Float8E4M3FNx16, src1: Float8E4M3FNx32, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_BF16 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_BF16, BFloat16)
-"""(src0: BFloat16x8, src1: BFloat16x16, src2: Float32x4, idx: Int32,
+"""(src0: BFloat16x8, src1: BFloat16x16, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_BF8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_BF8_BF8, Float8E5M2)
-"""(src0: Float8E5M2x8, src1: Float8E5M2x16, src2: Float32x4, idx: Int32,
+"""(src0: Float8E5M2x8, src1: Float8E5M2x16, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_BF8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_BF8_FP8, Float8E5M2, Float8E4M3FN)
-"""(src0: Float8E5M2x8, src1: Float8E4M3FNx16, src2: Float32x4, idx: Int32,
+"""(src0: Float8E5M2x8, src1: Float8E4M3FNx16, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_F16 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_F16, Float16)
-"""(src0: Float16x8, src1: Float16x16, src2: Float32x4, idx: Int32,
+"""(src0: Float16x8, src1: Float16x16, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_FP8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_FP8_BF8, Float8E4M3FN, Float8E5M2)
-"""(src0: Float8E4M3FNx8, src1: Float8E5M2x16, src2: Float32x4, idx: Int32,
+"""(src0: Float8E4M3FNx8, src1: Float8E5M2x16, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_16X16X64_FP8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_16X16X64_FP8_FP8, Float8E4M3FN)
-"""(src0: Float8E4M3FNx8, src1: Float8E4M3FNx16, src2: Float32x4, idx: Int32,
+"""(src0: Float8E4M3FNx8, src1: Float8E4M3FNx16, vdst: Float32x4, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x4"""
 
 V_SMFMAC_F32_32X32X32_BF16 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_BF16, BFloat16)
-"""(src0: BFloat16x8, src1: BFloat16x16, src2: Float32x16, idx: Int32,
+"""(src0: BFloat16x8, src1: BFloat16x16, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_BF8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_BF8_BF8, Float8E5M2)
-"""(src0: Float8E5M2x8, src1: Float8E5M2x16, src2: Float32x16, idx: Int32,
+"""(src0: Float8E5M2x8, src1: Float8E5M2x16, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_BF8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_BF8_FP8, Float8E5M2, Float8E4M3FN)
-"""(src0: Float8E5M2x8, src1: Float8E4M3FNx16, src2: Float32x16, idx: Int32,
+"""(src0: Float8E5M2x8, src1: Float8E4M3FNx16, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_F16 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_F16, Float16)
-"""(src0: Float16x8, src1: Float16x16, src2: Float32x16, idx: Int32,
+"""(src0: Float16x8, src1: Float16x16, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_FP8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_FP8_BF8, Float8E4M3FN, Float8E5M2)
-"""(src0: Float8E4M3FNx8, src1: Float8E5M2x16, src2: Float32x16, idx: Int32,
+"""(src0: Float8E4M3FNx8, src1: Float8E5M2x16, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X32_FP8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X32_FP8_FP8, Float8E4M3FN)
-"""(src0: Float8E4M3FNx8, src1: Float8E4M3FNx16, src2: Float32x16, idx: Int32,
+"""(src0: Float8E4M3FNx8, src1: Float8E4M3FNx16, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X64_BF8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X64_BF8_BF8, Float8E5M2)
-"""(src0: Float8E5M2x16, src1: Float8E5M2x32, src2: Float32x16, idx: Int32,
+"""(src0: Float8E5M2x16, src1: Float8E5M2x32, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X64_BF8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X64_BF8_FP8, Float8E5M2, Float8E4M3FN)
-"""(src0: Float8E5M2x16, src1: Float8E4M3FNx32, src2: Float32x16, idx: Int32,
+"""(src0: Float8E5M2x16, src1: Float8E4M3FNx32, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X64_FP8_BF8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X64_FP8_BF8, Float8E4M3FN, Float8E5M2)
-"""(src0: Float8E4M3FNx16, src1: Float8E5M2x32, src2: Float32x16, idx: Int32,
+"""(src0: Float8E4M3FNx16, src1: Float8E5M2x32, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_F32_32X32X64_FP8_FP8 = matrix.smfmac(m.V_SMFMAC_F32_32X32X64_FP8_FP8, Float8E4M3FN)
-"""(src0: Float8E4M3FNx16, src1: Float8E4M3FNx32, src2: Float32x16, idx: Int32,
+"""(src0: Float8E4M3FNx16, src1: Float8E4M3FNx32, vdst: Float32x16, src2: Int32,
     *, cbsz=0, abid=0, out=None, force=False) -> Float32x16"""
 
 V_SMFMAC_I32_16X16X128_I8 = matrix.smfmac(m.V_SMFMAC_I32_16X16X128_I8, Int8)
-"""(src0: Int8x16, src1: Int8x32, src2: Int32x4, idx: Int32, *, cbsz=0, abid=0, out=None, force=False) -> Int32x4"""
+"""(src0: Int8x16, src1: Int8x32, vdst: Int32x4, src2: Int32, *, cbsz=0, abid=0, out=None, force=False) -> Int32x4"""
 
 V_SMFMAC_I32_32X32X64_I8 = matrix.smfmac(m.V_SMFMAC_I32_32X32X64_I8, Int8)
-"""(src0: Int8x16, src1: Int8x32, src2: Int32x16, idx: Int32, *, cbsz=0, abid=0, out=None, force=False) -> Int32x16"""
+"""(src0: Int8x16, src1: Int8x32, vdst: Int32x16, src2: Int32, *, cbsz=0, abid=0, out=None, force=False) -> Int32x16"""
 
 # FP8 and BF8 matrix operations (OCP)
 V_MFMA_F32_16X16X32_BF8_BF8 = matrix.mfma(
@@ -612,24 +621,24 @@ V_MFMA_F32_32X32X16_FP8_FP8 = matrix.mfma(
 V_PERMLANE16_SWAP_B32 = valu.permlane_swap(
     m.V_PERMLANE16_SWAP_B32_e32, m.V_PERMLANE16_SWAP_B32_e64, 16, _rocdl.Permlane16SwapOp
 )
-"""(vdst_in: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> Int32x2"""
+"""(vdst: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> Int32x2"""
 
 V_PERMLANE16_SWAP_B32_e32 = valu.explicit_swap(m.V_PERMLANE16_SWAP_B32_e32)
-"""(vdst_in: Int32, src0: Int32, *, out=None, force=False) -> (Int32, Int32)"""
+"""(vdst: Int32, src0: Int32, *, out=None, force=False) -> (Int32, Int32)"""
 
 V_PERMLANE16_SWAP_B32_e64 = valu.explicit_swap(m.V_PERMLANE16_SWAP_B32_e64)
-"""(vdst_in: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> (Int32, Int32)"""
+"""(vdst: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> (Int32, Int32)"""
 
 V_PERMLANE32_SWAP_B32 = valu.permlane_swap(
     m.V_PERMLANE32_SWAP_B32_e32, m.V_PERMLANE32_SWAP_B32_e64, 32, _rocdl.Permlane32SwapOp
 )
-"""(vdst_in: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> Int32x2"""
+"""(vdst: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> Int32x2"""
 
 V_PERMLANE32_SWAP_B32_e32 = valu.explicit_swap(m.V_PERMLANE32_SWAP_B32_e32)
-"""(vdst_in: Int32, src0: Int32, *, out=None, force=False) -> (Int32, Int32)"""
+"""(vdst: Int32, src0: Int32, *, out=None, force=False) -> (Int32, Int32)"""
 
 V_PERMLANE32_SWAP_B32_e64 = valu.explicit_swap(m.V_PERMLANE32_SWAP_B32_e64)
-"""(vdst_in: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> (Int32, Int32)"""
+"""(vdst: Int32, src0: Int32, *, fi=False, bound_ctrl=False, out=None, force=False) -> (Int32, Int32)"""
 
 # Packed dot products
 V_DOT2_F32_BF16 = valu.dot(
@@ -661,7 +670,7 @@ V_CVT_SCALEF32_F16_BF8 = valu.cvt(
         _DST_LO_HI_SEL,
     ),
 )
-"""(vdst_in: Float16x2, src0: Int32, src1: Float32, src_sel_index: Int32, dst_lo_hi_sel: Boolean,
+"""(vdst: Float16x2, src0: Int32, src1: Float32, src_sel_index: Int32, dst_lo_hi_sel: Boolean,
     *, out=None, force=False) -> Float16x2"""
 
 V_CVT_SCALEF32_F16_FP8 = valu.cvt(
@@ -673,7 +682,7 @@ V_CVT_SCALEF32_F16_FP8 = valu.cvt(
         _DST_LO_HI_SEL,
     ),
 )
-"""(vdst_in: Float16x2, src0: Int32, src1: Float32, src_sel_index: Int32, dst_lo_hi_sel: Boolean,
+"""(vdst: Float16x2, src0: Int32, src1: Float32, src_sel_index: Int32, dst_lo_hi_sel: Boolean,
     *, out=None, force=False) -> Float16x2"""
 
 V_CVT_SCALEF32_F32_BF8 = valu.cvt(
@@ -707,7 +716,7 @@ V_CVT_SCALEF32_PK_BF8_BF16 = valu.cvt(
     Int16x2,
     (_DST_LO_HI_SEL,),
 )
-"""(vdst_in: Int16x2, src0: BFloat16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
+"""(vdst: Int16x2, src0: BFloat16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
 
 V_CVT_SCALEF32_PK_BF8_F16 = valu.cvt(
     m.V_CVT_SCALEF32_PK_BF8_F16,
@@ -715,7 +724,7 @@ V_CVT_SCALEF32_PK_BF8_F16 = valu.cvt(
     Int16x2,
     (_DST_LO_HI_SEL,),
 )
-"""(vdst_in: Int16x2, src0: Float16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
+"""(vdst: Int16x2, src0: Float16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
 
 V_CVT_SCALEF32_PK_BF8_F32 = valu.cvt(
     m.V_CVT_SCALEF32_PK_BF8_F32,
@@ -723,7 +732,7 @@ V_CVT_SCALEF32_PK_BF8_F32 = valu.cvt(
     Int16x2,
     (_DST_LO_HI_SEL,),
 )
-"""(vdst_in: Int16x2, src0: Float32, src1: Float32, src2: Float32, dst_lo_hi_sel: Boolean,
+"""(vdst: Int16x2, src0: Float32, src1: Float32, src2: Float32, dst_lo_hi_sel: Boolean,
     *, out=None, force=False) -> Int16x2"""
 
 V_CVT_SCALEF32_PK_F16_BF8 = valu.cvt(
@@ -762,7 +771,7 @@ V_CVT_SCALEF32_PK_FP4_BF16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(src2: Int32, src0: BFloat16x2, src1: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: BFloat16x2, src1: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_PK_FP4_F16 = valu.cvt(
     m.V_CVT_SCALEF32_PK_FP4_F16,
@@ -770,7 +779,7 @@ V_CVT_SCALEF32_PK_FP4_F16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(src2: Int32, src0: Float16x2, src1: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: Float16x2, src1: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_PK_FP4_F32 = valu.cvt(
     m.V_CVT_SCALEF32_PK_FP4_F32,
@@ -778,7 +787,7 @@ V_CVT_SCALEF32_PK_FP4_F32 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float32, src1: Float32, src2: Float32, dst_sel_index: Int32,
+"""(vdst: Int32, src0: Float32, src1: Float32, src2: Float32, dst_sel_index: Int32,
     *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_PK_FP8_BF16 = valu.cvt(
@@ -787,7 +796,7 @@ V_CVT_SCALEF32_PK_FP8_BF16 = valu.cvt(
     Int16x2,
     (_DST_LO_HI_SEL,),
 )
-"""(vdst_in: Int16x2, src0: BFloat16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
+"""(vdst: Int16x2, src0: BFloat16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
 
 V_CVT_SCALEF32_PK_FP8_F16 = valu.cvt(
     m.V_CVT_SCALEF32_PK_FP8_F16,
@@ -795,7 +804,7 @@ V_CVT_SCALEF32_PK_FP8_F16 = valu.cvt(
     Int16x2,
     (_DST_LO_HI_SEL,),
 )
-"""(vdst_in: Int16x2, src0: Float16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
+"""(vdst: Int16x2, src0: Float16x2, src1: Float32, dst_lo_hi_sel: Boolean, *, out=None, force=False) -> Int16x2"""
 
 V_CVT_SCALEF32_PK_FP8_F32 = valu.cvt(
     m.V_CVT_SCALEF32_PK_FP8_F32,
@@ -803,7 +812,7 @@ V_CVT_SCALEF32_PK_FP8_F32 = valu.cvt(
     Int16x2,
     (_DST_LO_HI_SEL,),
 )
-"""(vdst_in: Int16x2, src0: Float32, src1: Float32, src2: Float32, dst_lo_hi_sel: Boolean,
+"""(vdst: Int16x2, src0: Float32, src1: Float32, src2: Float32, dst_lo_hi_sel: Boolean,
     *, out=None, force=False) -> Int16x2"""
 
 V_CVT_SCALEF32_PK32_BF16_BF6 = valu.cvt(
@@ -862,8 +871,7 @@ V_CVT_SCALEF32_SR_BF8_BF16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: BFloat16, src1: Int32, src2: Float32, dst_sel_index: Int32,
-    *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: BFloat16, src1: Int32, src2: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_BF8_F16 = valu.cvt(
     m.V_CVT_SCALEF32_SR_BF8_F16,
@@ -871,8 +879,7 @@ V_CVT_SCALEF32_SR_BF8_F16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float16, src1: Int32, src2: Float32, dst_sel_index: Int32,
-    *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: Float16, src1: Int32, src2: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_BF8_F32 = valu.cvt(
     m.V_CVT_SCALEF32_SR_BF8_F32,
@@ -880,8 +887,7 @@ V_CVT_SCALEF32_SR_BF8_F32 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float32, src1: Int32, src2: Float32, dst_sel_index: Int32,
-    *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: Float32, src1: Int32, src2: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_FP8_BF16 = valu.cvt(
     m.V_CVT_SCALEF32_SR_FP8_BF16,
@@ -889,8 +895,7 @@ V_CVT_SCALEF32_SR_FP8_BF16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: BFloat16, src1: Int32, src2: Float32, dst_sel_index: Int32,
-    *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: BFloat16, src1: Int32, src2: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_FP8_F16 = valu.cvt(
     m.V_CVT_SCALEF32_SR_FP8_F16,
@@ -898,8 +903,7 @@ V_CVT_SCALEF32_SR_FP8_F16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float16, src1: Int32, src2: Float32, dst_sel_index: Int32,
-    *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: Float16, src1: Int32, src2: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_FP8_F32 = valu.cvt(
     m.V_CVT_SCALEF32_SR_FP8_F32,
@@ -907,8 +911,7 @@ V_CVT_SCALEF32_SR_FP8_F32 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float32, src1: Int32, src2: Float32, dst_sel_index: Int32,
-    *, out=None, force=False) -> Int32"""
+"""(vdst: Int32, src0: Float32, src1: Int32, src2: Float32, dst_sel_index: Int32, *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_PK_FP4_BF16 = valu.cvt(
     m.V_CVT_SCALEF32_SR_PK_FP4_BF16,
@@ -916,7 +919,7 @@ V_CVT_SCALEF32_SR_PK_FP4_BF16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: BFloat16x2, src1: Int32, src2: Float32, dst_sel_index: Int32,
+"""(vdst: Int32, src0: BFloat16x2, src1: Int32, src2: Float32, dst_sel_index: Int32,
     *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_PK_FP4_F16 = valu.cvt(
@@ -925,7 +928,7 @@ V_CVT_SCALEF32_SR_PK_FP4_F16 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float16x2, src1: Int32, src2: Float32, dst_sel_index: Int32,
+"""(vdst: Int32, src0: Float16x2, src1: Int32, src2: Float32, dst_sel_index: Int32,
     *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_PK_FP4_F32 = valu.cvt(
@@ -934,7 +937,7 @@ V_CVT_SCALEF32_SR_PK_FP4_F32 = valu.cvt(
     Int32,
     (_DST_SEL_INDEX,),
 )
-"""(vdst_in: Int32, src0: Float32x2, src1: Int32, src2: Float32, dst_sel_index: Int32,
+"""(vdst: Int32, src0: Float32x2, src1: Int32, src2: Float32, dst_sel_index: Int32,
     *, out=None, force=False) -> Int32"""
 
 V_CVT_SCALEF32_SR_PK32_BF6_BF16 = valu.cvt(
@@ -981,10 +984,11 @@ V_MFMA_F32_32X32X64_F8F6F4 = matrix.unscaled_mfma(m.V_MFMA_F32_32X32X64_F8F6F4, 
 V_CVT_PK_BF16_F32 = valu.pack(m.V_CVT_PK_BF16_F32)
 """(src0: Float32, src1: Float32, *, out=None, force=False) -> BFloat16x2"""
 
-INSTRUCTIONS = instruction_table(globals())
-CATALOG = instruction_catalog(INSTRUCTIONS)
-PROVISIONAL = [name for name, op in INSTRUCTIONS.items() if op.sched == "valu"]
+_instructions = _core.instruction_table(globals())
+_catalog = _core.instruction_catalog(_instructions)
 
-mod = _cdna4_mod
+__all__ = list(_instructions)
 
-__all__ = list(INSTRUCTIONS)
+
+def __dir__():
+    return __all__

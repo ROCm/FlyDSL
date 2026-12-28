@@ -77,7 +77,7 @@ V_ADD_F16_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f16', Float16, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float16),
-        MachineOperand('src1', 'VGPR_32', Float16, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float16),
+        MachineOperand('src1', 'VGPR_32', Float16, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float16, isa_field='vsrc1'),
     ),
 )
 V_ADD_F32_e32 = MachineForm(
@@ -91,7 +91,7 @@ V_ADD_F32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Float32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float32),
-        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32),
+        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32, isa_field='vsrc1'),
     ),
 )
 V_ADD_F32_e64 = MachineForm(
@@ -138,7 +138,7 @@ V_ADD_U32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_ADD_U32_e64 = MachineForm(
@@ -165,7 +165,7 @@ V_AND_B32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_AND_B32_e64 = MachineForm(
@@ -191,7 +191,7 @@ V_ASHRREV_I32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_BFE_U32_e64 = MachineForm(
@@ -293,8 +293,8 @@ V_FMAC_F32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Float32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float32),
-        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32),
-        MachineOperand('src2', 'VGPR_32', Float32, 'VGPR_32', (), Float32),
+        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32, isa_field='vsrc1'),
+        MachineOperand('src2', 'VGPR_32', Float32, 'VGPR_32', (), Float32, isa_field='vdst'),
     ),
 )
 V_FMA_F16_e64 = MachineForm(
@@ -393,7 +393,7 @@ V_LSHLREV_B32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_LSHRREV_B32_e32 = MachineForm(
@@ -407,7 +407,7 @@ V_LSHRREV_B32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_MAX3_F32_e64 = MachineForm(
@@ -440,7 +440,7 @@ V_MAX_F32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Float32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float32),
-        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32),
+        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32, isa_field='vsrc1'),
     ),
 )
 V_MAX_F32_e64 = MachineForm(
@@ -470,7 +470,7 @@ V_MIN_F32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Float32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float32),
-        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32),
+        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32, isa_field='vsrc1'),
     ),
 )
 V_MIN_F32_e64 = MachineForm(
@@ -526,7 +526,7 @@ V_MUL_F16_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f16', Float16, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float16),
-        MachineOperand('src1', 'VGPR_32', Float16, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float16),
+        MachineOperand('src1', 'VGPR_32', Float16, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float16, isa_field='vsrc1'),
     ),
 )
 V_MUL_F32_e32 = MachineForm(
@@ -540,7 +540,7 @@ V_MUL_F32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Float32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float32),
-        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32),
+        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32, isa_field='vsrc1'),
     ),
 )
 V_MUL_F32_e64 = MachineForm(
@@ -598,7 +598,7 @@ V_MUL_I32_I24_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_MUL_LO_U32_e64 = MachineForm(
@@ -625,7 +625,7 @@ V_OR_B32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_OR_B32_e64 = MachineForm(
@@ -744,7 +744,7 @@ V_SUBREV_U32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_SUB_F32_e32 = MachineForm(
@@ -758,7 +758,7 @@ V_SUB_F32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Float32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Float32),
-        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32),
+        MachineOperand('src1', 'VGPR_32', Float32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Float32, isa_field='vsrc1'),
     ),
 )
 V_SUB_F32_e64 = MachineForm(
@@ -801,7 +801,7 @@ V_SUB_U32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_SUB_U32_e64 = MachineForm(
@@ -828,7 +828,7 @@ V_XOR_B32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_XOR_B32_e64 = MachineForm(
@@ -857,7 +857,7 @@ BUFFER_ATOMIC_ADD_F32 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32),
+        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -874,7 +874,7 @@ BUFFER_ATOMIC_ADD_F64 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2),
+        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -891,7 +891,7 @@ BUFFER_ATOMIC_CMPSWAP = MachineForm(
         MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2),
+        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -908,7 +908,7 @@ BUFFER_ATOMIC_CMPSWAP_X2 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_128', Int32x4, 'AV_LdSt_128_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x4),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_128', Int32x4, 'AV_LdSt_128_AlignTarget', (), Int32x4),
+        MachineOperand('vdata_in', 'AVLdSt_128', Int32x4, 'AV_LdSt_128_AlignTarget', (), Int32x4, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -925,7 +925,7 @@ BUFFER_ATOMIC_MAX_F64 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2),
+        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -942,7 +942,7 @@ BUFFER_ATOMIC_PK_ADD_BF16 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32),
+        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -959,7 +959,7 @@ BUFFER_ATOMIC_PK_ADD_F16 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32),
+        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -976,7 +976,7 @@ BUFFER_ATOMIC_SMAX = MachineForm(
         MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32),
+        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -993,7 +993,7 @@ BUFFER_ATOMIC_SMAX_X2 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2),
+        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -1010,7 +1010,7 @@ BUFFER_ATOMIC_UMIN = MachineForm(
         MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32),
+        MachineOperand('vdata_in', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (), Int32, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -1027,7 +1027,7 @@ BUFFER_ATOMIC_UMIN_X2 = MachineForm(
         MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2),
     ),
     inputs=(
-        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2),
+        MachineOperand('vdata_in', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (), Int32x2, isa_field='vdata'),
         MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
         MachineOperand('srsrc', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (48, 49, 50, 51, 52), Int32x4),
         MachineOperand('soffset', 'SCSrc_b32', Int32, 'SReg_32', (56, 57, 58, 59, 60, 61, 62, 63), Int32),
@@ -2542,7 +2542,7 @@ GLOBAL_LOAD_DWORD = MachineForm(
         MachineOperand('vdst', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (56, 57, 58, 59, 60, 61, 62, 63, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2556,7 +2556,7 @@ GLOBAL_LOAD_DWORDX2 = MachineForm(
         MachineOperand('vdst', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (56, 57, 58, 59, 60, 61, 62, 63, 55), Int32x2),
     ),
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2570,7 +2570,7 @@ GLOBAL_LOAD_DWORDX3 = MachineForm(
         MachineOperand('vdst', 'AVLdSt_96', Int32x3, 'AV_LdSt_96_AlignTarget', (56, 57, 58, 59, 60, 61, 62, 63, 55), Int32x3),
     ),
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2584,7 +2584,7 @@ GLOBAL_LOAD_DWORDX4 = MachineForm(
         MachineOperand('vdst', 'AVLdSt_128', Int32x4, 'AV_LdSt_128_AlignTarget', (56, 57, 58, 59, 60, 61, 62, 63, 55), Int32x4),
     ),
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2596,7 +2596,7 @@ GLOBAL_LOAD_LDS_DWORD = (
         'llvm.amdgcn.inst.global.load.async.lds', defs=(), api_name='GLOBAL_LOAD_LDS_DWORD',
         load=True, store=True, access_bytes=4,
         inputs=(
-            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2609,7 +2609,7 @@ GLOBAL_LOAD_LDS_DWORD = (
         load=True, store=True, access_bytes=4,
         inputs=(
             MachineOperand('saddr', 'SReg_64', Int32x2, 'SReg_64', (48, 49, 50, 51, 52, 53, 54), Int32x2),
-            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
+            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2623,7 +2623,7 @@ GLOBAL_LOAD_LDS_DWORDX3 = (
         'llvm.amdgcn.inst.global.load.async.lds', defs=(), api_name='GLOBAL_LOAD_LDS_DWORDX3',
         load=True, store=True, access_bytes=12,
         inputs=(
-            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2636,7 +2636,7 @@ GLOBAL_LOAD_LDS_DWORDX3 = (
         load=True, store=True, access_bytes=12,
         inputs=(
             MachineOperand('saddr', 'SReg_64', Int32x2, 'SReg_64', (48, 49, 50, 51, 52, 53, 54), Int32x2),
-            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
+            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2650,7 +2650,7 @@ GLOBAL_LOAD_LDS_DWORDX4 = (
         'llvm.amdgcn.inst.global.load.async.lds', defs=(), api_name='GLOBAL_LOAD_LDS_DWORDX4',
         load=True, store=True, access_bytes=16,
         inputs=(
-            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2663,7 +2663,7 @@ GLOBAL_LOAD_LDS_DWORDX4 = (
         load=True, store=True, access_bytes=16,
         inputs=(
             MachineOperand('saddr', 'SReg_64', Int32x2, 'SReg_64', (48, 49, 50, 51, 52, 53, 54), Int32x2),
-            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
+            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2677,7 +2677,7 @@ GLOBAL_LOAD_LDS_UBYTE = (
         'llvm.amdgcn.inst.global.load.async.lds', defs=(), api_name='GLOBAL_LOAD_LDS_UBYTE',
         load=True, store=True, access_bytes=1,
         inputs=(
-            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2690,7 +2690,7 @@ GLOBAL_LOAD_LDS_UBYTE = (
         load=True, store=True, access_bytes=1,
         inputs=(
             MachineOperand('saddr', 'SReg_64', Int32x2, 'SReg_64', (48, 49, 50, 51, 52, 53, 54), Int32x2),
-            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
+            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2704,7 +2704,7 @@ GLOBAL_LOAD_LDS_USHORT = (
         'llvm.amdgcn.inst.global.load.async.lds', defs=(), api_name='GLOBAL_LOAD_LDS_USHORT',
         load=True, store=True, access_bytes=2,
         inputs=(
-            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+            MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2717,7 +2717,7 @@ GLOBAL_LOAD_LDS_USHORT = (
         load=True, store=True, access_bytes=2,
         inputs=(
             MachineOperand('saddr', 'SReg_64', Int32x2, 'SReg_64', (48, 49, 50, 51, 52, 53, 54), Int32x2),
-            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32),
+            MachineOperand('vaddr', 'VGPROp_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39), Int32, isa_field='addr'),
             MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
             MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
             MachineOperand('IsAsync', 'i1imm_0', Int32, None, (), Int32),
@@ -2733,7 +2733,7 @@ GLOBAL_LOAD_UBYTE = MachineForm(
         MachineOperand('vdst', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (56, 57, 58, 59, 60, 61, 62, 63, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2747,7 +2747,7 @@ GLOBAL_LOAD_USHORT = MachineForm(
         MachineOperand('vdst', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (56, 57, 58, 59, 60, 61, 62, 63, 55), Int32),
     ),
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2758,8 +2758,8 @@ GLOBAL_STORE_BYTE = MachineForm(
     'llvm.amdgcn.inst.global.store.byte', defs=(), api_name='GLOBAL_STORE_BYTE',
     load=False, store=True, access_bytes=1,
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
-        MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
+        MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32, isa_field='data'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2770,8 +2770,8 @@ GLOBAL_STORE_DWORD = MachineForm(
     'llvm.amdgcn.inst.global.store.dword', defs=(), api_name='GLOBAL_STORE_DWORD',
     load=False, store=True, access_bytes=4,
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
-        MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
+        MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32, isa_field='data'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2782,8 +2782,8 @@ GLOBAL_STORE_DWORDX2 = MachineForm(
     'llvm.amdgcn.inst.global.store.dwordx2', defs=(), api_name='GLOBAL_STORE_DWORDX2',
     load=False, store=True, access_bytes=8,
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
-        MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
+        MachineOperand('vdata', 'AVLdSt_64', Int32x2, 'AV_LdSt_64_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x2, isa_field='data'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2794,8 +2794,8 @@ GLOBAL_STORE_DWORDX3 = MachineForm(
     'llvm.amdgcn.inst.global.store.dwordx3', defs=(), api_name='GLOBAL_STORE_DWORDX3',
     load=False, store=True, access_bytes=12,
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
-        MachineOperand('vdata', 'AVLdSt_96', Int32x3, 'AV_LdSt_96_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x3),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
+        MachineOperand('vdata', 'AVLdSt_96', Int32x3, 'AV_LdSt_96_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x3, isa_field='data'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2806,8 +2806,8 @@ GLOBAL_STORE_DWORDX4 = MachineForm(
     'llvm.amdgcn.inst.global.store.dwordx4', defs=(), api_name='GLOBAL_STORE_DWORDX4',
     load=False, store=True, access_bytes=16,
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
-        MachineOperand('vdata', 'AVLdSt_128', Int32x4, 'AV_LdSt_128_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x4),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
+        MachineOperand('vdata', 'AVLdSt_128', Int32x4, 'AV_LdSt_128_AlignTarget', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32x4, isa_field='data'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2818,8 +2818,8 @@ GLOBAL_STORE_SHORT = MachineForm(
     'llvm.amdgcn.inst.global.store.short', defs=(), api_name='GLOBAL_STORE_SHORT',
     load=False, store=True, access_bytes=2,
     inputs=(
-        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL),
-        MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32),
+        MachineOperand('vaddr', 'VGPROp_64', Ptr.GLOBAL, 'VReg_64_AlignTarget', (32, 33, 34, 35, 36, 37, 38, 39), Ptr.GLOBAL, isa_field='addr'),
+        MachineOperand('vdata', 'AVLdSt_32', Int32, 'AV_LdSt_32_Target', (40, 41, 42, 43, 44, 45, 46, 47, 55), Int32, isa_field='data'),
         MachineOperand('offset', 'flat_offset', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Int32),
         MachineOperand('cpol', 'CPol_0', Int32, None, (16, 17, 25), Int32),
     ),
@@ -2828,15 +2828,15 @@ S_ADDC_U32 = MachineForm(
     'S_ADDC_U32', 'S_ADDC_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), ('SCC',), '',
     'llvm.amdgcn.inst.s.addc.u32', defs=('SCC',), api_name='S_ADDC_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
-        MachineOperand('scc', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
-        MachineOperand('carry', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
+        MachineOperand('carry', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, isa_field='scc'),
     ),
 )
 S_ADDK_I32 = MachineForm(
@@ -2845,63 +2845,53 @@ S_ADDK_I32 = MachineForm(
     'llvm.amdgcn.inst.s.addk.i32', defs=('SCC',), api_name='S_ADDK_I32',
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SReg_32', Int32, 'SReg_32', (), Int32),
+        MachineOperand('src0', 'SReg_32', Int32, 'SReg_32', (), Int32, isa_field='sdst'),
         MachineOperand('simm16', 's16imm', Int32, None, (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), Int32),
-    ),
-)
-S_ADD_CO_U32 = MachineForm(
-    'S_ADD_U32', 'S_ADD_U32_vi', ('gfx942', 'gfx950'),
-    ('isGFX8GFX9',), (), '',
-    'llvm.amdgcn.inst.s.add.co.u32', defs=('SCC',), api_name='S_ADD_CO_U32',
-    literal_sources=('src0', 'src1'),
-    outputs=(
-        MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
-        MachineOperand('scc', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
-    ),
-    inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
     ),
 )
 S_ADD_I32 = MachineForm(
     'S_ADD_I32', 'S_ADD_I32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.add.i32', defs=('SCC',), api_name='S_ADD_I32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_ADD_U32 = MachineForm(
     'S_ADD_U32', 'S_ADD_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.add.u32', defs=('SCC',), api_name='S_ADD_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_AND_B32 = MachineForm(
     'S_AND_B32', 'S_AND_B32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.and.b32', defs=('SCC',), api_name='S_AND_B32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_BARRIER = MachineForm(
@@ -2915,7 +2905,7 @@ S_BUFFER_LOAD_DWORD = MachineForm(
     'llvm.amdgcn.inst.s.buffer.load.dword.sgpr', defs=(), api_name='S_BUFFER_LOAD_DWORD',
     load=True, store=False, access_bytes=4,
     outputs=(
-        MachineOperand('sdst', 'SReg_32_XM0_XEXEC', Int32, 'SReg_32_XM0_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32),
+        MachineOperand('sdst', 'SReg_32_XM0_XEXEC', Int32, 'SReg_32_XM0_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32, isa_field='sdata'),
     ),
     inputs=(
         MachineOperand('sbase', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (0, 1, 2, 3, 4, 5), Int32x4),
@@ -2929,7 +2919,7 @@ S_BUFFER_LOAD_DWORDX16 = MachineForm(
     'llvm.amdgcn.inst.s.buffer.load.dwordx16.sgpr', defs=(), api_name='S_BUFFER_LOAD_DWORDX16',
     load=True, store=False, access_bytes=64,
     outputs=(
-        MachineOperand('sdst', 'SReg_512', Int32x16, 'SReg_512', (6, 7, 8, 9, 10, 11, 12), Int32x16),
+        MachineOperand('sdst', 'SReg_512', Int32x16, 'SReg_512', (6, 7, 8, 9, 10, 11, 12), Int32x16, isa_field='sdata'),
     ),
     inputs=(
         MachineOperand('sbase', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (0, 1, 2, 3, 4, 5), Int32x4),
@@ -2943,7 +2933,7 @@ S_BUFFER_LOAD_DWORDX2 = MachineForm(
     'llvm.amdgcn.inst.s.buffer.load.dwordx2.sgpr', defs=(), api_name='S_BUFFER_LOAD_DWORDX2',
     load=True, store=False, access_bytes=8,
     outputs=(
-        MachineOperand('sdst', 'SReg_64_XEXEC', Int32x2, 'SReg_64_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32x2),
+        MachineOperand('sdst', 'SReg_64_XEXEC', Int32x2, 'SReg_64_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32x2, isa_field='sdata'),
     ),
     inputs=(
         MachineOperand('sbase', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (0, 1, 2, 3, 4, 5), Int32x4),
@@ -2957,7 +2947,7 @@ S_BUFFER_LOAD_DWORDX4 = MachineForm(
     'llvm.amdgcn.inst.s.buffer.load.dwordx4.sgpr', defs=(), api_name='S_BUFFER_LOAD_DWORDX4',
     load=True, store=False, access_bytes=16,
     outputs=(
-        MachineOperand('sdst', 'SReg_128', Int32x4, 'SReg_128', (6, 7, 8, 9, 10, 11, 12), Int32x4),
+        MachineOperand('sdst', 'SReg_128', Int32x4, 'SReg_128', (6, 7, 8, 9, 10, 11, 12), Int32x4, isa_field='sdata'),
     ),
     inputs=(
         MachineOperand('sbase', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (0, 1, 2, 3, 4, 5), Int32x4),
@@ -2971,7 +2961,7 @@ S_BUFFER_LOAD_DWORDX8 = MachineForm(
     'llvm.amdgcn.inst.s.buffer.load.dwordx8.sgpr', defs=(), api_name='S_BUFFER_LOAD_DWORDX8',
     load=True, store=False, access_bytes=32,
     outputs=(
-        MachineOperand('sdst', 'SReg_256', Int32x8, 'SReg_256', (6, 7, 8, 9, 10, 11, 12), Int32x8),
+        MachineOperand('sdst', 'SReg_256', Int32x8, 'SReg_256', (6, 7, 8, 9, 10, 11, 12), Int32x8, isa_field='sdata'),
     ),
     inputs=(
         MachineOperand('sbase', 'SReg_128_XNULL', Int32x4, 'SReg_128_XNULL', (0, 1, 2, 3, 4, 5), Int32x4),
@@ -2983,52 +2973,52 @@ S_CMP_EQ_U32 = MachineForm(
     'S_CMP_EQ_U32', 'S_CMP_EQ_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.cmp.eq.u32', defs=('SCC',), api_name='S_CMP_EQ_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
-        MachineOperand('scc', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_CMP_EQ_U64 = MachineForm(
     'S_CMP_EQ_U64', 'S_CMP_EQ_U64_vi', ('gfx942', 'gfx950'),
     ('isGFX8Plus', 'isGFX8GFX9'), (), '',
     'llvm.amdgcn.inst.s.cmp.eq.u64', defs=('SCC',), api_name='S_CMP_EQ_U64',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
-        MachineOperand('scc', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b64', Int64, 'SReg_64_Encodable', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
-        MachineOperand('src1', 'SSrc_b64', Int64, 'SReg_64_Encodable', (8, 9, 10, 11, 12, 13, 14, 15), Int64),
+        MachineOperand('src0', 'SSrc_b64', Int64, 'SReg_64_Encodable', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b64', Int64, 'SReg_64_Encodable', (8, 9, 10, 11, 12, 13, 14, 15), Int64, isa_field='ssrc1'),
     ),
 )
 S_CMP_LE_U32 = MachineForm(
     'S_CMP_LE_U32', 'S_CMP_LE_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.cmp.le.u32', defs=('SCC',), api_name='S_CMP_LE_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
-        MachineOperand('scc', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_CMP_LT_I32 = MachineForm(
     'S_CMP_LT_I32', 'S_CMP_LT_I32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.cmp.lt.i32', defs=('SCC',), api_name='S_CMP_LT_I32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
-        MachineOperand('scc', 'SCC_CLASS', Int32, 'SReg_32', (), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_LOAD_DWORD = (
@@ -3038,7 +3028,7 @@ S_LOAD_DWORD = (
         'llvm.amdgcn.inst.s.load.dword.imm', defs=(), api_name='S_LOAD_DWORD',
         load=True, store=False, access_bytes=4,
         outputs=(
-            MachineOperand('sdst', 'SReg_32_XM0_XEXEC', Int32, 'SReg_32_XM0_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32),
+            MachineOperand('sdst', 'SReg_32_XM0_XEXEC', Int32, 'SReg_32_XM0_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32, isa_field='sdata'),
         ),
         inputs=(
             MachineOperand('sbase', 'SReg_64', Ptr.CONSTANT, 'SReg_64', (0, 1, 2, 3, 4, 5), Ptr.CONSTANT),
@@ -3052,7 +3042,7 @@ S_LOAD_DWORD = (
         'llvm.amdgcn.inst.s.load.dword.sgpr', defs=(), api_name='S_LOAD_DWORD',
         load=True, store=False, access_bytes=4,
         outputs=(
-            MachineOperand('sdst', 'SReg_32_XM0_XEXEC', Int32, 'SReg_32_XM0_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32),
+            MachineOperand('sdst', 'SReg_32_XM0_XEXEC', Int32, 'SReg_32_XM0_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32, isa_field='sdata'),
         ),
         inputs=(
             MachineOperand('sbase', 'SReg_64', Ptr.CONSTANT, 'SReg_64', (0, 1, 2, 3, 4, 5), Ptr.CONSTANT),
@@ -3068,7 +3058,7 @@ S_LOAD_DWORDX2 = (
         'llvm.amdgcn.inst.s.load.dwordx2.imm', defs=(), api_name='S_LOAD_DWORDX2',
         load=True, store=False, access_bytes=8,
         outputs=(
-            MachineOperand('sdst', 'SReg_64_XEXEC', Int32x2, 'SReg_64_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32x2),
+            MachineOperand('sdst', 'SReg_64_XEXEC', Int32x2, 'SReg_64_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32x2, isa_field='sdata'),
         ),
         inputs=(
             MachineOperand('sbase', 'SReg_64', Ptr.CONSTANT, 'SReg_64', (0, 1, 2, 3, 4, 5), Ptr.CONSTANT),
@@ -3082,7 +3072,7 @@ S_LOAD_DWORDX2 = (
         'llvm.amdgcn.inst.s.load.dwordx2.sgpr', defs=(), api_name='S_LOAD_DWORDX2',
         load=True, store=False, access_bytes=8,
         outputs=(
-            MachineOperand('sdst', 'SReg_64_XEXEC', Int32x2, 'SReg_64_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32x2),
+            MachineOperand('sdst', 'SReg_64_XEXEC', Int32x2, 'SReg_64_XEXEC', (6, 7, 8, 9, 10, 11, 12), Int32x2, isa_field='sdata'),
         ),
         inputs=(
             MachineOperand('sbase', 'SReg_64', Ptr.CONSTANT, 'SReg_64', (0, 1, 2, 3, 4, 5), Ptr.CONSTANT),
@@ -3095,77 +3085,80 @@ S_LSHL_B32 = MachineForm(
     'S_LSHL_B32', 'S_LSHL_B32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.lshl.b32', defs=('SCC',), api_name='S_LSHL_B32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_LSHR_B32 = MachineForm(
     'S_LSHR_B32', 'S_LSHR_B32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.lshr.b32', defs=('SCC',), api_name='S_LSHR_B32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_MIN_U32 = MachineForm(
     'S_MIN_U32', 'S_MIN_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.min.u32', defs=('SCC',), api_name='S_MIN_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_MOV_B32 = MachineForm(
     'S_MOV_B32', 'S_MOV_B32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.mov.b32', defs=(), api_name='S_MOV_B32',
-    literal_sources=('src0',),
+    literal_sources=('ssrc0',),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
     ),
 )
 S_MUL_HI_U32 = MachineForm(
     'S_MUL_HI_U32', 'S_MUL_HI_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX9Plus', 'isGFX8GFX9'), (), '',
     'llvm.amdgcn.inst.s.mul.hi.u32', defs=(), api_name='S_MUL_HI_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_MUL_I32 = MachineForm(
     'S_MUL_I32', 'S_MUL_I32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.mul.i32', defs=(), api_name='S_MUL_I32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_NOP = MachineForm(
@@ -3196,26 +3189,28 @@ S_SUB_I32 = MachineForm(
     'S_SUB_I32', 'S_SUB_I32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.sub.i32', defs=('SCC',), api_name='S_SUB_I32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_SUB_U32 = MachineForm(
     'S_SUB_U32', 'S_SUB_U32_vi', ('gfx942', 'gfx950'),
     ('isGFX8GFX9',), (), '',
     'llvm.amdgcn.inst.s.sub.u32', defs=('SCC',), api_name='S_SUB_U32',
-    literal_sources=('src0', 'src1'),
+    literal_sources=('ssrc0', 'ssrc1'),
     outputs=(
         MachineOperand('sdst', 'SReg_32', Int32, 'SReg_32', (16, 17, 18, 19, 20, 21, 22), Int32),
+        MachineOperand('scc', 'SCC_CLASS', Boolean, 'SReg_32', (), Int32, return_if='return_scc'),
     ),
     inputs=(
-        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32),
+        MachineOperand('src0', 'SSrc_b32', Int32, 'SReg_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32, isa_field='ssrc0'),
+        MachineOperand('src1', 'SSrc_b32', Int32, 'SReg_32', (8, 9, 10, 11, 12, 13, 14, 15), Int32, isa_field='ssrc1'),
     ),
 )
 S_WAITCNT = MachineForm(
@@ -3260,7 +3255,7 @@ V_CMP_EQ_F32_e64 = MachineForm(
     ('isGFX8GFX9',), ('MODE', 'EXEC'), '',
     'llvm.amdgcn.inst.v.cmp.eq.f32.e64', defs=(), api_name='V_CMP_EQ_F32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0_modifiers', 'FP32InputMods', Int32, None, (61, 8), Int32, modifier_for='src0'),
@@ -3275,7 +3270,7 @@ V_CMP_EQ_U32_e64 = MachineForm(
     ('isGFX8GFX9',), ('EXEC',), '',
     'llvm.amdgcn.inst.v.cmp.eq.u32.e64', defs=(), api_name='V_CMP_EQ_U32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
@@ -3287,7 +3282,7 @@ V_CMP_GE_F32_e64 = MachineForm(
     ('isGFX8GFX9',), ('MODE', 'EXEC'), '',
     'llvm.amdgcn.inst.v.cmp.ge.f32.e64', defs=(), api_name='V_CMP_GE_F32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0_modifiers', 'FP32InputMods', Int32, None, (61, 8), Int32, modifier_for='src0'),
@@ -3303,11 +3298,11 @@ V_CMP_LE_U32_e32 = MachineForm(
     'llvm.amdgcn.inst.v.cmp.le.u32.e32', defs=('VCC',), api_name='V_CMP_LE_U32_e32',
     literal_sources=('src0',),
     outputs=(
-        MachineOperand('sdst', 'SReg_1', Boolean, 'SReg_1', (), Boolean),
+        MachineOperand('sdst', 'SReg_1', Boolean, 'SReg_1', (), Boolean, isa_field='vcc'),
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_CMP_LE_U32_e64 = MachineForm(
@@ -3315,7 +3310,7 @@ V_CMP_LE_U32_e64 = MachineForm(
     ('isGFX8GFX9',), ('EXEC',), '',
     'llvm.amdgcn.inst.v.cmp.le.u32.e64', defs=(), api_name='V_CMP_LE_U32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
@@ -3328,11 +3323,11 @@ V_CMP_LT_F32_e32 = MachineForm(
     'llvm.amdgcn.inst.v.cmp.lt.f32.e32', defs=('VCC',), api_name='V_CMP_LT_F32_e32',
     literal_sources=('src0',),
     outputs=(
-        MachineOperand('sdst', 'SReg_1', Boolean, 'SReg_1', (), Boolean),
+        MachineOperand('sdst', 'SReg_1', Boolean, 'SReg_1', (), Boolean, isa_field='vcc'),
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
     ),
 )
 V_CMP_LT_F32_e64 = MachineForm(
@@ -3340,7 +3335,7 @@ V_CMP_LT_F32_e64 = MachineForm(
     ('isGFX8GFX9',), ('MODE', 'EXEC'), '',
     'llvm.amdgcn.inst.v.cmp.lt.f32.e64', defs=(), api_name='V_CMP_LT_F32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0_modifiers', 'FP32InputMods', Int32, None, (61, 8), Int32, modifier_for='src0'),
@@ -3355,7 +3350,7 @@ V_CMP_LT_I32_e64 = MachineForm(
     ('isGFX8GFX9',), ('EXEC',), '',
     'llvm.amdgcn.inst.v.cmp.lt.i32.e64', defs=(), api_name='V_CMP_LT_I32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
@@ -3367,7 +3362,7 @@ V_CMP_LT_U32_e64 = MachineForm(
     ('isGFX8GFX9',), ('EXEC',), '',
     'llvm.amdgcn.inst.v.cmp.lt.u32.e64', defs=(), api_name='V_CMP_LT_U32_e64',
     outputs=(
-        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64),
+        MachineOperand('sdst', 'VOPDstS64orS32', Int64, 'SReg_1', (0, 1, 2, 3, 4, 5, 6, 7), Int64, isa_field='vdst'),
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
@@ -3383,8 +3378,8 @@ V_CNDMASK_B32_e32 = MachineForm(
     ),
     inputs=(
         MachineOperand('src0', 'VSrc_f32', Int32, 'VS_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
-        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32),
-        MachineOperand('src2', 'SReg_1', Boolean, 'SReg_1', (), Boolean),
+        MachineOperand('src1', 'VGPR_32', Int32, 'VGPR_32', (9, 10, 11, 12, 13, 14, 15, 16), Int32, isa_field='vsrc1'),
+        MachineOperand('src2', 'SReg_1', Boolean, 'SReg_1', (), Boolean, isa_field='vcc'),
     ),
 )
 V_CNDMASK_B32_e64 = MachineForm(
@@ -3491,7 +3486,7 @@ V_CVT_PK_BF8_F32 = MachineForm(
         MachineOperand('src0', 'VSrc_f32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -3537,7 +3532,7 @@ V_CVT_PK_FP8_F32 = MachineForm(
         MachineOperand('src0', 'VSrc_f32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -3579,7 +3574,7 @@ V_CVT_SCALEF32_F16_BF8 = MachineForm(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -3595,7 +3590,7 @@ V_CVT_SCALEF32_F16_FP8 = MachineForm(
         MachineOperand('src0', 'VSrc_b32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -3806,7 +3801,7 @@ V_CVT_SCALEF32_PK_BF8_BF16 = MachineForm(
         MachineOperand('src0', 'VSrc_v2bf16', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -3822,7 +3817,7 @@ V_CVT_SCALEF32_PK_BF8_F16 = MachineForm(
         MachineOperand('src0', 'VSrc_v2f16', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -3840,7 +3835,7 @@ V_CVT_SCALEF32_PK_BF8_F32 = MachineForm(
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -3946,8 +3941,8 @@ V_CVT_SCALEF32_PK_FP4_BF16 = MachineForm(
         MachineOperand('src0', 'VSrc_v2bf16', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
-        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='vdst'),
+        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -3963,8 +3958,8 @@ V_CVT_SCALEF32_PK_FP4_F16 = MachineForm(
         MachineOperand('src0', 'VSrc_v2f16', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
-        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='vdst'),
+        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -3982,7 +3977,7 @@ V_CVT_SCALEF32_PK_FP4_F32 = MachineForm(
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -3998,7 +3993,7 @@ V_CVT_SCALEF32_PK_FP8_BF16 = MachineForm(
         MachineOperand('src0', 'VSrc_v2bf16', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -4014,7 +4009,7 @@ V_CVT_SCALEF32_PK_FP8_F16 = MachineForm(
         MachineOperand('src0', 'VSrc_v2f16', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 14), Int32),
     ),
 )
@@ -4032,7 +4027,7 @@ V_CVT_SCALEF32_PK_FP8_F32 = MachineForm(
         MachineOperand('src1', 'VSrc_f32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4050,7 +4045,7 @@ V_CVT_SCALEF32_SR_BF8_BF16 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4068,7 +4063,7 @@ V_CVT_SCALEF32_SR_BF8_F16 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4086,7 +4081,7 @@ V_CVT_SCALEF32_SR_BF8_F32 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4104,7 +4099,7 @@ V_CVT_SCALEF32_SR_FP8_BF16 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4122,7 +4117,7 @@ V_CVT_SCALEF32_SR_FP8_F16 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4140,7 +4135,7 @@ V_CVT_SCALEF32_SR_FP8_F32 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4236,7 +4231,7 @@ V_CVT_SCALEF32_SR_PK_FP4_BF16 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4254,7 +4249,7 @@ V_CVT_SCALEF32_SR_PK_FP4_F16 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4272,7 +4267,7 @@ V_CVT_SCALEF32_SR_PK_FP4_F32 = MachineForm(
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
         MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
         MachineOperand('src2', 'VSrc_f32', Int32, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4288,8 +4283,8 @@ V_CVT_SR_BF8_F32 = MachineForm(
         MachineOperand('src0', 'VSrc_f32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
-        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='vdst'),
+        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -4305,8 +4300,8 @@ V_CVT_SR_FP8_F32 = MachineForm(
         MachineOperand('src0', 'VSrc_f32', Int32, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('src1_modifiers', 'FP32InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
         MachineOperand('src1', 'VSrc_b32', Int32, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
-        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src2_modifiers', 'FP32InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='vdst'),
+        MachineOperand('src2', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
     ),
 )
@@ -5770,10 +5765,10 @@ V_PERMLANE16_SWAP_B32_e32 = MachineForm(
     'llvm.amdgcn.inst.v.permlane16.swap.b32.e32', defs=(), api_name='V_PERMLANE16_SWAP_B32_e32',
     outputs=(
         MachineOperand('vdst', 'VGPR_32', Int32, 'VGPR_32', (17, 18, 19, 20, 21, 22, 23, 24), Int32),
-        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32, isa_field='src0'),
     ),
     inputs=(
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('src0', 'VRegSrc_32', Int32, 'VGPR_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
     ),
 )
@@ -5783,10 +5778,10 @@ V_PERMLANE16_SWAP_B32_e64 = MachineForm(
     'llvm.amdgcn.inst.v.permlane16.swap.b32.e64', defs=(), api_name='V_PERMLANE16_SWAP_B32_e64',
     outputs=(
         MachineOperand('vdst', 'VGPR_32', Int32, 'VGPR_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32, isa_field='src0'),
     ),
     inputs=(
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('src0', 'VRegSrc_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('fi', 'Dpp16FI', Int32, None, (11,), Int32),
         MachineOperand('bound_ctrl', 'DppBoundCtrl', Int32, None, (12,), Int32),
@@ -5798,10 +5793,10 @@ V_PERMLANE32_SWAP_B32_e32 = MachineForm(
     'llvm.amdgcn.inst.v.permlane32.swap.b32.e32', defs=(), api_name='V_PERMLANE32_SWAP_B32_e32',
     outputs=(
         MachineOperand('vdst', 'VGPR_32', Int32, 'VGPR_32', (17, 18, 19, 20, 21, 22, 23, 24), Int32),
-        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32, isa_field='src0'),
     ),
     inputs=(
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('src0', 'VRegSrc_32', Int32, 'VGPR_32', (0, 1, 2, 3, 4, 5, 6, 7, 8), Int32),
     ),
 )
@@ -5811,10 +5806,10 @@ V_PERMLANE32_SWAP_B32_e64 = MachineForm(
     'llvm.amdgcn.inst.v.permlane32.swap.b32.e64', defs=(), api_name='V_PERMLANE32_SWAP_B32_e64',
     outputs=(
         MachineOperand('vdst', 'VGPR_32', Int32, 'VGPR_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('src0_out', 'VRegSrc_32', Int32, 'VGPR_32', (), Int32, isa_field='src0'),
     ),
     inputs=(
-        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
+        MachineOperand('vdst_in', 'VGPR_32', Int32, 'VGPR_32', (), Int32, isa_field='vdst'),
         MachineOperand('src0', 'VRegSrc_32', Int32, 'VGPR_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
         MachineOperand('fi', 'Dpp16FI', Int32, None, (11,), Int32),
         MachineOperand('bound_ctrl', 'DppBoundCtrl', Int32, None, (12,), Int32),
@@ -5885,10 +5880,10 @@ V_SMFMAC_F32_16X16X128_BF8_BF8 = ('rocdl.smfmac.f32.16x16x128.bf8.bf8', Int32x4,
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X128_BF8_FP8 = ('rocdl.smfmac.f32.16x16x128.bf8.fp8', Int32x4, Int32x8, Float32x4, MachineForm(
@@ -5901,10 +5896,10 @@ V_SMFMAC_F32_16X16X128_BF8_FP8 = ('rocdl.smfmac.f32.16x16x128.bf8.fp8', Int32x4,
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X128_FP8_BF8 = ('rocdl.smfmac.f32.16x16x128.fp8.bf8', Int32x4, Int32x8, Float32x4, MachineForm(
@@ -5917,10 +5912,10 @@ V_SMFMAC_F32_16X16X128_FP8_BF8 = ('rocdl.smfmac.f32.16x16x128.fp8.bf8', Int32x4,
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X128_FP8_FP8 = ('rocdl.smfmac.f32.16x16x128.fp8.fp8', Int32x4, Int32x8, Float32x4, MachineForm(
@@ -5933,10 +5928,10 @@ V_SMFMAC_F32_16X16X128_FP8_FP8 = ('rocdl.smfmac.f32.16x16x128.fp8.fp8', Int32x4,
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X32_BF16 = ('rocdl.smfmac.f32.16x16x32.bf16', Int16x4, Int16x8, Float32x4, MachineForm(
@@ -5949,10 +5944,10 @@ V_SMFMAC_F32_16X16X32_BF16 = ('rocdl.smfmac.f32.16x16x32.bf16', Int16x4, Int16x8
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X32_F16 = ('rocdl.smfmac.f32.16x16x32.f16', Float16x4, Float16x8, Float32x4, MachineForm(
@@ -5965,10 +5960,10 @@ V_SMFMAC_F32_16X16X32_F16 = ('rocdl.smfmac.f32.16x16x32.f16', Float16x4, Float16
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X64_BF16 = ('rocdl.smfmac.f32.16x16x64.bf16', BFloat16x8, BFloat16x16, Float32x4, MachineForm(
@@ -5981,10 +5976,10 @@ V_SMFMAC_F32_16X16X64_BF16 = ('rocdl.smfmac.f32.16x16x64.bf16', BFloat16x8, BFlo
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X64_BF8_BF8 = ('rocdl.smfmac.f32.16x16x64.bf8.bf8', Int32x2, Int32x4, Float32x4, MachineForm(
@@ -5997,10 +5992,10 @@ V_SMFMAC_F32_16X16X64_BF8_BF8 = ('rocdl.smfmac.f32.16x16x64.bf8.bf8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X64_BF8_FP8 = ('rocdl.smfmac.f32.16x16x64.bf8.fp8', Int32x2, Int32x4, Float32x4, MachineForm(
@@ -6013,10 +6008,10 @@ V_SMFMAC_F32_16X16X64_BF8_FP8 = ('rocdl.smfmac.f32.16x16x64.bf8.fp8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X64_F16 = ('rocdl.smfmac.f32.16x16x64.f16', Float16x8, Float16x16, Float32x4, MachineForm(
@@ -6029,10 +6024,10 @@ V_SMFMAC_F32_16X16X64_F16 = ('rocdl.smfmac.f32.16x16x64.f16', Float16x8, Float16
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X64_FP8_BF8 = ('rocdl.smfmac.f32.16x16x64.fp8.bf8', Int32x2, Int32x4, Float32x4, MachineForm(
@@ -6045,10 +6040,10 @@ V_SMFMAC_F32_16X16X64_FP8_BF8 = ('rocdl.smfmac.f32.16x16x64.fp8.bf8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_16X16X64_FP8_FP8 = ('rocdl.smfmac.f32.16x16x64.fp8.fp8', Int32x2, Int32x4, Float32x4, MachineForm(
@@ -6061,10 +6056,10 @@ V_SMFMAC_F32_16X16X64_FP8_FP8 = ('rocdl.smfmac.f32.16x16x64.fp8.fp8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X16_BF16 = ('rocdl.smfmac.f32.32x32x16.bf16', Int16x4, Int16x8, Float32x16, MachineForm(
@@ -6077,10 +6072,10 @@ V_SMFMAC_F32_32X32X16_BF16 = ('rocdl.smfmac.f32.32x32x16.bf16', Int16x4, Int16x8
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X16_F16 = ('rocdl.smfmac.f32.32x32x16.f16', Float16x4, Float16x8, Float32x16, MachineForm(
@@ -6093,10 +6088,10 @@ V_SMFMAC_F32_32X32X16_F16 = ('rocdl.smfmac.f32.32x32x16.f16', Float16x4, Float16
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X32_BF16 = ('rocdl.smfmac.f32.32x32x32.bf16', BFloat16x8, BFloat16x16, Float32x16, MachineForm(
@@ -6109,10 +6104,10 @@ V_SMFMAC_F32_32X32X32_BF16 = ('rocdl.smfmac.f32.32x32x32.bf16', BFloat16x8, BFlo
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X32_BF8_BF8 = ('rocdl.smfmac.f32.32x32x32.bf8.bf8', Int32x2, Int32x4, Float32x16, MachineForm(
@@ -6125,10 +6120,10 @@ V_SMFMAC_F32_32X32X32_BF8_BF8 = ('rocdl.smfmac.f32.32x32x32.bf8.bf8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X32_BF8_FP8 = ('rocdl.smfmac.f32.32x32x32.bf8.fp8', Int32x2, Int32x4, Float32x16, MachineForm(
@@ -6141,10 +6136,10 @@ V_SMFMAC_F32_32X32X32_BF8_FP8 = ('rocdl.smfmac.f32.32x32x32.bf8.fp8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X32_F16 = ('rocdl.smfmac.f32.32x32x32.f16', Float16x8, Float16x16, Float32x16, MachineForm(
@@ -6157,10 +6152,10 @@ V_SMFMAC_F32_32X32X32_F16 = ('rocdl.smfmac.f32.32x32x32.f16', Float16x8, Float16
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X32_FP8_BF8 = ('rocdl.smfmac.f32.32x32x32.fp8.bf8', Int32x2, Int32x4, Float32x16, MachineForm(
@@ -6173,10 +6168,10 @@ V_SMFMAC_F32_32X32X32_FP8_BF8 = ('rocdl.smfmac.f32.32x32x32.fp8.bf8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X32_FP8_FP8 = ('rocdl.smfmac.f32.32x32x32.fp8.fp8', Int32x2, Int32x4, Float32x16, MachineForm(
@@ -6189,10 +6184,10 @@ V_SMFMAC_F32_32X32X32_FP8_FP8 = ('rocdl.smfmac.f32.32x32x32.fp8.fp8', Int32x2, I
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X64_BF8_BF8 = ('rocdl.smfmac.f32.32x32x64.bf8.bf8', Int32x4, Int32x8, Float32x16, MachineForm(
@@ -6205,10 +6200,10 @@ V_SMFMAC_F32_32X32X64_BF8_BF8 = ('rocdl.smfmac.f32.32x32x64.bf8.bf8', Int32x4, I
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X64_BF8_FP8 = ('rocdl.smfmac.f32.32x32x64.bf8.fp8', Int32x4, Int32x8, Float32x16, MachineForm(
@@ -6221,10 +6216,10 @@ V_SMFMAC_F32_32X32X64_BF8_FP8 = ('rocdl.smfmac.f32.32x32x64.bf8.fp8', Int32x4, I
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X64_FP8_BF8 = ('rocdl.smfmac.f32.32x32x64.fp8.bf8', Int32x4, Int32x8, Float32x16, MachineForm(
@@ -6237,10 +6232,10 @@ V_SMFMAC_F32_32X32X64_FP8_BF8 = ('rocdl.smfmac.f32.32x32x64.fp8.bf8', Int32x4, I
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_F32_32X32X64_FP8_FP8 = ('rocdl.smfmac.f32.32x32x64.fp8.fp8', Int32x4, Int32x8, Float32x16, MachineForm(
@@ -6253,10 +6248,10 @@ V_SMFMAC_F32_32X32X64_FP8_FP8 = ('rocdl.smfmac.f32.32x32x64.fp8.fp8', Int32x4, I
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_I32_16X16X128_I8 = ('rocdl.smfmac.i32.16x16x128.i8', Int32x4, Int32x8, Int32x4, MachineForm(
@@ -6269,10 +6264,10 @@ V_SMFMAC_I32_16X16X128_I8 = ('rocdl.smfmac.i32.16x16x128.i8', Int32x4, Int32x8, 
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_I32_16X16X64_I8 = ('rocdl.smfmac.i32.16x16x64.i8', Int32x2, Int32x4, Int32x4, MachineForm(
@@ -6285,10 +6280,10 @@ V_SMFMAC_I32_16X16X64_I8 = ('rocdl.smfmac.i32.16x16x64.i8', Int32x2, Int32x4, In
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4),
+        MachineOperand('src2', 'AVDst_128_Align2', Int32x4, 'AV_128_Align2', (), Int32x4, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_I32_32X32X32_I8 = ('rocdl.smfmac.i32.32x32x32.i8', Int32x2, Int32x4, Int32x16, MachineForm(
@@ -6301,10 +6296,10 @@ V_SMFMAC_I32_32X32X32_I8 = ('rocdl.smfmac.i32.32x32x32.i8', Int32x2, Int32x4, In
     inputs=(
         MachineOperand('src0', 'AVSrc_64_Align2', Int32x2, 'AV_64_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x2),
         MachineOperand('src1', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x4),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 V_SMFMAC_I32_32X32X64_I8 = ('rocdl.smfmac.i32.32x32x64.i8', Int32x4, Int32x8, Int32x16, MachineForm(
@@ -6317,10 +6312,10 @@ V_SMFMAC_I32_32X32X64_I8 = ('rocdl.smfmac.i32.32x32x64.i8', Int32x4, Int32x8, In
     inputs=(
         MachineOperand('src0', 'AVSrc_128_Align2', Int32x4, 'AV_128_Align2', (32, 33, 34, 35, 36, 37, 38, 39, 40, 59), Int32x4),
         MachineOperand('src1', 'AVSrc_256_Align2', Int32x8, 'AV_256_Align2', (41, 42, 43, 44, 45, 46, 47, 48, 49, 60), Int32x8),
-        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
+        MachineOperand('idx', 'VRegSrc_32', Int32, 'VGPR_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32, isa_field='src2'),
         MachineOperand('cbsz', 'CBSZ', Int32, None, (8, 9, 10), Int32),
         MachineOperand('abid', 'ABID', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16),
+        MachineOperand('src2', 'AVDst_512_Align2', Int32x16, 'AV_512_Align2', (), Int32x16, isa_field='vdst'),
     ),
 ))
 WAIT_ASYNCMARK = MachineForm(
@@ -6329,25 +6324,5 @@ WAIT_ASYNCMARK = MachineForm(
     'llvm.amdgcn.wait.asyncmark', defs=(), api_name='WAIT_ASYNCMARK',
     inputs=(
         MachineOperand('simm16', 's16imm', Int16, None, (), Int16),
-    ),
-)
-V_FMA_F16_e64_tied = MachineForm(
-    'V_FMA_F16_gfx9_e64', 'V_FMA_F16_gfx9_gfx9', ('gfx942', 'gfx950'),
-    ('isGFX9Plus', 'NotHasTrue16BitInsts', 'isGFX9Only'), ('MODE', 'EXEC'), '$vdst = $old_vdst',
-    'llvm.amdgcn.inst.v.fma.f16.gfx9.e64.tied', defs=(), api_name='V_FMA_F16_e64',
-    outputs=(
-        MachineOperand('vdst', 'VGPR_32', Float16, 'VGPR_32', (0, 1, 2, 3, 4, 5, 6, 7), Int32),
-    ),
-    inputs=(
-        MachineOperand('src0_modifiers', 'FP16InputMods', Int32, None, (61, 8), Int32, (('op_sel', 0, 2), ('op_sel', 3, 3)), modifier_for='src0'),
-        MachineOperand('src0', 'VSrc_f16', Float16, 'VS_32', (32, 33, 34, 35, 36, 37, 38, 39, 40), Int32),
-        MachineOperand('src1_modifiers', 'FP16InputMods', Int32, None, (62, 9), Int32, (('op_sel', 1, 2),), modifier_for='src1'),
-        MachineOperand('src1', 'VSrc_f16', Float16, 'VS_32', (41, 42, 43, 44, 45, 46, 47, 48, 49), Int32),
-        MachineOperand('src2_modifiers', 'FP16InputMods', Int32, None, (63, 10), Int32, (('op_sel', 2, 2),), modifier_for='src2'),
-        MachineOperand('src2', 'VSrc_f16', Float16, 'VS_32', (50, 51, 52, 53, 54, 55, 56, 57, 58), Int32),
-        MachineOperand('clamp', 'Clamp0', Int32, None, (15,), Int32),
-        MachineOperand('omod', 'omod0', Int32, None, (59, 60), Int32),
-        MachineOperand('op_sel', 'op_sel0', Int32, None, (11, 12, 13, 14), Int32),
-        MachineOperand('old_vdst', 'VGPR_32', Int32, 'VGPR_32', (), Int32),
     ),
 )

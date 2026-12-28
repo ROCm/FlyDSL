@@ -132,11 +132,10 @@ class Arg:
     default: object = REQUIRED
     like: str | None = None
     native_modifiers: tuple[type[SourceModifier], ...] = ()
-    keyword_only: bool = False
 
     @property
     def modifiers(self):
-        """Accepted in either mode. Only ``native_modifiers`` can use instruction fields."""
+        """Accepted with either selection policy. Only ``native_modifiers`` can use instruction fields."""
         if isinstance(self.type, type) and issubclass(self.type, Float):
             return FLOAT_MODIFIERS
         return self.native_modifiers
@@ -382,7 +381,11 @@ def _dtype_type(dtype, what):
 
 @dataclass(frozen=True, slots=True)
 class MachineOperand:
-    """MIR operand and encoding positions, least significant operand bit first."""
+    """MIR operand with encoding positions listed least significant bit first.
+
+    ``field`` identifies the ISA operand independently of its LLVM spelling in ``name``.
+    On an optional output, return_if names the keyword that enables its DSL result.
+    """
 
     name: str
     kind: str
@@ -392,6 +395,12 @@ class MachineOperand:
     abi_type: ValueType | Ptr
     insert_bits: tuple[tuple[str, int, int], ...] = ()
     modifier_for: str | None = None
+    return_if: str | None = None
+    isa_field: str | None = None
+
+    @property
+    def field(self) -> str:
+        return self.isa_field or self.name
 
     @property
     def immediate(self):
@@ -425,11 +434,12 @@ class Call:
     """One bound call, before any implementation-specific packing."""
 
     instruction: Instruction
-    args: dict[str, Numeric | Vector | ir.Value | None]
+    args: dict[str, Numeric | Vector | ir.Value]
     imms: dict[str, int | bool | None]
     result_type: ir.Type | tuple[ir.Type, ...] | None
     modifiers: dict[str, type[SourceModifier]] = field(default_factory=dict)
     literals: dict[str, int] = field(default_factory=dict)
+    result_indices: tuple[int, ...] | None = None
 
     def operand(self, name):
         return unwrap(as_ir_value(self.args[name]))
@@ -517,7 +527,7 @@ class Instruction:
     """One mnemonic with a common call contract and optional machine controls.
 
     Supply ``forced`` for a machine binding and optionally ``normal`` for an optimizable
-    implementation. A single implementation serves both modes. Both consume a Call.
+    implementation. A single implementation serves both selection policies. Both consume a Call.
     Results may have a fixed DSL type, follow an input ("=name"), or accept a same-width Dtype.
     Register tensors supply scalars or flat vectors. All reads precede the optional out write.
     """
@@ -535,6 +545,8 @@ class Instruction:
         self.forced = normal if forced is None else forced
         self.forms = getattr(self.forced, "forms", ())
         self.args, self.imms, self.result = tuple(args), tuple(imms), result
+        outputs = self.form.outputs if self.form else ()
+        self.return_flags = tuple(dict.fromkeys(a.return_if for a in outputs if a.return_if))
         self._force_only = tuple(i.name for i in self.imms if i.force_only)
         if self._force_only and not self.mir_intrinsic:
             raise ValueError(f"{name}: force-only controls require a machine binding")
@@ -572,11 +584,11 @@ class Instruction:
     def _signature(self):
         P = inspect.Parameter
         imms = [i for i in self.imms if i.fixed is None]
-        params = [P(a.name, P.POSITIONAL_OR_KEYWORD, default=a.default) for a in self.args if not a.keyword_only]
+        params = [P(a.name, P.POSITIONAL_OR_KEYWORD, default=a.default) for a in self.args]
         params += [P(i.name, P.POSITIONAL_OR_KEYWORD) for i in imms if i.default is REQUIRED]
-        params += [P(a.name, P.KEYWORD_ONLY, default=a.default) for a in self.args if a.keyword_only]
         if isinstance(self.result, Dtype):
             params.append(P("dtype", P.KEYWORD_ONLY, default=None))
+        params += [P(flag, P.KEYWORD_ONLY, default=False) for flag in self.return_flags]
         params += [P(i.name, P.KEYWORD_ONLY, default=i.default) for i in imms if i.default is not REQUIRED]
         if self.result is not None:
             params.append(P("out", P.KEYWORD_ONLY, default=None))
@@ -584,7 +596,7 @@ class Instruction:
         return inspect.Signature(params)
 
     def signature(self, force=False):
-        """Return the parameters available in the requested scheduling mode."""
+        """Return the parameters for normal selection or, with force=True, machine selection."""
         sig = self.__signature__
         if force or not self._force_only:
             return sig
@@ -609,8 +621,24 @@ class Instruction:
         """Logical source names accepting Literal in at least one forced form."""
         return getattr(self.forced, "literal_sources", ())
 
-    def _result_text(self):
-        r = self.result
+    def _select_results(self, values):
+        """Select logical result types and their original positions in the machine result."""
+        if not self.return_flags:
+            return self.result, None
+        for flag in self.return_flags:
+            if not isinstance(values[flag], bool):
+                raise TypeError(f"{self.__name__}: {flag} must be a compile-time bool")
+        required = iter(_alternatives(self.result))
+        indices, types = [], []
+        for i, output in enumerate(self.form.outputs):
+            if output.return_if and not values[output.return_if]:
+                continue
+            indices.append(i)
+            types.append(output.dtype if output.return_if else next(required))
+        return (types[0] if len(types) == 1 else tuple(types)), tuple(indices)
+
+    def _result_text(self, rule=REQUIRED):
+        r = self.result if rule is REQUIRED else rule
         if r is None:
             return "None"
         if isinstance(r, Dtype):
@@ -621,6 +649,12 @@ class Instruction:
             return "(" + ", ".join(map(spec_text, r)) + ")"
         return spec_text(r)
 
+    def _return_docs(self):
+        if self.return_flags:
+            for output in self.form.outputs:
+                if output.return_if:
+                    yield f"``{output.return_if}=True`` includes ``{output.name}`` ({spec_text(output.dtype)})."
+
     def _doc(self, text):
         lines = [f"{self.__name__}{self.__signature__}", ""]
         if text:
@@ -628,7 +662,9 @@ class Instruction:
         lines.append(f"The default {self.__name__}{self.signature()} uses {self.op}.")
         if self._aliases:
             lines.append("Also accepts " + ", ".join(f"{old} for {new}" for _, old, new in self._aliases) + ".")
-        lines.append("Pass ``force=True`` for this call or inherit it from ``ScheduleRegion(force=True)``.")
+        lines.append(
+            "Pass ``force=True`` for this call or inherit it from ``ScheduleRegion(mode=ScheduleMode.Manual)``."
+        )
         if self.mir_intrinsic:
             lines.append(f"force=True: defaults to {self.form.mir} via {self.mir_intrinsic} (bound).")
         else:
@@ -641,7 +677,7 @@ class Instruction:
                     if a.type is not Ptr.CONSTANT:
                         line += " A matching memory tensor supplies its iterator without loading elements."
                 if supported := a.modifiers:
-                    line += " Both modes accept " + ", ".join(f"mod.{m.__name__}" for m in supported) + "."
+                    line += " Both selection paths accept " + ", ".join(f"Mod.{m.__name__}" for m in supported) + "."
                     if supported != a.native_modifiers:
                         line += " Forced selection warns and expands modifiers without native support."
                 lines.append(line)
@@ -655,7 +691,10 @@ class Instruction:
                 limit = " (force=True only)" if imm.force_only else ""
                 lines.append(f"``{imm.name}``{limit} accepts {imm.text()}.")
         lines.append(f"Returns {self._result_text()}.")
-        if isinstance(self.result, tuple):
+        if self.return_flags:
+            lines.extend(self._return_docs())
+            lines.append("Pass one register tensor per selected result as ``out`` to store and return ``None``.")
+        elif isinstance(self.result, tuple):
             lines.append(
                 "Supply a tuple of register tensors as ``out`` to store the results in order and return ``None``."
             )
@@ -670,7 +709,7 @@ class Instruction:
         """Select this instruction's machine implementation without changing the enclosing schedule."""
         if not isinstance(force, bool):
             raise TypeError(f"{self.__name__}: force must be a bool")
-        return self._emit_traced(*args, force=force or _sched.forced(), **kwargs)
+        return self._emit_traced(*args, force=force or _sched._forced(), **kwargs)
 
     def _bind_sources(self, values, force):
         """Check source modifiers and tensor address spaces before reading any operands."""
@@ -690,7 +729,7 @@ class Instruction:
                 modifier = type(raw)
                 if modifier not in a.modifiers:
                     what = f"{self.__name__}: operand '{a.name}'"
-                    raise TypeError(f"{what} does not support mod.{modifier.__name__}")
+                    raise TypeError(f"{what} does not support Mod.{modifier.__name__}")
                 modifiers[a.name] = modifier
                 raw = values[a.name] = raw.value
             if isinstance(raw, Tensor):
@@ -727,7 +766,7 @@ class Instruction:
         if not force:
             for name in self._force_only:
                 if name in kwargs:
-                    raise TypeError(f"{self.__name__}: '{name}' requires force=True on the call or ScheduleRegion")
+                    raise TypeError(f"{self.__name__}: '{name}' requires force=True on the call or a manual region")
         signature = self.signature(force)
         try:
             bound = signature.bind(*args, force=force, **kwargs)
@@ -736,10 +775,11 @@ class Instruction:
         bound.apply_defaults()
         values = bound.arguments
         out, dtype = values.get("out"), values.get("dtype")
-        multi = isinstance(self.result, tuple)
+        rule, indices = self._select_results(values)
+        multi = isinstance(rule, tuple)
         if out is not None:
-            if multi and (not isinstance(out, tuple) or len(out) != len(self.result)):
-                raise TypeError(f"{self.__name__}: out must be a tuple of {len(self.result)} tensors")
+            if multi and (not isinstance(out, tuple) or len(out) != len(rule)):
+                raise TypeError(f"{self.__name__}: out must be a tuple of {len(rule)} tensors")
             if not multi and not isinstance(out, Tensor):
                 raise TypeError(f"{self.__name__}: out must be an fx.Tensor, got {type(out).__name__}")
             if dtype is not None:
@@ -753,9 +793,6 @@ class Instruction:
         operands, given = {}, {}
         imms = self._bind_immediates(values, operands)
         for a in self.args:
-            if a.default is None and values[a.name] is None:
-                operands[a.name] = None
-                continue
             spec = type(operands[a.like]) if a.like else a.type
             what = f"{self.__name__}: operand '{a.name}'"
             value, given[a.name] = _operand(values[a.name], spec, what, exact=self.exact_operands)
@@ -765,7 +802,7 @@ class Instruction:
                 if force:
                     reason = "alongside Literal" if literals else "on this operand"
                     warnings.warn(
-                        f"{what} cannot encode mod.{modifier.__name__} natively {reason}. "
+                        f"{what} cannot encode Mod.{modifier.__name__} natively {reason}. "
                         "Applying it before the instruction may require extra instructions.",
                         stacklevel=4,
                     )
@@ -781,15 +818,15 @@ class Instruction:
                 value = i.fixed(operands) if callable(i.fixed) else i.fixed
                 imms[i.name] = _immediate(i, value, f"{self.__name__}: '{i.name}'")
 
-        result, target, cls = self._result_type(operands, given, values)
-        call = Call(self, operands, imms, result, modifiers, literals)
+        result, target, cls = self._result_type(rule, operands, given, values)
+        call = Call(self, operands, imms, result, modifiers, literals, indices)
 
-        _sched.check(self)
+        _sched._check(self)
 
         impl = self.forced if force else self.normal
         value = impl(call)
 
-        _sched.order(self)
+        _sched._order(self)
 
         if result is None:
             return None
@@ -801,16 +838,15 @@ class Instruction:
             return results if out is None else None
         return _finish(value, target, cls, out)
 
-    def _result_type(self, operands, given, values):
+    def _result_type(self, rule, operands, given, values):
         """Native result type, caller's IR type and DSL class."""
-        rule = self.result
         if rule is None:
             return None, None, None
         out, dtype = values["out"], values.get("dtype")
         if isinstance(rule, tuple):
             types = tuple(c.ir_type for c in rule)
             if out is not None and tuple(map(_tensor_type, out)) != types:
-                raise TypeError(f"{self.__name__}: out must hold {self._result_text()}")
+                raise TypeError(f"{self.__name__}: out must hold {self._result_text(rule)}")
             return types, types, rule
         if isinstance(rule, str):
             name = rule[1:]
@@ -890,7 +926,7 @@ class CatalogEntry:
 
     @property
     def ordered(self) -> bool:
-        """The instruction participates in ordering within a forced region's straight-line segments."""
+        """The instruction participates in ordering within straight-line segments in Manual mode."""
         return self.preserves_instances
 
 

@@ -11,7 +11,7 @@ import torch
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
-from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna4
+from flydsl.expr.rocdl.experimental.inst import ScheduleMode, ScheduleRegion, cdna4
 from flydsl.runtime.device import get_rocm_arch
 
 
@@ -28,7 +28,7 @@ def auto_baseline(a, b, offset0, offset1, acc):
 
 
 def manual_a1_late(a, b, offset0, offset1, acc):
-    with ScheduleRegion(force=True):
+    with ScheduleRegion(mode=ScheduleMode.Manual):
         a0 = cdna4.BUFFER_LOAD_DWORDX4(a, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         b0 = cdna4.BUFFER_LOAD_DWORDX4(b, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         c00 = cdna4.V_MFMA_F32_16X16X32_BF16(a0, b0, acc)
@@ -41,7 +41,7 @@ def manual_a1_late(a, b, offset0, offset1, acc):
 
 
 def manual_a1_early(a, b, offset0, offset1, acc):
-    with ScheduleRegion(force=True):
+    with ScheduleRegion(mode=ScheduleMode.Manual):
         a0 = cdna4.BUFFER_LOAD_DWORDX4(a, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         b0 = cdna4.BUFFER_LOAD_DWORDX4(b, offset0, dtype=fx.Vector[fx.BFloat16, 8])
         a1 = cdna4.BUFFER_LOAD_DWORDX4(a, offset1, dtype=fx.Vector[fx.BFloat16, 8])  # Before the first MFMA

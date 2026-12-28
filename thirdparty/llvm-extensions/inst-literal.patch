@@ -252,7 +252,7 @@ new file mode 100644
 +  %b = call i32 @llvm.amdgcn.inst.v.mov.b32.e32(i32 %zero)
 +  %c = call float @llvm.amdgcn.inst.v.add.f32.e32(float %one, float %x)
 +  %d = call half @llvm.amdgcn.inst.v.mul.f16.e32(half %h, half %y)
-+  %s = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %zero, i32 %zero)
++  %s.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %zero, i32 %zero)
 +  %eq = call i32 @llvm.amdgcn.inst.s.cmp.eq.u64(i64 %z, i64 %wide)
 +  ret void
 +}

@@ -1066,6 +1066,18 @@ index 350002a4b..7a60bbac1 100644
  FUNCTION_PASS("amdgpu-image-intrinsic-opt",
                AMDGPUImageIntrinsicOptimizerPass(*this))
  FUNCTION_PASS("amdgpu-late-codegenprepare",
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
+@@ -1833,6 +1833,8 @@
+                     amdgcn_s_wait_storecnt,
+                     amdgcn_s_wait_tensorcnt,
+                     amdgcn_s_waitcnt,
++                    amdgcn_fly_region_begin,
++                    amdgcn_fly_region_end,
+                     amdgcn_sched_barrier,
+                     amdgcn_sched_group_barrier,
+                     amdgcn_unreachable,
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 index 439c844a2..6d1f5e7a3 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
@@ -2185,16 +2197,17 @@ index 000000000..dbb120c27
 +...
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-modes-waits.ll b/llvm/test/CodeGen/AMDGPU/fly-region-modes-waits.ll
 new file mode 100644
-index 000000000..6cb5d2531
+index 000000000..7742345ee
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/fly-region-modes-waits.ll
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,104 @@
 +; FlyDSL region modes: a wait written in manual-mode code stays as written.
 +; SIInsertWaitcnts neither erases it nor changes its operand; it takes the
 +; counters the wait names as waited for and puts the wait the next instruction
 +; still needs behind it. Other waits fold as before, but not across such a wait.
 +;
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes < %s | FileCheck --check-prefixes=CHECK,KEPT %s
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -O2 -amdgpu-fly-region-modes -global-isel=1 -global-isel-abort=1 -verify-machineinstrs < %s | FileCheck --check-prefixes=CHECK,KEPT %s
 +; RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx942 -O2 < %s | FileCheck --check-prefixes=CHECK,FOLDED %s
 +; RUN: sed -e 's/s.waitcnt(i32 3952)/s.wait.loadcnt(i16 1)/' -e 's/s.waitcnt(i32 [0-9]*)/s.wait.kmcnt(i16 0)/' %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -O2 -amdgpu-fly-region-modes | FileCheck --check-prefix=GFX1250 %s
 +

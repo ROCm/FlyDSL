@@ -3,7 +3,7 @@
 
 """Experimental ROCDL APIs.
 
-- ``inst``: one wrapper per ISA instruction, by architecture (``inst.cdna3``, ``inst.cdna4``), and ``inst.ScheduleRegion``.
+- ``inst``: control instruction selection and scheduling through the target architecture's module.
 - Register-placement hints that are not in upstream LLVM: ``rocdl.sched.bank`` / ``rocdl.sched.vgpr`` /
   ``rocdl.sched.sgpr`` / ``rocdl.sched.agpr`` come from the local ``schedule-bank-and-gpr`` patch.
 
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from ...meta import dsl_loc_tracing
 
 if TYPE_CHECKING:
-    from . import inst as inst
+    from . import inst
 
 __all__ = [
     "inst",

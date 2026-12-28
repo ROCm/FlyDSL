@@ -45,7 +45,7 @@ def _from_register(value, ty):
     return _bitcast(value, ty)
 
 
-def _emit(form, operands, result_type, immediates):
+def _emit(form, operands, result_type, immediates, result_indices=None):
     types = [a.abi_type.ir_type for a in form.outputs]
     ty = llvm.StructType.get_literal(types) if len(types) > 1 else types[0] if types else None
     result = extension_intrinsic(ty, form.intrinsic, operands)
@@ -57,7 +57,10 @@ def _emit(form, operands, result_type, immediates):
         return None
     if len(types) == 1:
         return _from_register(result, result_type)
-    values = tuple(llvm.extractvalue(t, result, [i]) for i, t in enumerate(types))
+    indices = range(len(types)) if result_indices is None else result_indices
+    values = tuple(llvm.extractvalue(types[i], result, [i]) for i in indices)
+    if len(values) == 1:
+        return _from_register(values[0], result_type)
     if isinstance(result_type, tuple):
         return tuple(_from_register(v, t) for v, t in zip(values, result_type, strict=True))
     return vector.from_elements(result_type, values)
@@ -65,7 +68,7 @@ def _emit(form, operands, result_type, immediates):
 
 @dataclass(frozen=True, slots=True)
 class Machine:
-    """Bind each machine field to a logical name, a constant or a projection from the call."""
+    """Bind ISA fields to logical arguments, constants or projections, in MIR operand order."""
 
     form: MachineForm
     projection: dict[str, str | int | Callable] = field(default_factory=dict)
@@ -84,11 +87,11 @@ class Machine:
         return tuple(name for name in names if isinstance(name, str))
 
     def _field(self, spec, call):
-        if spec.modifier_for and spec.name not in self.projection:
+        if spec.modifier_for and spec.field not in self.projection:
             name = self.projection.get(spec.modifier_for, spec.modifier_for)
             modifier = call.modifiers.get(name)
             return modifier.encoding if modifier is not None else 0
-        source = self.projection.get(spec.name, spec.name)
+        source = self.projection.get(spec.field, spec.field)
         if callable(source):
             return source(call)
         if isinstance(source, str):
@@ -115,7 +118,7 @@ class Machine:
             else:
                 value = _as_register(unwrap(as_ir_value(value)), ty)
             operands.append(value)
-        return _emit(self.form, operands, call.result_type, immediates)
+        return _emit(self.form, operands, call.result_type, immediates, call.result_indices)
 
 
 @dataclass(frozen=True, slots=True)

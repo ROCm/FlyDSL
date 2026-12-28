@@ -6,7 +6,7 @@
 import json
 import re
 import runpy
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -14,7 +14,7 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import _rocdl_ops_gen
-from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3
+from flydsl.expr.rocdl.experimental.inst import ScheduleMode, ScheduleRegion, cdna3, cdna4
 from tools import region_check
 
 torch = pytest.importorskip("torch")
@@ -53,11 +53,18 @@ def _compile(launch):
     return flyc.compile(launch, ptr, ptr, compile_only=True)
 
 
+@contextmanager
+def _plain_region():
+    _rocdl_ops_gen.fly_region_begin(1, 1)
+    yield
+    _rocdl_ops_gen.fly_region_end(1)
+
+
 def _two_reads(explicit):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with ScheduleRegion(force=True, trace=explicit):
+        with ScheduleRegion(mode=ScheduleMode.Manual) if explicit else _plain_region():
             a, b = A[tid], A[tid + 64]
             if explicit:
                 cdna3.S_WAITCNT(vmcnt=0)
@@ -76,24 +83,25 @@ def test_check_only_on_request(tmp_path):
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
         buf = fx.rocdl.make_buffer_ptr(A)
-        with ScheduleRegion(force=True):
+        with ScheduleRegion(mode=ScheduleMode.Manual):
+            cdna3.S_NOP(0)
             x = fx.rocdl.s_buffer_load(buf, 0)
-            y = fx.rocdl.s_buffer_load(buf, 0)
+            y = fx.rocdl.s_buffer_load(buf, 4)
             C[tid] = x + tid
             C[tid + 64] = y + 1
+            cdna3.S_NOP(1)
 
     compiled = _compile(_launch(kernel))
     assert compiled.binaries()
     assert not list(tmp_path.rglob("*.regions.json"))
     (origin,) = tmp_path.rglob("00_origin.mlir")
     saved = tmp_path / "reports"
-    assert region_check.main([str(origin.parent), "--output-dir", str(saved)]) == 1
+    assert region_check.main([str(origin.parent), "--output-dir", str(saved)]) == 0
     (path,) = saved.glob("*.regions.json")
     report = json.loads(path.read_text())
     (part,) = report["regions"]
-    assert report["status"] == part["status"] == "violation"
-    assert [v["check"] for v in part["violations"]] == ["removed"]
-    assert "rocdl.ptr.s.buffer.load" in part["violations"][0]["message"]
+    assert report["status"] == part["status"] == "ok"
+    assert [i["asm"] for i in part["added_lines"] if i["origin"] == "author"] == ["s_nop 0", "s_nop 1"]
 
 
 @pytest.mark.l1b_target_dialect
@@ -110,9 +118,9 @@ def test_unscoped_lds_load_is_reported_offline(monkeypatch, tmp_path):
         # Integer address arithmetic removes the alias scope of the first LDS variable.
         addr = fx.Int64(fx.Int32(fx.ptrtoint(a)) + 16)
         ptr = fx.inttoptr(fx.PointerType.get(fx.Int8.ir_type, fx.AddressSpace.Shared, 16), addr)
-        with ScheduleRegion(force=True):
+        with ScheduleRegion(mode=ScheduleMode.Manual):
             fx.rocdl.raw_ptr_buffer_load_lds(fx.rocdl.cdna3.make_buffer_rsrc(A), ptr.llvm_ptr, 4, tid * 4, 0, 0, 0)
-            fx.gpu.barrier()
+            cdna4.S_BARRIER()
             C[tid] = a[tid + 4] + b[(tid + 1) % 64]
 
     _compile(_launch(kernel))
@@ -210,7 +218,7 @@ def test_gfx1250_lane_branch_in_manual_region(monkeypatch, tmp_path):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with ScheduleRegion(force=True):
+        with _plain_region():
             value = A[tid]
             if tid < 16:
                 C[tid] = value + 1
@@ -260,7 +268,7 @@ def _gfx1250_gemm(mode):
         mma = fx.make_mma_atom(fx.rocdl.WMMA(16, 16, 32, fx.BFloat16, fx.Float32))
         acc = fx.make_rmem_tensor(8, fx.Float32)
         acc.store(fx.full(8, 0.0, fx.Float32))
-        with ScheduleRegion(force=True) if mode == "manual" else nullcontext():
+        with _plain_region() if mode == "manual" else nullcontext():
             for step in fx.range_constexpr(2):
                 lhs = fragment(sa, step * 32)
                 rhs = fragment(sb, step * 32)

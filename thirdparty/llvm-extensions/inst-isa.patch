@@ -537,14 +537,13 @@ diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
-@@ -45,6 +45,18 @@
+@@ -45,6 +45,17 @@
  #include "AMDGPUGenInstrInfo.inc"
 
  namespace llvm::AMDGPU {
 +struct InstBindingInfo {
 +  unsigned Opcode;
 +  unsigned NativeOpcode;
-+  bool Tied;
 +};
 +
 +#define GET_InstIntrinsicTable_IMPL
@@ -556,7 +555,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
  #define GET_ImageDimIntrinsicTable_IMPL
  #define GET_RsrcIntrinsics_IMPL
  #define GET_GFX1250BlockingCyclesTable_DECL
-@@ -56,6 +68,16 @@
+@@ -56,6 +67,16 @@
  };
 
  #include "AMDGPUGenSearchableTables.inc"
@@ -573,7 +572,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
  } // namespace llvm::AMDGPU
 
  // Must be at least 4 to be able to branch over minimum unconditional branch
-@@ -2115,7 +2137,52 @@
+@@ -2115,7 +2136,44 @@
    }
  }
 
@@ -596,14 +595,6 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
 +      MI.getMF()->getFunction().getContext().emitError(
 +          "Explicit CDNA instruction requested with -amdgpu-disable-inst-isa");
 +    unsigned Native = Op->NativeOpcode;
-+    if (Op->Tied) {
-+      // The old high/low half is read by the hardware but has no encoding.
-+      unsigned Old = MI.getNumExplicitOperands() - 1;
-+      Register Reg = MI.getOperand(Old).getReg();
-+      MI.untieRegOperand(Old);
-+      MI.removeOperand(Old);
-+      MI.addOperand(MachineOperand::CreateReg(Reg, false, true));
-+    }
 +    // GFX9 also decodes an alternate, non-assembler SGPR offset encoding.
 +    // Keep the primary SMEM encoding selected by the public form.
 +    if (isSMRD(Native) && getNamedOperand(MI, AMDGPU::OpName::soffset))
@@ -626,7 +617,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
    MachineBasicBlock &MBB = *MI.getParent();
    DebugLoc DL = MBB.findDebugLoc(MI);
    const AMDGPU::LaneMaskConstants &LMC = AMDGPU::LaneMaskConstants::get(ST);
-@@ -4915,7 +4982,7 @@
+@@ -4915,7 +4973,7 @@
  }
 
  bool SIInstrInfo::hasUnwantedEffectsWhenEXECEmpty(const MachineInstr &MI) const {
@@ -635,7 +626,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
 
    if (MI.mayStore() && isSMRD(MI))
      return true; // scalar store or atomic
-@@ -5498,7 +5565,7 @@
+@@ -5498,7 +5556,7 @@
 
  static bool shouldReadExec(const MachineInstr &MI) {
    if (SIInstrInfo::isVALU(MI, /*AllowLDSDMA=*/true)) {
@@ -644,7 +635,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
      case AMDGPU::V_READLANE_B32:
      case AMDGPU::SI_RESTORE_S32_FROM_VGPR:
      case AMDGPU::V_WRITELANE_B32:
-@@ -5774,7 +5841,8 @@
+@@ -5774,7 +5832,8 @@
        }
      }
 
@@ -654,7 +645,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
      if (isVOPC(BasicOpcode)) {
        if (!ST.hasSDWASdst() && DstIdx != -1) {
          // Only vcc allowed as dst on VI for VOPC
-@@ -7094,7 +7162,7 @@
+@@ -7094,7 +7153,7 @@
    // Special case: V_READLANE_B32 accepts only immediate or SGPR operands for
    // lane select. Fix up using V_READFIRSTLANE, since we assume that the lane
    // select is uniform.
@@ -663,7 +654,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
        RI.isVGPR(MRI, Src1.getReg())) {
      Register Reg = MRI.createVirtualRegister(&AMDGPU::SReg_32_XM0RegClass);
      const DebugLoc &DL = MI.getDebugLoc();
-@@ -11453,7 +11521,7 @@
+@@ -11453,7 +11512,7 @@
    if (isNeverUniform(MI))
      return ValueUniformity::NeverUniform;
 
@@ -672,6 +663,20 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
    if (opcode == AMDGPU::V_READLANE_B32 ||
        opcode == AMDGPU::V_READFIRSTLANE_B32 ||
        opcode == AMDGPU::SI_RESTORE_S32_FROM_VGPR)
+@@ -12054,6 +12113,13 @@
+   if (isIGLP(*MI))
+     return false;
+
++  // INST pseudos keep unused computations alive. Only the native operation
++  // determines whether a register-only instruction orders memory accesses.
++  if (!MI->isBundled() && MI->hasUnmodeledSideEffects() &&
++      !MI->mayLoadOrStore())
++    if (const auto *Op = AMDGPU::lookupInstBinding(MI->getOpcode()))
++      return get(Op->NativeOpcode).hasUnmodeledSideEffects();
++
+   return TargetInstrInfo::isGlobalMemoryObject(MI);
+ }
+
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
@@ -714,7 +719,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIIns
 diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/SIInstructions.td
 --- a/llvm/lib/Target/AMDGPU/SIInstructions.td
 +++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
-@@ -646,6 +646,67 @@
+@@ -646,6 +646,65 @@
    let FixedSize = 1;
    let Size = 0;
    let isMeta = 1;
@@ -723,14 +728,12 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/S
 +// MIR control operands must be explicit in the pattern, including fields
 +// that the native selector normally supplies using DefaultOperand.
 +class InstBinding<InstSI base, list<string> controls, dag pattern,
-+                  bit reads, bit writes, string constraints, bit tied = 0> :
++                  bit reads, bit writes, string constraints> :
 +    PseudoInstSI<base.OutOperandList,
-+      !foldl(!if(tied, !con(base.InOperandList, (ins VGPR_32:$old_vdst)),
-+                 base.InOperandList), controls, ops, key,
++      !foldl(base.InOperandList, controls, ops, key,
 +             !setdagarg(ops, key, i32imm)), [pattern]> {
 +  Instruction Opcode = !cast<Instruction>(NAME);
 +  Instruction NativeOpcode = base;
-+  bit Tied = tied;
 +  bit Writes = writes;
 +  let Uses = base.Uses;
 +  let Defs = base.Defs;
@@ -775,7 +778,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstructions.td b/llvm/lib/Target/AMDGPU/S
 +def InstBindingTable : GenericTable {
 +  let FilterClass = "InstBinding";
 +  let CppTypeName = "InstBindingInfo";
-+  let Fields = ["Opcode", "NativeOpcode", "Tied"];
++  let Fields = ["Opcode", "NativeOpcode"];
 +  let PrimaryKey = ["Opcode"];
 +  let PrimaryKeyName = "lookupInstBinding";
 +  let PrimaryKeyEarlyOut = 1;
@@ -907,6 +910,26 @@ new file mode 100644
 +  store <32 x i32> %c7, ptr addrspace(1) %addr
 +  ret void
 +}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-register-scheduling.ll b/llvm/test/CodeGen/AMDGPU/inst-register-scheduling.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-register-scheduling.ll
+@@ -0,0 +1,15 @@
++; REQUIRES: asserts
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs -debug-only=machine-scheduler -stop-after=machine-scheduler -o /dev/null < %s 2>&1 | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -debug-only=machine-scheduler -stop-after=machine-scheduler -o /dev/null < %s 2>&1 | FileCheck %s
++;
++; CHECK-DAG: INST_V_MUL_F32_e32
++; CHECK-DAG: INST_V_ADD_F32_e32
++; CHECK: ScheduleDAGMILive::schedule starting
++; CHECK-NOT: Ord {{.*}}Barrier
++define amdgpu_kernel void @registers() {
++  %id = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = bitcast i32 %id to float
++  %a = call float @llvm.amdgcn.inst.v.mul.f32.e32(float 1.0, float %x)
++  %b = call float @llvm.amdgcn.inst.v.add.f32.e32(float 1.0, float %x)
++  ret void
++}
 diff --git a/llvm/test/CodeGen/AMDGPU/inst-valu.ll b/llvm/test/CodeGen/AMDGPU/inst-valu.ll
 new file mode 100644
 --- /dev/null
@@ -974,7 +997,7 @@ diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPUInst.td b/llvm/include/llvm/IR
 new file mode 100644
 --- /dev/null
 +++ b/llvm/include/llvm/IR/IntrinsicsAMDGPUInst.td
-@@ -0,0 +1,949 @@
+@@ -0,0 +1,945 @@
 +// Generated by FlyDSL from AMDGPU instruction records.
 +def int_amdgcn_inst_v_add_f16_e32 : AMDGPUInstIntrinsic<[llvm_half_ty],
 +    [llvm_half_ty, llvm_half_ty], [], [IntrNoMem], "gfx940-insts">;
@@ -1328,13 +1351,13 @@ new file mode 100644
 +    [LLVMQualPointerType<1>, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [2, 3], [IntrWriteMem], "gfx940-insts">;
 +def int_amdgcn_inst_s_addc_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_addk_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_addk_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [1], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_add_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_add_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_add_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_add_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_and_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_and_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
 +def int_amdgcn_inst_s_barrier : AMDGPUInstIntrinsic<[],
 +    [], [], [IntrNoMem], "gfx940-insts">;
@@ -1364,11 +1387,11 @@ new file mode 100644
 +    [LLVMQualPointerType<4>, llvm_i32_ty, llvm_i32_ty], [1, 2], [], "gfx940-insts">;
 +def int_amdgcn_inst_s_load_dwordx2_sgpr : AMDGPUInstIntrinsic<[llvm_v2i32_ty],
 +    [LLVMQualPointerType<4>, llvm_i32_ty, llvm_i32_ty], [2], [], "gfx940-insts">;
-+def int_amdgcn_inst_s_lshl_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_lshl_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_lshr_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_lshr_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_min_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_min_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
 +def int_amdgcn_inst_s_mov_b32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
 +    [llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
@@ -1376,9 +1399,9 @@ new file mode 100644
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
 +def int_amdgcn_inst_s_mul_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_sub_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_sub_i32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_sub_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty],
++def int_amdgcn_inst_s_sub_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
 +    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
 +def int_amdgcn_inst_v_addc_u32_e64 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i1_ty],
 +    [llvm_i32_ty, llvm_i32_ty, llvm_i1_ty, llvm_i32_ty], [3], [IntrNoMem], "gfx940-insts">;
@@ -1920,15 +1943,11 @@ new file mode 100644
 +    [llvm_v2i32_ty, llvm_v4i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_v16i32_ty], [3, 4], [IntrNoMem], "gfx940-insts">;
 +def int_amdgcn_inst_v_smfmac_i32_32x32x64_i8_e64 : AMDGPUInstIntrinsic<[llvm_v16i32_ty],
 +    [llvm_v4i32_ty, llvm_v8i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_v16i32_ty], [3, 4], [IntrNoMem], "gfx950-insts">;
-+def int_amdgcn_inst_v_fma_f16_gfx9_e64_tied : AMDGPUInstIntrinsic<[llvm_i32_ty],
-+    [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [0, 2, 4, 6, 7, 8], [IntrNoMem], "gfx940-insts">;
-+def int_amdgcn_inst_s_add_co_u32 : AMDGPUInstIntrinsic<[llvm_i32_ty, llvm_i32_ty],
-+    [llvm_i32_ty, llvm_i32_ty], [], [IntrNoMem], "gfx940-insts">;
 diff --git a/llvm/lib/Target/AMDGPU/InstBindings.td b/llvm/lib/Target/AMDGPU/InstBindings.td
 new file mode 100644
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/InstBindings.td
-@@ -0,0 +1,1434 @@
+@@ -0,0 +1,1446 @@
 +// Generated by FlyDSL from AMDGPU instruction records.
 +def INST_V_ADD_F16_e32 : InstBinding<V_ADD_F16_e32, [],
 +    (set f16:$vdst, (int_amdgcn_inst_v_add_f16_e32 f16:$src0, f16:$src1)), 0, 0, "">;
@@ -2469,22 +2488,30 @@ new file mode 100644
 +def INST_GLOBAL_STORE_SHORT : InstBinding<GLOBAL_STORE_SHORT, ["offset", "cpol"],
 +    (int_amdgcn_inst_global_store_short p1:$vaddr, i32:$vdata, (i32 timm:$offset), (i32 timm:$cpol)), 0, 1, "">;
 +def : InstMemory<int_amdgcn_inst_global_store_short, INST_GLOBAL_STORE_SHORT, 0, 2, 2>;
-+def INST_S_ADDC_U32_SCC : InstSCC<S_ADDC_U32, 1,
-+    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_addc_u32 i32:$src0, i32:$src1, i32:$carry))>;
 +def INST_S_ADDC_U32 : InstBinding<S_ADDC_U32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_ADDC_U32_SCC : InstSCC<INST_S_ADDC_U32, 1,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_addc_u32 i32:$src0, i32:$src1, i32:$carry))>;
 +def : InstPredicate<INST_S_ADDC_U32_SCC, INST_S_ADDC_U32, int_amdgcn_inst_s_addc_u32, 0, 1, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_addc_u32>;
-+def INST_S_ADDK_I32 : InstBinding<S_ADDK_I32, ["simm16"],
-+    (set i32:$sdst, (int_amdgcn_inst_s_addk_i32 i32:$src0, (i32 timm:$simm16))), 0, 0, "$sdst = $src0">;
++def INST_S_ADDK_I32 : InstBinding<S_ADDK_I32, ["simm16"], (ops), 0, 0, "$sdst = $src0"> { let Pattern = []; }
++def INST_S_ADDK_I32_SCC : InstSCC<INST_S_ADDK_I32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_addk_i32 i32:$src0, (i32 timm:$simm16)))>;
++def : InstPredicate<INST_S_ADDK_I32_SCC, INST_S_ADDK_I32, int_amdgcn_inst_s_addk_i32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_addk_i32>;
-+def INST_S_ADD_I32 : InstBinding<S_ADD_I32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_add_i32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_ADD_I32 : InstBinding<S_ADD_I32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_ADD_I32_SCC : InstSCC<INST_S_ADD_I32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_add_i32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_ADD_I32_SCC, INST_S_ADD_I32, int_amdgcn_inst_s_add_i32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_add_i32>;
-+def INST_S_ADD_U32 : InstBinding<S_ADD_U32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_add_u32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_ADD_U32 : InstBinding<S_ADD_U32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_ADD_U32_SCC : InstSCC<INST_S_ADD_U32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_add_u32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_ADD_U32_SCC, INST_S_ADD_U32, int_amdgcn_inst_s_add_u32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_add_u32>;
-+def INST_S_AND_B32 : InstBinding<S_AND_B32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_and_b32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_AND_B32 : InstBinding<S_AND_B32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_AND_B32_SCC : InstSCC<INST_S_AND_B32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_and_b32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_AND_B32_SCC, INST_S_AND_B32, int_amdgcn_inst_s_and_b32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_and_b32>;
 +def INST_S_BARRIER : InstBinding<S_BARRIER, [],
 +    (int_amdgcn_inst_s_barrier), 0, 0, "">;
@@ -2508,24 +2535,24 @@ new file mode 100644
 +    (set v8i32:$sdst, (int_amdgcn_inst_s_buffer_load_dwordx8_sgpr v4i32:$sbase, i32:$soffset, (i32 timm:$cpol))), 1, 0, "">;
 +def : InstMemory<int_amdgcn_inst_s_buffer_load_dwordx8_sgpr, INST_S_BUFFER_LOAD_DWORDX8_SGPR, 255, 32>;
 +def : AlwaysUniform<int_amdgcn_inst_s_buffer_load_dwordx8_sgpr>;
-+def INST_S_CMP_EQ_U32_SCC : InstSCC<S_CMP_EQ_U32, 0,
-+    (set i32:$scc, (int_amdgcn_inst_s_cmp_eq_u32 i32:$src0, i32:$src1))>;
 +def INST_S_CMP_EQ_U32 : InstBinding<S_CMP_EQ_U32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_CMP_EQ_U32_SCC : InstSCC<INST_S_CMP_EQ_U32, 0,
++    (set i32:$scc, (int_amdgcn_inst_s_cmp_eq_u32 i32:$src0, i32:$src1))>;
 +def : InstPredicate<INST_S_CMP_EQ_U32_SCC, INST_S_CMP_EQ_U32, int_amdgcn_inst_s_cmp_eq_u32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_cmp_eq_u32>;
-+def INST_S_CMP_EQ_U64_SCC : InstSCC<S_CMP_EQ_U64, 0,
-+    (set i32:$scc, (int_amdgcn_inst_s_cmp_eq_u64 i64:$src0, i64:$src1))>;
 +def INST_S_CMP_EQ_U64 : InstBinding<S_CMP_EQ_U64, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_CMP_EQ_U64_SCC : InstSCC<INST_S_CMP_EQ_U64, 0,
++    (set i32:$scc, (int_amdgcn_inst_s_cmp_eq_u64 i64:$src0, i64:$src1))>;
 +def : InstPredicate<INST_S_CMP_EQ_U64_SCC, INST_S_CMP_EQ_U64, int_amdgcn_inst_s_cmp_eq_u64, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_cmp_eq_u64>;
-+def INST_S_CMP_LE_U32_SCC : InstSCC<S_CMP_LE_U32, 0,
-+    (set i32:$scc, (int_amdgcn_inst_s_cmp_le_u32 i32:$src0, i32:$src1))>;
 +def INST_S_CMP_LE_U32 : InstBinding<S_CMP_LE_U32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_CMP_LE_U32_SCC : InstSCC<INST_S_CMP_LE_U32, 0,
++    (set i32:$scc, (int_amdgcn_inst_s_cmp_le_u32 i32:$src0, i32:$src1))>;
 +def : InstPredicate<INST_S_CMP_LE_U32_SCC, INST_S_CMP_LE_U32, int_amdgcn_inst_s_cmp_le_u32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_cmp_le_u32>;
-+def INST_S_CMP_LT_I32_SCC : InstSCC<S_CMP_LT_I32, 0,
-+    (set i32:$scc, (int_amdgcn_inst_s_cmp_lt_i32 i32:$src0, i32:$src1))>;
 +def INST_S_CMP_LT_I32 : InstBinding<S_CMP_LT_I32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_CMP_LT_I32_SCC : InstSCC<INST_S_CMP_LT_I32, 0,
++    (set i32:$scc, (int_amdgcn_inst_s_cmp_lt_i32 i32:$src0, i32:$src1))>;
 +def : InstPredicate<INST_S_CMP_LT_I32_SCC, INST_S_CMP_LT_I32, int_amdgcn_inst_s_cmp_lt_i32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_cmp_lt_i32>;
 +def INST_S_LOAD_DWORD_IMM : InstBinding<S_LOAD_DWORD_IMM, ["offset", "cpol"],
@@ -2544,14 +2571,20 @@ new file mode 100644
 +    (set v2i32:$sdst, (int_amdgcn_inst_s_load_dwordx2_sgpr p4:$sbase, i32:$soffset, (i32 timm:$cpol))), 1, 0, "">;
 +def : InstMemory<int_amdgcn_inst_s_load_dwordx2_sgpr, INST_S_LOAD_DWORDX2_SGPR, 0, 8>;
 +def : AlwaysUniform<int_amdgcn_inst_s_load_dwordx2_sgpr>;
-+def INST_S_LSHL_B32 : InstBinding<S_LSHL_B32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_lshl_b32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_LSHL_B32 : InstBinding<S_LSHL_B32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_LSHL_B32_SCC : InstSCC<INST_S_LSHL_B32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_lshl_b32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_LSHL_B32_SCC, INST_S_LSHL_B32, int_amdgcn_inst_s_lshl_b32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_lshl_b32>;
-+def INST_S_LSHR_B32 : InstBinding<S_LSHR_B32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_lshr_b32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_LSHR_B32 : InstBinding<S_LSHR_B32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_LSHR_B32_SCC : InstSCC<INST_S_LSHR_B32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_lshr_b32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_LSHR_B32_SCC, INST_S_LSHR_B32, int_amdgcn_inst_s_lshr_b32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_lshr_b32>;
-+def INST_S_MIN_U32 : InstBinding<S_MIN_U32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_min_u32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_MIN_U32 : InstBinding<S_MIN_U32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_MIN_U32_SCC : InstSCC<INST_S_MIN_U32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_min_u32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_MIN_U32_SCC, INST_S_MIN_U32, int_amdgcn_inst_s_min_u32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_min_u32>;
 +def INST_S_MOV_B32 : InstBinding<S_MOV_B32, [],
 +    (set i32:$sdst, (int_amdgcn_inst_s_mov_b32 i32:$src0)), 0, 0, "">;
@@ -2562,11 +2595,15 @@ new file mode 100644
 +def INST_S_MUL_I32 : InstBinding<S_MUL_I32, [],
 +    (set i32:$sdst, (int_amdgcn_inst_s_mul_i32 i32:$src0, i32:$src1)), 0, 0, "">;
 +def : AlwaysUniform<int_amdgcn_inst_s_mul_i32>;
-+def INST_S_SUB_I32 : InstBinding<S_SUB_I32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_sub_i32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_SUB_I32 : InstBinding<S_SUB_I32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_SUB_I32_SCC : InstSCC<INST_S_SUB_I32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_sub_i32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_SUB_I32_SCC, INST_S_SUB_I32, int_amdgcn_inst_s_sub_i32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_sub_i32>;
-+def INST_S_SUB_U32 : InstBinding<S_SUB_U32, [],
-+    (set i32:$sdst, (int_amdgcn_inst_s_sub_u32 i32:$src0, i32:$src1)), 0, 0, "">;
++def INST_S_SUB_U32 : InstBinding<S_SUB_U32, [], (ops), 0, 0, ""> { let Pattern = []; }
++def INST_S_SUB_U32_SCC : InstSCC<INST_S_SUB_U32, 0,
++    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_sub_u32 i32:$src0, i32:$src1))>;
++def : InstPredicate<INST_S_SUB_U32_SCC, INST_S_SUB_U32, int_amdgcn_inst_s_sub_u32, 0, 0, 1>;
 +def : AlwaysUniform<int_amdgcn_inst_s_sub_u32>;
 +def INST_V_ADDC_U32_e64 : InstBinding<V_ADDC_U32_e64, ["clamp"],
 +    (set i32:$vdst, i1:$sdst, (int_amdgcn_inst_v_addc_u32_e64 i32:$src0, i32:$src1, i1:$src2, (i32 timm:$clamp))), 0, 0, "">;
@@ -3357,17 +3394,11 @@ new file mode 100644
 +def INST_V_SMFMAC_I32_32X32X64_I8_e64 : InstBinding<V_SMFMAC_I32_32X32X64_I8_e64, ["cbsz", "abid"],
 +    (set v16i32:$vdst, (int_amdgcn_inst_v_smfmac_i32_32x32x64_i8_e64 v4i32:$src0, v8i32:$src1, i32:$idx, (i32 timm:$cbsz), (i32 timm:$abid), v16i32:$src2)), 0, 0, "$vdst = $src2">;
 +def : SourceOfDivergence<int_amdgcn_inst_v_smfmac_i32_32x32x64_i8_e64>;
-+def INST_V_FMA_F16_gfx9_e64_tied : InstBinding<V_FMA_F16_gfx9_e64, ["src0_modifiers", "src1_modifiers", "src2_modifiers", "clamp", "omod", "op_sel"],
-+    (set i32:$vdst, (int_amdgcn_inst_v_fma_f16_gfx9_e64_tied (i32 timm:$src0_modifiers), i32:$src0, (i32 timm:$src1_modifiers), i32:$src1, (i32 timm:$src2_modifiers), i32:$src2, (i32 timm:$clamp), (i32 timm:$omod), (i32 timm:$op_sel), i32:$old_vdst)), 0, 0, "$vdst = $old_vdst", 1>;
-+def INST_S_ADD_CO_U32_SCC : InstSCC<S_ADD_U32, 0,
-+    (set i32:$sdst, i32:$scc, (int_amdgcn_inst_s_add_co_u32 i32:$src0, i32:$src1))>;
-+def : InstPredicate<INST_S_ADD_CO_U32_SCC, INST_S_ADD_U32, int_amdgcn_inst_s_add_co_u32, 0, 0, 1>;
-+def : AlwaysUniform<int_amdgcn_inst_s_add_co_u32>;
 diff --git a/llvm/lib/Target/AMDGPU/InstRegBank.inc b/llvm/lib/Target/AMDGPU/InstRegBank.inc
 new file mode 100644
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/InstRegBank.inc
-@@ -0,0 +1,659 @@
+@@ -0,0 +1,655 @@
 +// Generated by FlyDSL from AMDGPU instruction records.
 +  addRulesForIOpcs({amdgcn_inst_v_add_f16_e32,
 +                    amdgcn_inst_v_mul_f16_e32})
@@ -3399,9 +3430,6 @@ new file mode 100644
 +                    amdgcn_inst_v_dot2_u32_u16})
 +      .Any({{UniS32}, {{UniInVgprS32}, {IntrId, Imm, Vgpr32, Imm, Vgpr32, Imm, Vgpr32, Imm, Imm, Imm, Imm, Imm}}})
 +      .Any({{DivS32}, {{Vgpr32}, {IntrId, Imm, Vgpr32, Imm, Vgpr32, Imm, Vgpr32, Imm, Imm, Imm, Imm, Imm}}});
-+  addRulesForIOpcs({amdgcn_inst_v_fma_f16_gfx9_e64_tied})
-+      .Any({{UniS32}, {{UniInVgprS32}, {IntrId, Imm, Vgpr32, Imm, Vgpr32, Imm, Vgpr32, Imm, Imm, Imm, Vgpr32}}})
-+      .Any({{DivS32}, {{Vgpr32}, {IntrId, Imm, Vgpr32, Imm, Vgpr32, Imm, Vgpr32, Imm, Imm, Imm, Vgpr32}}});
 +  addRulesForIOpcs({amdgcn_inst_v_fma_f16_gfx9_e64,
 +                    amdgcn_inst_v_dot4_i32_i8,
 +                    amdgcn_inst_v_dot4_u32_u8,
@@ -3583,25 +3611,24 @@ new file mode 100644
 +  addRulesForIOpcs({amdgcn_inst_v_mfma_f32_16x16x128_f8f6f4_f8_f8_e64,
 +                    amdgcn_inst_v_mfma_f32_32x32x64_f8f6f4_f8_f8_e64})
 +      .Any({{}, {{AgprAnyTy}, {IntrId, VgprV8S32, VgprV8S32, AgprAnyTy, Imm, Imm}}});
++  addRulesForIOpcs({amdgcn_inst_s_addk_i32})
++      .Any({{}, {{Sgpr32, Sgpr32}, {IntrId, SgprB32_ReadFirstLane, Imm}}});
 +  addRulesForIOpcs({amdgcn_inst_s_addc_u32})
 +      .Any({{}, {{Sgpr32, Sgpr32}, {IntrId, SgprB32_ReadFirstLane, SgprB32_ReadFirstLane, SgprB32_ReadFirstLane}}});
-+  addRulesForIOpcs({amdgcn_inst_s_add_co_u32})
-+      .Any({{}, {{Sgpr32, Sgpr32}, {IntrId, SgprB32_ReadFirstLane, SgprB32_ReadFirstLane}}});
-+  addRulesForIOpcs({amdgcn_inst_s_addk_i32})
-+      .Any({{}, {{Sgpr32}, {IntrId, SgprB32_ReadFirstLane, Imm}}});
 +  addRulesForIOpcs({amdgcn_inst_s_add_i32,
 +                    amdgcn_inst_s_add_u32,
 +                    amdgcn_inst_s_and_b32,
-+                    amdgcn_inst_s_cmp_eq_u32,
-+                    amdgcn_inst_s_cmp_le_u32,
-+                    amdgcn_inst_s_cmp_lt_i32,
 +                    amdgcn_inst_s_lshl_b32,
 +                    amdgcn_inst_s_lshr_b32,
 +                    amdgcn_inst_s_min_u32,
-+                    amdgcn_inst_s_mul_hi_u32,
-+                    amdgcn_inst_s_mul_i32,
 +                    amdgcn_inst_s_sub_i32,
 +                    amdgcn_inst_s_sub_u32})
++      .Any({{}, {{Sgpr32, Sgpr32}, {IntrId, SgprB32_ReadFirstLane, SgprB32_ReadFirstLane}}});
++  addRulesForIOpcs({amdgcn_inst_s_cmp_eq_u32,
++                    amdgcn_inst_s_cmp_le_u32,
++                    amdgcn_inst_s_cmp_lt_i32,
++                    amdgcn_inst_s_mul_hi_u32,
++                    amdgcn_inst_s_mul_i32})
 +      .Any({{}, {{Sgpr32}, {IntrId, SgprB32_ReadFirstLane, SgprB32_ReadFirstLane}}});
 +  addRulesForIOpcs({amdgcn_inst_s_mov_b32})
 +      .Any({{}, {{Sgpr32}, {IntrId, SgprB32_ReadFirstLane}}});

@@ -8,8 +8,7 @@ import pytest
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.experimental import register_allocation as reg
-from flydsl.expr.rocdl.experimental.inst import Literal
-from flydsl.expr.rocdl.experimental.inst import cdna4 as inst
+from flydsl.expr.rocdl.experimental.inst import Literal, ScheduleMode, ScheduleRegion, cdna4
 
 pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
@@ -18,7 +17,7 @@ def test_standalone_forced_dma_has_its_own_intrinsic(monkeypatch, tmp_path):
     @flyc.kernel
     def transfer(src: fx.Pointer, force: fx.Constexpr):
         tile = fx.SharedAllocator().allocate(fx.Array[fx.Int32, 64], alignment=16).peek()
-        inst.BUFFER_LOAD_UBYTE_LDS(
+        cdna4.BUFFER_LOAD_UBYTE_LDS(
             srsrc=fx.rocdl.make_buffer_ptr(src), lds_ptr=tile.ptr, vaddr=fx.Int32(fx.thread_idx.x), force=force
         )
 
@@ -44,8 +43,8 @@ def test_one_forced_instruction_keeps_its_literal_without_a_region(monkeypatch, 
     @flyc.kernel
     def subtract(src: fx.Pointer, dst: fx.Pointer):
         i = fx.thread_idx.x
-        value = inst.V_ADD_F32(Literal(1.0), inst.mod.NEG(src[i]), force=True)
-        dst[i] = inst.V_MUL_F32(value, 0.5)
+        value = cdna4.V_ADD_F32(Literal(1.0), cdna4.Mod.NEG(src[i]), force=True)
+        dst[i] = cdna4.V_MUL_F32(value, 0.5)
 
     @flyc.jit
     def launch(src: fx.Pointer, dst: fx.Pointer):
@@ -56,7 +55,7 @@ def test_one_forced_instruction_keeps_its_literal_without_a_region(monkeypatch, 
     monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
     monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
     ptr = flyc.from_c_void_p(fx.Float32, 0)
-    with pytest.warns(UserWarning, match=r"mod\.NEG.*Literal"):
+    with pytest.warns(UserWarning, match=r"Mod\.NEG.*Literal"):
         flyc.compile(launch, ptr, ptr, compile_only=True)
     (origin,) = tmp_path.rglob("00_origin.mlir")
     ir = origin.read_text()
@@ -75,14 +74,14 @@ def test_overwritten_word_and_unused_arithmetic(monkeypatch, tmp_path, ranked):
         registers = fx.make_rmem_tensor(4, fx.Int32)
         reg.register_place(registers, reg.rocdl.VGPR32, start_idx=44)
         word = registers.view(fx.make_layout((2, 2), (1, 2))).ref(1, 0)
-        with inst.ScheduleRegion(force=True, trace=True) as region:
+        with ScheduleRegion(mode=ScheduleMode.Manual) as region:
             if ranked:
                 region.set_block_order(0)
-            inst.V_MOV_B32(21, out=word)
+            cdna4.V_MOV_B32(21, out=word)
             _ = x | 31
-            inst.V_MOV_B32(Literal(22), out=word)
+            cdna4.V_MOV_B32(Literal(22), out=word)
             _ = x | 31
-        inst.GLOBAL_STORE_DWORD(word, dst + x)
+        cdna4.GLOBAL_STORE_DWORD(word, dst + x)
 
     @flyc.jit
     def launch(dst: fx.Pointer):

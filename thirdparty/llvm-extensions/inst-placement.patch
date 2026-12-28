@@ -69,7 +69,7 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Ta
  #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
  #include "llvm/CodeGen/MachineUniformityAnalysis.h"
  #include "llvm/IR/IntrinsicsAMDGPU.h"
-@@ -2704,6 +2705,24 @@
+@@ -2708,6 +2709,24 @@
 
  #include "InstRegBank.inc"
 
@@ -545,7 +545,7 @@ diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-sgpr32.ll b/llvm/test/CodeGen/AMD
 new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/inst-isa-sgpr32.ll
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -verify-machineinstrs %s -o - | FileCheck %s
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %s -o - | FileCheck %s
 +
@@ -563,7 +563,8 @@ new file mode 100644
 +; CHECK: global_store_dword
 +define amdgpu_kernel void @pin_stack_pointer(i32 %a, ptr addrspace(1) %out) {
 +  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %a, i32 32, i32 1)
-+  %sum = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 1)
++  %sum.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 1)
++  %sum = extractvalue { i32, i32 } %sum.pair, 0
 +  store i32 %sum, ptr addrspace(1) %out
 +  ret void
 +}
@@ -571,7 +572,7 @@ diff --git a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll b/llvm/test/CodeGe
 new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,18 @@
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -stop-after=amdgpu-sched-bank %s -o - | FileCheck %s
 +; CHECK-LABEL: name: plain
 +; CHECK: S_SCHEDULE_SGPR_B32 {{.*}}, 16, 1
@@ -585,7 +586,8 @@ new file mode 100644
 +}
 +define amdgpu_kernel void @explicit(i32 %x, ptr addrspace(1) %out) {
 +  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 16, i32 1)
-+  %sum = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 1)
++  %sum.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 1)
++  %sum = extractvalue { i32, i32 } %sum.pair, 0
 +  store i32 %sum, ptr addrspace(1) %out
 +  ret void
 +}

@@ -23,10 +23,10 @@ _DS_OFFSET = Imm("offset", default=0, values=range(1 << 16), force_only=True)
 _BUFFER_ADDRESS = (Arg("srsrc", Ptr.BUFFER), Arg("vaddr", Int32), Arg("soffset", Int32, default=0))
 _BUFFER_NAMES = {"srsrc": "rsrc", "vaddr": "offset"}
 _LDS = Arg("addr", Ptr.LDS)
-_GLOBAL = Arg("vaddr", Ptr.GLOBAL)
+_GLOBAL = Arg("addr", Ptr.GLOBAL)
 
 
-def _buffer(form, data="vdata_in"):
+def _buffer(form, data="vdata"):
     def cpol(call):
         policy = call.imms["aux"] & ~_CPOL["swz"]
         if form.load and form.store:
@@ -36,7 +36,7 @@ def _buffer(form, data="vdata_in"):
     def swz(call):
         return int(bool(call.imms["aux"] & _CPOL["swz"]))
 
-    return Machine(form, {"vdata_in": data, "cpol": cpol, "swz": swz})
+    return Machine(form, {"vdata": data, "cpol": cpol, "swz": swz})
 
 
 def buffer_load(form, native):
@@ -70,7 +70,7 @@ def global_load(form, native):
     alignment = min(4, form.access_bytes)
     return Instruction(
         form.api_name,
-        normal=Ir("llvm.load", lambda call: llvm.load(call.result_type, call.operand("vaddr"), alignment=alignment)),
+        normal=Ir("llvm.load", lambda call: llvm.load(call.result_type, call.operand("addr"), alignment=alignment)),
         forced=Machine(form, {"cpol": 0}),
         args=(_GLOBAL,),
         imms=(_GLOBAL_OFFSET,),
@@ -86,10 +86,10 @@ def global_store(form, native):
     return Instruction(
         form.api_name,
         normal=Ir(
-            "llvm.store", lambda call: llvm.store(call.operand("vdata"), call.operand("vaddr"), alignment=alignment)
+            "llvm.store", lambda call: llvm.store(call.operand("data"), call.operand("addr"), alignment=alignment)
         ),
         forced=Machine(form, {"cpol": 0}),
-        args=(Arg("vdata", native), _GLOBAL),
+        args=(Arg("data", native), _GLOBAL),
         imms=(_GLOBAL_OFFSET,),
         sched="vmem_write",
         doc=f"Store {form.access_bytes} bytes at a global pointer aligned to {alignment} bytes.",
@@ -99,12 +99,12 @@ def global_store(form, native):
 def buffer_atomic(form, op, data):
     return Instruction(
         form.api_name,
-        normal=Ods(f"rocdl.raw.ptr.buffer.atomic.{op}", names={**_BUFFER_NAMES, "vdata_in": "vdata"}),
+        normal=Ods(f"rocdl.raw.ptr.buffer.atomic.{op}", names=_BUFFER_NAMES),
         forced=_buffer(form),
         legacy_names=("vdata", *_BUFFER_NAMES.values()),
-        args=(Arg("vdata_in", data), *_BUFFER_ADDRESS),
+        args=(Arg("vdata", data), *_BUFFER_ADDRESS),
         imms=(_UNSWIZZLED_AUX, _BUFFER_OFFSET),
-        result="=vdata_in",
+        result="=vdata",
         doc=f"Atomic {op} at ``srsrc + vaddr + soffset + offset``. Returns the previous memory value.",
         sched="vmem_read|vmem_write",
     )
@@ -171,7 +171,7 @@ class _LdsDma:
                 call.operand("soffset"),
             ]
         else:
-            operands = [call.operand("global_ptr"), call.operand("lds_ptr"), imm("size")]
+            operands = [call.operand("addr"), call.operand("lds_ptr"), imm("size")]
         _emit(
             self.form, [*operands, imm("offset"), imm("aux")], None, [call.imms[k] for k in ("size", "offset", "aux")]
         )
@@ -194,9 +194,9 @@ def lds_dma(forms):
     else:
         aux = _UNSWIZZLED_AUX
         offset = _GLOBAL_OFFSET.values
-        src = "global_ptr"
-        args = (Arg("global_ptr", Ptr.GLOBAL), Arg("lds_ptr", Ptr.LDS))
-        normal = Ods("rocdl.global.load.async.lds")
+        src = "addr"
+        args = (_GLOBAL, Arg("lds_ptr", Ptr.LDS))
+        normal = Ods("rocdl.global.load.async.lds", names={"addr": "globalPtr"})
     return Instruction(
         form.api_name,
         normal=normal,

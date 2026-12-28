@@ -17,7 +17,7 @@ class _Operand:
         if isinstance(self.value, _Operand):
             if isinstance(self, Literal) or isinstance(self.value, Literal):
                 raise TypeError("Pass a scalar directly to Literal. Literal and source modifiers cannot be nested.")
-            raise TypeError("Use one source modifier per operand. Use mod.NEG_ABS(x) for -abs(x).")
+            raise TypeError("Use one source modifier per operand. Use Mod.NEG_ABS(x) for -abs(x).")
 
 
 @dataclass(frozen=True, slots=True, eq=False)

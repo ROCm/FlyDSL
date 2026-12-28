@@ -116,7 +116,7 @@ diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-registers.ll b/llvm/test/CodeGen/
 new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/inst-isa-registers.ll
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,64 @@
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=0 -verify-machineinstrs %s -o - | FileCheck %s
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %s -o - | FileCheck %s
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=0 -verify-machineinstrs -filetype=obj %s -o - | llvm-objdump -d - | FileCheck %s --check-prefix=OBJ
@@ -130,7 +130,7 @@ new file mode 100644
 +; CHECK: s_cmp_lt_i32
 +; CHECK: s_cbranch_scc
 +define amdgpu_kernel void @uniform_add(i32 %a, i32 %b, ptr addrspace(1) %dst) {
-+  %lo = call {i32, i32} @llvm.amdgcn.inst.s.add.co.u32(i32 %a, i32 %b)
++  %lo = call {i32, i32} @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 %b)
 +  call void @llvm.amdgcn.sched.mir()
 +  %carry = extractvalue {i32, i32} %lo, 1
 +  %add = call {i32, i32} @llvm.amdgcn.inst.s.addc.u32(i32 %a, i32 %b, i32 %carry)
@@ -172,7 +172,8 @@ new file mode 100644
 +  call void @llvm.amdgcn.inst.site(i32 10)
 +  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %val, i32 32, i32 1)
 +  call void (...) @llvm.fake.use(i32 %pin)
-+  %val2 = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 64)
++  %val2.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 64)
++  %val2 = extractvalue { i32, i32 } %val2.pair, 0
 +  call void @llvm.amdgcn.sched.mir()
 +  call void @llvm.write_register.i32(metadata !0, i32 %val2)
 +  ret void

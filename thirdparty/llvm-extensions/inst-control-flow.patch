@@ -258,7 +258,7 @@ diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-cfg.ll b/llvm/test/CodeGen/AMDGPU
 new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/inst-isa-cfg.ll
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,120 @@
 +; RUN: llc -mcpu=gfx950 -stop-after=si-annotate-control-flow -verify-dom-info -verify-loop-info %s -o - | FileCheck %s --check-prefix=CFG
 +; RUN: llc -mcpu=gfx950 -amdgpu-disable-inst-control-flow -stop-after=si-annotate-control-flow %s -o - | FileCheck %s --check-prefix=HUB
 +; RUN: llc -mcpu=gfx950 -global-isel=0 -asm-verbose=false -verify-machineinstrs %s -o - | FileCheck %s
@@ -270,8 +270,8 @@ new file mode 100644
 +; HUB: br i1 %again, label %first, label %loop.exit.guard
 +; CFG: br i1 %go, label %second, label %even
 +; CFG: br i1 %again, label %first, label %odd
-+; CFG: %u = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
-+; CFG: %v = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++; CFG: %u.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
++; CFG: %v.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
 +; CHECK-LABEL: uniform_exits:
 +; CHECK: s_cmp_lt_i32
 +; CHECK-NEXT: s_setprio 1
@@ -296,7 +296,8 @@ new file mode 100644
 +
 +first:
 +  %prev = phi i32 [ %a, %preheader ], [ %y, %second ]
-+  %x = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %prev, i32 1)
++  %x.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %prev, i32 1)
++  %x = extractvalue { i32, i32 } %x.pair, 0
 +  %test = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %x, i32 %b)
 +  %go = trunc i32 %test to i1
 +  call void @llvm.amdgcn.sched.mir()
@@ -305,18 +306,21 @@ new file mode 100644
 +  br i1 %go, label %second, label %even
 +
 +second:
-+  %y = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 1)
++  %y.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 1)
++  %y = extractvalue { i32, i32 } %y.pair, 0
 +  %next = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %y, i32 %b)
 +  %again = trunc i32 %next to i1
 +  call void @llvm.amdgcn.sched.mir()
 +  br i1 %again, label %first, label %odd
 +
 +even:
-+  %u = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
++  %u.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
++  %u = extractvalue { i32, i32 } %u.pair, 0
 +  br label %end
 +
 +odd:
-+  %v = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++  %v.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++  %v = extractvalue { i32, i32 } %v.pair, 0
 +  br label %end
 +
 +end:
@@ -357,13 +361,15 @@ new file mode 100644
 +
 +negative:
 +  call void @llvm.amdgcn.inst.block.order(i32 2)
-+  %x = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 31)
++  %x.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 31)
++  %x = extractvalue { i32, i32 } %x.pair, 0
 +  call void @llvm.amdgcn.sched.mir()
 +  br label %done
 +
 +positive:
 +  call void @llvm.amdgcn.inst.block.order(i32 1)
-+  %y = call i32 @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 17)
++  %y.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 17)
++  %y = extractvalue { i32, i32 } %y.pair, 0
 +  call void @llvm.amdgcn.sched.mir()
 +  br label %done
 +

@@ -158,20 +158,22 @@ def smfmac(spec, elem_a, elem_b=None):
     index_sets = 32 // (2 * a.__dsl_size_of__() * 8 // elem_a.width)
     return MatrixInstruction(
         form.api_name,
-        normal=Ods(op, names={**_MATRIX_NAMES, "idx": "index"}, types={"src0": a, "src1": b}),
+        normal=Ods(op, names={"src0": "a", "src1": "b", "vdst": "c", "src2": "index"}, types={"src0": a, "src1": b}),
         forced=Machine(form),
         args=(
             Arg("src0", fragment(a, elem_a)),
             Arg("src1", fragment(b, elem_b or elem_a)),
-            Arg("src2", acc),
-            Arg("idx", Int32),
+            Arg("vdst", acc),
+            Arg("src2", Int32),
         ),
         imms=(
             Imm("cbsz", Int32, 0, values=range(4 if index_sets > 1 else 1)),
             Imm("abid", Int32, 0, values=range(index_sets)),
         ),
-        result="=src2",
-        doc="Sparse matrix multiply-add with 2:4 compressed ``src0``, per-lane sparsity metadata ``idx``, "
-        "dense ``src1`` and accumulator ``src2``. With ``cbsz=0``, ``abid`` selects the sparse index set. "
+        result="=vdst",
+        doc="Sparse matrix multiply-add with 2:4 compressed ``src0``, dense ``src1`` and per-lane sparsity metadata ``src2``.\n"
+        "The hardware updates the registers holding ``vdst``. The ``out`` tensor receives the result.\n"
+        "Use ``vdst=acc, out=acc`` for an in-place update. Keeping the old value live may require a copy.\n"
+        "With ``cbsz=0``, ``abid`` selects the sparse index set. "
         "Nonzero ``cbsz`` uses the first set and requires ``abid=0``.",
     )

@@ -18,8 +18,7 @@ import torch
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
-from flydsl.expr.rocdl import cdna4
-from flydsl.expr.rocdl.experimental.inst import cdna4 as inst
+from flydsl.expr.rocdl.experimental.inst import ScheduleMode, ScheduleRegion, cdna4
 
 DIM, BLOCK_M, BLOCK_N, THREADS = 128, 256, 64, 512
 Q_BYTES, K_BYTES, V_BYTES = DIM * 2, DIM * 2, DIM
@@ -108,7 +107,7 @@ def fmha(
     if kv_length != 0:
         for half in fx.range_constexpr(2):
             prefetch(r, r.k, r.k_dst + half * 0x2080, r.k_offset + half * 128)
-        cdna4.s_waitcnt(vmcnt=2)
+        fx.rocdl.cdna4.s_waitcnt(vmcnt=2)
         fx.rocdl.s_barrier()
         # Keep the 64-bit reads separate on the 0x408-byte padded Q rows.
         query_pairs = groups(r.query, 2)
@@ -116,11 +115,11 @@ def fmha(
             for j in fx.range_constexpr(8):
                 addr = r.lds + q_lds + i * 0x4080 + 32 * (j // 2) + 8 * (j % 2)
                 query_pairs.ref(None, 8 * i + j).store(fx.generic_load(addr, dtype=fx.Int32x2, volatile=True))
-        cdna4.s_waitcnt(vmcnt=0)
+        fx.rocdl.cdna4.s_waitcnt(vmcnt=0)
         fx.rocdl.s_barrier()
         for j in fx.range_constexpr(8):
             read_key_pair(r, 0, j)
-        cdna4.s_waitcnt(lgkmcnt=0)
+        fx.rocdl.cdna4.s_waitcnt(lgkmcnt=0)
         fx.rocdl.s_barrier()
 
         # Overlap the first QK product with the next K and the first V.
@@ -142,10 +141,10 @@ def fmha(
 
         if r.column[0] >= r.full_end:
             mask_tail(r, 0)
-        with inst.ScheduleRegion(force=True):
+        with ScheduleRegion(mode=ScheduleMode.Manual):
             more = prepare_product(r, 0, first=True)
         if more:
-            cdna4.s_waitcnt(vmcnt=0)
+            fx.rocdl.cdna4.s_waitcnt(vmcnt=0)
             fx.rocdl.s_barrier()
             read_values(r, 0, 0, 2)
             fx.rocdl.s_setprio(1)
@@ -172,18 +171,18 @@ def fmha(
         for half in fx.range_constexpr(2):
             for j in fx.range_constexpr(2):
                 word = 4 * half + j
-                pair = inst.V_PERMLANE32_SWAP_B32(packed[word], packed[word + 2])
+                pair = cdna4.V_PERMLANE32_SWAP_B32(packed[word], packed[word + 2])
                 packed[word], packed[word + 2] = pair[0], pair[1]
         for j in fx.range_constexpr(4):
-            pair = inst.V_PERMLANE16_SWAP_B32(packed[j], packed[j + 4])
+            pair = cdna4.V_PERMLANE16_SWAP_B32(packed[j], packed[j + 4])
             packed[j], packed[j + 4] = pair[0], pair[1]
         for half in fx.range_constexpr(2):
             data = groups(packed, 4).ref(None, half)
             dst = out_head + out_offset + half * 16 * DIM + i * 32
             dst.store(data.load().bitcast(fx.BFloat16))
     lse[head * rows + row + (lane & 31)] = (log_sum >= normalizer).select(log_sum, normalizer)
-    cdna4.s_waitcnt(vmcnt=0)
-    cdna4.s_waitcnt(lgkmcnt=0)
+    fx.rocdl.cdna4.s_waitcnt(vmcnt=0)
+    fx.rocdl.cdna4.s_waitcnt(lgkmcnt=0)
 
 
 @flyc.jit
@@ -224,7 +223,7 @@ def pipeline(r, prefetch_k):
                     total[0] = total[0] * factor
                     bias[0] = bias[0] - delta
 
-                with inst.ScheduleRegion(force=True):
+                with ScheduleRegion(mode=ScheduleMode.Manual):
                     more = prepare_product(r, phase)
                 if prefetch_k:
                     # Pair with the V waves before they reuse the LDS slot.
@@ -239,19 +238,19 @@ def pipeline(r, prefetch_k):
 
 def step(r, phase, prefetch_k):
     """Accumulate PV, then interleave the next QK product with split K/V prefetches."""
-    with inst.ScheduleRegion(force=True):
+    with ScheduleRegion(mode=ScheduleMode.Manual):
         product(r, phase, waits=(4, 4, 4, 4))
         query = groups(r.query, 4, fx.BFloat16)
         keys = groups(r.keys, 4, fx.BFloat16)
         scores = groups(r.scores[1 - phase], 16, fx.Float32)
         next_column = r.column[0] + BLOCK_N
         for j, wait in enumerate((4, 6, 8, 8, 6, 4, 2, 0)):
-            inst.S_WAITCNT(lgkmcnt=wait)
+            cdna4.S_WAITCNT(lgkmcnt=wait)
             for col in range(2):
                 dst = scores.ref(None, col)
                 acc = scores.ref(None, 1) if j == 0 else dst
                 key = keys.ref(None, col * 8 + j)
-                inst.V_MFMA_F32_32X32X16_BF16(key, query.ref(None, j), acc, out=dst)
+                cdna4.V_MFMA_F32_32X32X16_BF16(key, query.ref(None, j), acc, out=dst)
 
                 issue = 2 * j + col
                 if issue < 5:
@@ -261,22 +260,21 @@ def step(r, phase, prefetch_k):
                         group, half = divmod(issue - 5, 4)
                         dst_lds = r.k_dst + phase * K_SLOT_BYTES + group * 0x1040 + half * 0x2080
                         offset = r.k_offset + group * 16 * K_BYTES + half * 128
-                        inst.BUFFER_LOAD_DWORDX4_LDS(r.k, r.lds + dst_lds, offset, next_column * K_BYTES)
-                else:
-                    if issue == 9:
-                        # Finish reading V before any wave overwrites it with tile n + 2.
-                        inst.S_WAITCNT(lgkmcnt=0)
-                        inst.S_BARRIER()
-                    if issue in (9, 11):
-                        group = (issue - 9) // 2
-                        dst_lds = r.v_dst + phase * V_SLOT_BYTES - group * 0x1040
-                        offset = r.v_offset - group * 8 * V_BYTES
-                        inst.BUFFER_LOAD_DWORDX4_LDS(r.v, r.lds + dst_lds, offset, next_column * V_BYTES)
-        inst.S_BARRIER()
+                        cdna4.BUFFER_LOAD_DWORDX4_LDS(r.k, r.lds + dst_lds, offset, next_column * K_BYTES)
+                elif issue in (5, 7):
+                    if issue == 5:
+                        # All waves must finish reading V before tile n + 2 overwrites tile n.
+                        cdna4.S_WAITCNT(lgkmcnt=0)
+                        cdna4.S_BARRIER()
+                    group = (issue - 5) // 2
+                    dst_lds = r.v_dst + phase * V_SLOT_BYTES - group * 0x1040
+                    offset = r.v_offset - group * 8 * V_BYTES
+                    cdna4.BUFFER_LOAD_DWORDX4_LDS(r.v, r.lds + dst_lds, offset, next_column * V_BYTES)
+        cdna4.S_BARRIER()
 
 
 def drain(r, phase):
-    with inst.ScheduleRegion(force=True):
+    with ScheduleRegion(mode=ScheduleMode.Manual):
         product(r, phase, drain=True, waits=(4, 4, 4, 0))
 
 
@@ -292,6 +290,7 @@ def prepare_product(r, phase, *, first=False):
     """Pack scores into FP8 and seed the second accumulator of the next QK fragment."""
     scores = r.scores[phase]
     if first:
+        r.column[0] = r.column[0] + BLOCK_N
         left, right = scores[0], scores[16]
         for i in range(1, 16):
             left = fx.maxnumf(left, scores[i])
@@ -306,11 +305,11 @@ def prepare_product(r, phase, *, first=False):
     # Interpret the two normalized 16-bit codes as BF16 before converting to FP8.
     pairs = groups(scores, 1, fx.Int16)
     for i in range(16):
-        inst.V_CVT_PKNORM_U16_F32(scores.ref(2 * i), scores.ref(2 * i + 1), out=pairs.ref(None, i))
+        cdna4.V_CVT_PKNORM_U16_F32(scores.ref(2 * i), scores.ref(2 * i + 1), out=pairs.ref(None, i))
     for i in range(8):
         dst = pairs.ref(None, i)
-        inst.V_CVT_SCALEF32_PK_FP8_BF16(dst, pairs.ref(None, 2 * i), 0.5, False, out=dst)
-        inst.V_CVT_SCALEF32_PK_FP8_BF16(dst, pairs.ref(None, 2 * i + 1), 0.5, True, out=dst)
+        cdna4.V_CVT_SCALEF32_PK_FP8_BF16(dst, pairs.ref(None, 2 * i), 0.5, False, out=dst)
+        cdna4.V_CVT_SCALEF32_PK_FP8_BF16(dst, pairs.ref(None, 2 * i + 1), 0.5, True, out=dst)
 
     if first:
         # Scale Q once so later QK products can use the broadcast bias directly.
@@ -325,19 +324,21 @@ def prepare_product(r, phase, *, first=False):
     next_scores.ref(None, 1).store(broadcast.bitcast(fx.Float32))
 
     if first:
-        inst.S_WAITCNT(vmcnt=0)
-        inst.S_BARRIER()
-        read_values(r, phase, 0, 2)
-        inst.S_WAITCNT(lgkmcnt=0)
-        inst.S_BARRIER()
-        inst.BUFFER_LOAD_DWORDX4_LDS(r.v, r.lds + r.v_dst + V_SLOT_BYTES, r.v_offset, BLOCK_N * V_BYTES)
+        cdna4.S_WAITCNT(vmcnt=0)
+        cdna4.S_BARRIER()
+        read_values(r, phase, 0, 4)
+        cdna4.S_WAITCNT(lgkmcnt=0)
+        cdna4.S_BARRIER()
+        cdna4.BUFFER_LOAD_DWORDX4_LDS(r.v, r.lds + r.v_dst + V_SLOT_BYTES, r.v_offset, BLOCK_N * V_BYTES)
     else:
         read_values(r, phase, 0, 2)
-        inst.S_WAITCNT(vmcnt=0)
-        inst.S_SETPRIO(1)
-        inst.S_BARRIER()
-    r.column[0] = r.column[0] + BLOCK_N
-    return r.column[0] < r.length
+        r.column[0] = r.column[0] + BLOCK_N
+        cdna4.S_WAITCNT(vmcnt=0)
+    more = r.column[0] < r.length
+    if not first:
+        cdna4.S_SETPRIO(1)
+        cdna4.S_BARRIER()
+    return more
 
 
 def product(r, phase, *, waits, drain=False):
@@ -347,10 +348,10 @@ def product(r, phase, *, waits, drain=False):
     sparse = groups(r.sparse, 4, fx.Float8E4M3FN).ref(None, 0)
     partial = fx.make_rmem_tensor(4, fx.Float32)
     partial.fill(0.0)
-    inst.V_SMFMAC_F32_16X16X128_FP8_FP8(sparse, prob, partial, r.index, out=partial)
+    cdna4.V_SMFMAC_F32_16X16X128_FP8_FP8(sparse, prob, partial, r.index, out=partial)
     for j, acc in enumerate(r.output_tiles):
-        inst.S_WAITCNT(lgkmcnt=waits[j])
-        inst.V_MFMA_F32_32X32X64_F8F6F4(values.ref(None, j), prob, acc, out=acc)
+        cdna4.S_WAITCNT(lgkmcnt=waits[j])
+        cdna4.V_MFMA_F32_32X32X64_F8F6F4(values.ref(None, j), prob, acc, out=acc)
         if j < 2:
             read_values(r, phase, j + 2, j + 3)
         elif not drain:
@@ -363,7 +364,7 @@ def read_key_pair(r, phase, j):
     keys = groups(r.keys, 4)
     base = phase * K_SLOT_BYTES + (j // 4) * 0x2080 + (j % 4) * 32
     for col in range(2):
-        inst.DS_READ_B128(r.lds + r.k_src, force=True, offset=base + col * 512, out=keys.ref(None, col * 8 + j))
+        cdna4.DS_READ_B128(r.lds + r.k_src, force=True, offset=base + col * 512, out=keys.ref(None, col * 8 + j))
 
 
 def read_values(r, phase, begin, end):
@@ -372,7 +373,7 @@ def read_values(r, phase, begin, end):
     for tile in range(begin, end):
         for j in range(4):
             offset = phase * V_SLOT_BYTES + 32 * tile + 256 * j
-            inst.DS_READ_B64_TR_B8(addr, force=True, offset=offset, out=tiles.ref(None, 4 * tile + j))
+            cdna4.DS_READ_B64_TR_B8(addr, force=True, offset=offset, out=tiles.ref(None, 4 * tile + j))
 
 
 def prefetch(r, src, dst, offset, base=0):
@@ -393,8 +394,8 @@ class Registers:
 
     def __init__(self):
         self.lds = fx.SharedAllocator().allocate(fx.Array[fx.Int8, 163840], alignment=16).peek().ptr
-        self.dma = fx.make_copy_atom(cdna4.BufferLoadAsyncLDS(128), 128)
-        self.qk = fx.make_mma_atom(cdna4.MFMA(32, 32, 16, fx.BFloat16))
+        self.dma = fx.make_copy_atom(fx.rocdl.cdna4.BufferLoadAsyncLDS(128), 128)
+        self.qk = fx.make_mma_atom(fx.rocdl.cdna4.MFMA(32, 32, 16, fx.BFloat16))
 
         self.column = fx.make_rmem_tensor(1, fx.Int32)
         self.peak, self.bias, self.total, self.correction = (fx.make_rmem_tensor(1, fx.Float32) for _ in range(4))
