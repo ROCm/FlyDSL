@@ -1,24 +1,42 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""gfx9 warp reductions: the full fold and the segmented ones."""
+"""ROCDL warp reductions: gfx9 DPP full/segmented folds and wave32/wave64 argmax/argmin."""
+
+from __future__ import annotations
 
 from ....._mlir import ir
 from ....._mlir.dialects import arith as _arith
 from ....._mlir.dialects import llvm as _llvm
 from ....._mlir.dialects import math as _math
 from .....compiler import jit
+from .....compiler.backends import current_target
 from .....expr.gpu import lane_id
-from .....expr.numeric import Boolean, Int32, Integer
+from .....expr.math import cttz
+from .....expr.numeric import Boolean, Int32, Integer, Numeric, Uint32
 from .....expr.rocdl import ballot, readlane
 from .....expr.typing import ReductionOp
+
+# FIXME(ROCm/FlyDSL#1376): Disabled until llvm/llvm-project#231721 lands; see _unpack_fp8x4_pk_f32 below.
+# from .....expr.numeric import Float32
+# from .....expr.rocdl import cvt_pk_f32_bf8, cvt_pk_f32_fp8
+# from .....expr.typing import T, Vector
 from ..._common import (
     _combine,
     _identity,
     _resolve_warp_width,
+    _shuffle_value,
     _thread_partial,
+    _validate_valid_items,
 )
-from ..._values import _as_items
+from ..._values import _as_items, _normalize_value
+from ..reduce import (
+    _argext_local_fold,
+    _argext_unpromote,
+    _portable_argext,
+)
+from ..reduce import warp_argmax as _portable_warp_argmax
+from ..reduce import warp_argmin as _portable_warp_argmin
 from ..reduce import warp_head_segmented_reduce as _portable_head_segmented_reduce
 from ..reduce import warp_reduce as _portable_warp_reduce
 from ..reduce import warp_tail_segmented_reduce as _portable_tail_segmented_reduce
@@ -40,12 +58,20 @@ from ._common import (
     _permlane_swap,
     _swizzle,
 )
+from .vote import warp_ballot
 
 __all__ = [
     "warp_reduce",
     "warp_sum",
     "warp_max",
     "warp_min",
+    "warp_argmax",
+    "warp_argmin",
+    # FIXME(ROCm/FlyDSL#1376): Disabled until llvm/llvm-project#231721 lands; see below.
+    # "warp_reduce_e4m3x4",
+    # "warp_reduce_e5m2x4",
+    # "warp_argmax_e4m3x4",
+    # "warp_argmin_e4m3x4",
     "warp_head_segmented_reduce",
     "warp_tail_segmented_reduce",
     "warp_head_segmented_sum",
@@ -218,6 +244,158 @@ def warp_max(value, *, width: int | None = None, valid_items: int | Integer | No
 def warp_min(value, *, width: int | None = None, valid_items: int | Integer | None = None, _dtype=None):
     """``warp_reduce`` with ``ReductionOp.MIN``."""
     return warp_reduce(value, ReductionOp.MIN, width=width, valid_items=valid_items, _dtype=_dtype)
+
+
+# -- argmax / argmin --------------------------------------------------------
+
+
+def _argext_applies(value: object, dtype: type[Numeric] | None = None) -> bool:
+    """Whether ``warp_argmax``/``warp_argmin`` can use value-only reduce + ``ballot`` + ``cttz``."""
+    if current_target().warp_size not in (32, 64):
+        return False
+    if dtype is not None and not issubclass(dtype, Numeric):
+        return False
+    items = _as_items(_normalize_value(value), dtype)
+    if not items or not isinstance(items[0], Numeric):
+        return False
+    elem_dtype = items[0].dtype if dtype is None else dtype
+    return elem_dtype.width <= 64
+
+
+def _rocdl_argext(
+    value: object,
+    is_max: bool,
+    *,
+    width: int | None = None,
+    valid_items: int | Integer | None = None,
+    _dtype: type[Numeric] | None = None,
+) -> tuple[Numeric, Int32]:
+    what = "warp_argmax width" if is_max else "warp_argmin width"
+    width = _resolve_warp_width(width, what)
+    _validate_valid_items(valid_items, width)
+    if valid_items is not None or not _argext_applies(value, _dtype):
+        return _portable_argext(value, is_max, width=width, valid_items=valid_items, _dtype=_dtype)
+    local_val, local_idx, orig_dtype, count = _argext_local_fold(value, is_max, width, _dtype)
+    if width == 1:
+        return _argext_unpromote(local_val, orig_dtype), local_idx
+    op = ReductionOp.MAX if is_max else ReductionOp.MIN
+    extremum = warp_reduce(local_val, op, width=width)
+    if local_val.dtype.is_float:
+        is_winner = (local_val == extremum) | ((local_val != local_val) & (extremum != extremum))
+    else:
+        is_winner = local_val == extremum
+    winners = warp_ballot(is_winner, width=width)
+    if width <= 32:
+        win_lane = cttz(Uint32(winners)).to(Int32)
+    else:
+        win_lane = cttz(winners).to(Int32)
+    if count == 1:
+        win_idx = win_lane
+    elif width == current_target().warp_size:
+        win_idx = Int32(readlane(Int32.ir_type, local_idx, win_lane))
+    else:
+        base = (lane_id() // width) * width
+        win_idx = _shuffle_value(local_idx, base + win_lane, width)
+    return _argext_unpromote(extremum, orig_dtype), win_idx
+
+
+def warp_argmax(
+    value: object,
+    *,
+    width: int | None = None,
+    valid_items: int | Integer | None = None,
+    _dtype: type[Numeric] | None = None,
+) -> tuple[Numeric, Int32]:
+    return _rocdl_argext(value, True, width=width, valid_items=valid_items, _dtype=_dtype)
+
+
+def warp_argmin(
+    value: object,
+    *,
+    width: int | None = None,
+    valid_items: int | Integer | None = None,
+    _dtype: type[Numeric] | None = None,
+) -> tuple[Numeric, Int32]:
+    return _rocdl_argext(value, False, width=width, valid_items=valid_items, _dtype=_dtype)
+
+
+# FIXME(ROCm/FlyDSL#1376): True16 packed OCP FP8 warp collectives
+# (``warp_reduce_e4m3x4``, ``warp_reduce_e5m2x4``, ``warp_argmax_e4m3x4``,
+# ``warp_argmin_e4m3x4``) are intentionally commented out until upstream LLVM PR
+# https://github.com/llvm/llvm-project/pull/231721 lands and FlyDSL's pinned LLVM
+# commit includes it (tracked in https://github.com/ROCm/FlyDSL/issues/1376).
+# In unmodified LLVM (``AMDGPU/VOP1Instructions.td``), ``HasCvtFP8ByteSel`` defines
+# ISel patterns only for ``V_CVT_PK_F32_{FP8,BF8}_fake16`` and omits
+# ``UseRealTrue16Insts`` (``_t16``) patterns, failing MC assembly on ``+real-true16``
+# targets (gfx117x/gfx120x/gfx125x). Once ``llvm/llvm-project#231721`` lands,
+# uncomment the helpers below alongside ``coop/warp/reduce.py``,
+# ``coop/warp/__init__.py``, and ``coop/universal.py`` to enable 2-instruction
+# ``cvt_pk_f32_{fp8,bf8}`` unpacks across gfx95x, gfx120x, and gfx125x.
+#
+# def _has_ocp_fp8_pk_unpack() -> bool:
+#     return current_target().arch.startswith(("gfx95", "gfx120", "gfx125"))
+#
+#
+# def _unpack_fp8x4_pk_f32(packed: Int32 | Uint32, *, is_bf8: bool) -> tuple[Float32, Float32, Float32, Float32]:
+#     src_i32 = packed.bitcast(Int32) if isinstance(packed, Uint32) else Int32(packed)
+#     pk_op = cvt_pk_f32_bf8 if is_bf8 else cvt_pk_f32_fp8
+#     lo = Vector(pk_op(T.f32x2, src_i32.ir_value(), False), shape=(2,), dtype=Float32)
+#     hi = Vector(pk_op(T.f32x2, src_i32.ir_value(), True), shape=(2,), dtype=Float32)
+#     return lo[0], lo[1], hi[0], hi[1]
+#
+#
+# def warp_reduce_e4m3x4(
+#     packed: Int32 | Uint32,
+#     op: ReductionOp,
+#     *,
+#     width: int | None = None,
+# ) -> Float32:
+#     """ROCDL override for ``warp_reduce_e4m3x4`` via ``cvt_pk_f32_fp8``."""
+#     if not _has_ocp_fp8_pk_unpack():
+#         from ..reduce import warp_reduce_e4m3x4 as _portable_reduce_e4m3x4
+#
+#         return _portable_reduce_e4m3x4(packed, op, width=width)
+#     return warp_reduce(_unpack_fp8x4_pk_f32(packed, is_bf8=False), op, width=width)
+#
+#
+# def warp_reduce_e5m2x4(
+#     packed: Int32 | Uint32,
+#     op: ReductionOp,
+#     *,
+#     width: int | None = None,
+# ) -> Float32:
+#     """ROCDL override for ``warp_reduce_e5m2x4`` via ``cvt_pk_f32_bf8``."""
+#     if not _has_ocp_fp8_pk_unpack():
+#         from ..reduce import warp_reduce_e5m2x4 as _portable_reduce_e5m2x4
+#
+#         return _portable_reduce_e5m2x4(packed, op, width=width)
+#     return warp_reduce(_unpack_fp8x4_pk_f32(packed, is_bf8=True), op, width=width)
+#
+#
+# def warp_argmax_e4m3x4(
+#     packed: Int32 | Uint32,
+#     *,
+#     width: int | None = None,
+# ) -> tuple[Float32, Int32]:
+#     """ROCDL override for ``warp_argmax_e4m3x4`` via ``cvt_pk_f32_fp8`` + ``ballot``."""
+#     if not _has_ocp_fp8_pk_unpack():
+#         from ..reduce import warp_argmax_e4m3x4 as _portable_argmax_e4m3x4
+#
+#         return _portable_argmax_e4m3x4(packed, width=width)
+#     return warp_argmax(_unpack_fp8x4_pk_f32(packed, is_bf8=False), width=width)
+#
+#
+# def warp_argmin_e4m3x4(
+#     packed: Int32 | Uint32,
+#     *,
+#     width: int | None = None,
+# ) -> tuple[Float32, Int32]:
+#     """ROCDL override for ``warp_argmin_e4m3x4`` via ``cvt_pk_f32_fp8`` + ``ballot``."""
+#     if not _has_ocp_fp8_pk_unpack():
+#         from ..reduce import warp_argmin_e4m3x4 as _portable_argmin_e4m3x4
+#
+#         return _portable_argmin_e4m3x4(packed, width=width)
+#     return warp_argmin(_unpack_fp8x4_pk_f32(packed, is_bf8=False), width=width)
 
 
 # -- segmented reduce ------------------------------------------------------
@@ -442,6 +620,8 @@ def warp_tail_segmented_sum(value, tail_flag: int | Integer, *, width: int | Non
 
 # The contracts are the portable ones, and so is their documentation.
 for _name, _portable in (
+    ("warp_argmax", _portable_warp_argmax),
+    ("warp_argmin", _portable_warp_argmin),
     ("warp_head_segmented_reduce", _portable_head_segmented_reduce),
     ("warp_tail_segmented_reduce", _portable_tail_segmented_reduce),
 ):

@@ -18,10 +18,13 @@ from .reduce_batched import WarpReduceBatched as _WarpReduceBatched
 from .scan import *
 from .scan import WarpScan as _WarpScan
 from .store import *
+from .vote import *
+from .vote import WarpVote as _WarpVote
 
 __all__ = [
     "WarpReduce",
     "WarpScan",
+    "WarpVote",
     "WarpReduceBatched",
     "WarpExchange",
     "WarpLoad",
@@ -47,6 +50,13 @@ __all__ = [
     "warp_sum",
     "warp_max",
     "warp_min",
+    "warp_argmax",
+    "warp_argmin",
+    # FIXME(ROCm/FlyDSL#1376): Disabled until llvm/llvm-project#231721 lands; see reduce.py / rocdl/reduce.py.
+    # "warp_reduce_e4m3x4",
+    # "warp_reduce_e5m2x4",
+    # "warp_argmax_e4m3x4",
+    # "warp_argmin_e4m3x4",
     "warp_reduce_batched",
     "warp_inclusive_scan",
     "warp_exclusive_scan",
@@ -54,6 +64,11 @@ __all__ = [
     "warp_exclusive_sum",
     "warp_scan",
     "warp_scan_with_aggregate",
+    "warp_any",
+    "warp_all",
+    "warp_ballot",
+    "warp_count",
+    "warp_ballot_rank",
 ]
 
 _dispatch = Dispatcher(__name__, targets={"rocm": "rocdl"})
@@ -73,6 +88,12 @@ class WarpReduce(_WarpReduce):
 
 class WarpScan(_WarpScan):
     __doc__ = _WarpScan.__doc__
+
+    _dispatcher = _dispatch
+
+
+class WarpVote(_WarpVote):
+    __doc__ = _WarpVote.__doc__
 
     _dispatcher = _dispatch
 
