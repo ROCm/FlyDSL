@@ -207,15 +207,23 @@ def _accesses(func):
 def _regions(func):
     from flydsl._mlir import ir
 
-    locations = {}
+    regions = {}
+    counts = Counter()
 
     def visit(op):
-        if op.name == "rocdl.fly.region.begin":
-            locations[op.attributes["id"].value] = _loc_src(str(op.location))
+        if op.name != "rocdl.fly.region.begin":
+            return ir.WalkResult.ADVANCE
+        name = None
+        if "fly.region_name" in op.attributes:
+            name = ir.StringAttr(op.attributes["fly.region_name"]).value
+            counts[name] += 1
+            if counts[name] > 1:
+                name = f"{name}.{counts[name]}"
+        regions[op.attributes["id"].value] = (name, _loc_src(str(op.location)))
         return ir.WalkResult.ADVANCE
 
     func.operation.walk(visit)
-    return locations
+    return regions
 
 
 def _unroll_hint(op, name):
@@ -275,10 +283,12 @@ def _check_kernel(report, declared, original, entering, written, handed, lds):
     parts = rr.region_parts(report)
     if not report.get("tagged") or "accesses" not in report:
         _record_violation(report, "complete", "missing instruction tags or access counts")
-    for rid, location in declared.items():
+    for rid, (name, location) in declared.items():
         if rid not in parts:
             _record_violation(report, "complete", f"missing region #{rid} at {location}")
         for entry in parts.get(rid, []):
+            if name:
+                entry["name"] = name
             if location:
                 entry["src"] = location
             if entry.get("mode") != "manual" or entry.get("order", {}).get("result") not in ("ok", "violated"):

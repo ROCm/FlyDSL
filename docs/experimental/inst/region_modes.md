@@ -5,25 +5,55 @@ orphan: true
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright (c) 2026 FlyDSL Project Contributors -->
 
-# Manual AMDGPU scheduling and offline checks
+# AMDGPU scheduling and offline checks
 
-Use an ordinary kernel for compiler scheduling. To request a particular issue order for a hot loop,
-wrap its body in the existing `ScheduleRegion(force=True)` context. Keep the context out of the
-baseline kernel.
+Choose a mode for each block of a kernel. Regions cannot nest.
+
+| Mode | Scheduling |
+| --- | --- |
+| `auto` (default) | Leave the block to the compiler without markers or scheduling barriers. |
+| `group` | Use group barriers for instruction wrappers. Other operations of the same class can take a group's slot. |
+| `manual` | Request written order within each basic block using the LLVM region extension. |
+
+To migrate existing code, use `mode="group"` for the former default and `mode="manual"` for
+`force=True` in GPU kernels. The `force` argument and statement barrier fallback have been removed.
+Manual mode requires matching LLVM and FlyDSL bindings built with the
+[region extensions](../../../thirdparty/llvm-build-info.json). Explicit wave priority settings
+still apply in all modes.
+`priority` and `max_priority` are keyword-only arguments.
 
 ```python
 from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna4
 
-with ScheduleRegion(force=True):
+with ScheduleRegion(name="hot", mode="manual"):
     a = cdna4.BUFFER_LOAD_DWORDX4(src_a, offset, dtype=fx.Vector[fx.BFloat16, 8])
     b = cdna4.BUFFER_LOAD_DWORDX4(src_b, offset, dtype=fx.Vector[fx.BFloat16, 8])
     acc = cdna4.V_MFMA_F32_16X16X32_BF16(a, b, acc)
 ```
 
-The two LLVM extensions in [llvm-build-info.json](../../../thirdparty/llvm-build-info.json) enable this
-path. Build LLVM and the FlyDSL bindings together. On builds without the extensions the existing
-statement-barrier implementation of `force=True` remains available. It cannot produce region reports.
-`ScheduleRegion()` still requests instruction-class grouping. Neither form supports nesting.
+## Group mode
+
+- Register spills can introduce scratch memory instructions that occupy scheduling group slots.
+- Explicit VALU instructions are constrained only in straight-line segments that also contain
+  an ordered instruction. Their order relative to each other is unspecified.
+- Buffer resources and `soffset` must be wave-uniform.
+
+## Compare modes without editing a kernel
+
+Set `FLYDSL_REGION_MODE` before compiling. Each trace reads it once at the start.
+A matching name wins over `*`, which wins over the source mode. Only explicit regions
+are affected. Compiled callables keep their original code.
+
+```sh
+FLYDSL_REGION_MODE='*=auto' python3 examples/experimental/inst/02-gemm_hot_loop.py
+FLYDSL_REGION_MODE='*=auto,hot=manual' python3 examples/experimental/inst/02-gemm_hot_loop.py
+```
+
+Names start with a letter or underscore and may also contain digits and hyphens.
+Names are case-sensitive. Unmatched names in `FLYDSL_REGION_MODE` are ignored.
+A name selects every occurrence. The offline report labels repeated manual regions
+`hot`, `hot.2`, etc. Unnamed regions still have numeric IDs. Use `group` only with
+compatible instruction wrappers, including when selecting it through an override.
 
 ## Compile and check separately
 
@@ -59,9 +89,10 @@ failure or unreadable input, and 2 for command-line usage errors.
 
 ## Compare scheduling choices
 
-The tool identifies a region by kernel symbol, numeric ID and source location. A helper called
-twice in one kernel receives a different ID for each invocation. IDs follow tracing order and
-may change after editing the kernel.
+The report shows the numeric ID alongside the optional name, e.g. `region #1 "hot"`.
+Use the ID from the current dump with `--auto-region`. IDs follow the order of manual regions
+in each kernel. A helper called twice receives a different ID for each invocation. Changing
+the mode of an earlier region can also change later IDs.
 
 ```sh
 python3 tools/region_check.py "$dump/gemm_kernel_0" \
@@ -71,9 +102,9 @@ python3 tools/region_check.py "$dump/gemm_kernel_0" \
 This also emits a comparison assembly from a copy of the final MLIR with region 1's markers
 removed. Repeat `--auto-region` for several IDs or omit it to remove all pairs. IDs apply to
 each kernel in the dump. This comparison isolates backend scheduling and retains the original
-MLIR optimizations. For an end-to-end baseline, compile the source without a scheduling context.
+MLIR optimizations. For an end-to-end baseline, recompile with `FLYDSL_REGION_MODE='*=auto'`.
 The [written order example](../../../examples/experimental/inst/01-written_order.py)
-builds that baseline and two manual variants.
+compares auto, group and two manual variants.
 
 ## Read the report
 

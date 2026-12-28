@@ -359,6 +359,7 @@ class Autotuner:
         # cheap. (_toolchain/_device fingerprints are functions, not frozen at
         # construction — otherwise the device axis would go stale.)
         key_vals.append(("_env_", _env_fingerprint()))
+        key_vals.append(("_region_mode_", env.region.mode))
         key_vals.append(("_toolchain_", _toolchain_fingerprint()))
         key_vals.append(("_device_", _device_fingerprint()))
         if self.artifact_name is not None and _artifacts_enabled():

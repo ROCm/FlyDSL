@@ -289,6 +289,12 @@ class DebugEnvManager(EnvManager):
     )
 
 
+class RegionEnvManager(EnvManager):
+    env_prefix = "REGION"
+
+    mode = OptStr("", description="ScheduleRegion overrides by name, e.g. *=auto,hot=manual")
+
+
 class RuntimeEnvManager(EnvManager):
     """Runtime options (``FLYDSL_RUNTIME_*`` environment variables)."""
 
@@ -328,6 +334,7 @@ autotune = AutotuneEnvManager()
 compile = CompileEnvManager()
 debug = DebugEnvManager()
 ktrace = KtraceEnvManager()
+region = RegionEnvManager()
 runtime = RuntimeEnvManager()
 
 __all__ = [
@@ -335,5 +342,6 @@ __all__ = [
     "compile",
     "debug",
     "ktrace",
+    "region",
     "runtime",
 ]

@@ -13,9 +13,9 @@ ROCDL only. Reached as ``fx.rocdl.experimental.inst.cdna3`` (gfx942) and ``fx.ro
     v = cdna3.BUFFER_LOAD_DWORDX4(rsrc, voffset, soffset, dtype=fx.Vector[fx.BFloat16, 8], aux="nt")
     cdna3.BUFFER_LOAD_DWORDX4(rsrc, voffset, out=frag)  # loaded as frag's element type, stored to the fragment
 
-``ScheduleRegion()`` keeps the instructions called in a block in the order they are written::
+``ScheduleRegion(mode="group")`` keeps the instructions called in a block in the order they are written::
 
-    with fx.rocdl.experimental.inst.ScheduleRegion():
+    with fx.rocdl.experimental.inst.ScheduleRegion(mode="group"):
         x = cdna3.BUFFER_LOAD_DWORDX4(rsrc, voffset)
         acc = cdna3.V_MFMA_F32_32X32X8_BF16(a, b, acc)  # stays after the load in the ISA
 """

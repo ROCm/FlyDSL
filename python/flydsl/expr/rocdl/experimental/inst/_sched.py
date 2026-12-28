@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""``ScheduleRegion``: issue the ordered instruction wrappers called in a block in the order they are written, and keep
-the explicit VALU wrappers between the ordered instructions they are written between.
+"""Scheduling modes for experimental AMDGPU instructions.
 
-Built on the AMDGPU backend's ``sched_barrier`` and ``sched_group_barrier`` (``AMDGPUIGroupLP.cpp``). The region is
-opened and closed by ``sched_barrier(0)``, which ends the backend's scheduling region, so the region is scheduled on its
-own.
-
+Group mode uses AMDGPU scheduling barriers to constrain instruction classes.
 An instruction of an exclusive class (``sched`` names it: MFMA, VMEM, DS, LDS DMA) is followed by
 ``sched_group_barrier(<its class>, 1, 0)``. A scheduling region forms one pipeline of these groups in barrier order; the
 solver walks the instructions in their incoming order and gives each the earliest group with room that it matches,
@@ -32,15 +28,6 @@ does not move loads across them, out of a loop or into another piece. A group ta
 the region must not hold other instructions of the same classes (``fx.copy``, ``fx.gemm``, LDS loads); see
 :class:`ScheduleRegion`.
 
-With the region extension, ``force=True`` marks straight-line instruction order in a GPU kernel.
-The optional diagnostic tool reads the markers from an IR dump. On builds without the extension,
-``force`` replaces the groups and walls with a ``sched_barrier(0)`` between the statements of the block. While the block
-is traced, the MLIR Python bindings set the location of every op they build to the Python call stack
-(``ir.loc_tracebacks``; FlyDSL's own files are left out of it). On exit, each op belongs to the statement of the block
-that its innermost frame in the block's lines executes, and a ``sched_barrier(0)`` goes before the first op of each
-statement, in every block of the region. An op without such a frame, one built in C++, stays with the statement before
-it.
-
 ``priority`` puts ``s_setprio`` at the region's edges. LLVM ends a scheduling region at ``s_setprio`` as at
 ``sched_barrier(0)`` (``SIInstrInfo::isSchedulingBoundary``), so the prioritized span is exactly the region. The
 instruction takes only an immediate, so a run-time priority ``p`` is read from the first active lane and raises the
@@ -51,18 +38,14 @@ one-sided ``if`` keep the control flow as written; ``==`` tests fold into a ``sw
 or an if-else flow blocks several times longer.
 """
 
-import ast
-import linecache
-import sys
-from contextlib import ExitStack
+import re
 from contextvars import ContextVar
-from threading import Lock
 
 from ....._mlir import ir
-from ....._mlir._mlir_libs._mlir import globals as _mlir_globals
 from ....._mlir.dialects import _rocdl_ops_gen as _rocdl
 from ....._mlir.dialects import scf
-from ....meta import _FLYDSL_PKG_ROOT, capture_user_location
+from .....utils import env
+from ....meta import capture_user_location
 from ....numeric import Int32
 from ....typing import as_ir_value
 
@@ -71,6 +54,9 @@ _GROUP_ID = 0
 _GROUP_BARRIER = "rocdl.sched.group.barrier"
 _BARRIER = "rocdl.sched.barrier"
 
+_MODES = ("auto", "group", "manual")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+
 _open = ContextVar("open_schedule_region", default=None)
 
 
@@ -78,28 +64,45 @@ def _mask(names):
     return ir.Attribute.parse(f"#rocdl.sched_group_mask<{names}>")
 
 
+def _resolve_mode(name, mode):
+    """Use the trace snapshot, or the live setting for standalone IR construction."""
+    from .....compiler.kernel_function import CompilationContext
+
+    ctx = CompilationContext.get_current()
+    spec = ctx.region_mode_spec if ctx is not None else env.region.mode
+    if not spec:
+        return mode
+    overrides = {}
+    for item in spec.split(","):
+        key, _, value = item.partition("=")
+        key, value = key.strip(), value.strip()
+        if (key != "*" and not _NAME.fullmatch(key)) or value not in _MODES or key in overrides:
+            raise ValueError(f"Invalid or duplicate FLYDSL_REGION_MODE entry {item!r}, expected e.g. *=auto,hot=manual")
+        overrides[key] = value
+    return overrides.get(name, overrides.get("*", mode))
+
+
 class ScheduleRegion:
-    """Issue the ordered instructions called in the ``with`` block in the order they are written.
+    """Choose instruction scheduling for a block of kernel code.
 
-    Every instruction wrapper of an exclusive scheduling class (``V_MFMA_*``, ``BUFFER_LOAD_*``, ``DS_READ_*``, ...)
-    called in the block appears in the final ISA in call order. The explicit VALU wrappers (``V_CVT_*``, ``V_DOT*``,
-    ``V_MED3_*``, ...) called between two of them stay between them, in any order among themselves. The rest of the
-    block (address arithmetic and other VALU code, register moves, scalar loads, the ``s_waitcnt`` the backend inserts)
-    is scheduled freely, except that VALU code cannot enter or cross a stretch of explicit VALUs; all of it stays
-    inside the region: nothing moves into or out of it. ::
+    - ``auto`` (default) leaves scheduling to the compiler.
+    - ``group`` orders instruction wrappers by class using scheduling barriers.
+    - ``manual`` uses the LLVM region extension to request written order for
+      memory, matrix and synchronization instructions within each basic block.
+      Check an IR dump with ``tools/region_check.py`` to verify the result.
 
-        with ScheduleRegion():
+    An optional ``name`` selects a per-region override in ``FLYDSL_REGION_MODE``.
+    A named override takes precedence over ``*`` and the source mode.
+    Regions cannot nest. Explicit wave priority applies independently of the mode.
+    In group mode, avoid other operations of the same classes (including
+    ``fx.copy``, ``fx.gemm`` and LDS loads) as they can occupy a group's slot. ::
+
+        with ScheduleRegion(mode="group"):
             x0 = cdna3.BUFFER_LOAD_DWORDX4(rsrc, off)
             x1 = cdna3.BUFFER_LOAD_DWORDX4(rsrc, off + 1024)
             c = cdna3.V_MFMA_F32_16X16X16_F16(a(x0), b(x0), c)  # issued before the third load
             h = cdna3.V_CVT_PKRTZ_F16_F32(p, q)  # between the MFMA and the third load
             x2 = cdna3.BUFFER_LOAD_DWORDX4(rsrc, off + 2048)
-
-    Run-time control flow (``if`` / ``for`` / ``while``) may appear in the block. It splits the block into
-    straight-line pieces, one per basic block: the code before it, each branch or loop body, the code after it. The
-    order holds within each piece, and the pieces run as the control flow says; in the ISA text they appear in the
-    block layout LLVM chooses. A loop is unrolled or not as anywhere else: by LLVM's own choice, or as ``unroll=N`` /
-    ``unroll_full=True`` / ``unroll=1`` asks. Every copy of an unrolled body keeps the order, so the body repeats.
 
     ``priority`` (uniform ``i32``, 0 lowest to 3 highest) runs the block at that wave priority: the region opens with
     ``s_setprio priority`` and closes with ``s_setprio 0``, the priority kernel waves start at. A run-time value, such
@@ -110,52 +113,22 @@ class ScheduleRegion:
         wave = fx.Int32(fx.thread_idx.x) // 64
         with ScheduleRegion(priority=1 - wave % 2, max_priority=1):  # even waves at priority 1, odd waves at 0
             ...
-
-    In kernels built with the LLVM region extension, ``force=True`` requests written order for memory
-    accesses, matrix operations, waits and barriers within each basic block. The compiler can still
-    optimize arithmetic and insert waits. Use ``tools/region_check.py`` on an IR dump to check the result.
-
-    Without the extension, ``force=True`` orders statements: the code of a statement is issued after that of the
-    statements written before it and before that of the statements after it, everything included (DSL arithmetic,
-    copies, scalar loads, ``fx.copy`` / ``fx.gemm``). Within a statement the backend orders freely, so instruction
-    wrappers called in one statement keep no order among themselves. A statement is one however much it does: a call
-    to a helper defined outside the block, or a call written over several lines, is one statement; statements on one
-    line are one. Each iteration of a Python loop runs its body statements in order. The ops built in the block get a
-    location from the Python call stack, FlyDSL's own files left out. ::
-
-        with ScheduleRegion(force=True):
-            acc = cdna3.V_MFMA_F32_16X16X16_F16(a, b, acc)
-            b = dequant(w, scale)  # all of dequant's code after the MFMA and before the load, in any order
-            x = cdna3.BUFFER_LOAD_DWORDX4(rsrc, off)
-
-    Requirements, checked where possible:
-
-    - No ``sched_barrier`` / ``sched_group_barrier`` / ``iglp_opt`` of your own in the block; regions do not nest.
-
-    Not checked: without ``force``, the block must not issue other instructions of the classes it orders (MFMA, VMEM,
-    DS, LDS DMA), such as ``fx.copy`` / ``fx.gemm`` or a load from an LDS tensor; one of those can take an
-    instruction's place in the order. Register spills (scratch VMEM) can do the same. Explicit VALUs are held in place
-    only in a piece that also holds an ordered instruction: without one, LLVM's load clustering runs there too, and its
-    edges can override the walls. In either case, an explicit VALU wrapper may compile to no instruction or to another
-    one when its operands allow (a uniform ``V_READFIRSTLANE_B32``, a ``V_MED3_F32`` with constant bounds). Buffer
-    resources and ``soffset`` must be wave-uniform: otherwise the backend wraps the instruction in a loop of its own.
-    Branch conditions that are wave-uniform give scalar branches (``s_cbranch_scc*``); others give EXEC-mask code
-    around the branch.
     """
 
-    def __init__(self, priority=None, max_priority=3, force=False):
+    def __init__(self, *, mode="auto", name=None, priority=None, max_priority=3):
+        if name is not None and (not isinstance(name, str) or not _NAME.fullmatch(name)):
+            raise ValueError(f"ScheduleRegion: invalid name {name!r}, expected {_NAME.pattern}")
+        if mode not in _MODES:
+            raise ValueError(f"ScheduleRegion: expected mode auto, group or manual, got {mode!r}")
+        self.name = name
+        self.mode = mode
         self.priority = priority
         self.max_priority = max_priority
-        self.force = force
 
     def __enter__(self):
         if _open.get() is not None:
             raise RuntimeError("ScheduleRegion: regions do not nest")
-        region_id = _next_region_id() if self.force and hasattr(_rocdl, "fly_region_begin") else None
-        if self.force and region_id is None:
-            region = _StatementRegion(self, sys._getframe(1))
-        else:
-            region = _ActiveRegion(self, region_id)
+        region = _ActiveRegion(self, _resolve_mode(self.name, self.mode))
         region.token = _open.set(region)
         return self
 
@@ -167,11 +140,13 @@ class ScheduleRegion:
 
 def _next_region_id():
     """Number marked regions within the current kernel, including calls through helpers."""
+    if not hasattr(_rocdl, "fly_region_begin") or not hasattr(_rocdl, "fly_region_end"):
+        raise RuntimeError("ScheduleRegion: manual mode requires the LLVM region extension")
     op = ir.InsertionPoint.current.block.owner.operation
     while op is not None and op.name != "gpu.func":
         op = op.parent
     if op is None:
-        return None
+        raise RuntimeError("ScheduleRegion: manual mode requires a GPU kernel")
     key = "fly.region_count"
     number = 1 + (op.attributes[key].value if key in op.attributes else 0)
     op.attributes[key] = ir.IntegerAttr.get(Int32.ir_type, number)
@@ -181,18 +156,22 @@ def _next_region_id():
 class _ActiveRegion:
     """Per-entry state, even when concurrent traces reuse a ScheduleRegion."""
 
-    def __init__(self, config, region_id=None):
-        self._region_id = region_id
-        self.force = config.force
+    def __init__(self, config, mode):
+        self.mode = mode
+        self._region_id = _next_region_id() if mode == "manual" else None
         self.priority = config.priority
         self._block = ir.InsertionPoint.current.block
         if self.priority is not None:
             _set_priority(self.priority, config.max_priority)
+        if mode == "auto":
+            return
         self._entry = (
-            _rocdl.fly_region_begin(region_id, 1, loc=capture_user_location())
-            if region_id is not None
+            _rocdl.fly_region_begin(self._region_id, 1, loc=capture_user_location())
+            if self._region_id is not None
             else _rocdl.SchedBarrier(_mask("none"))
         )
+        if mode == "manual" and config.name is not None:
+            self._entry.operation.attributes["fly.region_name"] = ir.StringAttr.get(config.name)
         self._emitted = {_GROUP_BARRIER: 0, _BARRIER: 0}  # barriers the region has in the block
         self._span = None  # (block, closing wall or None) of the open span of explicit VALUs
 
@@ -201,14 +180,14 @@ class _ActiveRegion:
             if exc_type is not None:
                 return
             raise RuntimeError("ScheduleRegion: the block ends in another block than it started")
-        end = (
-            _rocdl.fly_region_end(self._region_id)
-            if self._region_id is not None
-            else _rocdl.SchedBarrier(_mask("none"))
-        )
+        end = None
+        if self.mode == "manual":
+            end = _rocdl.fly_region_end(self._region_id)
+        elif self.mode == "group":
+            end = _rocdl.SchedBarrier(_mask("none"))
         if self.priority is not None:
             _rocdl.s_setprio(0)
-        if exc_type is None:
+        if end is not None and exc_type is None:
             ops = [op.operation for op in self._block.operations]
             self._finish(ops[ops.index(self._entry.operation) + 1 : ops.index(end.operation)])
 
@@ -224,96 +203,6 @@ class _ActiveRegion:
         """``sched_barrier(salu)``: only SALU crosses it."""
         self._emitted[_BARRIER] += 1
         return _rocdl.SchedBarrier(_mask("salu"))
-
-
-# Frames of user code kept in a traceback location; the block's frame lies within the innermost few.
-_TRACEBACK_DEPTH = 64
-
-
-class _SharedTracebacks:
-    """MLIR traceback settings are process-wide. Overlapping regions can exit in either order."""
-
-    def __init__(self):
-        self._lock = Lock()
-        self._users = 0
-        self._stack = ExitStack()
-
-    def acquire(self):
-        with self._lock:
-            if self._users == 0:
-                _mlir_globals.register_traceback_file_exclusion(_FLYDSL_PKG_ROOT)
-                self._stack.enter_context(
-                    ir.loc_tracebacks(max_depth=_TRACEBACK_DEPTH, on_explicit_actn=ir.OnExplicitAction.USE_TRACEBACK)
-                )
-            self._users += 1
-
-    def release(self):
-        with self._lock:
-            self._users -= 1
-            if self._users == 0:
-                self._stack.close()
-
-
-class _StatementRegion(_ActiveRegion):
-    """Order source statements using the locations captured during this entry."""
-
-    _tracebacks = _SharedTracebacks()
-
-    def __init__(self, config, frame):
-        self._file, self._statements = _statements(frame)
-        super().__init__(config)
-        self._tracebacks.acquire()
-
-    def close(self, exc_type):
-        self._tracebacks.release()
-        super().close(exc_type)
-
-    def _finish(self, ops):
-        super()._finish(ops)
-        self._split(ops)
-
-    def _statement(self, loc):
-        """The statement of the block that the innermost frame of ``loc`` in the block's lines executes, or None."""
-        if isinstance(loc, ir.CallSiteLoc):
-            return self._statement(loc.callee) or self._statement(loc.caller)
-        if isinstance(loc, ir.NameLoc):
-            return self._statement(loc.child_loc)
-        if isinstance(loc, ir.FileLineColLoc) and loc.filename == self._file:
-            return self._statements.get(loc.start_line)
-        return None
-
-    def _split(self, ops):
-        """A ``sched_barrier(0)`` before the first op of each statement in ``ops``, and in the blocks nested in them."""
-        current = None
-        for op in ops:
-            statement = self._statement(op.location)
-            if statement is not None and statement != current:
-                if current is not None:
-                    with ir.InsertionPoint(op):
-                        _rocdl.SchedBarrier(_mask("none"))
-                current = statement
-            for region in op.regions:
-                for block in region.blocks:
-                    self._split([inner.operation for inner in block.operations])
-
-
-def _statements(frame):
-    """The file of ``frame``, and {line: the innermost statement on it, as its line range} for the body of the ``with``
-    statement ``frame`` is entering."""
-    file, line = frame.f_code.co_filename, frame.f_lineno
-    tree = ast.parse("".join(linecache.getlines(file)))
-    heads = [n for n in ast.walk(tree) if isinstance(n, ast.With) and n.lineno <= line < n.body[0].lineno]
-    if not heads:
-        raise RuntimeError("ScheduleRegion(force=True): enter it with a with statement")
-    body = max(heads, key=lambda n: n.lineno).body
-    statements = sorted(
-        (n for s in body for n in ast.walk(s) if isinstance(n, ast.stmt)), key=lambda n: (n.lineno, -n.end_lineno)
-    )
-    lines = {}
-    for s in statements:  # an inner statement comes after the one holding it, and overrides its lines
-        for k in range(s.lineno, s.end_lineno + 1):
-            lines[k] = (s.lineno, s.end_lineno)
-    return file, lines
 
 
 def _set_priority(priority, max_priority):
@@ -347,7 +236,7 @@ def check(instr):
     """Before ``instr`` is built in the open region (if any): an ordered instruction ends the span of explicit VALUs,
     and the first explicit VALU after it opens one with a wall."""
     region = _open.get()
-    if region is None or region.force or instr.sched is None:
+    if region is None or region.mode != "group" or instr.sched is None:
         return
     if instr.sched != "valu":
         region._span = None
@@ -362,7 +251,7 @@ def order(instr):
     """After ``instr`` is built in the open region (if any): a group barrier after an ordered instruction; after an
     explicit VALU, the wall that closes its span, in place of the previous one."""
     region = _open.get()
-    if region is None or region.force or instr.sched is None:
+    if region is None or region.mode != "group" or instr.sched is None:
         return
     if instr.sched != "valu":
         _rocdl.SchedGroupBarrier(_mask(instr.sched), 1, _GROUP_ID)

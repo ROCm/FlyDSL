@@ -6,7 +6,6 @@
 import json
 import re
 import runpy
-from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -26,6 +25,7 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def _dump(monkeypatch, tmp_path):
+    monkeypatch.delenv("FLYDSL_REGION_MODE", raising=False)
     monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx942")
     monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
     monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
@@ -57,7 +57,7 @@ def _two_reads():
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with ScheduleRegion(force=True):
+        with ScheduleRegion(mode="manual"):
             a, b = A[tid], A[tid + 64]
             fx.rocdl.s_waitcnt(vmcnt=0)
             fx.rocdl.s_waitcnt(lgkmcnt=0)
@@ -72,7 +72,7 @@ def test_check_only_on_request(tmp_path):
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
         buf = fx.rocdl.make_buffer_ptr(A)
-        with ScheduleRegion(force=True):
+        with ScheduleRegion(mode="manual"):
             x = fx.rocdl.s_buffer_load(buf, 0)
             y = fx.rocdl.s_buffer_load(buf, 0)
             C[tid] = x + tid
@@ -106,7 +106,7 @@ def test_unscoped_lds_load_is_reported_offline(monkeypatch, tmp_path):
         # Integer address arithmetic removes the alias scope of the first LDS variable.
         addr = fx.Int64(fx.Int32(fx.ptrtoint(a)) + 16)
         ptr = fx.inttoptr(fx.PointerType.get(fx.Int8.ir_type, fx.AddressSpace.Shared, 16), addr)
-        with ScheduleRegion(force=True):
+        with ScheduleRegion(mode="manual"):
             fx.rocdl.raw_ptr_buffer_load_lds(fx.rocdl.cdna3.make_buffer_rsrc(A), ptr.llvm_ptr, 4, tid * 4, 0, 0, 0)
             fx.gpu.barrier()
             C[tid] = a[tid + 4] + b[(tid + 1) % 64]
@@ -191,6 +191,7 @@ def test_gfx950_gemm_hot_loop(monkeypatch, tmp_path):
     assert report["status"] == "ok", report["violations"]
     assert auto.read_text().count("v_mfma_f32_16x16x16_f16") == 256
     hot, tail = report["regions"]
+    assert (hot["name"], tail["name"]) == ("hot", "tail")
     _check_listing(hot, True, example)
     _check_listing(tail, False, example)
 
@@ -202,7 +203,7 @@ def test_gfx1250_lane_branch_in_manual_region(monkeypatch, tmp_path):
     @flyc.kernel
     def kernel(A: fx.Pointer, C: fx.Pointer):
         tid = fx.thread_idx.x
-        with ScheduleRegion(force=True):
+        with ScheduleRegion(mode="manual"):
             value = A[tid]
             if tid < 16:
                 C[tid] = value + 1
@@ -252,7 +253,7 @@ def _gfx1250_gemm(mode):
         mma = fx.make_mma_atom(fx.rocdl.WMMA(16, 16, 32, fx.BFloat16, fx.Float32))
         acc = fx.make_rmem_tensor(8, fx.Float32)
         acc.store(fx.full(8, 0.0, fx.Float32))
-        with ScheduleRegion(force=True) if mode == "manual" else nullcontext():
+        with ScheduleRegion(mode=mode):
             for step in fx.range_constexpr(2):
                 lhs = fragment(sa, step * 32)
                 rhs = fragment(sb, step * 32)

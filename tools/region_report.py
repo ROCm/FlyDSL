@@ -202,7 +202,8 @@ def _label(region: dict) -> str:
     # The part numbers come from the compiled blocks; the line of the with is what a reader can find in the source.
     place = f" ({region['src']})" if region.get("src") else ""
     if region.get("name"):
-        return f'region "{region["name"]}"{place}{part}'
+        number = f" #{region['id']}" if region.get("id") is not None else ""
+        return f'region{number} "{region["name"]}"{place}{part}'
     if region.get("id") is not None:
         return f"region #{region['id']}{place}{part}"
     return f"block {region.get('block', '?')}"
