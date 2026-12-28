@@ -304,6 +304,13 @@ class RuntimeEnvManager(EnvManager):
         False,
         description=("Skip JIT compilation; only load AOT cache. " "Raise RuntimeError on cache miss."),
     )
+    line_buffered_stdout = OptBool(
+        False,
+        description=(
+            "Line-buffer the process's C stdout stream when the JIT runtime is first loaded, so device "
+            "fx.printf output shows up promptly when stdout is a pipe or a file (Jupyter, redirected logs)"
+        ),
+    )
 
 
 class KtraceEnvManager(EnvManager):
