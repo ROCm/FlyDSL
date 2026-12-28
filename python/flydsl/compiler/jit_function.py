@@ -984,6 +984,7 @@ class JitFunction:
         self._has_self_param = False  # lazy: set in _ensure_sig
         self._backend_target = None  # refreshed for each compilation request
         self._mem_cache = {}
+        self._l1_mem_cache = {}
         self._last_compiled = None  # (cache_key, CompiledArtifact) for compile()
 
     def __get__(self, obj, objtype=None):
@@ -1201,80 +1202,147 @@ class JitFunction:
             return True
 
         tracing = effective_hints.get("ktrace", env.ktrace.enable)
-        names_lock = name_assignment_lock() if tracing else nullcontext()
-        with names_lock, _create_mlir_context() as ctx, CompilationContext.compile_hints(effective_hints):
-            # Every ordinary JIT/compile request traces before ANY artifact hit.
-            # Only an explicit CompiledFunction skips tracing on invocation.
-            traced = self._trace(ctx, sig, bound, bound_self, execute=execute)
-            asm, config = MlirCompiler.prepare(
-                traced.module,
-                backend=backend,
-                compile_hints=effective_hints,
-                link_libs=traced.link_libs,
+        dumping = env.debug.dump_ir or env.debug.dump_asm
+        use_pretrace_l1 = (
+            self.cache_manager is not None
+            and env.runtime.enable_cache
+            and env.runtime.pretrace_cache
+            and not dumping
+        )
+        l1_key = None
+        pkg_root = None
+        compiled_func = None
+        cache_key = None
+
+        if use_pretrace_l1:
+            from ._pretrace_cache import (
+                TraceDepRecorder,
+                compute_pretrace_l1_key,
+                read_l1_index,
+                write_l1_index,
             )
-            cache_key = _artifact_cache_key(
-                asm,
-                config,
+
+            pipeline_cfg = _pipeline_fragments_for_mode(backend, compile_hints=effective_hints)
+            l1_key, pkg_root = compute_pretrace_l1_key(
+                self,
+                bound_self,
+                bound,
+                effective_hints,
                 backend,
-                link_libs=traced.link_libs,
-                post_load_processors=traced.post_load_processors,
+                pipeline_cfg,
+                _flydsl_key(),
+                _cache_invalidating_env_values(backend.target),
+                env.debug.enable_debug_info,
+                bool(tracing),
             )
-            # Artifacts with post-load callbacks are process-local. The key also distinguishes
-            # the callbacks so each initialization owns its loaded module.
-            dumping = env.debug.dump_ir or env.debug.dump_asm
-            manager = None if traced.post_load_processors or dumping else self.cache_manager
-            compiled_func = self._mem_cache.get(cache_key)
-            disk_key = None if manager is None else _disk_cache_key(cache_key)
-            if compiled_func is None and manager is not None:
-                compiled_func = manager.get(disk_key)
-            if compiled_func is not None and not accept_cached(compiled_func):
-                compiled_func = None
+            if l1_key is not None:
+                mem_hit = self._l1_mem_cache.get(l1_key)
+                if mem_hit is not None and accept_cached(mem_hit[1]):
+                    cache_key, compiled_func = mem_hit
+                    self._last_compiled = mem_hit
+                else:
+                    names_lock_l1 = name_assignment_lock() if tracing else nullcontext()
+                    with names_lock_l1:
+                        idx_hit = read_l1_index(self.cache_manager.cache_dir, l1_key)
+                        if idx_hit is not None:
+                            cand_ck, cand_dk = idx_hit
+                            cand_fn = self.cache_manager.get(cand_dk)
+                            if cand_fn is not None and accept_cached(cand_fn):
+                                cache_key = cand_ck
+                                compiled_func = cand_fn
+                                self._mem_cache[cache_key] = compiled_func
+                                self._l1_mem_cache[l1_key] = (cache_key, compiled_func)
+                                self._last_compiled = (cache_key, compiled_func)
 
-            if compiled_func is None:
-                if env.runtime.run_only:
-                    reason = (
-                        "it has post-load initializers, which are never cached on disk"
-                        if traced.post_load_processors
-                        else f"no artifact {disk_key} in {manager.cache_dir}"
-                    )
-                    raise RuntimeError(
-                        f"FLYDSL_RUNTIME_RUN_ONLY=1 but no usable AOT cache for {self.func.__name__}: {reason}. "
-                        "Run-only traces current Python code but never lowers or generates binaries."
-                    )
-                lock = (
-                    manager.compile_lock(disk_key, accept_cached=accept_cached)
-                    if manager
-                    else nullcontext((None, None))
+        if compiled_func is None:
+            names_lock = name_assignment_lock() if tracing else nullcontext()
+            dep_ctx = (
+                TraceDepRecorder(covered_root=pkg_root)
+                if (use_pretrace_l1 and l1_key is not None)
+                else nullcontext(None)
+            )
+            with names_lock, _create_mlir_context() as ctx, CompilationContext.compile_hints(effective_hints):
+                with dep_ctx as dep_rec:
+                    traced = self._trace(ctx, sig, bound, bound_self, execute=execute)
+                asm, config = MlirCompiler.prepare(
+                    traced.module,
+                    backend=backend,
+                    compile_hints=effective_hints,
+                    link_libs=traced.link_libs,
                 )
-                with lock as (existing, writer):
-                    compiled_func = existing
-                    if compiled_func is None:
-                        if traced.has_ktrace_buf:
-                            # Pin event IDs this process already assigned. They stay out of the
-                            # key: accept_cached rejects a cached binary whose IDs conflict.
-                            _attach_ktrace_config(traced.module, True, known_names=name_table())
-                        # Keep source locations for pass diagnostics even when DWARF is off.
-                        # The key omits them unless debug info affects the generated artifact.
-                        source_ir = traced.module.operation.get_asm(enable_debug_info=True, assume_verified=True)
-                        compiled_module = MlirCompiler.compile(source_ir, func_name=self.func.__name__, config=config)
-                        compiled_func = CompiledArtifact(
-                            compiled_module,
-                            self.func.__name__,
-                            source_ir,
-                            post_load_processors=traced.post_load_processors,
-                            link_libs=traced.link_libs,
-                            uses_explicit_module=traced.extern_linked,
-                        )
-                        _capture_ktrace_names(compiled_func, traced.has_ktrace_buf, compiled_module)
-                        compiled_func._ktrace_traced = traced.has_ktrace_buf
-                        if writer:
-                            try:
-                                writer(compiled_func)
-                            except Exception as e:
-                                log().warning(f"Failed to write compile cache: {e}")
+                cache_key = _artifact_cache_key(
+                    asm,
+                    config,
+                    backend,
+                    link_libs=traced.link_libs,
+                    post_load_processors=traced.post_load_processors,
+                )
+                # Artifacts with post-load callbacks are process-local. The key also distinguishes
+                # the callbacks so each initialization owns its loaded module.
+                manager = None if traced.post_load_processors or dumping else self.cache_manager
+                compiled_func = self._mem_cache.get(cache_key)
+                disk_key = None if manager is None else _disk_cache_key(cache_key)
+                if compiled_func is None and manager is not None:
+                    compiled_func = manager.get(disk_key)
+                if compiled_func is not None and not accept_cached(compiled_func):
+                    compiled_func = None
 
-            self._mem_cache[cache_key] = compiled_func
-            self._last_compiled = (cache_key, compiled_func)
+                if compiled_func is None:
+                    if env.runtime.run_only:
+                        reason = (
+                            "it has post-load initializers, which are never cached on disk"
+                            if traced.post_load_processors
+                            else f"no artifact {disk_key} in {manager.cache_dir}"
+                        )
+                        raise RuntimeError(
+                            f"FLYDSL_RUNTIME_RUN_ONLY=1 but no usable AOT cache for {self.func.__name__}: {reason}. "
+                            "Run-only traces current Python code but never lowers or generates binaries."
+                        )
+                    lock = (
+                        manager.compile_lock(disk_key, accept_cached=accept_cached)
+                        if manager
+                        else nullcontext((None, None))
+                    )
+                    with lock as (existing, writer):
+                        compiled_func = existing
+                        if compiled_func is None:
+                            if traced.has_ktrace_buf:
+                                # Pin event IDs this process already assigned. They stay out of the
+                                # key: accept_cached rejects a cached binary whose IDs conflict.
+                                _attach_ktrace_config(traced.module, True, known_names=name_table())
+                            # Keep source locations for pass diagnostics even when DWARF is off.
+                            # The key omits them unless debug info affects the generated artifact.
+                            source_ir = traced.module.operation.get_asm(enable_debug_info=True, assume_verified=True)
+                            compiled_module = MlirCompiler.compile(source_ir, func_name=self.func.__name__, config=config)
+                            compiled_func = CompiledArtifact(
+                                compiled_module,
+                                self.func.__name__,
+                                source_ir,
+                                post_load_processors=traced.post_load_processors,
+                                link_libs=traced.link_libs,
+                                uses_explicit_module=traced.extern_linked,
+                            )
+                            _capture_ktrace_names(compiled_func, traced.has_ktrace_buf, compiled_module)
+                            compiled_func._ktrace_traced = traced.has_ktrace_buf
+                            if writer:
+                                try:
+                                    writer(compiled_func)
+                                except Exception as e:
+                                    log().warning(f"Failed to write compile cache: {e}")
+
+                self._mem_cache[cache_key] = compiled_func
+                self._last_compiled = (cache_key, compiled_func)
+                if (
+                    use_pretrace_l1
+                    and l1_key is not None
+                    and manager is not None
+                    and disk_key is not None
+                    and not traced.post_load_processors
+                ):
+                    deps = dep_rec.collect_deps(link_libs=traced.link_libs) if dep_rec is not None else []
+                    write_l1_index(manager.cache_dir, l1_key, cache_key, disk_key, deps)
+                    if not traced.link_libs:
+                        self._l1_mem_cache[l1_key] = (cache_key, compiled_func)
 
         # OUTSIDE MLIR context/locks: engine initialization and kernel launch.
         # TODO: Frankly, this inconsistency is ugly: COMPILE_ONLY=1 returns None, while
