@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2026-12-29T09:33:09Z",
+ "updated": "2026-12-29T12:05:50Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52499090493,
+   "pr": 1557,
+   "commit": "bc4588fac4b3f82e9fc00ec7d06a9fc6e2eb6d5a",
+   "branch": "users/syliu/arch-from-live-torch-context",
+   "event": "pull_request",
+   "title": "[Runtime] Reuse a live ROCm torch context for arch detection",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52499090493",
+   "created_at": "2026-12-29T10:16:03Z",
+   "updated_at": "2026-12-29T12:04:16Z",
+   "actor": "Shan2L",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-29T10:35:24Z",
+     "completed_at": "2026-12-29T10:58:51Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52499090493/job/162426252396"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-29T11:37:17Z",
+     "completed_at": "2026-12-29T12:04:15Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52499090493/job/162426252433",
+     "machine": "smci350-rck-g03-b20-03",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-29T10:45:24Z",
+     "completed_at": "2026-12-29T10:56:23Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52499090493/job/162426252496"
+    }
+   ]
+  },
   {
    "run_id": 52357075009,
    "pr": null,
@@ -1579,21 +1625,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488374966",
    "created_at": "2026-12-24T02:06:15Z",
    "updated_at": "2026-12-24T02:07:34Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 51488048492,
-   "pr": null,
-   "commit": "89fb576d2d5ca6e05d3bbb69d2ada0b356ad3cef",
-   "branch": "main",
-   "event": "push",
-   "title": "[ROCDL] Add transcendental and V_CVT_PK_BF16_F32 wrappers to experime\u2026",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488048492",
-   "created_at": "2026-12-24T02:04:08Z",
-   "updated_at": "2026-12-24T02:06:19Z",
    "actor": "coderfeli",
    "jobs": []
   }
