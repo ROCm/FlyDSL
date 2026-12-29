@@ -332,9 +332,10 @@ def build_flash_attn_dualwave_swp_fp8_module(
                 v_o = _pv_part(v_p_a, v_v_a, v_o)
                 # Waves NUM_WAVES/2.. took one extra barrier before the loop (the stagger), so they run one
                 # barrier behind: when they reach this barrier, waves 0..NUM_WAVES/2-1 are at the last barrier
-                # of the iteration and go on to read the tiles copied in the previous iteration. Each wave's
-                # copies from the previous iteration must have landed first.
-                _waitcnt_vm_n(DMA_PER_ITER)
+                # of the iteration and go on to read the tiles copied in the previous iteration, then copy the
+                # next tiles into a_buf and b_buf. Each wave's copies from the previous iteration must have
+                # landed first, and its V reads from b_buf above must have completed.
+                rocdl.s_waitcnt(vmcnt=DMA_PER_ITER, lgkmcnt=0)
                 _phase_bar()
                 _pp_prio(0)
                 v_p_b, l_row = _softmax_part(v_s_b, l_row, m_new)
