@@ -7320,3 +7320,38 @@ def test_bf16_split_kv_writes_every_row(seq_len, num_heads, head_dim):
     if isinstance(unsplit, (tuple, list)):
         unsplit = unsplit[0]
     torch.testing.assert_close(out.float(), unsplit.float(), rtol=2e-3, atol=2e-3)
+
+
+@_requires_gfx950
+@pytest.mark.parametrize("head_dim", [64, 128, 256])
+def test_generic_dma_head_dim_swizzle(monkeypatch, head_dim):
+    """DMA K-tile swizzle must use K_SWZ_ROWMASK for every head_dim (#1594)."""
+    from kernels.attention.flash_attn_generic import build_flash_attn_func_module
+
+    monkeypatch.setenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_DMA", "1")
+    torch.manual_seed(head_dim)
+    S, H, G = 1024, 8, 2
+    q = torch.randn(1, S, H, head_dim, dtype=torch.bfloat16, device="cuda")
+    k = torch.randn(1, S, G, head_dim, dtype=torch.bfloat16, device="cuda")
+    v = torch.randn_like(k)
+    o = torch.empty_like(q)
+    scale = 1.0 / math.sqrt(head_dim)
+    exe = build_flash_attn_func_module(
+        num_heads=H,
+        head_dim=head_dim,
+        causal=True,
+        dtype_str="bf16",
+        sm_scale=scale,
+        num_kv_heads=G,
+        block_m=128,
+        flat_work_group_size=256,
+    )
+    exe(q, k, v, o, 1, S, stream=torch.cuda.current_stream())
+    torch.cuda.synchronize()
+    qf = q.float().permute(0, 2, 1, 3)
+    kf = k.float().permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1)
+    vf = v.float().permute(0, 2, 1, 3).repeat_interleave(H // G, dim=1)
+    scores = torch.matmul(qf, kf.transpose(-1, -2)) * scale
+    mask = torch.arange(S, device="cuda").view(S, 1) < torch.arange(S, device="cuda").view(1, S)
+    ref = torch.matmul(torch.softmax(scores.masked_fill(mask, float("-inf")), dim=-1), vf).permute(0, 2, 1, 3)
+    torch.testing.assert_close(o.float(), ref, rtol=2e-2, atol=2e-2)

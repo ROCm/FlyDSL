@@ -2869,7 +2869,7 @@ class GenericKvGmemToLdsLoader:
                 self.LANES_PER_K_ROW,
                 self.ROWS_PER_DMA_BATCH,
                 tile_start,
-                0x7,
+                traits.K_SWZ_ROWMASK,
             )
 
     def coop_dma_v(self, tile_start, buf_id=0):
