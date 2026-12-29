@@ -141,7 +141,7 @@ def compile_fp8_gemm_4w(
     LDS_BLOCK_N = BLOCK_N // 2
 
     assert BLOCK_M >= 64 and BLOCK_M % 64 == 0 and BLOCK_N >= 64 and BLOCK_N % 64 == 0
-    assert K % BLOCK_K == 0
+    assert K % BLOCK_K == 0 and K >= 2 * BLOCK_K, f"need K >= {2 * BLOCK_K}, got K={K}"
 
     K_ITERS = K // BLOCK_K
     # Number of 16-row 16x128 tiles per wave per A/B partition.
