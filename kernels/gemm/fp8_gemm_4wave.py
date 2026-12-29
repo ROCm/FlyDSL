@@ -412,6 +412,8 @@ def compile_fp8_gemm_4w(
                 c01_frag,
             )
 
+            # Block 4 refills a_cur1, which block 2 read: finish this wave's LDS reads first.
+            _rocdl.s_waitcnt(lgkmcnt=0)
             wait_barrier((2 * N_TILES_A) + (2 * N_TILES_B))
 
             c10_frag, a0_frag = _compute_block(
