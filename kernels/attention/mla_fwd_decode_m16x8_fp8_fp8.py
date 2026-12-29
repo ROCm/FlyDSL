@@ -1586,7 +1586,7 @@ def kn_mla_fwd_decode_m16x8_fp8_fp8(
         # (row_p1 is a dummy and the gfx950-only pass-1 loop in _async_load_kv_all
         # is dead-code-eliminated).
         # Pre-initialize before the runtime `if` so the FlyDSL AST rewriter
-        # treats these as branch-merged values (CLAUDE.md kernel rule).
+        # treats these as branch-merged values.
         row_kv_ld_first_p0 = fx.Int32(-1)
         row_kv_ld_first_p1 = fx.Int32(-1)
         if first_tile_needs_boundary:
@@ -1626,7 +1626,7 @@ def kn_mla_fwd_decode_m16x8_fp8_fp8(
         # row_kv_ld_tile1_arg is always (p0, p1); p1 is a dummy on non-gfx950
         # (the gfx950-only pass-1 prefetch is dead-code-eliminated).
         # Pre-initialize before the runtime `if` so the FlyDSL AST rewriter
-        # treats these as branch-merged values (CLAUDE.md kernel rule).
+        # treats these as branch-merged values.
         kv_start_v = fx.Int32(kv_start)
         kv_start_plus_bn = _raw(kv_start_v + BLOCK_N)
         kv_start_plus_2bn = _raw(kv_start_v + 2 * BLOCK_N)

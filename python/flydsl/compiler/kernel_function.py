@@ -3,14 +3,13 @@
 
 import inspect
 import threading
-import weakref
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .._mlir import ir
 from .._mlir.dialects import arith, gpu
-from ..expr.meta import capture_user_location, file_location, tracing_context
+from ..expr.meta import capture_user_location, func_def_location, tracing_context
 from ..expr.numeric import Index, Integer
 from ..expr.typing import Constexpr, as_ir_value
 from .ast_rewriter import ASTRewriter
@@ -116,30 +115,6 @@ def _attach_attrs(op, unit_attrs: Optional[List[str]], value_attrs: Optional[Dic
             if value is None:
                 continue
             op.attributes[name] = convert_to_mlir_attr(value)
-
-
-# =============================================================================
-# Location Tracking Utilities
-# =============================================================================
-
-
-# Keyed by id, since code objects from different files can compare equal; an entry is dropped when its code is freed.
-_DEF_LINES: Dict[int, int] = {}
-
-
-def func_def_location(func: Callable, context=None) -> ir.Location:
-    """File location of *func*'s ``def`` line (the kernel/jit definition)."""
-    # getsourcelines tokenizes the whole function, and every call traces: look each code object up once.
-    code = inspect.unwrap(func).__code__
-    line = _DEF_LINES.get(id(code))
-    if line is None:
-        try:
-            line = inspect.getsourcelines(func)[1]
-        except (OSError, TypeError):
-            line = 0
-        _DEF_LINES[id(code)] = line
-        weakref.finalize(code, _DEF_LINES.pop, id(code), None)
-    return file_location(inspect.getfile(func), line, 0, context)
 
 
 # =============================================================================
@@ -493,7 +468,7 @@ class KernelFunction:
             self._sig = full_sig
 
         # Definition-time annotation validity check (once per function, signature-only).
-        warn_invalid_annotations(self._sig, context="@kernel")
+        warn_invalid_annotations(self._func, self._sig, context="@kernel")
 
     @classmethod
     def get_current(cls) -> Optional["KernelFunction"]:

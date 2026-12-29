@@ -51,7 +51,7 @@ def k_g2_half_for(inter):
 
 
 def out_as_per_chunk_dw_for(inter):
-    return ((inter // 32) // 4 // 2) * 64
+    return ((inter // 32 + 7) // 8) * 64
 
 
 def gemm1_grid(n_tokens, BM, *, NE, TOPK, INTER, BN=256):

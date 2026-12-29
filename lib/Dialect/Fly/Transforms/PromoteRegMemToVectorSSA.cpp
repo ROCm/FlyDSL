@@ -16,11 +16,15 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/TypeUtilities.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Transforms/CSE.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/GenericIteratedDominanceFrontier.h"
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 #include "flydsl/Dialect/Fly/Transforms/Passes.h"
@@ -29,6 +33,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 using namespace mlir;
@@ -56,7 +61,13 @@ namespace fly {
 namespace {
 
 using VectorValue = TypedValue<VectorType>;
-using RegMem2VectorSSAMap = DenseMap<MakePtrOp, VectorValue>;
+struct RegMemState {
+  VectorValue value;
+  // A placed tuple can supply later single-lane reads. Keep the first source
+  // of each lane so repeated reads fold without changing the loop-carried value.
+  DenseMap<int32_t, std::pair<VectorValue, int32_t>> placedLanes{};
+};
+using RegMem2VectorSSAMap = DenseMap<MakePtrOp, RegMemState>;
 
 /// The lanes an access covers in its allocation's vector SSA value.
 struct RegAccessInfo {
@@ -361,8 +372,6 @@ private:
   const DataFlowSolver *solver = nullptr;
 
   LogicalResult processFunction(gpu::GPUFuncOp funcOp) {
-    OpBuilder opBuilder(funcOp.getContext());
-
     regAllocaInfos.clear();
     allocaOrder.clear();
     placements.clear();
@@ -502,22 +511,10 @@ private:
                                            IntegerType::get(root.getContext(), info.laneBits));
     }
 
-    Block *oldEntry = &funcOp.getBody().front();
-    Block *newEntry = opBuilder.createBlock(&funcOp.getBody());
-    for (BlockArgument arg : oldEntry->getArguments())
-      newEntry->addArgument(arg.getType(), arg.getLoc());
-
-    IRMapping mapping;
-    for (auto it : llvm::zip(oldEntry->getArguments(), newEntry->getArguments()))
-      mapping.map(std::get<0>(it), std::get<1>(it));
-
-    RegMem2VectorSSAMap state;
-    if (failed(rewriteBlock(oldEntry, newEntry, mapping, state))) {
-      newEntry->erase();
+    Region rewritten;
+    if (failed(rewriteBody(funcOp.getBody(), rewritten)))
       return failure();
-    }
-
-    oldEntry->erase();
+    funcOp.getBody().takeBody(rewritten);
     cleanupDeadOps(funcOp);
 
     // Addresses of promoted allocations are rewritten from a poison
@@ -670,7 +667,7 @@ private:
     for (MakePtrOp makePtrOp : roots) {
       auto it = state.find(makePtrOp);
       assert(it != state.end() && "missing state for register makePtrOp");
-      values.push_back(it->second);
+      values.push_back(it->second.value);
     }
   }
 
@@ -774,7 +771,8 @@ private:
 
     auto stateIt = state.find(access->makePtrOp);
     assert(stateIt != state.end() && "missing state for register ptr.store");
-    VectorValue currentVec = stateIt->second;
+    auto &storage = stateIt->second;
+    VectorValue currentVec = storage.value;
     VectorValue updatedVec;
 
     auto loc = storeOp.getLoc();
@@ -791,8 +789,7 @@ private:
       // Bind the packed representation when it is read. Binding every partial
       // write would constrain historical full-register values whose unchanged
       // lanes LLVM may reuse after a later write to the same register.
-      state[access->makePtrOp] =
-          insertLaneSlice(builder, loc, storedValue, currentVec, access->offset);
+      storage.value = insertLaneSlice(builder, loc, storedValue, currentVec, access->offset);
       return success();
     }
     storedValue = bitcastToLanes(builder, loc, storedValue, info->vectorSSATy.getElementType(),
@@ -811,7 +808,10 @@ private:
                                                         ArrayRef<int64_t>{access->offset},
                                                         ArrayRef<int64_t>{1});
     }
-    state[access->makePtrOp] = updatedVec;
+    storage.value = updatedVec;
+    if (!storage.placedLanes.empty())
+      for (int32_t i = 0; i < access->width; ++i)
+        storage.placedLanes.erase(access->offset + i);
     return success();
   }
 
@@ -823,7 +823,8 @@ private:
 
     auto stateIt = state.find(access->makePtrOp);
     assert(stateIt != state.end() && "missing state for register ptr.load");
-    VectorValue currentVec = stateIt->second;
+    auto &storage = stateIt->second;
+    VectorValue currentVec = storage.value;
 
     auto loc = loadOp.getLoc();
     Type resultType = loadOp.getResult().getType();
@@ -835,12 +836,26 @@ private:
       return success();
     }
 
+    bool placed = placements.contains(access->makePtrOp);
+    int32_t offset = access->offset;
+    if (placed && access->width == 1) {
+      std::tie(currentVec, offset) =
+          storage.placedLanes.try_emplace(offset, currentVec, offset).first->second;
+    }
     if (!isa<VectorType>(resultType) && access->width == 1) {
-      extracted = vector::ExtractOp::create(builder, loc, currentVec, access->offset);
+      extracted = vector::ExtractOp::create(builder, loc, currentVec, offset);
     } else {
       extracted = vector::ExtractStridedSliceOp::create(
-          builder, loc, currentVec, ArrayRef<int64_t>{access->offset},
-          ArrayRef<int64_t>{access->width}, ArrayRef<int64_t>{1});
+          builder, loc, currentVec, ArrayRef<int64_t>{offset}, ArrayRef<int64_t>{access->width},
+          ArrayRef<int64_t>{1});
+    }
+    if (placed && access->width > 1) {
+      // Bind the lanes before a wider bitcast can combine defined and poison lanes.
+      auto tuple = cast<VectorValue>(bindRegister(builder, loc, extracted, *access));
+      for (int32_t i = 0; i < access->width; ++i)
+        storage.placedLanes.try_emplace(offset + i, tuple, i);
+      mapping.map(loadOp, bitcastFromLanes(builder, loc, tuple, resultType));
+      return success();
     }
     extracted = bitcastFromLanes(builder, loc, extracted, resultType);
     extracted = bindRegister(builder, loc, extracted, *access);
@@ -960,7 +975,7 @@ private:
 
     mapCarried(oldIf.getResults(), newIf.getResults(), dropped, newIf, mapping);
     for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newIf.getResult(numKept + it.index()));
+      state[it.value()] = {cast<VectorValue>(newIf.getResult(numKept + it.index()))};
 
     return success();
   }
@@ -1002,21 +1017,22 @@ private:
     RegMem2VectorSSAMap bodyState = state;
     unsigned carriedArgBase = 1 + numKept;
     for (auto it : llvm::enumerate(touchedRoots))
-      bodyState[it.value()] = cast<VectorValue>(newBody->getArgument(carriedArgBase + it.index()));
+      bodyState[it.value()] = {
+          cast<VectorValue>(newBody->getArgument(carriedArgBase + it.index()))};
 
     if (failed(rewriteBlock(oldBody, newBody, bodyMapping, bodyState)))
       return failure();
 
     SmallVector<Value> newYieldOperands = keptValues(oldYield.getOperands(), dropped, bodyMapping);
     for (MakePtrOp makePtrOp : touchedRoots)
-      newYieldOperands.push_back(bodyState[makePtrOp]);
+      newYieldOperands.push_back(bodyState[makePtrOp].value);
 
     OpBuilder yieldBuilder = OpBuilder::atBlockEnd(newBody);
     scf::YieldOp::create(yieldBuilder, oldYield.getLoc(), newYieldOperands);
 
     mapCarried(oldFor.getResults(), newFor.getResults(), dropped, newFor, mapping);
     for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newFor.getResult(numKept + it.index()));
+      state[it.value()] = {cast<VectorValue>(newFor.getResult(numKept + it.index()))};
 
     return success();
   }
@@ -1081,8 +1097,8 @@ private:
 
       RegMem2VectorSSAMap beforeState = state;
       for (auto it : llvm::enumerate(touchedRoots))
-        beforeState[it.value()] =
-            cast<VectorValue>(newBefore->getArgument(numKeptBefore + it.index()));
+        beforeState[it.value()] = {
+            cast<VectorValue>(newBefore->getArgument(numKeptBefore + it.index()))};
 
       if (failed(rewriteBlock(oldBefore, newBefore, beforeMapping, beforeState)))
         return failure();
@@ -1090,7 +1106,7 @@ private:
       SmallVector<Value> newConditionArgs =
           keptValues(oldCondition.getArgs(), droppedAfter, beforeMapping);
       for (MakePtrOp makePtrOp : touchedRoots)
-        newConditionArgs.push_back(beforeState[makePtrOp]);
+        newConditionArgs.push_back(beforeState[makePtrOp].value);
 
       OpBuilder condBuilder = OpBuilder::atBlockEnd(newBefore);
       scf::ConditionOp::create(condBuilder, oldCondition.getLoc(),
@@ -1106,8 +1122,8 @@ private:
 
       RegMem2VectorSSAMap afterState = state;
       for (auto it : llvm::enumerate(touchedRoots))
-        afterState[it.value()] =
-            cast<VectorValue>(newAfter->getArgument(numKeptAfter + it.index()));
+        afterState[it.value()] = {
+            cast<VectorValue>(newAfter->getArgument(numKeptAfter + it.index()))};
 
       if (failed(rewriteBlock(oldAfter, newAfter, afterMapping, afterState)))
         return failure();
@@ -1115,7 +1131,7 @@ private:
       SmallVector<Value> newYieldOperands =
           keptValues(oldYield.getOperands(), droppedBefore, afterMapping);
       for (MakePtrOp makePtrOp : touchedRoots)
-        newYieldOperands.push_back(afterState[makePtrOp]);
+        newYieldOperands.push_back(afterState[makePtrOp].value);
 
       OpBuilder yieldBuilder = OpBuilder::atBlockEnd(newAfter);
       scf::YieldOp::create(yieldBuilder, oldYield.getLoc(), newYieldOperands);
@@ -1123,8 +1139,74 @@ private:
 
     mapCarried(oldWhile.getResults(), newWhile.getResults(), droppedAfter, newWhile, mapping);
     for (auto it : llvm::enumerate(touchedRoots))
-      state[it.value()] = cast<VectorValue>(newWhile.getResult(numKeptAfter + it.index()));
+      state[it.value()] = {cast<VectorValue>(newWhile.getResult(numKeptAfter + it.index()))};
 
+    return success();
+  }
+
+  LogicalResult rewriteBody(Region &body, Region &rewritten) {
+    IRMapping mapping;
+    DominanceInfo dom;
+    for (Block &block : body) {
+      if (!dom.isReachableFromEntry(&block))
+        continue;
+      Block &target = rewritten.emplaceBlock();
+      mapping.map(&block, &target);
+      for (BlockArgument arg : block.getArguments())
+        mapping.map(arg, target.addArgument(arg.getType(), arg.getLoc()));
+    }
+
+    if (body.hasOneBlock()) {
+      RegMem2VectorSSAMap state;
+      return rewriteBlock(&body.front(), &rewritten.front(), mapping, state);
+    }
+
+    // Canonicalization can inline scf.execute_region before promotion. Thread
+    // each updated vector through the merge blocks of the resulting CFG.
+    DenseMap<MakePtrOp, llvm::SmallPtrSet<Block *, 4>> stores;
+    body.walk([&](PtrStoreOp store) {
+      auto slot = getPromotedSlot(store.getPtr());
+      if (slot && slot->first->getParentRegion() == &body)
+        stores[slot->first].insert(body.findAncestorBlockInRegion(*store->getBlock()));
+    });
+    DenseMap<Block *, SmallVector<MakePtrOp>> merges;
+    for (MakePtrOp root : allocaOrder) {
+      auto it = stores.find(root);
+      if (it == stores.end())
+        continue;
+      llvm::IDFCalculatorBase<Block, false> idf(dom.getDomTree(&body));
+      idf.setDefiningBlocks(it->second);
+      SmallVector<Block *> points;
+      idf.calculate(points);
+      for (Block *block : points)
+        if (dom.properlyDominates(root->getBlock(), block))
+          merges[block].push_back(root);
+    }
+
+    DenseMap<Block *, RegMem2VectorSSAMap> states;
+    for (DominanceInfoNode *node : llvm::depth_first(dom.getRootNode(&body))) {
+      Block *block = node->getBlock();
+      Block *target = mapping.lookup(block);
+      auto &state = states[block];
+      if (auto *parent = node->getIDom())
+        state = states.find(parent->getBlock())->second;
+      for (MakePtrOp root : merges[block])
+        state[root] = {cast<VectorValue>(
+            target->addArgument(getAllocaInfo(root)->vectorSSATy, root.getLoc()))};
+      if (failed(rewriteBlock(block, target, mapping, state)))
+        return failure();
+      for (auto [i, successor] : llvm::enumerate(block->getSuccessors())) {
+        auto &roots = merges[successor];
+        if (roots.empty())
+          continue;
+        auto branch = dyn_cast<BranchOpInterface>(target->getTerminator());
+        if (!branch)
+          return block->getTerminator()->emitOpError("cannot forward promoted registers");
+        SmallVector<Value> values;
+        appendVectorSSAValues(state, roots, values);
+        branch.getSuccessorOperands(i).append(values);
+      }
+    }
     return success();
   }
 
@@ -1147,11 +1229,11 @@ private:
           // placement. LLVM tracks poison per integer value but undef per bit,
           // so undef keeps the written bits without materializing padding.
           if (isPlacedByteStorage(makePtrOp))
-            state[makePtrOp] = cast<VectorValue>(
-                LLVM::UndefOp::create(builder, makePtrOp.getLoc(), info->vectorSSATy).getResult());
+            state[makePtrOp] = {cast<VectorValue>(
+                LLVM::UndefOp::create(builder, makePtrOp.getLoc(), info->vectorSSATy).getResult())};
           else
-            state[makePtrOp] = cast<VectorValue>(
-                ub::PoisonOp::create(builder, makePtrOp.getLoc(), info->vectorSSATy).getResult());
+            state[makePtrOp] = {cast<VectorValue>(
+                ub::PoisonOp::create(builder, makePtrOp.getLoc(), info->vectorSSATy).getResult())};
         } else {
           builder.clone(op, mapping);
         }

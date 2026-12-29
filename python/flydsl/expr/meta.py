@@ -5,8 +5,12 @@ import contextlib
 import inspect
 import itertools
 import os
+import sys
+import sysconfig
 import threading
 import types
+import warnings
+import weakref
 from functools import lru_cache, wraps
 from typing import TYPE_CHECKING, overload
 
@@ -31,6 +35,7 @@ __all__ = [
 # Any frame whose file lives under this prefix is treated as DSL library code
 # and skipped when locating the user's source position.
 _FLYDSL_PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_STDLIB_PREFIX = os.path.join(sysconfig.get_path("stdlib"), "")
 
 # Python 3.10 has no column positions.
 _HAS_CO_POSITIONS = hasattr(types.CodeType, "co_positions")
@@ -43,7 +48,15 @@ def _is_framework_file(filename: str) -> bool:
         # ``<string>``, ``<frozen ...>`` and similar synthetic names are not
         # user source we can point at.
         return True
-    return os.path.abspath(filename).startswith(_FLYDSL_PKG_ROOT)
+    return os.path.abspath(filename).startswith(os.path.join(_FLYDSL_PKG_ROOT, ""))
+
+
+def _is_stdlib_file(filename: str) -> bool:
+    if not filename.startswith(_STDLIB_PREFIX):
+        return False
+    # site-packages can also live under the standard library directory.
+    top_level = filename[len(_STDLIB_PREFIX) :].partition(os.sep)[0]
+    return top_level.removesuffix(".py") in sys.stdlib_module_names
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +111,17 @@ def _frame_position(frame) -> tuple:
         path,
         frame.f_lineno if line is None else line,
         0 if col is None else col,
+    )
+
+
+def _warn_at(message: str, category: "type[Warning]", filename: str, lineno: int, module_globals: dict) -> None:
+    warnings.warn_explicit(
+        message,
+        category,
+        filename,
+        lineno,
+        module_globals.get("__name__", "<string>"),
+        module_globals.setdefault("__warningregistry__", {}),
     )
 
 
@@ -162,6 +186,71 @@ def file_location(filename: str, line: int, col: int = 0, context=None) -> ir.Lo
     if filename and not filename.startswith("<"):
         filename = os.path.abspath(filename)
     return ir.Location.file(filename, line, col, context=ctx)
+
+
+# Keyed by id, since code objects from different files can compare equal; an entry is dropped when its code is freed.
+_DEF_LINES: "dict[int, int]" = {}
+
+
+def _func_definition(func: "Callable[..., Any]") -> tuple[str, int, dict]:
+    """Return the original function's filename, first decorator or def line, and module globals."""
+    func = inspect.unwrap(func)
+    code = func.__code__
+    # getsourcelines tokenizes the whole function, and every call traces: look each code object up once.
+    line = _DEF_LINES.get(id(code))
+    if line is None:
+        try:
+            line = inspect.getsourcelines(func)[1]
+        except (OSError, TypeError):
+            line = 0
+        _DEF_LINES[id(code)] = line
+        weakref.finalize(code, _DEF_LINES.pop, id(code), None)
+    return code.co_filename, line, func.__globals__
+
+
+def func_def_location(func: "Callable[..., Any]", context=None) -> ir.Location:
+    """File location of the original kernel or JIT definition, including decorators."""
+    filename, line, _ = _func_definition(func)
+    return file_location(filename, line, 0, context)
+
+
+def warn_at_user_frame(message: str, category: "type[Warning]" = UserWarning) -> None:
+    """Emit a warning attributed to the innermost frame outside the DSL library and the standard library."""
+    frame = sys._getframe(1)
+    while frame.f_back is not None and (
+        _is_framework_file(frame.f_code.co_filename) or _is_stdlib_file(frame.f_code.co_filename)
+    ):
+        frame = frame.f_back
+    # warn(stacklevel=...) does not count importlib frames, so it cannot reach a frame found by this walk.
+    _warn_at(message, category, frame.f_code.co_filename, frame.f_lineno, frame.f_globals)
+
+
+def warn_at_definition(message: str, func: "Callable[..., Any]", category: "type[Warning]" = UserWarning) -> None:
+    """Emit a warning attributed to the original definition of *func*."""
+    _warn_at(message, category, *_func_definition(func))
+
+
+if TYPE_CHECKING:
+    from typing_extensions import deprecated
+else:
+    # The stdlib wrapper lives outside the package, so capture_user_location would record it as a user frame.
+    class deprecated:
+        """Mark a function or method deprecated; each call warns at the user's call site (PEP 702)."""
+
+        def __init__(self, message: str, /, *, category: "type[Warning]" = FutureWarning):
+            self.message = message
+            self.category = category
+
+        def __call__(self, fn):
+            message, category = self.message, self.category
+
+            @wraps(fn)
+            def wrapper(*args, **kwargs):
+                warn_at_user_frame(message, category)
+                return fn(*args, **kwargs)
+
+            wrapper.__deprecated__ = message
+            return wrapper
 
 
 def capture_user_location() -> ir.Location:

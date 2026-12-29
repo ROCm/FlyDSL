@@ -11,7 +11,8 @@
 - ``SCALEF32`` conversions multiply by the f32 ``scale``; ``SR`` variants round stochastically with ``seed``.
 """
 
-from .._core import Arg, Imm, Instruction
+from ......_mlir.dialects import arith, vector
+from .._core import Arg, Imm, Instruction, IrInstruction, mlir_type
 
 V_CVT_F32_BF8 = Instruction(
     "V_CVT_F32_BF8",
@@ -61,6 +62,18 @@ V_CVT_PKRTZ_F16_F32 = Instruction(
     args=(Arg("src_a", "f32"), Arg("src_b", "f32")),
     result="2xf16",
 )
+V_CVT_PK_BF16_F32 = IrInstruction(
+    "V_CVT_PK_BF16_F32",
+    "arith.truncf",
+    args=(Arg("src_a", "f32"), Arg("src_b", "f32")),
+    result="2xbf16",
+    doc="Pack two f32 values into ``vector<2xbf16>`` via ``v_cvt_pk_bf16_f32`` (gfx950). "
+    "Lowers as a vector truncation so LLVM's hazard recognizer inserts MFMA wait states.",
+    build=lambda ods: arith.truncf(
+        ods["res"],
+        vector.from_elements(mlir_type("2xf32"), [ods["srcA"], ods["srcB"]]),
+    ),
+)  # gfx950
 V_CVT_SCALEF32_2XPK16_BF6_F32 = Instruction(
     "V_CVT_SCALEF32_2XPK16_BF6_F32",
     "rocdl.cvt.scalef32.2xpk16.bf6.f32",

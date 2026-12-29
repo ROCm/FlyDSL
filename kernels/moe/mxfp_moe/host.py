@@ -116,6 +116,8 @@ def flydsl_mxfp4_gemm1(
     ``a_dtype`` selects the activation format: "fp4" (a4w4, mxfp4 A) or "fp8"
     (a8w4, fp8 e4m3 A x mxfp4 W1). Writes the sorted fp4 intermediate into
     ``inter_sorted_quant`` / ``inter_sorted_shuffled_scale`` (both pre-allocated).
+    Scale storage uses 32 rows per chunk and rounds D_INTER / 32 columns up to
+    a multiple of 8. Each chunk holds 16 sorted rows for BM=16 and 32 otherwise.
     """
     if D_HIDDEN % BK != 0:
         raise NotImplementedError(f"mxfp_moe gemm1 requires D_HIDDEN (K) % {BK} == 0, got H={D_HIDDEN}")

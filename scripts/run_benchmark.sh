@@ -257,15 +257,14 @@ print_bound_info() {
 
 # Print one-line perf row (like run_tests.sh style).
 _fmt_table_header() {
-  # Use fixed widths and truncate long strings to keep columns aligned.
-  # op column is wide enough to host "moe_<family>_s2_atomic" / "_reduce" suffixes.
-  printf "\n%-22.22s %-34.34s %-10.10s %10s %10s\n" "op" "shape" "dtype" "TB/s" "TFLOPS"
-  printf "%-22.22s %-34.34s %-10.10s %10s %10s\n" "----------------------" "----------------------------------" "----------" "----------" "----------"
+  # CI parses these columns back into CSV. Keep the full benchmark key.
+  printf "\n%-22s %-34s %-10s %10s %10s\n" "op" "shape" "dtype" "TB/s" "TFLOPS"
+  printf "%-22s %-34s %-10s %10s %10s\n" "----------------------" "----------------------------------" "----------" "----------" "----------"
 }
 
 _emit_row() {
   op="$1"; shape="$2"; dtype="$3"; tbps="$4"; tflops="$5"
-  printf "%-22.22s %-34.34s %-10.10s %10s %10s\n" "${op}" "${shape}" "${dtype}" "${tbps}" "${tflops}"
+  printf "%-22s %-34s %-10s %10s %10s\n" "${op}" "${shape}" "${dtype}" "${tbps}" "${tflops}"
   if [ -n "${BENCH_OUTPUT_CSV:-}" ]; then
     status="ok"
     if [ "${tbps}" = "skip" ] || [ "${tflops}" = "skip" ]; then

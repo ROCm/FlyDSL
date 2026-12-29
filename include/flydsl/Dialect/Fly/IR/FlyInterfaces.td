@@ -82,10 +82,8 @@ def Fly_MayStaticTypeInterface : TypeInterface<"MayStaticTypeInterface"> {
 def Fly_GPUTargetInfoAttrInterface : AttrInterface<"GPUTargetInfoAttrInterface"> {
   let cppNamespace = "::mlir::fly";
   let description = [{
-    Hardware facts of a `gpu.module` target that Fly passes depend on. A backend
-    attaches it to its target attribute (e.g. `#rocdl.target`) as an external
-    model, so Fly reads them from the target the module is compiled for without
-    depending on the backend.
+    Hardware and ABI limits of a `gpu.module` target. A backend attaches this
+    interface to its target attribute (e.g. `#rocdl.target`) as an external model.
   }];
   let methods = [
     InterfaceMethod<
@@ -93,8 +91,26 @@ def Fly_GPUTargetInfoAttrInterface : AttrInterface<"GPUTargetInfoAttrInterface">
       "does not know the resource, which is then not checked.",
       "std::optional<int64_t>",
       "getResourceLimit",
-      (ins "::mlir::Attribute":$resource)>
+      (ins "::mlir::Attribute":$resource)>,
+    InterfaceMethod<
+      "Return the inclusive upper bound along `dim` in threads for Block or blocks "
+      "for Grid, or std::nullopt if unknown. An empty `func` requests the target "
+      "limit alone. A backend may use the supplied function to tighten the bound.",
+      "std::optional<uint32_t>",
+      "getMaxDimensionSize",
+      (ins "::mlir::gpu::Dimension":$dim,
+           "::mlir::gpu::DimensionKind":$kind,
+           "::mlir::gpu::GPUFuncOp":$func),
+      /*methodBody=*/[{}],
+      /*defaultImplementation=*/[{ return std::nullopt; }]>
   ];
+
+  let extraClassDeclaration = [{
+    std::optional<uint32_t> getMaxDimensionSize(::mlir::gpu::Dimension dim,
+                                                ::mlir::gpu::DimensionKind kind) const {
+      return getMaxDimensionSize(dim, kind, {});
+    }
+  }];
 }
 
 def Fly_KernelResourceAttrInterface : AttrInterface<"KernelResourceAttrInterface"> {

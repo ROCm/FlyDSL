@@ -76,6 +76,50 @@ def test_make_rmem_tensor_preserves_layout_argument():
     assert "!fly.memref<f16, register, (2,3):(8,1)>" in ir
 
 
+def test_tensor_view_checks_only_static_cosizes():
+    with _trace_context():
+        t = fx.make_rmem_tensor(fx.make_layout(4, 2), fx.Float32)
+        flat = t.view(fx.make_layout(7, 1))
+        assert flat.layout.type == fx.LayoutType.get(7, 1)
+        with pytest.raises(ValueError, match="cosize 9 exceeds the original cosize 7"):
+            flat.view(fx.make_layout(3, 4))
+
+        dynamic = flat.view(fx.make_layout(fx.Int32(8).ir_value(), 1))
+        assert not dynamic.shape.is_static
+        assert dynamic.view(fx.make_layout(8, 1)).shape.unpack() == 8
+
+
+def test_tensor_view_and_ref_with_composed_layout():
+    with _trace_context():
+        layout = fx.make_composed_layout(fx.make_layout(16, 2), 3, fx.make_layout((4, 1), (1, 4)))
+        with pytest.raises(ValueError, match="ComposedLayout for register tensors"):
+            fx.make_rmem_tensor(32, fx.Float32).view(layout)
+
+        shared = fx.get_dyn_shared(fx.Float32).view(fx.make_layout(32, 1))
+        t = shared.view(layout)
+        assert t.layout.type == layout.type
+        assert t.ref(2, None).type == t[2, None].type
+        slot = t.ref(2, 0)
+        assert slot.layout.outer.type == fx.LayoutType.get(1, 0)
+        assert fx.crd2idx(0, slot.layout).unpack() == fx.crd2idx((2, 0), layout).unpack()
+
+
+def test_tensor_ref_coordinate_forms():
+    with _trace_context():
+        coords = fx.make_view(((10, 20), 30), fx.make_identity_layout(((2, 3), 4)))
+        with pytest.raises(TypeError, match="at least one coordinate"):
+            coords.ref()
+        expected = coords[(1, 2), 3].unpack()
+        assert coords.ref(23)[0].unpack() == expected
+        assert coords.ref(((1, 2), 3))[0].unpack() == expected
+        assert coords.ref((1, 2), 3)[0].unpack() == expected
+
+        assert coords.ref(None).type == coords.type
+        column = coords.ref(fx.make_coord((1, None), 3))
+        assert column.type == coords[(1, None), 3].type
+        assert column.view(fx.make_layout(2, column.stride))[1].unpack() == ((11, 21), 33)
+
+
 # ``Tile.unpack()`` recovers the per-mode value, mirroring ``IntTuple.unpack``.
 
 

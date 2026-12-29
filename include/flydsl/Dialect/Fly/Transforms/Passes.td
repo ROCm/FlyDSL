@@ -87,6 +87,34 @@ def FlyCheckResourceLimitsPass : Pass<"fly-check-resource-limits", "gpu::GPUModu
   }];
 }
 
+def FlyAnnotateGPUBoundsPass : Pass<"fly-annotate-gpu-bounds", "gpu::GPUModuleOp"> {
+  let summary = "Annotate GPU thread/block index and dim ops with target launch limits";
+  let description = [{
+    Sets `upper_bound` on `gpu.thread_id` and `gpu.block_dim` ops, and with
+    `annotate-grid` also on `gpu.block_id` and `gpu.grid_dim` ops, from the targets of
+    their nearest enclosing `gpu.module`.
+    Both ID and dimension ops use the same bound along each axis. The pass
+    queries `GPUTargetInfoAttrInterface::getMaxDimensionSize` with the enclosing
+    `gpu.func` when available.
+
+    An op whose dimension size is already known from context (`known_block_size` /
+    `known_grid_size`, `gpu.known_*_size`, or a static `gpu.launch`) is left alone,
+    since upstream reads that context directly. A bound must tighten both the
+    implicit GPU dialect limit and any existing `upper_bound`.
+
+    `annotate-grid` is off by default because the bound reaches LLVM as a `range` on the
+    workgroup ID, which changes AMDGPU codegen well beyond the ID: simpler address
+    arithmetic can make SIFixSGPRCopies move a uniform buffer descriptor to VGPRs,
+    adding a waterfall loop per access, and loops proven to run once no longer hoist
+    their constants.
+  }];
+
+  let options = [
+    Option<"annotateGrid", "annotate-grid", "bool", /*default=*/"false",
+           "Also annotate gpu.block_id and gpu.grid_dim">
+  ];
+}
+
 def FlyPromoteRegMemToVectorSSAPass : Pass<"fly-promote-regmem-to-vectorssa"> {
   let summary = "Promote register memory to vector SSA values";
   let description = [{

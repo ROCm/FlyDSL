@@ -204,3 +204,11 @@ def test_resource_limit_check_runs_only_with_its_hint(enabled):
     hints = {"check_resource_limits": True} if enabled else {}
     fragments = backend.pipeline_fragments(compile_hints=hints)
     assert ("gpu.module(fly-check-resource-limits)" in fragments) == enabled
+
+
+def test_annotate_gpu_bounds_runs_before_layout_lowering():
+    backend = RocmBackend(RocmBackend.make_target("gfx942"))
+    fragments = backend.pipeline_fragments(compile_hints={})
+    annotate_idx = fragments.index("gpu.module(fly-annotate-gpu-bounds)")
+    lowering_idx = fragments.index("fly-layout-lowering")
+    assert annotate_idx < lowering_idx

@@ -44,6 +44,19 @@
         "upstream_status": "merged upstream as cac3cc283676 and cfc479d87d4e but not in pin e2ce52c885; drop when the pin passes cfc479d87d4e"
       }
     ],
-    "extensions": []
+    "extensions": [
+      {
+        "switch": ["-amdgpu-fly-region-modes", "attr amdgpu-fly-region-mode=manual", "attr amdgpu-fly-regions=manual|auto", "intrinsic llvm.amdgcn.fly.region.begin / llvm.amdgcn.fly.region.end"],
+        "file": "fly-region-modes.patch",
+        "description": "Order marked memory, matrix and synchronization operations on AMDGPU. Manual regions use rocdl.fly.region.begin/end with flag 1. The serializer in fly-region-check.patch activates scheduling per module. Standalone LLVM tools can use -amdgpu-fly-region-modes.",
+        "upstream_status": "FlyDSL-specific, not for upstream"
+      },
+      {
+        "switch": ["ROCDL opts=-amdgpu-fly-region-report-hex=<hex prefix>", "-amdgpu-fly-region-modes", "-amdgpu-fly-region-report=<prefix>"],
+        "file": "fly-region-check.patch",
+        "description": "Requires fly-region-modes.patch. Derive scheduling from the lowered markers. Only an explicit report prefix enables snapshots and order diagnostics. tools/region_check.py replays a dump with a private prefix and checks it against the original ISA.",
+        "upstream_status": "FlyDSL-specific, not for upstream"
+      }
+    ]
   }
 }

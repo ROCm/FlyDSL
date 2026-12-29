@@ -24,6 +24,14 @@ from . import cdna3 as cdna3
 from . import cdna4 as cdna4
 from ._sched import ScheduleRegion as ScheduleRegion
 
+for _arch, _mod in (("gfx942", cdna3), ("gfx950", cdna4)):
+    for _name in _mod.__all__:
+        _inst = getattr(_mod, _name)
+        _arches = _inst.arches or ()
+        if _arch not in _arches:
+            _inst.arches = (*_arches, _arch)
+del _arch, _mod, _name, _inst, _arches
+
 __all__ = [
     "cdna3",
     "cdna4",
