@@ -689,7 +689,7 @@ def build_flash_attn_func_module_primary(
 
         def _pad_dispatch(*args, **kwargs):
             S_int = _extract_seq_len(args, kwargs)
-            if S_int is not None and S_int % 64 == 0:
+            if S_int is not None and S_int % traits.BLOCK_N_OUT == 0:
                 return _launch_skip(*args, **kwargs)
             return _launch_mask(*args, **kwargs)
 
