@@ -7,6 +7,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/MathExtras.h"
 
 #include "flydsl/Dialect/Fly/IR/FlyDialect.h"
 
@@ -170,6 +171,12 @@ public:
     SmallVector<std::pair<arith::XOrIOp, int>> candidates;
 
     fn.walk([&](arith::XOrIOp xori) {
+      auto intTy = dyn_cast<IntegerType>(xori.getType());
+      if (!intTy)
+        return;
+      unsigned width = intTy.getWidth();
+      if (width != 32 && width != 64)
+        return;
       auto shrui = xori.getRhs().getDefiningOp<arith::ShRUIOp>();
       if (!shrui)
         return;
@@ -183,7 +190,8 @@ public:
       auto shiftC = getConstantIntValue(shrui.getRhs());
       if (!maskC || !shiftC)
         return;
-      uint64_t mask = (uint64_t)*maskC;
+      // getConstantIntValue sign-extends; recover the xor type's bit pattern.
+      uint64_t mask = static_cast<uint64_t>(*maskC) & llvm::maskTrailingOnes<uint64_t>(width);
       if (mask == 0)
         return;
       uint64_t low = mask & -mask;
@@ -192,12 +200,18 @@ public:
         return;
       int K = llvm::countr_zero(mask);
       int M = llvm::popcount(mask);
-      if ((int)*shiftC > K)
+      if (*shiftC < 0 || *shiftC > K)
+        return;
+      // Period 2^(M+K) must fit in signed int32, matching Divisibility.
+      if (M + K >= 31)
         return;
       candidates.push_back({xori, 1 << (M + K)});
     });
 
     for (auto [xori, period] : candidates) {
+      auto intTy = dyn_cast<IntegerType>(xori.getType());
+      if (!intTy)
+        continue;
       Value input = xori.getLhs();
       auto peeled = peelByPeriod(input, period, div);
       if (peeled.offsets.empty())
@@ -205,7 +219,6 @@ public:
 
       OpBuilder b(xori);
       Location loc = xori.getLoc();
-      Type ty = xori.getType();
 
       auto shrui = cast<arith::ShRUIOp>(xori.getRhs().getDefiningOp());
       auto andi = cast<arith::AndIOp>(shrui.getLhs().getDefiningOp());
@@ -218,7 +231,7 @@ public:
         Value shifted = arith::ShRUIOp::create(b, loc, masked, shiftC);
         cur = arith::XOrIOp::create(b, loc, peeled.base, shifted);
       } else {
-        cur = arith::ConstantIntOp::create(b, loc, ty, 0);
+        cur = arith::ConstantIntOp::create(b, loc, intTy, 0);
       }
       for (Value v : peeled.offsets)
         cur = arith::AddIOp::create(b, loc, cur, v);
