@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-30T05:04:25Z",
+ "updated": "2026-12-30T05:17:44Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52685402514,
+   "pr": 1696,
+   "commit": "f25f264a53a161e7df8e2693631b5e256af2abbd",
+   "branch": "perf/moe-gemm1-rolled-streamed-pipeline",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Roll K-loop and stream B/A fragments in moe_gemm1",
+   "status": "queued",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52685402514",
+   "created_at": "2026-12-30T05:16:28Z",
+   "updated_at": "2026-12-30T05:16:30Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
   {
    "run_id": 52683543036,
    "pr": 1695,
@@ -14,31 +29,31 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52683543036",
    "created_at": "2026-12-30T05:02:33Z",
-   "updated_at": "2026-12-30T05:02:50Z",
+   "updated_at": "2026-12-30T05:04:11Z",
    "actor": "jhinpan",
    "jobs": []
   },
   {
    "run_id": 52672630366,
-   "pr": 1696,
+   "pr": null,
    "commit": "1c4027fb61475f1789b5d7d53f8a0fb916b5f6d6",
    "branch": "perf/moe-gemm1-rolled-streamed-pipeline",
    "event": "pull_request",
    "title": "[Kernel][Perf] Roll K-loop and stream B/A fragments in moe_gemm1",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52672630366",
    "created_at": "2026-12-30T03:38:52Z",
-   "updated_at": "2026-12-30T04:00:55Z",
+   "updated_at": "2026-12-30T05:16:30Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "cancelled",
      "started_at": "2026-12-30T04:00:55Z",
-     "completed_at": null,
+     "completed_at": "2026-12-30T05:16:29Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/52672630366/job/163016707190"
     },
     {
@@ -1526,49 +1541,6 @@
    "updated_at": "2026-12-24T20:10:08Z",
    "actor": "coderfeli",
    "jobs": []
-  },
-  {
-   "run_id": 51633777620,
-   "pr": 1628,
-   "commit": "6da19db9f9861acdf1f97eb6af3740fca9aa7b4b",
-   "branch": "pr/fix-concurrent-tracing",
-   "event": "pull_request",
-   "title": "[Bugfix] Isolate kernel state during concurrent JIT tracing",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620",
-   "created_at": "2026-12-24T17:23:28Z",
-   "updated_at": "2026-12-24T18:55:56Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T17:50:39Z",
-     "completed_at": "2026-12-24T18:00:17Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262497"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T18:31:06Z",
-     "completed_at": "2026-12-24T18:55:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262508"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2026-12-24T17:49:16Z",
-     "completed_at": "2026-12-24T17:50:24Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51633777620/job/159608262608"
-    }
-   ]
   }
  ]
 }
