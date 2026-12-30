@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-30T09:24:43Z",
+ "updated": "2026-12-30T09:53:29Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,44 @@
    "branch": "pr/inst-isa-first",
    "event": "pull_request",
    "title": "[DSL] Expose assembly-level control in experimental.inst",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52714523629",
    "created_at": "2026-12-30T08:45:12Z",
-   "updated_at": "2026-12-30T08:47:35Z",
+   "updated_at": "2026-12-30T09:51:47Z",
    "actor": "sjfeng1999",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-30T09:26:20Z",
+     "completed_at": "2026-12-30T09:34:26Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52714523629/job/163166328484"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-30T09:26:26Z",
+     "completed_at": "2026-12-30T09:51:16Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52714523629/job/163166328533",
+     "machine": "smci350-rck-g03-b05-31",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-30T09:26:27Z",
+     "completed_at": "2026-12-30T09:51:46Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52714523629/job/163166328568"
+    }
+   ]
   },
   {
    "run_id": 52685402514,
