@@ -41,9 +41,11 @@ def _build_moe_gemm1_fp8_gateup(
     is_int4 = in_dtype == "int4"  # W4A8: int8 activations x packed-int4 weights
     is_int8smooth = in_dtype == "int8smooth"
     is_int8 = in_dtype == "int8" or is_int8smooth or is_int4
-    elem_t = fx.Int8 if is_int8 else fx.Float8E4M3FNUZ
+    _gpu_arch_pre = str(get_rocm_arch())
+    use_mfma128 = (not is_int8) and _gpu_arch_pre.startswith("gfx95") and (int(tile_k) % 128 == 0)
+    elem_t = fx.Int8 if is_int8 else (fx.Float8E4M3FN if use_mfma128 else fx.Float8E4M3FNUZ)
     acc_dtype = fx.Int32 if is_int8 else None
-    MFMA_K = 32
+    MFMA_K = 128 if use_mfma128 else 32
     elem_bytes = elem_t.width // 8  # fp8/int8=1
 
     K = int(model_dim)
@@ -93,13 +95,26 @@ def _build_moe_gemm1_fp8_gateup(
         sorted_lds: fx.Array[fx.Int32, 256, 16]
         gemm: GemmBuffers
 
-    _swz_params = (3, 4, 3)  # A-LDS swizzle, 8-bit fp8 (matches preshuffle_gemm)
+    _k_blocks16 = (TILE_K * elem_bytes) // 16
+    _swz_bits = _k_blocks16.bit_length() - 1
+    _swz_params = (_swz_bits, 4, _swz_bits)
     _m_per_wave = _thrs_m // 4
 
-    def _gemm_1x4(blk_n, arg_p_input, arg_p_weight, lds, M, expert_id):
+    def _make_tiled_mma():
+        if const_expr(use_mfma128):
+            atom = fx.make_mma_atom(fx.rocdl.cdna4.MFMA_Scale(16, 16, 128, in_t))
+            tmma = fx.make_tiled_mma(
+                atom,
+                fx.make_layout((4, 1, 1), (1, 0, 0)),
+                fx.make_tile(None, None, fx.make_layout((32, 4), (1, 32))),
+            )
+            return atom, tmma
+        return fxh.make_1x4_tiled_mma(in_t, acc_dtype)
+
+    def _gemm_1x4(blk_n, arg_p_input, arg_p_weight, lds, M, expert_id, b_cache_mod=0, alt_ring=False):
         """B-first native-fp8 gate/up GEMM with A-gather + LDS ping-pong."""
         tid = gpu.thread_idx.x
-        mma_atom, tiled_mma = fxh.make_1x4_tiled_mma(in_t, acc_dtype)
+        mma_atom, tiled_mma = _make_tiled_mma()
 
         # Record bound so sentinel-row gathers (token_id == M padding) read 0 via
         # hardware OOB. int8smooth covers all topk*M slot-major rows.
@@ -115,6 +130,11 @@ def _build_moe_gemm1_fp8_gateup(
         )
         a_tile = fx.flat_divide(a_size_buf, fx.make_tile(BM, TILE_K))[None, None, 0, None]
         buf_cp_atom_r = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), in_t)
+        buf_cp_atom_b = (
+            fx.make_copy_atom(fx.rocdl.BufferCopy128b(b_cache_mod), in_t)
+            if const_expr(b_cache_mod != 0)
+            else buf_cp_atom_r
+        )
         g2r_tv_layout = fx.make_layout(
             ((_thrs_k, _thrs_m), (1, _val_per_thr)),
             ((_thrs_m * _val_per_thr, 1), (1, _thrs_m)),
@@ -228,7 +248,7 @@ def _build_moe_gemm1_fp8_gateup(
         c_gate.fill(0)
         c_up.fill(0)
 
-        k_iters = TILE_K // (2 * MFMA_K)
+        k_iters = TILE_K // MFMA_K if use_mfma128 else TILE_K // (2 * MFMA_K)
         num_tiles = K // TILE_K
 
         def _load_gmem(kt, s):
@@ -266,10 +286,106 @@ def _build_moe_gemm1_fp8_gateup(
             fx.gemm(mma_atom, c_gate, bl_frag_bufs[bs], a_frag_bufs[s], c_gate, traversal_order=_g1_trav)
             fx.gemm(mma_atom, c_up, br_frag_bufs[bs], a_frag_bufs[s], c_up, traversal_order=_g1_trav)
 
-        # Full K-unrolling lets LLVM hoist kt+2 weight loads across kt MFMAs (194 VGPR
-        # -> 2 blocks/CU on gfx950, >5600 ISA lines) and stalls on A(kt+1) before MFMA.
-        # Roll into a 2-step ping-pong over streamed 2-slot B and 1-slot A-LDS fragments
-        # (158 VGPR = 3 blocks/CU, ~1000 ISA lines, full A(kb+1)+B(ki+1) overlap).
+        if const_expr(use_mfma128 and num_tiles >= 2):
+            # CDNA4 gfx950 MFMA_Scale(16, 16, 128) rolled 2-step ping-pong pipeline.
+            # alt_ring=True uses an alternating gate/up ring (166 VGPR, 3w/SIMD) paired
+            # with nt=2 streaming weights for <=1 M-block/expert; alt_ring=False uses a
+            # full-tile 2-stage gate+up prefetch (512-cycle HBM hiding) for multi-block reuse.
+            def _write_a_lds_s0(lds_s):
+                fx.copy(uni_cp_atom, a_cp_frag_retile_bufs[0], a_lds_w_bufs[lds_s])
+
+            def _read_a_ki128(lds_s, ki_v):
+                fx.copy(uni_cp_atom, a_lds_r_bufs[lds_s][None, None, ki_v], a_frag_retile_bufs[0][None, None, 0])
+
+            if const_expr(alt_ring):
+
+                def _load_bl(kb_v, ki_v):
+                    fx.copy(buf_cp_atom_b, bl_g2r[None, None, ki_v, kb_v], bl_ret_bufs[0][None, None, 0])
+
+                def _load_br(kb_v, ki_v):
+                    fx.copy(buf_cp_atom_b, br_g2r[None, None, ki_v, kb_v], br_ret_bufs[0][None, None, 0])
+
+                def _tile_step_alt(kb_v, cur, nxt, has_next):
+                    for ki in range_constexpr(k_iters):
+                        _read_a_ki128(cur, ki)
+                        if const_expr(ki == 0 and has_next):
+                            a_idx.copy(buf_cp_atom_r, kb_v + fx.Int32(1), a_cp_frag_bufs[0])
+                        _load_br(kb_v, ki)
+                        fx.gemm(
+                            tiled_mma, c_gate, bl_frag_bufs[0][None, None, 0], a_frag_bufs[0][None, None, 0], c_gate
+                        )
+                        if const_expr(ki + 1 < k_iters):
+                            _load_bl(kb_v, ki + 1)
+                        elif const_expr(has_next):
+                            _load_bl(kb_v + fx.Int32(1), 0)
+                        fx.gemm(tiled_mma, c_up, br_frag_bufs[0][None, None, 0], a_frag_bufs[0][None, None, 0], c_up)
+                    if const_expr(has_next):
+                        _write_a_lds_s0(nxt)
+                        rocdl.sched_barrier(0)
+                        gpu.barrier()
+
+                a_idx.copy(buf_cp_atom_r, fx.Int32(0), a_cp_frag_bufs[0])
+                _load_bl(fx.Int32(0), 0)
+                _write_a_lds_s0(0)
+                gpu.barrier()
+
+                pairs = (num_tiles - 1) // 2
+                for p in range(0, pairs, 1):
+                    kb0 = fx.Int32(p) * fx.Int32(2)
+                    _tile_step_alt(kb0, 0, 1, True)
+                    _tile_step_alt(kb0 + fx.Int32(1), 1, 0, True)
+                rem_start = pairs * 2
+                if const_expr((num_tiles - 1) % 2 == 1):
+                    _tile_step_alt(fx.Int32(rem_start), 0, 1, True)
+                    _tile_step_alt(fx.Int32(rem_start + 1), 1, 0, False)
+                else:
+                    _tile_step_alt(fx.Int32(rem_start), 0, 1, False)
+                return c_gate, c_up
+
+            def _load_b_ki128(kb_v, ki_v, slot):
+                fx.copy(buf_cp_atom_b, bl_g2r[None, None, ki_v, kb_v], bl_ret_bufs[slot][None, None, 0])
+                fx.copy(buf_cp_atom_b, br_g2r[None, None, ki_v, kb_v], br_ret_bufs[slot][None, None, 0])
+
+            def _mfma_ki128(slot):
+                fx.gemm(tiled_mma, c_gate, bl_frag_bufs[slot][None, None, 0], a_frag_bufs[0][None, None, 0], c_gate)
+                fx.gemm(tiled_mma, c_up, br_frag_bufs[slot][None, None, 0], a_frag_bufs[0][None, None, 0], c_up)
+
+            def _tile_step_full(kb_v, cur, nxt, has_next, b_cur_init):
+                for ki in range_constexpr(k_iters):
+                    cs = (b_cur_init + ki) % 2
+                    ns = (cs + 1) % 2
+                    _read_a_ki128(cur, ki)
+                    if const_expr(ki == 0 and has_next):
+                        a_idx.copy(buf_cp_atom_r, kb_v + fx.Int32(1), a_cp_frag_bufs[0])
+                    if const_expr(ki + 1 < k_iters):
+                        _load_b_ki128(kb_v, ki + 1, ns)
+                    elif const_expr(has_next):
+                        _load_b_ki128(kb_v + fx.Int32(1), 0, ns)
+                    _mfma_ki128(cs)
+                if const_expr(has_next):
+                    _write_a_lds_s0(nxt)
+                    gpu.barrier()
+
+            a_idx.copy(buf_cp_atom_r, fx.Int32(0), a_cp_frag_bufs[0])
+            _load_b_ki128(fx.Int32(0), 0, 0)
+            _write_a_lds_s0(0)
+            gpu.barrier()
+
+            pairs = (num_tiles - 1) // 2
+            for p in range(0, pairs, 1):
+                kb0 = fx.Int32(p) * fx.Int32(2)
+                _tile_step_full(kb0, 0, 1, True, 0)
+                _tile_step_full(kb0 + fx.Int32(1), 1, 0, True, k_iters % 2)
+            rem_start = pairs * 2
+            if const_expr((num_tiles - 1) % 2 == 1):
+                _tile_step_full(fx.Int32(rem_start), 0, 1, True, 0)
+                _tile_step_full(fx.Int32(rem_start + 1), 1, 0, False, k_iters % 2)
+            else:
+                _tile_step_full(fx.Int32(rem_start), 0, 1, False, 0)
+            return c_gate, c_up
+
+        # CDNA3 / int8 / int8smooth: rolled 2-step ping-pong over streamed 2-slot B and
+        # 1-slot A-LDS (158 VGPR = 3 blocks/CU, ~5x smaller ISA than full K-unrolling).
         if const_expr(is_int4 or num_tiles < 2 or k_iters < 2 or k_iters % 2 != 0):
             _load_gmem(0, 0)
             rocdl.s_waitcnt(vmcnt=_b_loads_per_tile)
@@ -346,10 +462,8 @@ def _build_moe_gemm1_fp8_gateup(
                 if const_expr(ki + 1 < k_iters):
                     _load_b_ki(kb_v, ki + 1, ns)
                 elif const_expr(has_next):
-                    # Even k_iters ensures cs == 1 here, so slot 0 is free for tile kb+1.
                     _load_b_ki(kb_v + fx.Int32(1), 0, 0)
                 if const_expr(ki == 0 and has_next):
-                    # Keep A(kb+1) and B(kb, ki=1) loads above ki=0 MFMAs so HBM latency hides.
                     rocdl.sched_barrier(0)
                 _mfma_ki(cs)
             if const_expr(has_next):
@@ -449,140 +563,148 @@ def _build_moe_gemm1_fp8_gateup(
 
     _apply_doweight = ASTRewriter.transform(_apply_doweight)
 
-    @flyc.kernel
-    def moe_gemm1_fp8_gateup(
-        arg_out: fx.Tensor,
-        arg_x: fx.Tensor,
-        arg_w: fx.Tensor,
-        arg_scale_x: fx.Tensor,
-        arg_scale_w: fx.Tensor,
-        arg_sorted_token_ids: fx.Tensor,
-        arg_expert_ids: fx.Tensor,
-        arg_sorted_weights: fx.Tensor,
-        arg_max_token_ids: fx.Tensor,
-        i32_tokens_in: fx.Int32,
-        i32_inter_in: fx.Int32,
-        i32_k_in: fx.Int32,
-        i32_size_expert_ids_in: fx.Int32,
-    ):
-        tid = gpu.thread_idx.x
-        blk_n = gpu.block_idx.x  # tile along inter (channel/N)
-        e_idx = gpu.block_idx.y  # expert-block id (sorted M-block)
+    def _make_kernel(b_cache_mod=0, alt_ring=False):
+        @flyc.kernel
+        def moe_gemm1_fp8_gateup(
+            arg_out: fx.Tensor,
+            arg_x: fx.Tensor,
+            arg_w: fx.Tensor,
+            arg_scale_x: fx.Tensor,
+            arg_scale_w: fx.Tensor,
+            arg_sorted_token_ids: fx.Tensor,
+            arg_expert_ids: fx.Tensor,
+            arg_sorted_weights: fx.Tensor,
+            arg_max_token_ids: fx.Tensor,
+            i32_tokens_in: fx.Int32,
+            i32_inter_in: fx.Int32,
+            i32_k_in: fx.Int32,
+            i32_size_expert_ids_in: fx.Int32,
+        ):
+            tid = gpu.thread_idx.x
+            blk_n = gpu.block_idx.x  # tile along inter (channel/N)
+            e_idx = gpu.block_idx.y  # expert-block id (sorted M-block)
 
-        M = i32_tokens_in
+            M = i32_tokens_in
 
-        # Pointers / views.
-        in_ptr = fx.recast_iter(in_t, fx.get_iter(arg_x))
-        arg_p_input = fx.make_view(in_ptr, fx.make_layout((M, K), (K, 1)))
+            # Pointers / views.
+            in_ptr = fx.recast_iter(in_t, fx.get_iter(arg_x))
+            arg_p_input = fx.make_view(in_ptr, fx.make_layout((M, K), (K, 1)))
 
-        max_valid_id = fxh.view_as_torch_tensor(fx.get_iter(arg_max_token_ids), (1,), fx.Int32)[0]
+            max_valid_id = fxh.view_as_torch_tensor(fx.get_iter(arg_max_token_ids), (1,), fx.Int32)[0]
 
-        if e_idx * fx.Int32(BM) < max_valid_id:
-            lds = fx.SharedAllocator().allocate(SharedStorage)
-            lds.sorted_lds = lds.sorted_lds.peek()
-            lds.gemm = lds.gemm.peek()
+            if e_idx * fx.Int32(BM) < max_valid_id:
+                lds = fx.SharedAllocator().allocate(SharedStorage)
+                lds.sorted_lds = lds.sorted_lds.peek()
+                lds.gemm = lds.gemm.peek()
 
-            arg_p_sorted_ids = fx.make_view(
-                fx.recast_iter(fx.Int32, fx.get_iter(arg_sorted_token_ids) + e_idx * fx.Int32(BM)),
-                fx.make_layout(BM, 1),
-            )
-            expert_id = fxh.view_as_torch_tensor(fx.get_iter(arg_expert_ids), (1,), fx.Int32)[e_idx]
+                arg_p_sorted_ids = fx.make_view(
+                    fx.recast_iter(fx.Int32, fx.get_iter(arg_sorted_token_ids) + e_idx * fx.Int32(BM)),
+                    fx.make_layout(BM, 1),
+                )
+                expert_id = fxh.view_as_torch_tensor(fx.get_iter(arg_expert_ids), (1,), fx.Int32)[e_idx]
 
-            w_ptr = fx.recast_iter(in_t, fx.get_iter(arg_w))
-            if const_expr(is_int4):
-                # Packed-int4: raw byte view; the ki-correct loader indexes per-expert.
-                arg_p_weight = fx.make_view(w_ptr, fx.make_layout((experts * N_e * (K // 2),), (1,)))
-            else:
-                arg_p_weight = fxh.make_gateup_weight_view(w_ptr, expert_id, contiguous_n, N_e, K)
+                w_ptr = fx.recast_iter(in_t, fx.get_iter(arg_w))
+                if const_expr(is_int4):
+                    # Packed-int4: raw byte view; the ki-correct loader indexes per-expert.
+                    arg_p_weight = fx.make_view(w_ptr, fx.make_layout((experts * N_e * (K // 2),), (1,)))
+                else:
+                    arg_p_weight = fxh.make_gateup_weight_view(w_ptr, expert_id, contiguous_n, N_e, K)
 
-            # BUG GUARD: the A-gather/scatter TV layouts read up to 256/(tile_k/16)
-            # M-rows (32 at tile_k=128), EXCEEDING BM on decode (BM=16). Un-seeded
-            # slots decode to a VALID token 0 / slot 0, piling garbage onto token 0.
-            # Seed every readable slot (full 256 range, not just BM) with sentinel id
-            # == M (out of range -> hardware OOB clamp drops it), then write real rows.
-            sorted_ids_buf = fx.rocdl.make_buffer_tensor(arg_p_sorted_ids, max_size=False)
-            sentinel_view = fx.make_view(lds.sorted_lds.ptr, fx.make_layout(256, 1))
-            sentinel_view[tid] = M
-            gpu.barrier()
-            if tid < fx.Int32(BM):
-                lds_view = fx.make_view(lds.sorted_lds.ptr, fx.make_layout(BM, 1))
-                lds_view[tid] = sorted_ids_buf[tid]
-            gpu.barrier()
+                # BUG GUARD: the A-gather/scatter TV layouts read up to 256/(tile_k/16)
+                # M-rows (32 at tile_k=128), EXCEEDING BM on decode (BM=16). Un-seeded
+                # slots decode to a VALID token 0 / slot 0, piling garbage onto token 0.
+                # Seed every readable slot (full 256 range, not just BM) with sentinel id
+                # == M (out of range -> hardware OOB clamp drops it), then write real rows.
+                sorted_ids_buf = fx.rocdl.make_buffer_tensor(arg_p_sorted_ids, max_size=False)
+                sentinel_view = fx.make_view(lds.sorted_lds.ptr, fx.make_layout(256, 1))
+                sentinel_view[tid] = M
+                gpu.barrier()
+                if tid < fx.Int32(BM):
+                    lds_view = fx.make_view(lds.sorted_lds.ptr, fx.make_layout(BM, 1))
+                    lds_view[tid] = sorted_ids_buf[tid]
+                gpu.barrier()
 
-            # Output [M, TOPK, inter] fp16/bf16; scatter index from sorted_lds.
-            out_elem = fx.BFloat16 if out_bf16 else fx.Float16
-            arg_p_output = fx.make_view(
-                fx.recast_iter(out_elem, fx.get_iter(arg_out)),
-                fx.make_layout(
-                    (M, fx.Int32(TOPK), fx.Int32(inter_dim)), (fx.Int32(TOPK * inter_dim), fx.Int32(inter_dim), 1)
-                ),
-            )
-            out_tensor = fx.rocdl.make_buffer_tensor(arg_p_output, max_size=False)
-            buf_atom_w128 = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), out_elem)
-            # CShuffle read/scatter: 4-wave 2x2 thread grid over (BM x contiguous_n).
-            c_rw_copy = fx.make_tiled_copy(
-                buf_atom_w128,
-                fx.make_layout(((4, 16, 2, 2), 8), ((256, 1, 16, 1024), 32)),
-                fx.make_tile(32, 64),
-            )
-            c_index_copy = fx.make_tiled_copy(
-                fx.make_copy_atom(fx.UniversalCopy32b(), fx.Int32),
-                fx.make_layout(((4, 16, 2, 2), 1), ((0, 1, 16, 0), 0)),
-                fx.make_tile(32),
-            )
-            c_out_index_frag = fxh.read_sorted_index(c_index_copy, tid, lds.sorted_lds, BM)
-            c_out = fxh.make_tensor_with_index(
-                out_tensor, BM, contiguous_n, c_out_index_frag, c_rw_copy, tid, TOPK, is_read_from_mem=False
-            )
+                # Output [M, TOPK, inter] fp16/bf16; scatter index from sorted_lds.
+                out_elem = fx.BFloat16 if out_bf16 else fx.Float16
+                arg_p_output = fx.make_view(
+                    fx.recast_iter(out_elem, fx.get_iter(arg_out)),
+                    fx.make_layout(
+                        (M, fx.Int32(TOPK), fx.Int32(inter_dim)), (fx.Int32(TOPK * inter_dim), fx.Int32(inter_dim), 1)
+                    ),
+                )
+                out_tensor = fx.rocdl.make_buffer_tensor(arg_p_output, max_size=False)
+                buf_atom_w128 = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), out_elem)
+                # CShuffle read/scatter: 4-wave 2x2 thread grid over (BM x contiguous_n).
+                c_rw_copy = fx.make_tiled_copy(
+                    buf_atom_w128,
+                    fx.make_layout(((4, 16, 2, 2), 8), ((256, 1, 16, 1024), 32)),
+                    fx.make_tile(32, 64),
+                )
+                c_index_copy = fx.make_tiled_copy(
+                    fx.make_copy_atom(fx.UniversalCopy32b(), fx.Int32),
+                    fx.make_layout(((4, 16, 2, 2), 1), ((0, 1, 16, 0), 0)),
+                    fx.make_tile(32),
+                )
+                c_out_index_frag = fxh.read_sorted_index(c_index_copy, tid, lds.sorted_lds, BM)
+                c_out = fxh.make_tensor_with_index(
+                    out_tensor, BM, contiguous_n, c_out_index_frag, c_rw_copy, tid, TOPK, is_read_from_mem=False
+                )
 
-            # Per-token activation scale index (ptpc): one id per token_rep.
-            asc_index_copy = fx.make_tiled_copy(
-                fx.make_copy_atom(fx.UniversalCopy32b(), fx.Int32),
-                fx.make_layout(((16, 4, 4), 1), ((1, 0, 0), 0)),
-                fx.make_tile(16),
-            )
-            asc_lds = fx.make_view(lds.sorted_lds.ptr, fx.make_layout(BM, 1))
-            asc_thr = asc_index_copy.get_slice(tid).partition_S(asc_lds)
-            asc_idx = fx.make_fragment_like(asc_thr)
-            fx.copy(fx.make_copy_atom(fx.UniversalCopy32b(), fx.Int32), asc_thr, asc_idx)
+                # Per-token activation scale index (ptpc): one id per token_rep.
+                asc_index_copy = fx.make_tiled_copy(
+                    fx.make_copy_atom(fx.UniversalCopy32b(), fx.Int32),
+                    fx.make_layout(((16, 4, 4), 1), ((1, 0, 0), 0)),
+                    fx.make_tile(16),
+                )
+                asc_lds = fx.make_view(lds.sorted_lds.ptr, fx.make_layout(BM, 1))
+                asc_thr = asc_index_copy.get_slice(tid).partition_S(asc_lds)
+                asc_idx = fx.make_fragment_like(asc_thr)
+                fx.copy(fx.make_copy_atom(fx.UniversalCopy32b(), fx.Int32), asc_thr, asc_idx)
 
-            c_gate_frag, c_up_frag = _gemm_1x4(blk_n, arg_p_input, arg_p_weight, lds, M, expert_id)
+                c_gate_frag, c_up_frag = _gemm_1x4(
+                    blk_n, arg_p_input, arg_p_weight, lds, M, expert_id, b_cache_mod, alt_ring
+                )
 
-            # dequant: sx (per token) * sw (per channel); int8 also i32->f32 here.
-            c_gate_frag, c_up_frag = _apply_dequant(
-                c_gate_frag, c_up_frag, tid, expert_id, blk_n, asc_idx, M, arg_scale_w, arg_scale_x
-            )
+                # dequant: sx (per token) * sw (per channel); int8 also i32->f32 here.
+                c_gate_frag, c_up_frag = _apply_dequant(
+                    c_gate_frag, c_up_frag, tid, expert_id, blk_n, asc_idx, M, arg_scale_w, arg_scale_x
+                )
 
-            # Optional routed-weight scale (per sorted row).
-            if const_expr(doweight_stage1):
-                _apply_doweight(c_gate_frag, c_up_frag, tid, e_idx, arg_sorted_weights)
+                # Optional routed-weight scale (per sorted row).
+                if const_expr(doweight_stage1):
+                    _apply_doweight(c_gate_frag, c_up_frag, tid, e_idx, arg_sorted_weights)
 
-            # silu output dtype MUST match the CShuffle staging/store dtype (out_elem)
-            # or the raw fragment bits are reinterpreted (bf16 0x4480 -> f16 4.5).
-            c_out_bf16 = fxh.silu_pair_bf16(c_gate_frag, c_up_frag, out_dtype=out_elem)
+                # silu output dtype MUST match the CShuffle staging/store dtype (out_elem)
+                # or the raw fragment bits are reinterpreted (bf16 0x4480 -> f16 4.5).
+                c_out_bf16 = fxh.silu_pair_bf16(c_gate_frag, c_up_frag, out_dtype=out_elem)
 
-            # CShuffle epilogue: stage silu to LDS (transpose, swz 3,3,3), read back
-            # channel-contiguous, scatter to out[t, slot, inter] via sorted-id index.
-            _, _tiled_mma = fxh.make_1x4_tiled_mma(in_t, acc_dtype)
-            cshuf_atom_w = fx.make_copy_atom(fx.UniversalCopy64b(), out_elem)
-            cshuf_atom_r = fx.make_copy_atom(fx.UniversalCopy128b(), out_elem)
-            cshuf_ptr = fx.recast_iter(out_elem, lds.gemm.a_ping.ptr)
-            swz_c = fx.SwizzleType.get(3, 3, 3)
-            lds_c_store = fx.make_view(
-                cshuf_ptr,
-                fx.make_composed_layout(fx.static(swz_c), fx.make_ordered_layout((contiguous_n, BM), order=(0, 1))),
-            )
-            lds_c = fx.make_view(
-                cshuf_ptr,
-                fx.make_composed_layout(fx.static(swz_c), fx.make_ordered_layout((BM, contiguous_n), order=(1, 0))),
-            )
-            gpu.barrier()
-            store_c = fx.make_tiled_copy_C(cshuf_atom_w, _tiled_mma).get_slice(tid)
-            fx.copy(cshuf_atom_w, store_c.retile(c_out_bf16), store_c.partition_D(lds_c_store))
-            gpu.barrier()
-            rd = fx.make_fragment_like(c_rw_copy.get_slice(tid).partition_S(lds_c))
-            fx.copy(cshuf_atom_r, c_rw_copy.get_slice(tid).partition_S(lds_c), rd)
-            c_out.copy(buf_atom_w128, blk_n, rd)
+                # CShuffle epilogue: stage silu to LDS (transpose, swz 3,3,3), read back
+                # channel-contiguous, scatter to out[t, slot, inter] via sorted-id index.
+                _, _tiled_mma = fxh.make_1x4_tiled_mma(in_t, acc_dtype)
+                cshuf_atom_w = fx.make_copy_atom(fx.UniversalCopy64b(), out_elem)
+                cshuf_atom_r = fx.make_copy_atom(fx.UniversalCopy128b(), out_elem)
+                cshuf_ptr = fx.recast_iter(out_elem, lds.gemm.a_ping.ptr)
+                swz_c = fx.SwizzleType.get(3, 3, 3)
+                lds_c_store = fx.make_view(
+                    cshuf_ptr,
+                    fx.make_composed_layout(fx.static(swz_c), fx.make_ordered_layout((contiguous_n, BM), order=(0, 1))),
+                )
+                lds_c = fx.make_view(
+                    cshuf_ptr,
+                    fx.make_composed_layout(fx.static(swz_c), fx.make_ordered_layout((BM, contiguous_n), order=(1, 0))),
+                )
+                gpu.barrier()
+                store_c = fx.make_tiled_copy_C(cshuf_atom_w, _tiled_mma).get_slice(tid)
+                fx.copy(cshuf_atom_w, store_c.retile(c_out_bf16), store_c.partition_D(lds_c_store))
+                gpu.barrier()
+                rd = fx.make_fragment_like(c_rw_copy.get_slice(tid).partition_S(lds_c))
+                fx.copy(cshuf_atom_r, c_rw_copy.get_slice(tid).partition_S(lds_c), rd)
+                c_out.copy(buf_atom_w128, blk_n, rd)
+
+        return moe_gemm1_fp8_gateup
+
+    moe_gemm1_cached = _make_kernel(b_cache_mod=0, alt_ring=False)
+    moe_gemm1_nt = _make_kernel(b_cache_mod=2, alt_ring=True) if use_mfma128 else None
 
     @flyc.jit
     def launch_moe_gemm1(
@@ -601,24 +723,59 @@ def _build_moe_gemm1_fp8_gateup(
         i32_size_expert_ids_in: fx.Int32,
         stream: fx.Stream,
     ):
-        # Each block produces `contiguous_n` output channels, so gx = inter / contiguous_n.
         gx = fx.Int64(i32_inter_in) // fx.Int64(contiguous_n)
         gy = fx.Int64(i32_size_expert_ids_in)
-        moe_gemm1_fp8_gateup(
-            arg_out,
-            arg_x,
-            arg_w,
-            arg_scale_x,
-            arg_scale_w,
-            arg_sorted_token_ids,
-            arg_expert_ids,
-            arg_sorted_weights,
-            arg_max_token_ids,
-            i32_tokens_in,
-            i32_inter_in,
-            i32_k_in,
-            i32_size_expert_ids_in,
-        ).launch(grid=(gx, gy, 1), block=(256, 1, 1), stream=stream)
+        if const_expr(use_mfma128):
+            # When <=1 M-block per expert on average, weights have no cross-block reuse;
+            # stream weights non-temporally (nt=2) at 3w/SIMD to preserve X in L2/MALL.
+            if i32_tokens_in * fx.Int32(TOPK) <= fx.Int32(experts * BM):
+                moe_gemm1_nt(
+                    arg_out,
+                    arg_x,
+                    arg_w,
+                    arg_scale_x,
+                    arg_scale_w,
+                    arg_sorted_token_ids,
+                    arg_expert_ids,
+                    arg_sorted_weights,
+                    arg_max_token_ids,
+                    i32_tokens_in,
+                    i32_inter_in,
+                    i32_k_in,
+                    i32_size_expert_ids_in,
+                ).launch(grid=(gx, gy, 1), block=(256, 1, 1), stream=stream)
+            else:
+                moe_gemm1_cached(
+                    arg_out,
+                    arg_x,
+                    arg_w,
+                    arg_scale_x,
+                    arg_scale_w,
+                    arg_sorted_token_ids,
+                    arg_expert_ids,
+                    arg_sorted_weights,
+                    arg_max_token_ids,
+                    i32_tokens_in,
+                    i32_inter_in,
+                    i32_k_in,
+                    i32_size_expert_ids_in,
+                ).launch(grid=(gx, gy, 1), block=(256, 1, 1), stream=stream)
+        else:
+            moe_gemm1_cached(
+                arg_out,
+                arg_x,
+                arg_w,
+                arg_scale_x,
+                arg_scale_w,
+                arg_sorted_token_ids,
+                arg_expert_ids,
+                arg_sorted_weights,
+                arg_max_token_ids,
+                i32_tokens_in,
+                i32_inter_in,
+                i32_k_in,
+                i32_size_expert_ids_in,
+            ).launch(grid=(gx, gy, 1), block=(256, 1, 1), stream=stream)
 
     return launch_moe_gemm1
 
