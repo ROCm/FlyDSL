@@ -1434,7 +1434,7 @@ class _S_BUFFER_LOAD_DWORD(_core.Instruction):
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: None = None, aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _numeric.Int32:
         """Scalar load from sbase + soffset. Both operands must be wave-uniform. Only the sc0 cache flag has an encoding.
         (sbase !llvm.ptr<8> (buffer), soffset Int32) -> Int32, or dtype of the same width
-        aux accepts flags sc0=1."""
+        aux accepts flags sc0=1, nt=2, sc1=16."""
     @_overload
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: type[_T], aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1449,7 +1449,7 @@ class _S_BUFFER_LOAD_DWORDX16(_core.Instruction):
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: None = None, aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Scalar load from sbase + soffset. Both operands must be wave-uniform. Only the sc0 cache flag has an encoding.
         (sbase !llvm.ptr<8> (buffer), soffset Int32) -> Int32x16, or dtype of the same width
-        aux accepts flags sc0=1."""
+        aux accepts flags sc0=1, nt=2, sc1=16."""
     @_overload
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: type[_T], aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1464,7 +1464,7 @@ class _S_BUFFER_LOAD_DWORDX2(_core.Instruction):
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: None = None, aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Scalar load from sbase + soffset. Both operands must be wave-uniform. Only the sc0 cache flag has an encoding.
         (sbase !llvm.ptr<8> (buffer), soffset Int32) -> Int32x2, or dtype of the same width
-        aux accepts flags sc0=1."""
+        aux accepts flags sc0=1, nt=2, sc1=16."""
     @_overload
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: type[_T], aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1479,7 +1479,7 @@ class _S_BUFFER_LOAD_DWORDX4(_core.Instruction):
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: None = None, aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Scalar load from sbase + soffset. Both operands must be wave-uniform. Only the sc0 cache flag has an encoding.
         (sbase !llvm.ptr<8> (buffer), soffset Int32) -> Int32x4, or dtype of the same width
-        aux accepts flags sc0=1."""
+        aux accepts flags sc0=1, nt=2, sc1=16."""
     @_overload
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: type[_T], aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload
@@ -1494,7 +1494,7 @@ class _S_BUFFER_LOAD_DWORDX8(_core.Instruction):
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: None = None, aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _types.Vector:
         """Scalar load from sbase + soffset. Both operands must be wave-uniform. Only the sc0 cache flag has an encoding.
         (sbase !llvm.ptr<8> (buffer), soffset Int32) -> Int32x8, or dtype of the same width
-        aux accepts flags sc0=1."""
+        aux accepts flags sc0=1, nt=2, sc1=16."""
     @_overload
     def __call__(self, sbase: _Address, soffset: _Scalar, *, dtype: type[_T], aux: _Immediate | str = 0, out: None = None, force: bool = False) -> _T: ...
     @_overload

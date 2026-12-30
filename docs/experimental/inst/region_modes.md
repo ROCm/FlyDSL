@@ -60,6 +60,17 @@ selects the machine FMA. Passing `clamp=0` also requests machine selection. Omit
 `clamp` leaves selection to the call and region settings. On `cdna3.V_DOT4_I32_I8`,
 both implementations support `clamp`, so passing it leaves selection unchanged.
 
+Legacy operand names are resolved first. In `BUFFER_LOAD_DWORD(rsrc=buf, offset=i)`,
+`offset` supplies the per-lane byte address. In `BUFFER_LOAD_DWORD(buf, i, offset=4)`,
+the second positional argument supplies that address and `offset=4` selects the
+machine form with an encoded byte offset.
+
+Use `op.signature()` for the shared arguments and `op.signature(force=True)` for
+the full signature. Inspect `op.forms` for the available machine instructions and
+their register constraints. In MLIR, the `opcode` attribute of `rocdl.fly.mir.se`
+identifies the selected form. The binding identifiers in `op.mir_intrinsic` and
+`region.requests` remain stable across the change to generic LLVM intrinsics.
+
 `Manual` records requests automatically. Read `region.requests` after the block. `Auto` and
 `Group` leave the list empty. When a `Manual` region consists of one multi-block
 `scf.execute_region`, the scheduler requests the MLIR block order and keeps the MIR

@@ -3,11 +3,11 @@
 
 """Control AMDGPU instruction selection and scheduling in kernels.
 
-Choose the target architecture module for instructions. Pass ``force=True``
-to select one instruction's machine implementation. Import ``ScheduleRegion``
-and ``ScheduleMode`` from this package to schedule a group of calls.
+Choose the target architecture module for instructions. Passing ``force=True``
+or a machine-only keyword selects the machine implementation for one call.
+Import ``ScheduleRegion`` and ``ScheduleMode`` from this package to schedule a group of calls.
 
-See ``docs/experimental/inst/quickstart.md`` for a tiled GEMM example.
+See ``docs/experimental/inst/region_modes.md`` for scheduling examples and offline checks.
 """
 
 from . import cdna3 as cdna3
