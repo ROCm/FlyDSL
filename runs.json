@@ -1,8 +1,42 @@
 {
  "schema": 1,
- "updated": "2026-12-30T00:40:21Z",
+ "updated": "2026-12-30T02:33:48Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52659986213,
+   "pr": 1694,
+   "commit": "22fa03149e898db06b49fa4d2a2d30c719f75b81",
+   "branch": "feat/register-file-only-placement",
+   "event": "pull_request",
+   "title": "[Dialect][DSL] Allow register-file-only placement (start_idx=None) in register_allocation",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52659986213",
+   "created_at": "2026-12-30T02:06:11Z",
+   "updated_at": "2026-12-30T02:20:15Z",
+   "actor": "jhinpan",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-30T02:20:15Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52659986213/job/162972012389"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-30T02:20:10Z",
+     "completed_at": "2026-12-30T02:24:48Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52659986213/job/162972012426"
+    }
+   ]
+  },
   {
    "run_id": 52584889211,
    "pr": null,
@@ -1579,52 +1613,6 @@
      "machine": "smci350-rck-g03-f12-31",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 51488532529,
-   "pr": null,
-   "commit": "85c0f20de6bb5539d206b279255d0863259bfd9c",
-   "branch": "main",
-   "event": "push",
-   "title": "Bump aws-actions/configure-aws-credentials (#1647)",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529",
-   "created_at": "2026-12-24T02:07:18Z",
-   "updated_at": "2026-12-24T03:13:33Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T02:31:53Z",
-     "completed_at": "2026-12-24T02:43:29Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529/job/159130620087"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T02:32:02Z",
-     "completed_at": "2026-12-24T02:56:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529/job/159130620112",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-24T02:40:23Z",
-     "completed_at": "2026-12-24T03:13:32Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51488532529/job/159130620168"
     }
    ]
   }
