@@ -252,18 +252,84 @@ def _build_moe_gemm2_fp8(
                                 c_frag[None, m, n],
                             )
 
-        # Rolled single-buffer scf.for: unrolled ping-pong kept both buffers live
-        # (196 VGPR, 2 blocks/CU) and couldn't hide the atomic drain tail; rolling
-        # drops to 130 VGPR (3 blocks/CU) while keeping intra-tile overlap.
-        for iv in range(0, num_tiles, 1):
-            kb = fx.Int32(iv)
-            _load_gmem(kb, 0)
-            rocdl.s_waitcnt(vmcnt=_b_loads_per_tile)
-            gpu.barrier()  # WAR: all waves finished reading the prior tile's A-LDS
-            _write_a_lds(0)
-            gpu.barrier()  # RAW: A-LDS write visible before the read below
-            _read_a_lds(0)
-            _mfma(0)
+        # For TILE_K >= 256 (k_iters >= 4, even), loading all ki slices of B upfront
+        # exceeds the 168-VGPR 3-wave/SIMD cliff on gfx950 (172 VGPR -> 2 blocks/CU)
+        # and serializes A-LDS writes across two barriers per K-tile. Stream B in a
+        # 2-slot ki ring and A-LDS in a 1-slot fragment over a rolled 2-step A-LDS
+        # ping-pong (160-162 VGPR = 3 blocks/CU, 1 barrier/tile, full A+B overlap).
+        # Smaller TILE_K (e.g. 128, k_iters=2) already fits at 5 waves/SIMD (94 VGPR).
+        if const_expr(is_int4 or num_tiles < 2 or k_iters < 4 or k_iters % 2 != 0):
+            for iv in range(0, num_tiles, 1):
+                kb = fx.Int32(iv)
+                _load_gmem(kb, 0)
+                rocdl.s_waitcnt(vmcnt=_b_loads_per_tile)
+                gpu.barrier()  # WAR: all waves finished reading the prior tile's A-LDS
+                _write_a_lds(0)
+                gpu.barrier()  # RAW: A-LDS write visible before the read below
+                _read_a_lds(0)
+                _mfma(0)
+            return c_frag
+
+        b_ki_frags = [fx.make_fragment_like(b_frag_bufs[0][None, None, (None, 0)]) for _ in range_constexpr(2)]
+        b_ki_rets = [b_g2r.retile(f)[None, None, 0] for f in b_ki_frags]
+        _a_r_copy = fx.make_tiled_copy_B(uni_cp_atom, tiled_mma).get_slice(tid)
+        a_ki_frag = fx.make_fragment_like(a_frag_bufs[0][None, None, (None, 0)])
+        a_ki_ret = _a_r_copy.retile(a_ki_frag)[None, None, 0]
+
+        def _load_b_ki(kb_v, ki_v, slot):
+            fx.copy(buf_cp_atom_r, b_g2r_s[None, None, ki_v, kb_v], b_ki_rets[slot])
+
+        def _write_a_lds_s0(lds_s):
+            fx.copy(uni_cp_atom, a_cp_frag_retile_bufs[0], a_lds_w_bufs[lds_s])
+
+        def _read_a_ki(lds_s, ki_v):
+            fx.copy(uni_cp_atom, a_lds_r_bufs[lds_s][None, None, ki_v], a_ki_ret)
+
+        def _mfma_ki(slot):
+            for n in range_constexpr(_n_reps):
+                for m in range_constexpr(_m_reps):
+                    for k in range_constexpr(2):
+                        fx.mma_atom_call(
+                            mma_atom,
+                            c_frag[None, m, n],
+                            b_ki_frags[slot][None, m, k],
+                            a_ki_frag[None, n, k],
+                            c_frag[None, m, n],
+                        )
+
+        def _tile_step(kb_v, cur, nxt, has_next):
+            for ki in range_constexpr(k_iters):
+                cs = ki % 2
+                ns = (ki + 1) % 2
+                _read_a_ki(cur, ki)
+                if const_expr(ki == 0 and has_next):
+                    a_idx.copy(buf_cp_atom_r, kb_v + fx.Int32(1), a_cp_frag_bufs[0])
+                if const_expr(ki + 1 < k_iters):
+                    _load_b_ki(kb_v, ki + 1, ns)
+                elif const_expr(has_next):
+                    # Even k_iters ensures cs == 1 here, so slot 0 is free for tile kb+1.
+                    _load_b_ki(kb_v + fx.Int32(1), 0, 0)
+                _mfma_ki(cs)
+            if const_expr(has_next):
+                _write_a_lds_s0(nxt)
+                gpu.barrier()
+
+        a_idx.copy(buf_cp_atom_r, fx.Int32(0), a_cp_frag_bufs[0])
+        _load_b_ki(fx.Int32(0), 0, 0)
+        _write_a_lds_s0(0)
+        gpu.barrier()
+
+        pairs = (num_tiles - 1) // 2
+        for p in range(0, pairs, 1):
+            kb0 = fx.Int32(p) * fx.Int32(2)
+            _tile_step(kb0, 0, 1, True)
+            _tile_step(kb0 + fx.Int32(1), 1, 0, True)
+        rem_start = pairs * 2
+        if const_expr((num_tiles - 1) % 2 == 1):
+            _tile_step(fx.Int32(rem_start), 0, 1, True)
+            _tile_step(fx.Int32(rem_start + 1), 1, 0, False)
+        else:
+            _tile_step(fx.Int32(rem_start), 0, 1, False)
         return c_frag
 
     _gemm_1x4 = ASTRewriter.transform(_gemm_1x4)
