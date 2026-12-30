@@ -71,6 +71,14 @@ if TYPE_CHECKING:
     from .._mlir.dialects.arith import FastMathFlags
     from .derived import ThrCopy, ThrMma
 
+    # MLIR types the decorator's result as a function, losing the registered class.
+    _Class = TypeVar("_Class", bound=type)
+
+    def _value_caster(typeid: ir.TypeID, *, replace: bool) -> Callable[[_Class], _Class]: ...
+
+else:
+    _value_caster = ir.register_value_caster
+
 __all__ = [
     "NumericOrVectorT",
     # MLIR type helpers
@@ -1109,7 +1117,7 @@ class ComposedLayout(BuiltinDslType):
             return crd2idx(coord, self)
 
 
-@ir.register_value_caster(PointerType.static_typeid, replace=True)
+@_value_caster(PointerType.static_typeid, replace=True)
 class Pointer(BuiltinDslType):
     """A typed pointer in an address space; ``ptr + n`` moves it ``n`` elements and ``ptr[i]`` loads element ``i``."""
 
@@ -1288,8 +1296,8 @@ class Pointer(BuiltinDslType):
         return make_view(self, layout)
 
 
-@ir.register_value_caster(MemRefType.static_typeid, replace=True)
-@ir.register_value_caster(CoordTensorType.static_typeid, replace=True)
+@_value_caster(MemRefType.static_typeid, replace=True)
+@_value_caster(CoordTensorType.static_typeid, replace=True)
 class Tensor(BuiltinDslType):
     """A layout over an iterator: a ``Pointer`` to memory or registers, or a base coordinate (a coordinate tensor)."""
 
@@ -2001,7 +2009,7 @@ def _resolve_combining_kind(op, is_float, signed):
     return triple[0] if is_float else (triple[1] if signed else triple[2])
 
 
-@ir.register_value_caster(ir.VectorType.static_typeid, replace=True)
+@_value_caster(ir.VectorType.static_typeid, replace=True)
 class Vector(ArithValue):
     """A thread-local value vector of one ``Numeric`` type with a static shape; ``Vector[Float32, 4]`` is ``Float32x4``.
 

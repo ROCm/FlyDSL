@@ -15,7 +15,7 @@ import torch
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.experimental import register_allocation as reg
-from flydsl.expr.rocdl.experimental.inst import ScheduleRegion, cdna3, cdna4
+from flydsl.expr.rocdl.experimental.inst import ScheduleMode, ScheduleRegion, cdna3, cdna4
 from flydsl.runtime.device import get_rocm_arch
 
 BLOCK_M = 128
@@ -40,7 +40,7 @@ def tile_pair(cdna, v, k, *, last=False):
         offsets.append((k2 * v.stride_a, k2 * v.stride_b))
 
     # This is a plain Python function. Its loops unroll while FlyDSL traces the kernel.
-    with ScheduleRegion(force=True):
+    with ScheduleRegion(mode=ScheduleMode.Manual):
         for stage in range(STAGES):
             # Read A from LDS and B from registers while filling the other buffer pair.
             other = 1 - stage

@@ -1,0 +1,1568 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+--- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
++++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+@@ -415,6 +415,19 @@
+ def int_amdgcn_sched_mir :
+   Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent,
+                      IntrWillReturn, IntrNoCallback, IntrNoFree]>;
++
++// The metadata argument names the native AMDGPU opcode. Explicit uses follow
++// in machine operand order, including control fields and materialized flags.
++class AMDGPUFlyMIR<list<LLVMType> results> :
++  Intrinsic<results, [llvm_metadata_ty, llvm_vararg_ty],
++            [IntrHasSideEffects, IntrConvergent, IntrWillReturn, IntrNoCallback,
++             IntrNoFree]> {
++  let TargetFeatures = "gfx940-insts";
++}
++
++def int_amdgcn_fly_mir_se : AMDGPUFlyMIR<[llvm_any_ty]>;
++def int_amdgcn_fly_mir2_se : AMDGPUFlyMIR<[llvm_any_ty, llvm_any_ty]>;
++def int_amdgcn_fly_mir_void : AMDGPUFlyMIR<[]>;
+
+ def int_amdgcn_s_waitcnt : ClangBuiltin<"__builtin_amdgcn_s_waitcnt">,
+   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPU.td b/llvm/lib/Target/AMDGPU/AMDGPU.td
+--- a/llvm/lib/Target/AMDGPU/AMDGPU.td
++++ b/llvm/lib/Target/AMDGPU/AMDGPU.td
+@@ -3430,3 +3430,4 @@
+ include "SIInstrInfo.td"
+ include "AMDGPUCallingConv.td"
+ include "AMDGPUSearchableTables.td"
++include "InstISA.td"
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp b/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUAttributor.cpp
+@@ -11,8 +11,10 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "AMDGPU.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
++#include "SIInstrInfo.h"
+ #include "Utils/AMDGPUBaseInfo.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/IR/IntrinsicsR600.h"
+@@ -1356,6 +1358,20 @@
+         return CB.hasFnAttr(Attribute::NoCallback) ||
+                !CB.hasFnAttr("trap-func-name");
+       default:
++        // Repeated matrix operations may share one accumulator tuple. Without
++        // live intervals leave the VGPR/AGPR split to the subtarget.
++        if (AMDGPU::isFlyMIR(CB.getIntrinsicID())) {
++          auto &TM = static_cast<AMDGPUInformationCache &>(A.getInfoCache()).TM;
++          const auto &ST = TM.getSubtarget<GCNSubtarget>(*CB.getFunction());
++          const SIInstrInfo &TII = *ST.getInstrInfo();
++          const auto *MD = AMDGPU::getFlyMIRMetadata(CB);
++          if (const auto *Op = AMDGPU::lookupFlyMIR(MD, TII)) {
++            const MCInstrDesc &D = TII.get(Op->NativeOpcode);
++            if (D.getNumDefs() &&
++                SIRegisterInfo::isAGPRClass(TII.getRegClass(D, 0)))
++              return false;
++          }
++        }
+         // Some intrinsics may use AGPRs, but if we have a choice, we are not
+         // required to use AGPRs.
+         // Assume !nocallback intrinsics may call a function which requires
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyMIR.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIR.h
+new file mode 100644
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyMIR.h
+@@ -0,0 +1,45 @@
++//===- AMDGPUFlyMIR.h - Explicit AMDGPU instruction selection ----*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYMIR_H
++#define LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYMIR_H
++
++#include "llvm/ADT/Uniformity.h"
++#include "llvm/IR/IntrinsicsAMDGPU.h"
++
++namespace llvm {
++class CallBase;
++class GCNSubtarget;
++class GIntrinsic;
++class MDNode;
++class SDNode;
++class SIInstrInfo;
++
++namespace AMDGPU {
++inline bool isFlyMIR(unsigned IID) {
++  return IID == Intrinsic::amdgcn_fly_mir_se ||
++         IID == Intrinsic::amdgcn_fly_mir2_se ||
++         IID == Intrinsic::amdgcn_fly_mir_void;
++}
++
++struct FlyMIR {
++  unsigned Opcode;
++  unsigned NativeOpcode;
++  ValueUniformity uniformity(const SIInstrInfo &TII) const;
++  bool isCompare(bool IsVCC) const;
++  bool validate(const CallBase &CI, const GCNSubtarget &ST) const;
++};
++
++const MDNode *getFlyMIRMetadata(const CallBase &CB);
++const FlyMIR *lookupFlyMIR(const MDNode *MD, const SIInstrInfo &TII);
++const FlyMIR *lookupFlyMIR(const GIntrinsic &GI);
++const FlyMIR *lookupFlyMIR(const SDNode *N, const SIInstrInfo &TII);
++} // namespace AMDGPU
++} // namespace llvm
++
++#endif
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+@@ -13,7 +13,9 @@
+
+ #include "AMDGPUISelDAGToDAG.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUInstrInfo.h"
++#include "SIInstrInfo.h"
+ #include "AMDGPUSubtarget.h"
+ #include "MCTargetDesc/R600MCTargetDesc.h"
+ #include "R600RegisterInfo.h"
+@@ -723,6 +725,26 @@
+     return;   // Already selected.
+   }
+
++  if (const auto *Op = AMDGPU::lookupFlyMIR(N, *Subtarget->getInstrInfo())) {
++    const SIInstrInfo &TII = *Subtarget->getInstrInfo();
++    const MCInstrDesc &Desc = TII.get(Op->Opcode);
++    SmallVector<SDValue, 8> Ops;
++    for (unsigned I = Desc.getNumDefs(); I < Desc.getNumOperands(); ++I) {
++      SDValue V = N->getOperand(3 + I - Desc.getNumDefs());
++      if (!TII.getRegClass(Desc, I))
++        V = CurDAG->getTargetConstant(cast<ConstantSDNode>(V)->getAPIntValue(),
++                                      SDLoc(N), V.getValueType());
++      Ops.push_back(V);
++    }
++    Ops.push_back(N->getOperand(0));
++    MachineSDNode *Selected =
++        CurDAG->getMachineNode(Op->Opcode, SDLoc(N), N->getVTList(), Ops);
++    if (Desc.mayLoad() || Desc.mayStore())
++      CurDAG->setNodeMemRefs(Selected, cast<MemSDNode>(N)->memoperands());
++    ReplaceNode(N, Selected);
++    return;
++  }
++
+   // isa<MemSDNode> almost works but is slightly too permissive for some DS
+   // intrinsics.
+   if (Opc == ISD::LOAD || Opc == ISD::STORE || isa<AtomicSDNode>(N)) {
+@@ -2888,6 +2910,11 @@
+   SDValue Cond = N->getOperand(1);
+   if (Cond.getOpcode() == ISD::CopyToReg)
+     Cond = Cond.getOperand(2);
++
++  if (Cond.getOpcode() == ISD::TRUNCATE && Cond.hasOneUse())
++    if (const auto *Op = AMDGPU::lookupFlyMIR(Cond.getOperand(0).getNode(),
++                                              *Subtarget->getInstrInfo()))
++      return Op->isCompare(/*IsVCC=*/false);
+
+   if (Cond.getOpcode() != ISD::SETCC || !Cond.hasOneUse())
+     return false;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUInstructionSelector.cpp
+@@ -13,9 +13,11 @@
+
+ #include "AMDGPUInstructionSelector.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUGlobalISelUtils.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPURegisterBankInfo.h"
++#include "SIInstrInfo.h"
+ #include "SIMachineFunctionInfo.h"
+ #include "Utils/AMDGPUBaseInfo.h"
+ #include "llvm/CodeGen/GlobalISel/GIMatchTableExecutorImpl.h"
+@@ -1648,6 +1650,9 @@
+   // Lane mask generated using compare with same exec.
+   if (isa<GAnyCmp>(MI))
+     return true;
++  if (auto *GI = dyn_cast<GIntrinsic>(MI))
++    if (auto *Op = AMDGPU::lookupFlyMIR(*GI))
++      return Op->isCompare(/*IsVCC=*/true);
+
+   Register LHS, RHS;
+   // Look through AND.
+@@ -2398,6 +2403,28 @@
+ bool AMDGPUInstructionSelector::selectG_INTRINSIC_W_SIDE_EFFECTS(
+     MachineInstr &I) const {
+   Intrinsic::ID IntrinsicID = cast<GIntrinsic>(I).getIntrinsicID();
++  if (const auto *Op = AMDGPU::lookupFlyMIR(cast<GIntrinsic>(I))) {
++    const MCInstrDesc &Desc = TII.get(Op->Opcode);
++    auto Selected = BuildMI(*I.getParent(), I, I.getDebugLoc(), Desc);
++    for (unsigned Idx = 0; Idx < Desc.getNumOperands(); ++Idx) {
++      // Skip the intrinsic ID and opcode metadata between defs and uses.
++      const auto &MO = I.getOperand(Idx < Desc.getNumDefs() ? Idx : Idx + 2);
++      if (TII.getRegClass(Desc, Idx)) {
++        Selected.add(MO);
++      } else {
++        auto C = getIConstantVRegValWithLookThrough(MO.getReg(), *MRI);
++        if (!C) {
++          Selected->eraseFromParent();
++          return false;
++        }
++        Selected.addImm(C->Value.getSExtValue());
++      }
++    }
++    Selected.cloneMemRefs(I);
++    constrainSelectedInstRegOperands(*Selected, TII, TRI, RBI);
++    I.eraseFromParent();
++    return true;
++  }
+   switch (IntrinsicID) {
+   case Intrinsic::amdgcn_end_cf:
+     return selectEndCfIntrinsic(I);
+@@ -3172,6 +3199,27 @@
+   Register CondPhysReg;
+   const TargetRegisterClass *ConstrainRC;
+
++  // Comparing a ballot of a same-block compact compare with zero can
++  // branch directly on VCC. The compare already clears inactive lanes.
++  Register Ballot;
++  CmpInst::Predicate Pred;
++  bool UseMask = false;
++  if (MF->getInfo<SIMachineFunctionInfo>()->hasInstBindings() &&
++      mi_match(CondReg, *MRI,
++               m_GICmp(m_Pred(Pred), m_Reg(Ballot), m_ZeroInt())) &&
++      CmpInst::isEquality(Pred) && STI.isWave64()) {
++    auto *B = dyn_cast<GIntrinsic>(MRI->getVRegDef(Ballot));
++    if (B && B->is(Intrinsic::amdgcn_ballot) && B->getParent() == BB) {
++      Register Mask = B->getOperand(2).getReg();
++      auto *Source = dyn_cast<GIntrinsic>(MRI->getVRegDef(Mask));
++      const auto *Op = Source ? AMDGPU::lookupFlyMIR(*Source) : nullptr;
++      if (Op && Source->getParent() == BB && Op->isCompare(/*IsVCC=*/true)) {
++        CondReg = Mask;
++        UseMask = true;
++      }
++    }
++  }
++
+   // In SelectionDAG, we inspect the IR block for uniformity metadata to decide
+   // whether the branch is uniform when selecting the instruction. In
+   // GlobalISel, we should push that decision into RegBankSelect. Assume for now
+@@ -3189,7 +3237,7 @@
+
+     // Unless the value of CondReg is a result of a V_CMP* instruction then we
+     // need to insert an and with exec.
+-    if (!isVCmpResult(CondReg, *MRI)) {
++    if (!UseMask && !isVCmpResult(CondReg, *MRI)) {
+       const bool Is64 = STI.isWave64();
+       const unsigned Opcode = Is64 ? AMDGPU::S_AND_B64 : AMDGPU::S_AND_B32;
+       const Register Exec = Is64 ? AMDGPU::EXEC : AMDGPU::EXEC_LO;
+@@ -3203,7 +3251,8 @@
+     }
+
+     CondPhysReg = TRI.getVCC();
+-    BrOpcode = AMDGPU::S_CBRANCH_VCCNZ;
++    BrOpcode = UseMask && Pred == CmpInst::ICMP_EQ ? AMDGPU::S_CBRANCH_VCCZ
++                                                   : AMDGPU::S_CBRANCH_VCCNZ;
+     ConstrainRC = TRI.getBoolRC();
+   }
+
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPULowerIntrinsics.cpp
+@@ -12,9 +12,11 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "AMDGPU.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUFlyRegion.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
++#include "SIInstrInfo.h"
+ #include "llvm/IR/DiagnosticInfo.h"
+ #include "llvm/IR/IRBuilder.h"
+ #include "llvm/IR/IntrinsicInst.h"
+@@ -72,6 +74,24 @@
+   bool Changed = false;
+
+   for (Function &F : M) {
++    if (AMDGPU::isFlyMIR(F.getIntrinsicID())) {
++      forEachCall(F, [&](IntrinsicInst *II) {
++        const auto &ST = TM.getSubtarget<GCNSubtarget>(*II->getFunction());
++        const auto *MD = AMDGPU::getFlyMIRMetadata(*II);
++        const auto *Op = AMDGPU::lookupFlyMIR(MD, *ST.getInstrInfo());
++        if (Op && Op->validate(*II, ST))
++          return;
++        if (!Op)
++          II->getContext().emitError(II, "unknown AMDGPU Fly MIR instruction");
++        // A diagnostic handler may allow compilation to continue. Neither
++        // selector can legalize an operand with the wrong register width.
++        if (!II->getType()->isVoidTy())
++          II->replaceAllUsesWith(PoisonValue::get(II->getType()));
++        II->eraseFromParent();
++        Changed = true;
++      });
++      continue;
++    }
+     switch (F.getIntrinsicID()) {
+     default:
+       continue;
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.cpp
+@@ -12,6 +12,7 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "AMDGPURegBankLegalizeHelper.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUGlobalISelUtils.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
+@@ -46,6 +47,40 @@
+       VccRB(&RBI.getRegBank(AMDGPU::VCCRegBankID)) {}
+
+ bool RegBankLegalizeHelper::findRuleAndApplyMapping(MachineInstr &MI) {
++  if (auto *GI = dyn_cast<GIntrinsic>(&MI)) {
++    if (auto *Op = AMDGPU::lookupFlyMIR(*GI)) {
++      const MCInstrDesc &D = TII.get(Op->Opcode);
++      RegBankLLTMapping Map({}, {IntrId, None});
++      auto Bank = [&](unsigned I, bool Def) -> RegBankLLTMappingApplyID {
++        const auto *RC = TII.getRegClass(D, I);
++        if (!RC)
++          return Imm;
++        Register Reg = MI.getOperand(Def ? I : I + 2).getReg();
++        LLT Ty = MRI.getType(Reg);
++        if (Ty == S1)
++          return Vcc;
++        if (SIRegisterInfo::isAGPRClass(RC))
++          return AgprAnyTy;
++        if (SIRegisterInfo::isSGPRClass(RC)) {
++          if (Def || Ty.isPointer())
++            return None;
++          if (Ty == V4S32)
++            return SgprV4S32_ReadFirstLane;
++          return Ty == S64 ? SgprB64_ReadFirstLane : SgprB32_ReadFirstLane;
++        }
++        if (!Def || !MUI.isUniformAtDef(Reg))
++          return VgprAnyTy;
++        if (Ty == S16)
++          return UniInVgprS16;
++        return Ty.getSizeInBits() == 32 ? UniInVgprB32 : UniInVgprB64;
++      };
++      for (unsigned I = 0; I < D.getNumDefs(); ++I)
++        Map.DstOpMapping.push_back(Bank(I, true));
++      for (unsigned I = D.getNumDefs(); I < D.getNumOperands(); ++I)
++        Map.SrcOpMapping.push_back(Bank(I, false));
++      return applyMapping(MI, Map);
++    }
++  }
+   const SetOfRulesForOpcode *RuleSet = RBLRules.getRulesForOpc(MI);
+   if (!RuleSet) {
+     reportGISelFailure(MF, MORE, DEBUG_TYPE,
+@@ -63,20 +98,25 @@
+     return false;
+   }
+
++  return applyMapping(MI, *Mapping);
++}
++
++bool RegBankLegalizeHelper::applyMapping(MachineInstr &MI,
++                                         const RegBankLLTMapping &Mapping) {
+   WaterfallInfo WFI;
+   unsigned OpIdx = 0;
+-  if (!Mapping->DstOpMapping.empty()) {
++  if (!Mapping.DstOpMapping.empty()) {
+     B.setInsertPt(*MI.getParent(), std::next(MI.getIterator()));
+-    if (!applyMappingDst(MI, OpIdx, Mapping->DstOpMapping))
++    if (!applyMappingDst(MI, OpIdx, Mapping.DstOpMapping))
+       return false;
+   }
+-  if (!Mapping->SrcOpMapping.empty()) {
++  if (!Mapping.SrcOpMapping.empty()) {
+     B.setInstr(MI);
+-    if (!applyMappingSrc(MI, OpIdx, Mapping->SrcOpMapping, WFI))
++    if (!applyMappingSrc(MI, OpIdx, Mapping.SrcOpMapping, WFI))
+       return false;
+   }
+
+-  if (!lower(MI, *Mapping, WFI))
++  if (!lower(MI, Mapping, WFI))
+     return false;
+
+   if (!WFI.SgprWaterfallOperandRegs.empty()) {
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.h b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.h
+--- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeHelper.h
+@@ -108,6 +108,8 @@
+   bool findRuleAndApplyMapping(MachineInstr &MI);
+
+ private:
++  bool applyMapping(MachineInstr &MI, const RegBankLLTMapping &Mapping);
++
+   bool executeInWaterfallLoop(MachineIRBuilder &B, const WaterfallInfo &WFI);
+
+   LLT getTyFromID(RegBankLLTMappingApplyID ID);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+@@ -15,10 +15,12 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "AMDGPUTargetTransformInfo.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUFlyRegion.h"
+ #include "AMDGPUSubtarget.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
++#include "SIInstrInfo.h"
+ #include "SIModeRegisterDefaults.h"
+ #include "llvm/ADT/SmallBitVector.h"
+ #include "llvm/Analysis/InlineCost.h"
+@@ -1465,6 +1467,12 @@
+       return !HasUniformYZ && (!ThisDimSize || *ThisDimSize != 1);
+     }
+     default:
++      if (AMDGPU::isFlyMIR(IID)) {
++        const auto *MD = AMDGPU::getFlyMIRMetadata(*Intrinsic);
++        const auto &TII = *ST->getInstrInfo();
++        if (const auto *Op = AMDGPU::lookupFlyMIR(MD, TII))
++          return Op->uniformity(TII) == ValueUniformity::NeverUniform;
++      }
+       return AMDGPU::isIntrinsicSourceOfDivergence(IID);
+     }
+   }
+@@ -1493,8 +1501,15 @@
+ }
+
+ bool GCNTTIImpl::isAlwaysUniform(const Value *V) const {
+-  if (const IntrinsicInst *Intrinsic = dyn_cast<IntrinsicInst>(V))
++  if (const IntrinsicInst *Intrinsic = dyn_cast<IntrinsicInst>(V)) {
++    if (AMDGPU::isFlyMIR(Intrinsic->getIntrinsicID())) {
++      const auto *MD = AMDGPU::getFlyMIRMetadata(*Intrinsic);
++      const auto &TII = *ST->getInstrInfo();
++      if (const auto *Op = AMDGPU::lookupFlyMIR(MD, TII))
++        return Op->uniformity(TII) == ValueUniformity::AlwaysUniform;
++    }
+     return AMDGPU::isIntrinsicAlwaysUniform(Intrinsic->getIntrinsicID());
++  }
+
+   if (const CallInst *CI = dyn_cast<CallInst>(V)) {
+     if (CI->isInlineAsm())
+diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
+new file mode 100644
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/InstISA.td
+@@ -0,0 +1,141 @@
++//===- InstISA.td - Explicit CDNA machine forms -------------*- tablegen -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++// A kept operation must survive machine CSE and DCE, even if no result is
++// live. Reuse its native descriptor with observable effects until post-RA.
++class InstBinding<InstSI base, string constraints = base.Constraints> :
++    PseudoInstSI<base.OutOperandList, base.InOperandList> {
++  Instruction Opcode = !cast<Instruction>(NAME);
++  Instruction NativeOpcode = base;
++  let Uses = base.Uses;
++  let Defs = base.Defs;
++  let Constraints = constraints;
++  let SchedRW = base.SchedRW;
++  let Size = base.Size;
++  let TSFlags = base.TSFlags;
++  let mayRaiseFPException = base.mayRaiseFPException;
++  let hasExtraSrcRegAllocReq = base.hasExtraSrcRegAllocReq;
++  let hasExtraDefRegAllocReq = base.hasExtraDefRegAllocReq;
++  let UseNamedOperandTable = 1;
++  let hasPostISelHook = base.hasPostISelHook;
++  let mayLoad = base.mayLoad;
++  // Ordered reads use a conservative barrier until expansion. The MMO
++  // retains the native access direction, address space and width.
++  let mayStore = !if(base.mayLoad, 1, base.mayStore);
++  let hasSideEffects = 1;
++  let isConvergent = 1;
++}
++
++// Make the implicit condition a virtual register until the custom inserter.
++class InstPredicate<InstSI base, bit vector, bit reads, bit writes> :
++    PseudoInstSI<!if(writes, !con(base.OutOperandList,
++                    !if(vector, (outs SReg_1:$sdst), (outs SReg_32:$scc))),
++                    base.OutOperandList),
++                 !if(reads, !con(base.InOperandList,
++                    !if(vector, (ins SReg_1_XEXEC:$src2), (ins SReg_32:$carry))),
++                    base.InOperandList)> {
++  Instruction Opcode = !cast<Instruction>(NAME);
++  Instruction Binding = base;
++  bit IsVCC = vector;
++  bit Reads = reads;
++  bit Writes = writes;
++  bit Compare = !empty(base.OutOperandList);
++  let Uses = !filter(r, base.Uses, !and(!ne(r, SCC), !ne(r, VCC)));
++  let Defs = [];
++  let SALU = !not(vector);
++  let VALU = vector;
++  let SchedRW = base.SchedRW;
++  let Size = base.Size;
++  let hasSideEffects = 1;
++  let mayLoad = 0;
++  let mayStore = 0;
++  let isConvergent = 1;
++  let usesCustomInserter = 1;
++}
++
++// Index the encoding families consulted by pseudoToMCOpcode on CDNA.
++// The MC feature check still uses the individual function's subtarget.
++class FlyMIREncoding;
++foreach enc = !instances<SIMCInstr>("^(V_|S_|GLOBAL_|BUFFER_|DS_)") in {
++  if !or(!eq(enc.Subtarget, SIEncodingFamily.VI),
++         !eq(enc.Subtarget, SIEncodingFamily.SDWA9),
++         !eq(enc.Subtarget, SIEncodingFamily.GFX9),
++         !eq(enc.Subtarget, SIEncodingFamily.GFX90A),
++         !eq(enc.Subtarget, SIEncodingFamily.GFX940)) then {
++    defvar key = "FlyMIR_" # enc.PseudoInstr;
++    if !not(!exists<FlyMIREncoding>(key)) then
++      def key : FlyMIREncoding;
++  }
++}
++
++defvar FlyMIRForms = !listconcat(
++    !instances<VOP_Pseudo>("^V_"),
++    !instances<SOP_Pseudo>("^S_"),
++    !instances<SM_Load_Pseudo>("^S_(BUFFER_)?LOAD_.*_(IMM|SGPR)$"),
++    !instances<DS_Pseudo>("^DS_"),
++    !instances<FLAT_Pseudo>("^GLOBAL_(LOAD|STORE)_"),
++    !filter(b, !instances<MUBUF_Pseudo>("^BUFFER_.*_OFFEN(_RTN)?$"),
++            !and(!not(b.tfe), !not(!match(!cast<string>(b), "_VBUFFER_")))));
++foreach inst = FlyMIRForms in {
++  defvar n = !cast<string>(inst);
++  defvar mc = !cast<SIMCInstr>(inst).PseudoInstr;
++  if !and(!exists<FlyMIREncoding>("FlyMIR_" # !subst("_mac_", "_", mc)),
++          !not(inst.isTerminator), !not(inst.isBranch),
++          !not(inst.isCall), !not(inst.isReturn),
++          !or(!not(inst.SOPP), !eq(n, "S_BARRIER")),
++          !not(inst.DPP),
++          !empty(!listremove(inst.Uses, [MODE, EXEC, SCC, VCC])),
++          !empty(!listremove(inst.Defs, [SCC, VCC]))) then {
++    defvar kept = "INST_" # n;
++    if !isa<MFMATable>(inst) then {
++      // Preserve the MAC -> early-clobber transition when src2 folds to 0.
++      defvar mfma = !cast<MFMATable>(inst);
++      defvar tie = !match(n, "^V_MFMA_SCALE_F32_32X32");
++      def kept : InstBinding<inst, !if(tie, "$vdst = $src2", inst.Constraints)>,
++                 MFMATable<mfma.IsMac, "INST", "INST_" # mfma.FMAOp>;
++    } else {
++      // These FP4 forms override the old-destination tie with earlyclobber.
++      defvar restore = !and(!match(n, "^V_CVT_SCALEF32_SR_PK_FP4_"),
++                            !not(!match(inst.Constraints, "vdst_in")));
++      def kept : InstBinding<inst, !if(restore, inst.Constraints # ", $vdst = $vdst_in",
++                                      inst.Constraints)>;
++    }
++    defvar sccOut = !not(!empty(!filter(r, inst.Defs, !eq(r, SCC))));
++    defvar sccIn = !not(!empty(!filter(r, inst.Uses, !eq(r, SCC))));
++    if !or(sccOut, sccIn) then
++      def kept # "_SCC" : InstPredicate<!cast<InstSI>(kept), 0, sccIn, sccOut>;
++    defvar vccOut = !not(!empty(!filter(r, inst.Defs, !eq(r, VCC))));
++    if !and(inst.VOPC, vccOut, !empty(inst.OutOperandList)) then
++      def kept # "_MASK" : InstPredicate<!cast<InstSI>(kept), 1, 0, 1>;
++    if !eq(n, "V_CNDMASK_B32_e32") then
++      def kept # "_MASK" : InstPredicate<!cast<InstSI>(kept), 1, 1, 0>;
++  }
++}
++
++def InstBindingTable : GenericTable {
++  let FilterClass = "InstBinding";
++  let CppTypeName = "InstBindingInfo";
++  let Fields = ["Opcode", "NativeOpcode"];
++  let PrimaryKey = ["Opcode"];
++  let PrimaryKeyName = "lookupInstBinding";
++  let PrimaryKeyEarlyOut = 1;
++}
++
++def InstPredicateTable : GenericTable {
++  let FilterClass = "InstPredicate";
++  let CppTypeName = "InstPredicateInfo";
++  let Fields = ["Opcode", "Binding", "IsVCC", "Reads", "Writes", "Compare"];
++  let PrimaryKey = ["Opcode"];
++  let PrimaryKeyName = "lookupInstPredicate";
++  let PrimaryKeyEarlyOut = 1;
++}
++
++def lookupInstPredicateBinding : SearchIndex {
++  let Table = InstPredicateTable;
++  let Key = ["Binding"];
++}
+diff --git a/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp b/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
+--- a/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
++++ b/llvm/lib/Target/AMDGPU/SIFoldOperands.cpp
+@@ -3169,6 +3169,132 @@
+   return Changed;
+ }
+
++// A scalar predicate travels in an i32 across selection. A branch or an
++// add-with-carry can reuse the original SCC across a round trip via bit zero.
++static bool foldInstSCC(MachineInstr &Test, MachineRegisterInfo &MRI,
++                        const SIInstrInfo &TII) {
++  bool Invert = Test.getOpcode() == AMDGPU::S_BITCMP0_B32;
++  bool Restore = Test.isCopy() && Test.getOperand(0).getReg() == AMDGPU::SCC;
++  if (!Restore && ((!Invert && Test.getOpcode() != AMDGPU::S_BITCMP1_B32) ||
++                   !Test.getOperand(1).isImm() || Test.getOperand(1).getImm()))
++    return false;
++
++  MachineBasicBlock *MBB = Test.getParent();
++  SmallVector<MachineInstr *, 3> Defs;
++  const MachineOperand *Src = &Test.getOperand(Restore ? 1 : 0);
++  while (true) {
++    if (!Src->isReg() || Src->getSubReg() || !Src->getReg().isVirtual() ||
++        !MRI.hasOneNonDBGUse(Src->getReg()))
++      return false;
++    MachineInstr *Def = MRI.getUniqueVRegDef(Src->getReg());
++    if (!Def || Def->getParent() != MBB)
++      return false;
++    Defs.push_back(Def);
++    if (Def->isCopy() && Def->getOperand(1).getReg() == AMDGPU::SCC)
++      break;
++    if ((Def->getOpcode() != AMDGPU::S_AND_B32 &&
++         Def->getOpcode() != AMDGPU::S_XOR_B32) ||
++        !Def->allImplicitDefsAreDead() ||
++        TII.getImmOrMaterializedImm(MRI, Def->getOperand(2)) != 1)
++      return false;
++    Invert ^= Def->getOpcode() == AMDGPU::S_XOR_B32;
++    Src = &Def->getOperand(1);
++  }
++  auto Copy = Defs.back()->getIterator();
++  if (Copy == MBB->instr_begin())
++    return false;
++  const auto &Producer = *std::prev(Copy);
++  if (!(SIInstrInfo::isSOPC(Producer) && Producer.hasUnmodeledSideEffects()) &&
++      Producer.getOpcode() != AMDGPU::INST_S_ADD_U32 &&
++      Producer.getOpcode() != AMDGPU::INST_S_ADDC_U32)
++    return false;
++  for (auto It = std::next(Copy); It != Test.getIterator(); ++It)
++    if (It->modifiesRegister(AMDGPU::SCC, &TII.getRegisterInfo()) &&
++        !llvm::is_contained(Defs, &*It))
++      return false;
++
++  if (Invert) {
++    auto Branch = std::next(Test.getIterator());
++    if (Branch == MBB->instr_end() ||
++        (Branch->getOpcode() != AMDGPU::S_CBRANCH_SCC1 &&
++         Branch->getOpcode() != AMDGPU::S_CBRANCH_SCC0) ||
++        llvm::any_of(MBB->successors(), [](const MachineBasicBlock *Succ) {
++          return Succ->isLiveIn(AMDGPU::SCC);
++        }))
++      return false;
++    Branch->setDesc(TII.get(Branch->getOpcode() == AMDGPU::S_CBRANCH_SCC1
++                                ? AMDGPU::S_CBRANCH_SCC0
++                                : AMDGPU::S_CBRANCH_SCC1));
++  }
++  Test.eraseFromParent();
++  for (MachineInstr *Def : Defs) {
++    MRI.markUsesInDebugValueAsUndef(Def->getOperand(0).getReg());
++    Def->eraseFromParent();
++  }
++  return true;
++}
++
++// An ordered LDS transfer may be preceded by an explicit scalar address
++// update. Write M0 at the update instead of copying a temporary at the load.
++static bool foldInstM0Copy(MachineInstr &Copy, MachineRegisterInfo &MRI,
++                           const SIRegisterInfo &TRI) {
++  if (!Copy.isCopy() || Copy.getOperand(0).getReg() != AMDGPU::M0 ||
++      Copy.getOperand(1).getSubReg())
++    return false;
++  Register Reg = Copy.getOperand(1).getReg();
++  if (!Reg.isVirtual())
++    return false;
++  MachineInstr *Def = MRI.getUniqueVRegDef(Reg);
++  if (!Def || Def->getParent() != Copy.getParent())
++    return false;
++  // llvm.write_register constrains its input to SReg_32_XM0 and can
++  // introduce one more copy than the normal LDS DMA lowering.
++  MachineInstr *Bridge = nullptr;
++  if (Def->isCopy() && !Def->getOperand(1).getSubReg() &&
++      Def->getOperand(1).getReg().isVirtual() && MRI.hasOneNonDBGUse(Reg)) {
++    Bridge = Def;
++    Reg = Def->getOperand(1).getReg();
++    Def = MRI.getUniqueVRegDef(Reg);
++    if (!Def || Def->getParent() != Copy.getParent())
++      return false;
++  }
++  auto IsUpdate = [](const MachineInstr &I) {
++    return I.getOpcode() == AMDGPU::INST_S_ADD_U32 ||
++           I.getOpcode() == AMDGPU::INST_S_SUB_U32;
++  };
++  if (Def->getOpcode() != AMDGPU::INST_S_MOV_B32 && !IsUpdate(*Def))
++    return false;
++
++  for (auto It = std::next(Def->getIterator()); It != Copy.getIterator(); ++It)
++    if (It->readsRegister(AMDGPU::M0, &TRI) ||
++        It->modifiesRegister(AMDGPU::M0, &TRI))
++      return false;
++
++  MachineInstr *Next = nullptr;
++  for (MachineInstr &User : MRI.use_nodbg_instructions(Reg)) {
++    if (&User == &Copy || &User == Bridge)
++      continue;
++    if (Next || !IsUpdate(User) || User.getParent() != Copy.getParent())
++      return false;
++    Next = &User;
++  }
++  if (Next) {
++    auto It = std::next(Copy.getIterator());
++    for (; It != Copy.getParent()->instr_end() && &*It != Next; ++It)
++      if (It->modifiesRegister(AMDGPU::M0, &TRI))
++        return false;
++    if (It == Copy.getParent()->instr_end())
++      return false;
++  }
++  if (Bridge) {
++    MRI.markUsesInDebugValueAsUndef(Bridge->getOperand(0).getReg());
++    Bridge->eraseFromParent();
++  }
++  MRI.replaceRegWith(Reg, AMDGPU::M0);
++  Copy.eraseFromParent();
++  return true;
++}
++
+ bool SIFoldOperandsImpl::run(MachineFunction &MF, const MachineLoopInfo *MLI) {
+   this->MF = &MF;
+   MRI = &MF.getRegInfo();
+@@ -3188,6 +3314,15 @@
+   for (MachineBasicBlock *MBB : depth_first(&MF)) {
+     MachineOperand *CurrentKnownM0Val = nullptr;
+     for (auto &MI : make_early_inc_range(*MBB)) {
++      if (MFI->hasInstBindings() && foldInstSCC(MI, *MRI, *TII)) {
++        Changed = true;
++        continue;
++      }
++      if (MFI->hasInstBindings() && foldInstM0Copy(MI, *MRI, *TRI)) {
++        CurrentKnownM0Val = nullptr;
++        Changed = true;
++        continue;
++      }
+       Changed |= tryFoldCndMask(MI);
+
+       // PeepholeOptimizer may have folded an inline immediate directly onto an
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
+@@ -13,10 +13,12 @@
+
+ #include "SIISelLowering.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUIGroupLP.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
+ #include "AMDGPUMemoryUtils.h"
++#include "SIInstrInfo.h"
+ #include "AMDGPUSelectionDAGInfo.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "GCNSubtarget.h"
+@@ -1493,6 +1495,60 @@
+   if (CI.hasMetadata(LLVMContext::MD_nontemporal))
+     Flags |= MachineMemOperand::MONonTemporal;
+   Flags |= getTargetMMOFlags(CI);
++
++  if (AMDGPU::isFlyMIR(IntrID)) {
++    const auto &TII = *Subtarget->getInstrInfo();
++    const MDNode *MD = AMDGPU::getFlyMIRMetadata(CI);
++    const auto *Op = AMDGPU::lookupFlyMIR(MD, TII);
++    assert(Op && "expected a validated Fly MIR instruction");
++    const auto &Desc = TII.get(Op->NativeOpcode);
++    if (!Desc.mayLoad() && !Desc.mayStore())
++      return;
++    // Sub-dword loads and compare-exchange do not access the entire data tuple.
++    auto *Size = mdconst::extract<ConstantInt>(
++        MD->getOperand(MD->getNumOperands() - 1));
++    unsigned Bytes = Size->getZExtValue();
++    auto field = [&](AMDGPU::OpName Name) -> const ConstantInt * {
++      int Idx = AMDGPU::getNamedOperandIdx(Op->NativeOpcode, Name);
++      if (Idx < 0 || TII.getRegClass(Desc, Idx))
++        return nullptr;
++      return cast<ConstantInt>(CI.getArgOperand(1 + Idx - Desc.getNumDefs()));
++    };
++
++    IntrinsicInfo Info;
++    Info.opc = CI.getType()->isVoidTy() ? ISD::INTRINSIC_VOID
++                                        : ISD::INTRINSIC_W_CHAIN;
++    Info.memVT = EVT::getIntegerVT(CI.getContext(), 8 * Bytes);
++    Info.flags = Flags;
++    if (Desc.mayLoad())
++      Info.flags |= MachineMemOperand::MOLoad;
++    if (Desc.mayStore())
++      Info.flags |= MachineMemOperand::MOStore;
++    for (const Use &Arg : CI.args())
++      if (Arg->getType()->isPointerTy()) {
++        Info.ptrVal = Arg.get();
++        break;
++      }
++    if (Info.ptrVal) {
++      if (auto *Offset = field(AMDGPU::OpName::offset))
++        Info.offset = Offset->getSExtValue();
++    } else {
++      // Buffer operations pass the four resource words and a dynamic offset.
++      Info.fallbackAddressSpace = AMDGPUAS::BUFFER_RESOURCE;
++    }
++    if (Desc.mayLoad() && Desc.mayStore()) {
++      Info.order = AtomicOrdering::Monotonic;
++      Info.align = Align(Bytes);
++      if (SIInstrFlags::isDS(Desc)) {
++        Info.ssid = CI.getContext().getOrInsertSyncScopeID("workgroup");
++      } else if (const auto *CPol = field(AMDGPU::OpName::cpol)) {
++        if (!(CPol->getZExtValue() & AMDGPU::CPol::SC1))
++          Info.ssid = CI.getContext().getOrInsertSyncScopeID("agent");
++      }
++    }
++    Infos.push_back(Info);
++    return;
++  }
+
+   if (const AMDGPU::RsrcIntrinsic *RsrcIntr =
+           AMDGPU::lookupRsrcIntrinsic(IntrID)) {
+@@ -6931,6 +6987,27 @@
+   MachineRegisterInfo &MRI = MF->getRegInfo();
+   const DebugLoc &DL = MI.getDebugLoc();
+
++  if (const auto *Pred = AMDGPU::getInstPredicate(MI.getOpcode())) {
++    // The extra SSA condition is the last result and/or the last source.
++    Register CC = Pred->IsVCC ? AMDGPU::VCC : AMDGPU::SCC;
++    unsigned Defs = MI.getNumExplicitDefs();
++    unsigned End = MI.getNumExplicitOperands() - Pred->Reads;
++    if (Pred->Reads)
++      BuildMI(*BB, MI, DL, TII->get(AMDGPU::COPY), CC).add(MI.getOperand(End));
++    auto Inst = BuildMI(*BB, MI, DL, TII->get(Pred->Binding));
++    for (unsigned I = 0; I < End; ++I)
++      if (!Pred->Writes || I != Defs - 1)
++        Inst.add(MI.getOperand(I));
++    if (Pred->Writes)
++      BuildMI(*BB, MI, DL, TII->get(AMDGPU::COPY),
++              MI.getOperand(Defs - 1).getReg())
++          .addReg(CC);
++    if (Pred->IsVCC && Pred->Reads)
++      TII->legalizeOperands(*Inst);
++    MI.eraseFromParent();
++    return BB;
++  }
++
+   switch (MI.getOpcode()) {
+   case AMDGPU::WAVE_REDUCE_UMIN_PSEUDO_U32:
+     return lowerWaveReduce(MI, *BB, *getSubtarget(), AMDGPU::S_MIN_U32);
+@@ -7468,6 +7545,10 @@
+   case AMDGPU::SCHED_MIR:
+     if (DisableSchedMIR) {
+       MI.eraseFromParent();
++    } else if (AMDGPU::isInstISAEnabled()) {
++      // Keep equivalent tails of distinct schedule segments separate even
++      // when the build carries no diagnostic site numbers.
++      MI.setFlag(MachineInstr::NoMerge);
+     }
+     return BB;
+   case AMDGPU::SCHED_BARRIER:
+@@ -14921,6 +15002,10 @@
+   case ISD::SMULO:
+   case ISD::UMULO:
+     return V.getResNo() == 1;
++  case ISD::INTRINSIC_W_CHAIN:
++    // Compact comparisons return a single lane mask. Scalar conditions
++    // travel as i32 across instruction selection.
++    return V.getConstantOperandVal(1) == Intrinsic::amdgcn_fly_mir_se;
+   case ISD::INTRINSIC_WO_CHAIN: {
+     unsigned IntrinsicID = V.getConstantOperandVal(0);
+     switch (IntrinsicID) {
+@@ -20715,6 +20800,13 @@
+   return false;
+ }
+
++bool SITargetLowering::isSDNodeAlwaysUniform(const SDNode *N) const {
++  const SIInstrInfo &TII = *Subtarget->getInstrInfo();
++  if (const auto *Op = AMDGPU::lookupFlyMIR(N, TII))
++    return Op->uniformity(TII) == ValueUniformity::AlwaysUniform;
++  return AMDGPUTargetLowering::isSDNodeAlwaysUniform(N);
++}
++
+ bool SITargetLowering::isSDNodeSourceOfDivergence(const SDNode *N,
+                                                   FunctionLoweringInfo *FLI,
+                                                   UniformityInfo *UA) const {
+@@ -20746,6 +20838,9 @@
+   case ISD::INTRINSIC_WO_CHAIN:
+     return AMDGPU::isIntrinsicSourceOfDivergence(N->getConstantOperandVal(0));
+   case ISD::INTRINSIC_W_CHAIN:
++    if (const auto *Op = AMDGPU::lookupFlyMIR(N, *Subtarget->getInstrInfo()))
++      return Op->uniformity(*Subtarget->getInstrInfo()) ==
++             ValueUniformity::NeverUniform;
+     return AMDGPU::isIntrinsicSourceOfDivergence(N->getConstantOperandVal(1));
+   case AMDGPUISD::ATOMIC_CMP_SWAP:
+   case AMDGPUISD::BUFFER_ATOMIC_SWAP:
+diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.h b/llvm/lib/Target/AMDGPU/SIISelLowering.h
+--- a/llvm/lib/Target/AMDGPU/SIISelLowering.h
++++ b/llvm/lib/Target/AMDGPU/SIISelLowering.h
+@@ -582,6 +582,7 @@
+                                         Register R,
+                                         const MachineRegisterInfo &MRI,
+                                         unsigned Depth = 0) const override;
++  bool isSDNodeAlwaysUniform(const SDNode *N) const override;
+   bool isSDNodeSourceOfDivergence(const SDNode *N, FunctionLoweringInfo *FLI,
+                                   UniformityInfo *UA) const override;
+
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -13,6 +13,7 @@
+
+ #include "SIInstrInfo.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyMIR.h"
+ #include "AMDGPUFlyRegion.h"
+ #include "AMDGPUInstrInfo.h"
+ #include "AMDGPULaneMaskUtils.h"
+@@ -21,6 +22,7 @@
+ #include "SIMachineFunctionInfo.h"
+ #include "Utils/AMDGPUBaseInfo.h"
+ #include "llvm/ADT/STLExtras.h"
++#include "llvm/ADT/StringMap.h"
+ #include "llvm/Analysis/ValueTracking.h"
+ #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
+ #include "llvm/CodeGen/LiveIntervals.h"
+@@ -30,6 +32,7 @@
+ #include "llvm/CodeGen/MachineScheduler.h"
+ #include "llvm/CodeGen/RegisterScavenging.h"
+ #include "llvm/CodeGen/ScheduleDAG.h"
++#include "llvm/CodeGen/SelectionDAGNodes.h"
+ #include "llvm/IR/DiagnosticInfo.h"
+ #include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include "llvm/MC/MCContext.h"
+@@ -41,10 +44,23 @@
+
+ #define DEBUG_TYPE "si-instr-info"
+
++namespace llvm::AMDGPU_MC {
++bool isOpcodeAvailable(unsigned Opcode, const FeatureBitset &Features);
++} // namespace llvm::AMDGPU_MC
++#define GET_AVAILABLE_OPCODE_CHECKER
+ #define GET_INSTRINFO_CTOR_DTOR
+ #include "AMDGPUGenInstrInfo.inc"
+
+ namespace llvm::AMDGPU {
++struct InstBindingInfo {
++  unsigned Opcode;
++  unsigned NativeOpcode;
++};
++
++#define GET_InstPredicateTable_DECL
++#define GET_InstPredicateTable_IMPL
++#define GET_InstBindingTable_DECL
++#define GET_InstBindingTable_IMPL
+ #define GET_ImageDimIntrinsicTable_IMPL
+ #define GET_RsrcIntrinsics_IMPL
+ #define GET_GFX1250BlockingCyclesTable_DECL
+@@ -56,6 +72,137 @@
+ };
+
+ #include "AMDGPUGenSearchableTables.inc"
++
++const InstPredicateInfo *getInstPredicate(unsigned Opcode) {
++  return lookupInstPredicate(Opcode);
++}
++
++const MDNode *getFlyMIRMetadata(const CallBase &CB) {
++  const auto *Name = cast<MetadataAsValue>(CB.getArgOperand(0));
++  return dyn_cast<MDNode>(Name->getMetadata());
++}
++
++const FlyMIR *lookupFlyMIR(const MDNode *MD, const SIInstrInfo &TII) {
++  static const StringMap<FlyMIR> Opcodes = [&] {
++    StringMap<FlyMIR> Map;
++    for (const auto &Op : InstBindingTable) {
++      const auto *Pred = lookupInstPredicateBinding(Op.Opcode);
++      Map.try_emplace(TII.getName(Op.NativeOpcode),
++                      FlyMIR{Pred ? Pred->Opcode : Op.Opcode, Op.NativeOpcode});
++    }
++    return Map;
++  }();
++  const auto *Name = MD && MD->getNumOperands()
++                         ? dyn_cast_or_null<MDString>(MD->getOperand(0))
++                         : nullptr;
++  if (!Name)
++    return nullptr;
++  auto It = Opcodes.find(Name->getString());
++  return It == Opcodes.end() ? nullptr : &It->second;
++}
++
++const FlyMIR *lookupFlyMIR(const GIntrinsic &GI) {
++  if (!isFlyMIR(GI.getIntrinsicID()))
++    return nullptr;
++  const auto &ST = GI.getMF()->getSubtarget<GCNSubtarget>();
++  return lookupFlyMIR(GI.getOperand(GI.getNumExplicitDefs() + 1).getMetadata(),
++                      *ST.getInstrInfo());
++}
++
++const FlyMIR *lookupFlyMIR(const SDNode *N, const SIInstrInfo &TII) {
++  if ((N->getOpcode() != ISD::INTRINSIC_W_CHAIN &&
++       N->getOpcode() != ISD::INTRINSIC_VOID) ||
++      !isFlyMIR(N->getConstantOperandVal(1)))
++    return nullptr;
++  return lookupFlyMIR(cast<MDNodeSDNode>(N->getOperand(2))->getMD(), TII);
++}
++
++bool FlyMIR::isCompare(bool IsVCC) const {
++  const auto *Pred = lookupInstPredicate(Opcode);
++  return Pred && Pred->IsVCC == IsVCC && Pred->Compare;
++}
++
++ValueUniformity FlyMIR::uniformity(const SIInstrInfo &TII) const {
++  const MCInstrDesc &D = TII.get(Opcode);
++  if (!D.getNumDefs())
++    return ValueUniformity::Default;
++  if (isCompare(true))
++    return ValueUniformity::NeverUniform;
++  if (SIRegisterInfo::isSGPRClass(TII.getRegClass(D, 0)))
++    return ValueUniformity::AlwaysUniform;
++  StringRef Name = TII.getName(NativeOpcode);
++  if (D.getNumDefs() > 1 || D.mayLoad() || TII.isMAI(NativeOpcode) ||
++      TII.isDS(NativeOpcode) || Name.starts_with("V_MBCNT_") ||
++      Name.starts_with("V_PERMLANE") || Name.starts_with("V_CVT_SCALEF32_") ||
++      Name.starts_with("V_CNDMASK_"))
++    return ValueUniformity::NeverUniform;
++  return ValueUniformity::Default;
++}
++
++bool FlyMIR::validate(const CallBase &CI, const GCNSubtarget &ST) const {
++  const SIInstrInfo &TII = *ST.getInstrInfo();
++  const auto &Desc = TII.get(Opcode);
++  auto fail = [&](const Twine &Why) {
++    CI.getContext().emitError(&CI, TII.getName(NativeOpcode) + " " + Why);
++    return false;
++  };
++  int Enc = TII.pseudoToMCOpcode(NativeOpcode);
++  if (Enc < 0 || unsigned(Enc) == NativeOpcode ||
++      !AMDGPU_MC::isOpcodeAvailable(Enc, ST.getFeatureBits()))
++    return fail("is not available on " + ST.getCPU());
++  const MDNode *MD = getFlyMIRMetadata(CI);
++  auto HasProperty = [&](unsigned Idx, StringRef Name) {
++    if (Idx >= MD->getNumOperands())
++      return false;
++    const auto *Prop = dyn_cast<MDString>(MD->getOperand(Idx));
++    return Prop && Prop->getString() == Name;
++  };
++  if (!HasProperty(1, "keep"))
++    return fail("requires keep for explicit selection");
++  if (const auto *P = getInstPredicate(Opcode); P && P->Reads) {
++    StringRef Status = P->IsVCC ? "vcc" : "scc";
++    if (!HasProperty(2, Status))
++      return fail("requires the implicit input " + Status);
++  }
++  if (Desc.mayLoad() || Desc.mayStore()) {
++    auto *Bytes = mdconst::dyn_extract<ConstantInt>(
++        MD->getOperand(MD->getNumOperands() - 1));
++    if (!Bytes || Bytes->isZero())
++      return fail("requires an access width in bytes");
++  }
++  // Varargs do not carry the per-opcode signature or immarg attributes.
++  Type *Result = CI.getType();
++  auto *Tuple = dyn_cast<StructType>(Result);
++  unsigned Defs = Tuple ? Tuple->getNumElements() : !Result->isVoidTy();
++  if (Defs != Desc.getNumDefs() ||
++      CI.arg_size() - 1 != Desc.getNumOperands() - Defs)
++    return fail("has a mismatched result or operand count");
++  const auto &TRI = *ST.getRegisterInfo();
++  const auto &TLI = *ST.getTargetLowering();
++  for (unsigned I = 0; I < Desc.getNumOperands(); ++I) {
++    const Value *Arg = I < Defs ? nullptr : CI.getArgOperand(1 + I - Defs);
++    const auto *RC = TII.getRegClass(Desc, I);
++    if (!RC) {
++      if (!isa_and_nonnull<ConstantInt>(Arg))
++        return fail("requires a constant at operand " + Twine(I - Defs));
++      continue;
++    }
++    Type *Ty = Arg ? Arg->getType() : Tuple ? Tuple->getElementType(I) : Result;
++    EVT VT = TLI.getValueType(CI.getDataLayout(), Ty, /*AllowUnknown=*/true);
++    if (!VT.isSimple() || !TLI.isTypeLegal(VT))
++      return fail("has an illegal type at machine operand " + Twine(I));
++    unsigned Width = TRI.getRegSizeInBits(*RC);
++    if (VT == MVT::i1 && SIRegisterInfo::isSGPRClass(RC) &&
++        Width == ST.getWavefrontSize())
++      continue;
++    if (VT.getSizeInBits() != Width &&
++        !TRI.isTypeLegalForClass(*RC, VT.getSimpleVT()))
++      return fail("requires " + Twine(TRI.getRegClassName(RC)) +
++                  " at machine operand " + Twine(I));
++  }
++  return true;
++}
++
+ } // namespace llvm::AMDGPU
+
+ // Must be at least 4 to be able to branch over minimum unconditional branch
+@@ -2115,7 +2262,44 @@
+   }
+ }
+
++static unsigned getInstNativeOpcode(unsigned Opcode) {
++  if (const auto *Binding = AMDGPU::lookupInstBinding(Opcode))
++    return Binding->NativeOpcode;
++  return Opcode;
++}
++
++static cl::opt<bool> DisableInstISA(
++    "amdgpu-disable-inst-isa", cl::Hidden, cl::init(false),
++    cl::desc(
++        "Reject explicit CDNA instruction bindings in the inst ISA extension"));
++
++bool llvm::AMDGPU::isInstISAEnabled() { return !DisableInstISA; }
++
+ bool SIInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
++  if (const auto *Op = AMDGPU::lookupInstBinding(MI.getOpcode())) {
++    if (DisableInstISA)
++      MI.getMF()->getFunction().getContext().emitError(
++          "Explicit CDNA instruction requested with -amdgpu-disable-inst-isa");
++    unsigned Native = Op->NativeOpcode;
++    // GFX9 also decodes an alternate, non-assembler SGPR offset encoding.
++    // Keep the primary SMEM encoding selected by the public form.
++    if (isSMRD(Native) && getNamedOperand(MI, AMDGPU::OpName::soffset))
++      Native = AMDGPU::getMCOpcode(Native, SIEncodingFamily::VI);
++    else if ((isVOP3(Native) && !isMAI(Native) &&
++              hasVALU32BitEncoding(Native)) ||
++             isSOP1(Native) || isSOP2(Native) || isSOPC(Native) ||
++             Native == AMDGPU::V_MOV_B32_e32)
++      Native = pseudoToMCOpcode(Native);
++    // Partial writes can require an extra old-destination tie during
++    // allocation. The native descriptor need not carry that constraint.
++    for (unsigned I = MI.getNumExplicitDefs(), E = MI.getNumExplicitOperands();
++         I != E; ++I)
++      if (MI.getOperand(I).isReg() && MI.getOperand(I).isTied() &&
++          get(Native).getOperandConstraint(I, MCOI::TIED_TO) == -1)
++        MI.untieRegOperand(I);
++    MI.setDesc(get(Native));
++    return true;
++  }
+   MachineBasicBlock &MBB = *MI.getParent();
+   DebugLoc DL = MBB.findDebugLoc(MI);
+   const AMDGPU::LaneMaskConstants &LMC = AMDGPU::LaneMaskConstants::get(ST);
+@@ -4915,7 +5099,7 @@
+ }
+
+ bool SIInstrInfo::hasUnwantedEffectsWhenEXECEmpty(const MachineInstr &MI) const {
+-  unsigned Opcode = MI.getOpcode();
++  unsigned Opcode = getInstNativeOpcode(MI.getOpcode());
+
+   if (MI.mayStore() && isSMRD(MI))
+     return true; // scalar store or atomic
+@@ -5498,7 +5682,7 @@
+
+ static bool shouldReadExec(const MachineInstr &MI) {
+   if (SIInstrInfo::isVALU(MI, /*AllowLDSDMA=*/true)) {
+-    switch (MI.getOpcode()) {
++    switch (getInstNativeOpcode(MI.getOpcode())) {
+     case AMDGPU::V_READLANE_B32:
+     case AMDGPU::SI_RESTORE_S32_FROM_VGPR:
+     case AMDGPU::V_WRITELANE_B32:
+@@ -5774,7 +5958,8 @@
+       }
+     }
+
+-    uint32_t BasicOpcode = AMDGPU::getBasicFromSDWAOp(Opcode);
++    uint32_t BasicOpcode =
++        AMDGPU::getBasicFromSDWAOp(getInstNativeOpcode(Opcode));
+     if (isVOPC(BasicOpcode)) {
+       if (!ST.hasSDWASdst() && DstIdx != -1) {
+         // Only vcc allowed as dst on VI for VOPC
+@@ -7094,7 +7279,7 @@
+   // Special case: V_READLANE_B32 accepts only immediate or SGPR operands for
+   // lane select. Fix up using V_READFIRSTLANE, since we assume that the lane
+   // select is uniform.
+-  if (Opc == AMDGPU::V_READLANE_B32 && Src1.isReg() &&
++  if (getInstNativeOpcode(Opc) == AMDGPU::V_READLANE_B32 && Src1.isReg() &&
+       RI.isVGPR(MRI, Src1.getReg())) {
+     Register Reg = MRI.createVirtualRegister(&AMDGPU::SReg_32_XM0RegClass);
+     const DebugLoc &DL = MI.getDebugLoc();
+@@ -11389,6 +11574,8 @@
+
+   if (auto *GI = dyn_cast<GIntrinsic>(&MI)) {
+     auto IID = GI->getIntrinsicID();
++    if (auto *Op = AMDGPU::lookupFlyMIR(*GI))
++      return Op->uniformity(*this);
+     if (AMDGPU::isIntrinsicSourceOfDivergence(IID))
+       return ValueUniformity::NeverUniform;
+     if (AMDGPU::isIntrinsicAlwaysUniform(IID))
+@@ -11453,7 +11640,7 @@
+   if (isNeverUniform(MI))
+     return ValueUniformity::NeverUniform;
+
+-  unsigned opcode = MI.getOpcode();
++  unsigned opcode = getInstNativeOpcode(MI.getOpcode());
+   if (opcode == AMDGPU::V_READLANE_B32 ||
+       opcode == AMDGPU::V_READFIRSTLANE_B32 ||
+       opcode == AMDGPU::SI_RESTORE_S32_FROM_VGPR)
+@@ -12054,6 +12241,13 @@
+   if (isIGLP(*MI))
+     return false;
+
++  // INST pseudos keep unused computations alive. Only the native operation
++  // determines whether a register-only instruction orders memory accesses.
++  if (!MI->isBundled() && MI->hasUnmodeledSideEffects() &&
++      !MI->mayLoadOrStore())
++    if (const auto *Op = AMDGPU::lookupInstBinding(MI->getOpcode()))
++      return get(Op->NativeOpcode).hasUnmodeledSideEffects();
++
+   return TargetInstrInfo::isGlobalMemoryObject(MI);
+ }
+
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
+@@ -1898,6 +1898,17 @@
+
+ namespace AMDGPU {
+
++  struct InstPredicateInfo {
++    unsigned Opcode;
++    unsigned Binding;
++    bool IsVCC;
++    bool Reads;
++    bool Writes;
++    bool Compare;
++  };
++  const InstPredicateInfo *getInstPredicate(unsigned Opcode);
++  bool isInstISAEnabled();
++
+   LLVM_READONLY
+   int32_t getVOPe64(uint32_t Opcode);
+
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
+@@ -7,6 +7,8 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "SIMachineFunctionInfo.h"
++#include "AMDGPUFlyMIR.h"
++#include "SIInstrInfo.h"
+ #include "AMDGPUSubtarget.h"
+ #include "GCNSubtarget.h"
+ #include "SIRegisterInfo.h"
+@@ -20,6 +22,9 @@
+ #include "llvm/IR/CallingConv.h"
+ #include "llvm/IR/DiagnosticInfo.h"
+ #include "llvm/IR/Function.h"
++#include "llvm/IR/InstIterator.h"
++#include "llvm/IR/IntrinsicInst.h"
++#include "llvm/IR/IntrinsicsAMDGPU.h"
+ #include <cassert>
+ #include <optional>
+
+@@ -56,6 +61,12 @@
+       IsWholeWaveFunction(F.getCallingConv() ==
+                           CallingConv::AMDGPU_Gfx_WholeWave) {
+   const GCNSubtarget &ST = *STI;
++  HasInstBindings =
++      AMDGPU::isInstISAEnabled() && llvm::any_of(instructions(F), [](const Instruction &I) {
++        const auto *II = dyn_cast<IntrinsicInst>(&I);
++        return II && (II->getIntrinsicID() == Intrinsic::amdgcn_sched_mir ||
++                      AMDGPU::isFlyMIR(II->getIntrinsicID()));
++      });
+   FlatWorkGroupSizes = ST.getFlatWorkGroupSizes(F);
+   WavesPerEU = ST.getWavesPerEU(F);
+   MaxNumWorkGroups = AMDGPU::getMaxNumWorkGroups(F);
+diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+--- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
++++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h
+@@ -592,6 +592,7 @@
+   ReservedRegSet WWMReservedRegs;
+
+   bool IsWholeWaveFunction = false;
++  bool HasInstBindings = false;
+
+   using PrologEpilogSGPRSpill =
+       std::pair<Register, PrologEpilogSGPRSaveRestoreInfo>;
+@@ -704,6 +705,7 @@
+   }
+
+   bool isWholeWaveFunction() const { return IsWholeWaveFunction; }
++  bool hasInstBindings() const { return HasInstBindings; }
+
+   ArrayRef<PrologEpilogSGPRSpill> getPrologEpilogSGPRSpills() const {
+     assert(is_sorted(PrologEpilogSGPRSpills, llvm::less_first()));
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-bindings.ll b/llvm/test/CodeGen/AMDGPU/inst-bindings.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-bindings.ll
+@@ -0,0 +1,53 @@
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs -stop-after=finalize-isel < %s | FileCheck %s --check-prefix=MIR
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -stop-after=finalize-isel < %s | FileCheck %s --check-prefix=MIR
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs < %s | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs < %s | FileCheck %s
++;
++; Keep memory operands in both selectors. A missing MMO forces system-scope
++; cache operations even when the requested policy is zero.
++; MIR-LABEL: name: memory
++; MIR: INST_BUFFER_LOAD_DWORD_OFFEN {{.*}} :: (load {{.*}}addrspace 8)
++; MIR: INST_DS_ADD_RTN_U32_gfx9 {{.*}} :: (load store syncscope("workgroup") monotonic {{.*}}addrspace 3)
++; MIR: INST_BUFFER_ATOMIC_ADD_F32_OFFEN_RTN {{.*}} :: (load store syncscope("agent") monotonic {{.*}}addrspace 8)
++; CHECK-LABEL: memory:
++; CHECK: buffer_load_dword {{.*}} offen{{$}}
++; CHECK-NOT: buffer_inv
++; CHECK: s_waitcnt vmcnt(0)
++; CHECK: ds_add_rtn_u32
++; CHECK: s_barrier
++; CHECK: buffer_atomic_add_f32 {{.*}} offen sc0{{$}}
++define amdgpu_kernel void @memory(<4 x i32> %rsrc, ptr addrspace(3) %lds) #0 {
++  %id = call i32 @llvm.amdgcn.workitem.id.x()
++  %off = shl i32 %id, 2
++  %v = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_LOAD_DWORD_OFFEN", !"keep", i32 4}, i32 %off, <4 x i32> %rsrc, i32 0, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %old = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"DS_ADD_RTN_U32_gfx9", !"keep", i32 4}, ptr addrspace(3) %lds, i32 %v, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"S_BARRIER", !"keep"})
++  call void @llvm.amdgcn.sched.mir()
++  %prev = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_ATOMIC_ADD_F32_OFFEN_RTN", !"keep", i32 4}, i32 %v, i32 %off, <4 x i32> %rsrc, i32 0, i32 0, i32 1)
++  ret void
++}
++
++; CHECK-LABEL: arithmetic:
++; CHECK: v_med3_f32
++; CHECK: v_mfma_f32_16x16x16_f16
++; CHECK: v_mfma_f32_16x16x16_f16
++define amdgpu_kernel void @arithmetic(float %x, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c) {
++  %med = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_MED3_F32_e64", !"keep"}, i32 0, float %x, i32 0, float 0.0, i32 0, float 1.0, i32 0, i32 0)
++  %d = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_vgprcd_e64", !"keep"}, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  %e = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_vgprcd_e64", !"keep"}, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  ret void
++}
++
++; MIR-LABEL: name: subword
++; MIR: INST_BUFFER_LOAD_UBYTE_OFFEN {{.*}} :: (load ({{[si]}}8){{.*}}addrspace 8)
++; MIR: INST_DS_WRITE_B16_gfx9 {{.*}} :: (store ({{[si]}}16){{.*}}addrspace 3)
++define amdgpu_kernel void @subword(<4 x i32> %rsrc, ptr addrspace(3) %lds) {
++  %i = call i32 @llvm.amdgcn.workitem.id.x()
++  %a = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_LOAD_UBYTE_OFFEN", !"keep", i32 1}, i32 %i, <4 x i32> %rsrc, i32 0, i32 0, i32 0, i32 0)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"DS_WRITE_B16_gfx9", !"keep", i32 2}, ptr addrspace(3) %lds, i32 %a, i32 8, i32 0)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" }
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-agpr.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-agpr.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-agpr.ll
+@@ -0,0 +1,19 @@
++; RUN: opt -S -passes='default<O2>' -mcpu=gfx942 %s -o %t
++; RUN: llc -mcpu=gfx942 -global-isel=0 -verify-machineinstrs %t -o - | FileCheck %s
++; RUN: llc -mcpu=gfx942 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %t -o - | FileCheck %s
++; CHECK-COUNT-8: v_mfma_i32_32x32x4_2b_i8 a[
++target triple = "amdgpu9.42-amd-amdhsa"
++define amdgpu_kernel void @mfma(i32 %a, i32 %b, ptr addrspace(1) %out) "amdgpu-waves-per-eu"="2" "amdgpu-flat-work-group-size"="64,64" {
++  %c0 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> zeroinitializer, i32 0, i32 0, i32 0)
++  %c1 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c0, i32 0, i32 0, i32 0)
++  %c2 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c1, i32 0, i32 0, i32 0)
++  %c3 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c2, i32 0, i32 0, i32 0)
++  %c4 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c3, i32 0, i32 0, i32 0)
++  %c5 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c4, i32 0, i32 0, i32 0)
++  %c6 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c5, i32 0, i32 0, i32 0)
++  %c7 = call <32 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v32i32(metadata !{!"V_MFMA_I32_32X32X4I8_mac_e64", !"keep"}, i32 %a, i32 %b, <32 x i32> %c6, i32 0, i32 0, i32 0)
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %addr = getelementptr <32 x i32>, ptr addrspace(1) %out, i32 %tid
++  store <32 x i32> %c7, ptr addrspace(1) %addr
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-features.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-features.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-features.ll
+@@ -0,0 +1,14 @@
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=0 -verify-machineinstrs %s -o - | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs %s -o - | FileCheck %s
++; RUN: not llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=GFX942
++;
++; Neither opcode needs a declaration in the Python instruction catalog.
++; CHECK-LABEL: named:
++; CHECK: v_not_b32_e32
++; CHECK: v_prng_b32_e32
++; GFX942: V_PRNG_B32_e32 is not available on gfx942
++define amdgpu_kernel void @named(i32 %x) {
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_NOT_B32_e32", !"keep"}, i32 %x)
++  %z = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_PRNG_B32_e32", !"keep"}, i32 %y)
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-isa-types.ll b/llvm/test/CodeGen/AMDGPU/inst-isa-types.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-isa-types.ll
+@@ -0,0 +1,8 @@
++; RUN: not llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 %s -o /dev/null 2>&1 | FileCheck %s
++; RUN: not llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=1 -global-isel-abort=1 %s -o /dev/null 2>&1 | FileCheck %s
++; CHECK: V_NOT_B32_e32 requires VS_32 at machine operand 1
++; CHECK-NOT: LLVM ERROR
++define amdgpu_kernel void @wrong_width(i64 %x) {
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_NOT_B32_e32", !"keep"}, i64 %x)
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-register-scheduling.ll b/llvm/test/CodeGen/AMDGPU/inst-register-scheduling.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-register-scheduling.ll
+@@ -0,0 +1,15 @@
++; REQUIRES: asserts
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs -debug-only=machine-scheduler -stop-after=machine-scheduler -o /dev/null < %s 2>&1 | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -debug-only=machine-scheduler -stop-after=machine-scheduler -o /dev/null < %s 2>&1 | FileCheck %s
++;
++; CHECK-DAG: INST_V_MUL_F32_e32
++; CHECK-DAG: INST_V_ADD_F32_e32
++; CHECK: ScheduleDAGMILive::schedule starting
++; CHECK-NOT: Ord {{.*}}Barrier
++define amdgpu_kernel void @registers() {
++  %id = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = bitcast i32 %id to float
++  %a = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_MUL_F32_e32", !"keep"}, float 1.0, float %x)
++  %b = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_ADD_F32_e32", !"keep"}, float 1.0, float %x)
++  ret void
++}
+diff --git a/llvm/test/CodeGen/AMDGPU/inst-valu.ll b/llvm/test/CodeGen/AMDGPU/inst-valu.ll
+new file mode 100644
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/inst-valu.ll
+@@ -0,0 +1,58 @@
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs -stop-after=machine-scheduler < %s | FileCheck %s --check-prefix=PRE
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs -stop-after=postmisched < %s | FileCheck %s --check-prefix=POST
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -mcpu=gfx942 -global-isel=0 -verify-machineinstrs < %s | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -mcpu=gfx950 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs < %s | FileCheck %s
++;
++; Keep the accumulator live, identical adds distinct, and the e64 add
++; unshrunk even when all modifiers are zero.
++; PRE-LABEL: name: forms
++; PRE: INST_V_FMA_F32_e64
++; PRE: %[[ACC:[0-9]+]]:vgpr_32 = {{.*}}INST_V_FMAC_F32_e32 {{.*}}, %[[ACC]], implicit $mode, implicit $exec
++; PRE: INST_V_ADD_F32_e32
++; PRE: INST_V_ADD_F32_e32
++; PRE: INST_V_ADD_F32_e64
++; PRE: INST_V_SUB_F32_e64 3, {{.*}}, 2, {{.*}}, 1, 2, implicit $mode, implicit $exec
++; PRE: INST_V_FMA_F16_gfx9_e64 12, {{.*}}, 2, {{.*}}, 4, {{.*}}, 1, 2, 13, implicit $mode, implicit $exec
++; PRE: vreg_64_align2 = {{.*}}INST_V_FMA_F64_e64
++;
++; POST-LABEL: name: forms
++; POST: V_FMA_F32_e64
++; POST: $[[REG:vgpr[0-9]+]] = {{.*}}V_FMAC_F32_e32 {{.*}}$[[REG]], implicit $mode, implicit $exec
++; POST: V_ADD_F32_e64
++; POST: V_SUB_F32_e64
++; POST: V_FMA_F16_gfx9_e64
++; POST: V_FMA_F64_e64
++;
++; CHECK-LABEL: forms:
++; CHECK: v_fma_f32
++; CHECK: v_fmac_f32_e32
++; CHECK: v_add_f32_e32
++; CHECK: v_add_f32_e32
++; CHECK: v_add_f32_e64
++; CHECK: v_sub_f32_e64 {{.*}}-|{{.*}}|, |{{.*}}| clamp mul:4
++; CHECK: v_fma_f16 {{.*}} op_sel:[1,0,1,1] clamp mul:4
++; CHECK: v_fma_f64
++
++define amdgpu_kernel void @forms(ptr addrspace(1) %out, float %u) {
++  %id = call i32 @llvm.amdgcn.workitem.id.x()
++  %x = uitofp i32 %id to float
++  %r = fpext float %x to double
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  %a = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_FMA_F32_e64", !"keep"}, i32 0, float %x, i32 0, float %u, i32 0, float %x, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  %b = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_FMAC_F32_e32", !"keep"}, float %u, float 2.0, float %x)
++  call void @llvm.amdgcn.sched.mir()
++  %c = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_ADD_F32_e32", !"keep"}, float %x, float 1.0)
++  %d = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_ADD_F32_e32", !"keep"}, float %x, float 1.0)
++  %wide = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_ADD_F32_e64", !"keep"}, i32 0, float %x, i32 0, float %x, i32 0, i32 0)
++  %sub = call float (metadata, ...) @llvm.amdgcn.fly.mir.se.f32(metadata !{!"V_SUB_F32_e64", !"keep"}, i32 3, float %x, i32 2, float %u, i32 1, i32 2)
++  %half = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_FMA_F16_gfx9_e64", !"keep"}, i32 12, i32 %id, i32 2, i32 %id, i32 4, i32 %id, i32 1, i32 2, i32 13)
++  %double = call double (metadata, ...) @llvm.amdgcn.fly.mir.se.f64(metadata !{!"V_FMA_F64_e64", !"keep"}, i32 0, double %r, i32 0, double %r, i32 0, double %r, i32 0, i32 0)
++  call void @llvm.amdgcn.sched.mir()
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  %sum = fadd float %x, %b
++  %res = fadd float %a, %sum
++  %p = getelementptr float, ptr addrspace(1) %out, i32 %id
++  store float %res, ptr addrspace(1) %p
++  ret void
++}
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
+new file mode 100644
+--- /dev/null
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td
+@@ -0,0 +1,66 @@
++//===- ROCDLFlyMachineOps.td - Explicit AMDGPU instructions -*- tablegen -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++def ROCDL_FlyMachineInstSEOp
++    : ROCDL_Op<"fly.mir.se", [
++        PredOpTrait<"has at most two results",
++                    CPred<"$_op.getNumResults() <= 2">>]>,
++      Arguments<(ins StrAttr:$opcode, Variadic<LLVM_Type>:$operands,
++                     UnitAttr:$keep, OptionalAttr<StrArrayAttr>:$props,
++                     OptionalAttr<I32Attr>:$access_bytes)>,
++      Results<(outs Variadic<LLVM_Type>:$results)> {
++  let summary = "Select a named AMDGPU machine instruction with side effects";
++  let description = [{
++    The opcode is the code generation name, including the encoding form.
++    Uses are in machine order, including control fields. An implicit SCC
++    or VCC use follows the explicit operands and is named in props.
++    A flag definition is returned after the explicit definitions.
++    The inst interface requests keep even for unused results. Memory
++    accesses specify their width in bytes independently of register width.
++  }];
++  let assemblyFormat = [{
++    $opcode `(` $operands `)` (`keep` $keep^)? prop-dict attr-dict
++    `:` functional-type($operands, $results)
++  }];
++
++  string llvmBuilder = [{
++    llvm::LLVMContext &ctx = builder.getContext();
++    llvm::SmallVector<llvm::Metadata *, 4> name;
++    auto opcode = opInst.getAttrOfType<mlir::StringAttr>("opcode");
++    name.push_back(llvm::MDString::get(ctx, opcode.getValue()));
++    if (opInst.hasAttr("keep"))
++      name.push_back(llvm::MDString::get(ctx, "keep"));
++    if (auto props = opInst.getAttrOfType<mlir::ArrayAttr>("props"))
++      for (auto prop : props.getAsRange<mlir::StringAttr>())
++        name.push_back(llvm::MDString::get(ctx, prop.getValue()));
++    if (auto bytes = opInst.getAttrOfType<mlir::IntegerAttr>("access_bytes"))
++      name.push_back(llvm::ConstantAsMetadata::get(builder.getInt32(bytes.getInt())));
++
++    llvm::SmallVector<llvm::Value *> args;
++    args.push_back(llvm::MetadataAsValue::get(ctx, llvm::MDNode::get(ctx, name)));
++    for (mlir::Value operand : opInst.getOperands())
++      args.push_back(moduleTranslation.lookupValue(operand));
++
++    llvm::SmallVector<llvm::Type *, 2> types;
++    for (mlir::Type type : opInst.getResultTypes())
++      types.push_back(moduleTranslation.convertType(type));
++    llvm::Intrinsic::ID id = types.empty() ? llvm::Intrinsic::amdgcn_fly_mir_void
++        : types.size() == 1 ? llvm::Intrinsic::amdgcn_fly_mir_se
++                            : llvm::Intrinsic::amdgcn_fly_mir2_se;
++    llvm::Function *fn = llvm::Intrinsic::getOrInsertDeclaration(
++        moduleTranslation.getLLVMModule(), id, types);
++    llvm::CallInst *call = builder.CreateCall(fn, args);
++    if (types.size() == 1) {
++      moduleTranslation.mapValue(opInst.getResult(0), call);
++    } else {
++      for (unsigned i = 0, e = types.size(); i != e; ++i)
++        moduleTranslation.mapValue(opInst.getResult(i),
++                                   builder.CreateExtractValue(call, i));
++    }
++  }];
++}
+diff --git a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+--- a/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
++++ b/mlir/include/mlir/Dialect/LLVMIR/ROCDLOps.td
+@@ -25,6 +25,8 @@
+ class ROCDL_Op<string mnemonic, list<Trait> traits = []> :
+   LLVM_OpBase<ROCDL_Dialect, mnemonic, traits> {
+ }
++
++include "mlir/Dialect/LLVMIR/ROCDLFlyMachineOps.td"
+
+ class ROCDL_IntrPure1Op<string mnemonic> :
+   LLVM_IntrOpBase<ROCDL_Dialect, mnemonic,

@@ -28,9 +28,9 @@ from .utils import require_lds_dma_support
 
 # These ODS builders come from a not-yet-upstreamed LLVM patch. The DSL wrappers
 # live in .experimental; do not leave the raw callables on this module.
-for _unaccepted_sched in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr"):
-    globals().pop(_unaccepted_sched, None)
-del _unaccepted_sched
+for _builder in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr", "fly_mir_se"):
+    globals().pop(_builder, None)
+del _builder
 
 __all__ = [
     # Targets

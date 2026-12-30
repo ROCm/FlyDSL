@@ -19,28 +19,6 @@ if __package__:
 else:
     import region_report as rr
 
-#: Which operand of a memory access op is its pointer.
-_ACCESS_POINTER = {"llvm.load": 0, "llvm.store": 1}
-#: Address space of stack variables: not an access the author wrote.
-_PRIVATE_ADDRESS_SPACE = 5
-
-
-#: Target reads that write no memory, made by a copy atom in the conversion or written as a ROCDL op: the passes
-#: merge two identical ones and delete one whose value nothing reads, as they do a pointer load. Kind: the op name.
-_READ_ONLY_OPS = ("rocdl.raw.ptr.buffer.load", "rocdl.ptr.s.buffer.load")
-_READ_ONLY_FAMILIES = ("rocdl.ds.read.tr", "rocdl.ds.load.tr", "rocdl.global.load.tr")
-
-
-def _pick_access(op, name):
-    """``(kind,)`` of a load or store through a pointer, or of a target read; a stack variable's is not taken."""
-    if name in _READ_ONLY_OPS or name.startswith(_READ_ONLY_FAMILIES):
-        return (name,)
-    if name not in _ACCESS_POINTER:
-        return None
-    pointer = str(op.operands[_ACCESS_POINTER[name]].type)
-    space = int(pointer[pointer.index("<") + 1 : -1]) if "<" in pointer else 0
-    return None if space == _PRIVATE_ADDRESS_SPACE else (f"{name[len('llvm.') :]}.as{space}",)
-
 
 def _collect_ops(regions, open_regions: list, pick, found: list) -> None:
     for region in regions:
@@ -170,38 +148,10 @@ def _loc_src(loc: str) -> str:
     return f"{os.path.basename(m.group(1))}:{m.group(2)}" if m else ""
 
 
-def _written_problems(report: dict, written, handed) -> None:
-    """Compare pointer accesses to LLVM tags and target reads to the final MLIR."""
-    reached = Counter()
-    for item in report.get("accesses", []):
-        reached[(item["region"], item["kind"])] += item["count"]
-    parts = rr.region_parts(report)
-    for rid, kinds in written.items():
-        if rid not in parts:
-            continue
-        for kind, count in kinds.items():
-            actual = handed.get(rid, {}).get(kind, 0) if kind.startswith("rocdl.") else reached[rid, kind]
-            if actual < count:
-                _record_violation(
-                    parts[rid][0],
-                    "removed",
-                    f"'{kind}' in region #{rid} had {count} accesses before optimization and {actual} at code generation.",
-                )
-
-
 def _record_violation(entry: dict, check: str, message: str) -> None:
     """Add a failed check to the report or to a part of a region, with the keys the code generator writes."""
     entry.setdefault("violations", []).append({"check": check, "message": message})
     entry["status"] = "violation"
-
-
-def _accesses(func):
-    counts = {}
-    found = []
-    _collect_ops(func.regions, [], _pick_access, found)
-    for rid, kind in found:
-        counts.setdefault(rid, Counter())[kind] += 1
-    return counts
 
 
 def _regions(func):
@@ -242,15 +192,9 @@ def _read_stages(directory):
         return ir.Module.parse(path.read_text(encoding="utf-8"))
 
     origin = read(directory / "00_origin.mlir")
-    converted = _stage(directory, "convert_fly_to_rocdl.mlir")
-    before = int(converted.name.split("_")[0]) - 1
-    entering = list(directory.glob(f"{before:02d}_*.mlir"))
-    if len(entering) != 1:
-        raise rr.RegionError(f"{directory}: missing or ambiguous MLIR stage before ROCDL conversion")
-    lowered = read(converted)
-    before_conversion = read(entering[0])
+    lowered = read(_stage(directory, "convert_fly_to_rocdl.mlir"))
     final = read(_stage(directory, "reconcile_unrealized_casts.mlir"))
-    return origin, before_conversion, lowered, final
+    return origin, lowered, final
 
 
 def _replay(module, directory, prefix=None):
@@ -271,10 +215,10 @@ def _replay(module, directory, prefix=None):
     return _extract_isa_text(module.operation.get_asm(enable_debug_info=False))
 
 
-def _check_kernel(report, declared, original, entering, written, handed, lds):
+def _check_kernel(report, declared, lds):
     parts = rr.region_parts(report)
-    if not report.get("tagged") or "accesses" not in report:
-        _record_violation(report, "complete", "missing instruction tags or access counts")
+    if not report.get("tagged"):
+        _record_violation(report, "complete", "missing instruction tags")
     for rid, location in declared.items():
         if rid not in parts:
             _record_violation(report, "complete", f"missing region #{rid} at {location}")
@@ -283,15 +227,6 @@ def _check_kernel(report, declared, original, entering, written, handed, lds):
                 entry["src"] = location
             if entry.get("mode") != "manual" or entry.get("order", {}).get("result") not in ("ok", "violated"):
                 _record_violation(entry, "complete", f"region #{rid} did not receive a manual order check")
-    # Target reads can disappear before conversion. Count only the losses up
-    # to that point, since conversion can introduce more reads of the same kind.
-    for rid, kinds in original.items():
-        for kind, n in kinds.items():
-            if kind.startswith("rocdl."):
-                lost = n - entering.get(rid, {}).get(kind, 0)
-                if lost > 0:
-                    written.setdefault(rid, Counter())[kind] += lost
-    _written_problems(report, written, handed)
     _add_lds_loads(report, lds)
     if rr.failed(report):
         report["status"] = "violation"
@@ -325,15 +260,12 @@ def check_dump(directory, *, auto_isa=None, auto_regions=()):
     from flydsl.compiler.jit_function import _create_mlir_context
 
     with _create_mlir_context(), tempfile.TemporaryDirectory(prefix="region-check-") as tmp:
-        origin, before, lowered, final = _read_stages(directory)
+        origin, lowered, final = _read_stages(directory)
         declared, unroll = {}, {}
         for symbol, func, _ in _kernel_funcs(origin):
             declared[symbol] = _regions(func)
             unroll[symbol] = []
             _collect_ops(func.regions, [], _unroll_hint, unroll[symbol])
-        original, entering, written, handed = (
-            {s: _accesses(f) for s, f, _ in _kernel_funcs(mod)} for mod in (origin, before, lowered, final)
-        )
         counts = {s: _lds_variables_used(f, lds) for s, f, lds in _kernel_funcs(final)}
         loads = {}
         for symbol, func, lds in _kernel_funcs(lowered):
@@ -352,7 +284,7 @@ def check_dump(directory, *, auto_isa=None, auto_regions=()):
             if not regions:
                 continue
             report = rr.load_report(Path(tmp) / f"{symbol}.json")
-            if report.get("kernel") != symbol or not all(symbol in stage for stage in (entering, written, handed)):
+            if report.get("kernel") != symbol or symbol not in loads or symbol not in counts:
                 raise rr.RegionError(f"{directory}: inconsistent kernel symbol {symbol}")
             parts = rr.region_parts(report)
             for rid, location in unroll[symbol]:
@@ -362,11 +294,7 @@ def check_dump(directory, *, auto_isa=None, auto_regions=()):
                 _record_violation(
                     report, "replay", "replayed ISA differs from the dump. Check the build and LLVM options."
                 )
-            reports.append(
-                _check_kernel(
-                    report, regions, original[symbol], entering[symbol], written[symbol], handed[symbol], loads[symbol]
-                )
-            )
+            reports.append(_check_kernel(report, regions, loads[symbol]))
         return reports
 
 

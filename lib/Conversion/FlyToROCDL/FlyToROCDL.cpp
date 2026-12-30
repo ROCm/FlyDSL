@@ -19,6 +19,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/bit.h"
 
@@ -1314,6 +1315,30 @@ bool hasNoFlyTypes(Operation *op) {
 // The hints take 32-, 64-, 128-, 256- and 512-bit values, so the slice is
 // hinted as 32-bit words, in chunks of those sizes.
 class RegisterValueLowering : public OpConversionPattern<RegisterValueOp> {
+  static bool forwardsInstResult(Operation *op) {
+    // Scalar/vector bitcasts in inst._bitcast pass through a one-element vector.
+    if (auto extract = dyn_cast<vector::ExtractOp>(op))
+      return extract.getSourceVectorType().getNumElements() == 1;
+    if (auto broadcast = dyn_cast<vector::BroadcastOp>(op))
+      return broadcast.getResultVectorType().getNumElements() == 1;
+    if (isa<vector::FromElementsOp>(op)) {
+      if (op->getNumOperands() == 1)
+        return true;
+      // V_PERMLANE*_SWAP packs both results of the same instruction in order.
+      Operation *source = op->getOperand(0).getDefiningOp();
+      return source && llvm::equal(op->getOperands(), source->getResults());
+    }
+    return isa<LLVM::BitcastOp, LLVM::TruncOp, LLVM::ExtractValueOp, vector::BitCastOp,
+               arith::BitcastOp>(op);
+  }
+
+  static bool isInstResult(Value value) {
+    Operation *def = value.getDefiningOp();
+    while (def && forwardsInstResult(def))
+      def = def->getOperand(0).getDefiningOp();
+    return def && def->getName().getStringRef() == "rocdl.fly.mir.se";
+  }
+
 public:
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(RegisterValueOp op, OpAdaptor adaptor,
@@ -1349,13 +1374,21 @@ public:
     auto bitcast = [&](Value v, Type to) -> Value {
       return v.getType() == to ? v : LLVM::BitcastOp::create(rewriter, loc, to, v);
     };
+    const bool keepPlacement = isInstResult(op.getValue());
     auto hint = [&](Value v, int64_t regnum) -> Value {
       auto attr = rewriter.getI32IntegerAttr(regnum);
+      Value pinned;
       if (name == "VGPR_32")
-        return ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
-      if (name == "SGPR_32")
-        return ROCDL::ScheduleSGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
-      return ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+        pinned = ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      else if (name == "SGPR_32")
+        pinned = ROCDL::ScheduleSGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      else
+        pinned = ROCDL::ScheduleAGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
+      // The ordered instruction survives an unused result, but its pure
+      // placement hint would disappear before instruction selection.
+      if (keepPlacement)
+        LLVM::FakeUseOp::create(rewriter, loc, ValueRange{pinned});
+      return pinned;
     };
 
     Value words = bitcast(value, count == 1 ? i32 : VectorType::get({count}, i32));
