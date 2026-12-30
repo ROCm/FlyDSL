@@ -22,8 +22,8 @@ from flydsl.experimental import register_allocation as reg
 | API                                                         | Description                                                                                        |
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `reg.RegisterAllocator(register_class, start_idx)`          | Allocates new register memory in `register_class`, from `start_idx` upward                         |
-| `reg.register_place(storage, register_class, *, start_idx)` | Places register memory created elsewhere, such as MMA fragments                                    |
-| `reg.register_value(value, register_class, *, start_idx)`   | Returns an SSA value, such as a `Numeric` or a `Vector`, placed in `register_class`                |
+| `reg.register_place(storage, register_class, *, start_idx=None)` | Places register memory in `register_class` (at `start_idx`, or any register of the class when omitted) |
+| `reg.register_value(value, register_class, *, start_idx=None)` | Returns an SSA value placed in `register_class` (at `start_idx`, or any register of the class when omitted) |
 | `register_class[n](value)`, `register_class[a:b](value)`    | `register_value` at `a`, for a value of at most `b - a` registers; `[n]` is `[n:n+1]`              |
 | `reg.rocdl.SGPR32`, `.VGPR32`, `.AGPR32`                    | The AMDGPU register classes; numbers are the ISA `sN`, `vN`, `aN`                                  |
 | `reg.RegisterClass(target, name, register_bits)`            | Any LLVM register class by name and member width, such as `RegisterClass("amdgcn", "VGPR_32", 32)` |

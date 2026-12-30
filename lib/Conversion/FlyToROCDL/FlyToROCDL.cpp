@@ -1338,9 +1338,13 @@ public:
     if (!bits || bits % 32 || bitOffset < 0 || bitOffset % 32)
       return op.emitOpError("explicit register slices must cover whole 32-bit registers");
     int64_t count = bits / 32;
-    int64_t first = op.getStartIdxAttr().getInt() + bitOffset / 32;
-    if (first < 0 || first + count > std::numeric_limits<int32_t>::max())
-      return op.emitOpError("explicit register index is outside the int32 range");
+    std::optional<int64_t> first;
+    if (IntegerAttr startAttr = op.getStartIdxAttr()) {
+      int64_t idx = startAttr.getInt() + bitOffset / 32;
+      if (idx < 0 || idx + count > std::numeric_limits<int32_t>::max())
+        return op.emitOpError("explicit register index is outside the int32 range");
+      first = idx;
+    }
 
     Type i32 = rewriter.getI32Type();
     auto index = [&](int64_t i) {
@@ -1349,8 +1353,8 @@ public:
     auto bitcast = [&](Value v, Type to) -> Value {
       return v.getType() == to ? v : LLVM::BitcastOp::create(rewriter, loc, to, v);
     };
-    auto hint = [&](Value v, int64_t regnum) -> Value {
-      auto attr = rewriter.getI32IntegerAttr(regnum);
+    auto hint = [&](Value v, std::optional<int64_t> regnum) -> Value {
+      IntegerAttr attr = regnum ? rewriter.getI32IntegerAttr(*regnum) : IntegerAttr();
       if (name == "VGPR_32")
         return ROCDL::ScheduleVGPROp::create(rewriter, loc, v.getType(), v, attr, UnitAttr());
       if (name == "SGPR_32")
@@ -1374,7 +1378,7 @@ public:
           chunk = LLVM::ExtractElementOp::create(rewriter, loc, words, index(offset));
         else
           chunk = LLVM::ShuffleVectorOp::create(rewriter, loc, words, words, mask);
-        chunk = hint(chunk, first + offset);
+        chunk = hint(chunk, first ? std::optional<int64_t>(*first + offset) : std::nullopt);
         for (int64_t i = 0; i < size; ++i) {
           Value word =
               size == 1 ? chunk : LLVM::ExtractElementOp::create(rewriter, loc, chunk, index(i));

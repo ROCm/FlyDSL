@@ -198,27 +198,32 @@ def register_place(
     storage,
     register_class: RegisterClass,
     *,
-    start_idx: int,
+    start_idx: int | None = None,
 ):
-    """Places existing register memory at fixed numbers of a register class.
+    """Places existing register memory in a register class.
 
     Use this for register memory that ``RegisterAllocator.allocate`` did not
     create, such as MMA fragments. Call it on the allocation base, in the
     block of the allocation; the declaration covers the entire allocation.
-    Target support is checked during lowering.
+    When ``start_idx`` is ``None``, the storage is pinned to ``register_class``
+    without fixing a specific register number. Target support is checked during
+    lowering.
 
     Args:
         storage: Register-memory pointer or tensor to place.
         register_class: Register class of the placement.
-        start_idx: Class member index of the first register.
+        start_idx: Class member index of the first register, or ``None`` to
+            keep the storage in ``register_class`` in any register.
     """
     from ..._mlir.dialects import fly
     from ...expr.typing import as_ir_value, is_generic_address_space
 
     if not isinstance(register_class, RegisterClass):
         raise TypeError("register_class must be a RegisterClass descriptor")
-    if isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31:
-        raise ValueError("start_idx must be a nonnegative int32 register class index")
+    if start_idx is not None and (
+        isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31
+    ):
+        raise ValueError("start_idx must be None or a nonnegative int32 register class index")
 
     value = as_ir_value(storage)
     if not hasattr(value.type, "address_space") or not is_generic_address_space(
@@ -233,20 +238,23 @@ def register_value(
     value,
     register_class: RegisterClass,
     *,
-    start_idx: int,
+    start_idx: int | None = None,
 ):
-    """Places an SSA value at fixed numbers of a register class.
+    """Places an SSA value in a register class.
 
     The value counterpart of ``register_place``: it takes a value, such as a
     ``Numeric`` or a ``Vector``, instead of register memory, and returns the
     value with the placement. Only the returned value is placed; keep using it
-    instead of ``value``. The value occupies ``start_idx`` and the registers
-    after it. Target support is checked during lowering.
+    instead of ``value``. When ``start_idx`` is given, the value occupies
+    ``start_idx`` and the registers after it; when ``start_idx`` is ``None``,
+    the value is pinned to ``register_class`` in any register. Target support
+    is checked during lowering.
 
     Args:
         value: The value to place.
         register_class: Register class of the placement.
-        start_idx: Class member index of the first register.
+        start_idx: Class member index of the first register, or ``None`` to
+            keep the value in ``register_class`` in any register.
 
     Returns:
         The placed value, of the type of ``value``.
@@ -255,8 +263,10 @@ def register_value(
     from ..._mlir.dialects import fly
     from ...expr.typing import as_dsl_value, as_ir_value
 
-    if isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31:
-        raise ValueError("start_idx must be a nonnegative int32 register class index")
+    if start_idx is not None and (
+        isinstance(start_idx, bool) or not isinstance(start_idx, int) or not 0 <= start_idx < 2**31
+    ):
+        raise ValueError("start_idx must be None or a nonnegative int32 register class index")
 
     ir_value = as_ir_value(value)
     if hasattr(ir_value.type, "address_space"):

@@ -58,4 +58,15 @@ gpu.module @placement {
     fly.ptr.store(%sum, %out) : (i32, !fly.ptr<i32, global>) -> ()
     gpu.return
   }
+
+  // CHECK-LABEL: gpu.func @file_only_placement
+  // CHECK: fly.register_value(%{{.*}}) {bitOffset = 0 : i32, registerClass = #fly.register_class<"amdgcn", "AGPR_32", 32>} : (vector<4xf32>) -> vector<4xf32>
+  gpu.func @file_only_placement(%in: vector<4xf32>, %out: !fly.ptr<f32, global>) kernel {
+    %p = fly.make_ptr() {dictAttrs = {allocSize = 4 : i64}} : () -> !fly.ptr<f32, register>
+    fly.register_place(%p) {registerClass = #fly.register_class<"amdgcn", "AGPR_32", 32>} : (!fly.ptr<f32, register>) -> ()
+    fly.ptr.store(%in, %p) : (vector<4xf32>, !fly.ptr<f32, register>) -> ()
+    %v = fly.ptr.load(%p) : (!fly.ptr<f32, register>) -> vector<4xf32>
+    fly.ptr.store(%v, %out) : (vector<4xf32>, !fly.ptr<f32, global>) -> ()
+    gpu.return
+  }
 }
