@@ -273,10 +273,17 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp b/llvm/lib/Target/AMDGPU
 
        // With an index every value in the chain is hinted to the same
        // register. Without one, nothing else asks RA to give the kept pseudo's
-@@ -384,9 +497,50 @@
+@@ -384,9 +497,57 @@
        // AGPR it also keeps the AGPR operand constraint. With src tied to dst
        // the allocator uses one register, so expandPostRAPseudo emits no copy.
        if (Kind != SHK_Bank && Strict) {
++        if (Inst && DstReg.isVirtual()) {
++          // Merging identical fake uses after SCHED_MIR splits off an
++          // unranked block and prevents the requested block order.
++          for (MachineInstr &Use : MRI.use_nodbg_instructions(DstReg))
++            if (Use.isFakeUse())
++              Use.setFlag(MachineInstr::NoMerge);
++        }
 +        if (Inst && !AnyReg && SrcReg.isVirtual() && !SrcMO.getSubReg()) {
 +          MachineInstr *Def = MRI.getUniqueVRegDef(SrcReg);
 +          // Register-tensor reads and writes can pin the same SSA value
@@ -325,7 +332,7 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUSchedBank.cpp b/llvm/lib/Target/AMDGPU
          Changed = true;
          continue;
        }
-@@ -408,6 +562,35 @@
+@@ -408,6 +569,35 @@
 
    for (MachineInstr *MI : ToErase)
      MI->eraseFromParent();
@@ -573,20 +580,24 @@ diff --git a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll b/llvm/test/CodeGe
 new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,22 @@
 +; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 -stop-after=amdgpu-sched-bank %s -o - | FileCheck %s
 +; CHECK-LABEL: name: plain
 +; CHECK: S_SCHEDULE_SGPR_B32 {{.*}}, 16, 1
++; CHECK-NOT: nomerge FAKE_USE
 +; CHECK-LABEL: name: explicit
 +; CHECK: S_SCHEDULE_SGPR_B32_TIED
++; CHECK: nomerge FAKE_USE
 +define amdgpu_kernel void @plain(i32 %x, ptr addrspace(1) %out) {
 +  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 16, i32 1)
++  call void (...) @llvm.fake.use(i32 %pin)
 +  %sum = add i32 %pin, 1
 +  store i32 %sum, ptr addrspace(1) %out
 +  ret void
 +}
 +define amdgpu_kernel void @explicit(i32 %x, ptr addrspace(1) %out) {
 +  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %x, i32 16, i32 1)
++  call void (...) @llvm.fake.use(i32 %pin)
 +  %sum.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %pin, i32 1)
 +  %sum = extractvalue { i32, i32 } %sum.pair, 0
 +  store i32 %sum, ptr addrspace(1) %out
