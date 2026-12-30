@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-30T02:33:48Z",
+ "updated": "2026-12-30T02:56:21Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,21 +10,24 @@
    "branch": "feat/register-file-only-placement",
    "event": "pull_request",
    "title": "[Dialect][DSL] Allow register-file-only placement (start_idx=None) in register_allocation",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52659986213",
    "created_at": "2026-12-30T02:06:11Z",
-   "updated_at": "2026-12-30T02:20:15Z",
+   "updated_at": "2026-12-30T02:55:03Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2026-12-30T02:20:15Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52659986213/job/162972012389"
+     "completed_at": "2026-12-30T02:55:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52659986213/job/162972012389",
+     "machine": "gbt350-odcdh1-b04-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
