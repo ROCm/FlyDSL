@@ -71,7 +71,7 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUPostLegalizerCombiner.cpp b/llvm/lib/T
 diff --git a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
 --- a/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.cpp
-@@ -45,6 +45,14 @@
+@@ -46,6 +46,14 @@
  const GCNTargetMachine &getTM(const GCNSubtarget *STI) {
    const SITargetLowering *TLI = STI->getTargetLowering();
    return static_cast<const GCNTargetMachine &>(TLI->getTargetMachine());

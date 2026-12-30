@@ -12,7 +12,7 @@ import pytest
 import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir._mlir_libs._mlir import globals as _mlir_globals
-from flydsl._mlir.dialects import cf, llvm, rocdl, scf
+from flydsl._mlir.dialects import _rocdl_ops_gen, cf, llvm, rocdl, scf
 from flydsl._mlir.passmanager import PassManager
 from flydsl.expr.rocdl.experimental.inst import Literal, ScheduleMode, ScheduleRegion, cdna3, cdna4
 from flydsl.expr.rocdl.experimental.inst._core import REQUIRED, Arg, Imm, Instruction, Ptr
@@ -29,6 +29,10 @@ def instruction_module():
         with ir.InsertionPoint(module.body):
             yield module
         module.operation.verify()
+
+
+def _binding(op):
+    return op.opcode.value if isinstance(op, rocdl.FlyMachineInstSEOp) else op.intrin.value
 
 
 def _mir_marked_ops(block):
@@ -61,13 +65,17 @@ def test_force_emits_instruction_bindings(arch, instruction_module):
                 if imm.default is REQUIRED and imm.fixed is None:
                     args[imm.name] = 0
             op(**args)
-            expected.append(op.mir_intrinsic)
-    actual = [
-        op.intrin.value
-        for op in instruction_module.body.operations
-        if isinstance(op, llvm.CallIntrinsicOp)
-        and op.intrin.value not in ("llvm.amdgcn.sched.mir", "llvm.amdgcn.inst.site")
-    ]
+            expected.append(op.form.native_intrinsic or op.form.mir)
+    actual = []
+    for op in instruction_module.body.operations:
+        if isinstance(op, rocdl.FlyMachineInstSEOp):
+            assert op.keep
+            actual.append(op.opcode.value)
+        elif isinstance(op, llvm.CallIntrinsicOp) and op.intrin.value not in (
+            "llvm.amdgcn.sched.mir",
+            "llvm.amdgcn.inst.site",
+        ):
+            actual.append(op.intrin.value)
     assert actual == expected
 
 
@@ -243,11 +251,15 @@ def test_schedule_granularity(instruction_module, force):
     assert text.count("rocdl.sched.group.barrier") == (0 if force else 1)
     assert text.count("rocdl.sched.barrier salu") == (0 if force else 2)
     if force:
-        calls = [op for op in instruction_module.body.operations if isinstance(op, llvm.CallIntrinsicOp)]
-        assert [op.intrin.value for op in calls[::3]] == [
-            cdna3.S_BUFFER_LOAD_DWORD.mir_intrinsic,
-            cdna3.V_READFIRSTLANE_B32.mir_intrinsic,
-            cdna3.BUFFER_STORE_DWORD.mir_intrinsic,
+        calls = [
+            op
+            for op in instruction_module.body.operations
+            if isinstance(op, (rocdl.FlyMachineInstSEOp, llvm.CallIntrinsicOp))
+        ]
+        assert [_binding(op) for op in calls[::3]] == [
+            cdna3.S_BUFFER_LOAD_DWORD.form.mir,
+            cdna3.V_READFIRSTLANE_B32.form.mir,
+            cdna3.BUFFER_STORE_DWORD.form.mir,
             cdna3.S_WAITCNT.mir_intrinsic,
         ]
         assert [op.intrin.value for op in calls[1::3]] == ["llvm.amdgcn.sched.mir"] * 4
@@ -295,15 +307,15 @@ def test_schedule_mixed_arithmetic(instruction_module, force):
     assert all(isinstance(value, fx.Float32) for value in (x, scaled, y, z))
     fma = y.ir_value().owner
     if force:
-        assert fma.name == "llvm.call_intrinsic"
-        assert fma.attributes["intrin"].value == "llvm.amdgcn.inst.v.fma.f32.e64"
+        assert fma.name == "rocdl.fly.mir.se"
+        assert fma.attributes["opcode"].value == "V_FMA_F32_e64"
         assert fma.operands[1] == scaled.ir_value()
     else:
         assert fma.name == "llvm.intr.fma"
         assert fma.operands[0] == scaled.ir_value()
     assert z.ir_value().owner.operands[0] == y.ir_value()
     assert "arith.sitofp" in str(instruction_module)
-    assert _mir_marked_ops(instruction_module.body) == (["llvm.call_intrinsic"] * 3 if force else [])
+    assert _mir_marked_ops(instruction_module.body) == (["rocdl.fly.mir.se"] * 3 if force else [])
 
 
 @pytest.mark.parametrize("force", [False, True])
@@ -315,7 +327,7 @@ def test_only_explicit_buffer_load_requests_scheduling(instruction_module, force
         cdna3.BUFFER_LOAD_DWORD(src, fx.Int32(off))
     if force:
         assert [r.operation for r in region.requests] == ["BUFFER_LOAD_DWORD"]
-        assert _mir_marked_ops(instruction_module.body) == ["llvm.call_intrinsic"]
+        assert _mir_marked_ops(instruction_module.body) == ["rocdl.fly.mir.se"]
     else:
         assert str(instruction_module).count("rocdl.sched.group.barrier vmem_read") == 1
 
@@ -326,7 +338,7 @@ def test_bound_fmac_fragment_and_scope(instruction_module):
     x = fx.Float32(llvm.mlir_undef(fx.Float32.ir_type))
     with ScheduleRegion(mode=ScheduleMode.Manual):
         assert fmac(x, 2.0, acc, out=acc) is None
-    assert 'llvm.call_intrinsic "llvm.amdgcn.inst.v.fmac.f32.e32"' in str(instruction_module)
+    assert 'rocdl.fly.mir.se "V_FMAC_F32_e32"' in str(instruction_module)
     assert fmac(x, 2.0, x).ir_value().owner.name == "llvm.intr.fma"
 
 
@@ -351,9 +363,9 @@ def test_switch_mode_without_changing_call(instruction_module, mode):
     assert isinstance(value, fx.Float32)
     owner = value.ir_value().owner
     if mode is ScheduleMode.Manual:
-        assert owner.attributes["intrin"].value == "llvm.amdgcn.inst.v.add.f32.e32"
-        assert _mir_marked_ops(instruction_module.body) == ["llvm.call_intrinsic"] * 3
-        assert cdna3.BUFFER_LOAD_DWORD.mir_intrinsic in str(instruction_module)
+        assert owner.attributes["opcode"].value == "V_ADD_F32_e32"
+        assert _mir_marked_ops(instruction_module.body) == ["rocdl.fly.mir.se"] * 3
+        assert cdna3.BUFFER_LOAD_DWORD.form.mir in str(instruction_module)
     else:
         text = str(instruction_module)
         assert "rocdl.raw.ptr.buffer.load" in text
@@ -371,30 +383,29 @@ def test_force_selects_one_instruction_without_changing_the_schedule(instruction
     with pytest.raises(TypeError, match="force must be a bool"):
         op(x, x, x, force=x)
     value = op(x, x, x, clamp=1, force=True)
-    assert value.ir_value().owner.attributes["intrin"].value == op.mir_intrinsic
+    assert value.ir_value().owner.attributes["opcode"].value == op.form.mir
     assert value.ir_value().owner.operands[6].owner.attributes["value"].value == 1
     assert "sched" not in str(instruction_module)
     assert "fly.region" not in str(instruction_module)
     with ScheduleRegion(mode="group"):
         product = cdna3.V_MUL_F32(value, x, force=True)
-        assert product.ir_value().owner.attributes["intrin"].value == cdna3.V_MUL_F32.mir_intrinsic
+        assert product.ir_value().owner.attributes["opcode"].value == cdna3.V_MUL_F32.form.mir
         assert cdna3.V_ADD_F32(product, x).ir_value().owner.name == "arith.addf"
     assert "rocdl.sched.barrier salu" in str(instruction_module)
     assert not _mir_marked_ops(instruction_module.body)
     with ScheduleRegion(mode=ScheduleMode.Manual) as region:
         op(x, x, x, force=False)
     assert [r.binding for r in region.requests] == [op.mir_intrinsic]
+    assert op.mir_intrinsic == "llvm.amdgcn.inst.v.fma.f32.e64"
     assert op(x, x, x).ir_value().owner.name == "llvm.intr.fma"
 
 
 def test_machine_selection_requires_llvm_extensions(monkeypatch):
-    from flydsl._mlir.dialects import _rocdl_ops_gen
-
-    monkeypatch.delattr(_rocdl_ops_gen, "fly_region_begin", raising=False)
+    monkeypatch.delattr(_rocdl_ops_gen, "FlyMachineInstSEOp", raising=False)
     x = fx.Float32(llvm.mlir_undef(fx.Float32.ir_type))
-    assert cdna3.V_ADD_F32(x, x).ir_value().owner.name == "arith.addf"
-    with pytest.raises(RuntimeError, match="requires the FlyDSL LLVM extensions"):
-        cdna3.V_ADD_F32(x, x, force=True)
+    assert cdna3.V_FMA_F32(x, x, x).ir_value().owner.name == "llvm.intr.fma"
+    with pytest.raises(RuntimeError, match=r"fly-machine-op\.patch"):
+        cdna3.V_FMA_F32(x, x, x, clamp=0)
 
 
 def test_legacy_buffer_offset_and_explicit_immediate(instruction_module):
@@ -405,7 +416,7 @@ def test_legacy_buffer_offset_and_explicit_immediate(instruction_module):
     assert x.ir_value().owner.operands[1] == byte_offset
     y = cdna3.BUFFER_LOAD_DWORD(rsrc, byte_offset, offset=12)
     call = y.ir_value().owner
-    assert call.attributes["intrin"].value == cdna3.BUFFER_LOAD_DWORD.mir_intrinsic
+    assert call.attributes["opcode"].value == cdna3.BUFFER_LOAD_DWORD.form.mir
     assert call.operands[0] == byte_offset
     assert call.operands[3].owner.attributes["value"].value == 12
 
@@ -424,13 +435,13 @@ def test_force_only_fields_select_the_machine_form_for_one_call(instruction_modu
         assert fma(value, 1.0, x).ir_value().owner.name == "llvm.intr.fma"
     assert not region.requests
     call = value.ir_value().owner
-    assert call.attributes["intrin"].value == fma.mir_intrinsic
+    assert call.attributes["opcode"].value == fma.form.mir
     assert [call.operands[i].owner.attributes["value"].value for i in (0, 2, 4, 6, 7)] == [2, 0, 0, 1, 0]
 
 
 def test_explicit_default_only_forces_instructions_that_require_it():
     fma = cdna3.V_FMA_F32(1.0, 2.0, 3.0, clamp=0, force=False)
-    assert fma.ir_value().owner.attributes["intrin"].value == cdna3.V_FMA_F32.mir_intrinsic
+    assert fma.ir_value().owner.attributes["opcode"].value == cdna3.V_FMA_F32.form.mir
     dot = cdna3.V_DOT4_I32_I8(1, 2, 3, clamp=False)
     assert dot.ir_value().owner.name == "rocdl.sdot4"
 
@@ -446,7 +457,7 @@ def test_literal_is_an_encoding_choice(instruction_module):
         result = cdna4.V_ADD_F32(literal, x)
         cdna4.V_MOV_B32_e32(Literal(fx.Float32(-0.0)))
         cdna4.S_ADD_U32(Literal(-1), Literal(0xFFFFFFFF))
-    assert result.ir_value().owner.attributes["intrin"].value == cdna4.V_ADD_F32_e32.mir_intrinsic
+    assert result.ir_value().owner.attributes["opcode"].value == cdna4.V_ADD_F32_e32.form.mir
     assert [r.site for r in region.requests] == [1, 2, 3]
     words = [
         op.operands[0].owner.attributes["value"].value
@@ -476,7 +487,7 @@ def test_literal_limits(instruction_module):
         assert str(instruction_module) == before
         with pytest.warns(UserWarning, match=r"Mod\.NEG.*Literal"):
             call = cdna3.V_ADD_F32(Literal(1.0), Mod.NEG(x)).ir_value().owner
-        assert call.attributes["intrin"].value == cdna3.V_ADD_F32_e32.mir_intrinsic
+        assert call.attributes["opcode"].value == cdna3.V_ADD_F32_e32.form.mir
         assert call.operands[0].owner.attributes["intrin"].value == "llvm.amdgcn.inst.literal"
         assert call.operands[1].owner.name == "arith.negf"
 
@@ -493,10 +504,10 @@ def test_source_modifiers_bind_to_values(instruction_module, force):
         result = cdna3.V_FMA_F32(a, src2=c, src1=b)
     call = result.ir_value().owner
     if force:
-        assert call.attributes["intrin"].value == cdna3.V_FMA_F32.mir_intrinsic
+        assert call.attributes["opcode"].value == cdna3.V_FMA_F32.form.mir
         assert [call.operands[i].owner.attributes["value"].value for i in (0, 2, 4)] == [3, 2, 1]
         assert all(call.operands[i] == x.ir_value() for i in (1, 3, 5))
-        assert _mir_marked_ops(instruction_module.body) == ["llvm.call_intrinsic"]
+        assert _mir_marked_ops(instruction_module.body) == ["rocdl.fly.mir.se"]
     else:
         assert call.name == "llvm.intr.fma"
         assert call.operands[0].owner.name == "arith.negf"
@@ -510,12 +521,12 @@ def test_source_modifiers_bind_to_values(instruction_module, force):
 def test_non_native_modifier_is_applied_before_explicit_encoding():
     x = fx.make_rmem_tensor(1, fx.Float32)
     call = cdna3.V_ADD_F32_e32(x, Mod.NEG(x)).ir_value().owner
-    assert call.attributes["intrin"].value == cdna3.V_ADD_F32_e32.mir_intrinsic
+    assert call.attributes["opcode"].value == cdna3.V_ADD_F32_e32.form.mir
     assert call.operands[1].owner.name == "arith.negf"
     with ScheduleRegion(mode=ScheduleMode.Manual):
         with pytest.warns(UserWarning, match=r"V_ADD_F32_e32.*vsrc1.*Mod\.NEG.*native"):
             call = cdna3.V_ADD_F32_e32(x, Mod.NEG(x)).ir_value().owner
-        assert call.attributes["intrin"].value == cdna3.V_ADD_F32_e32.mir_intrinsic
+        assert call.attributes["opcode"].value == cdna3.V_ADD_F32_e32.form.mir
         assert call.operands[1].owner.name == "arith.negf"
 
 
@@ -523,14 +534,14 @@ def test_source_modifier_form_selection_and_errors(instruction_module):
     x = fx.Float32(llvm.mlir_undef(fx.Float32.ir_type))
     with ScheduleRegion(mode=ScheduleMode.Manual):
         add = cdna3.V_ADD_F32(Mod.ABS(x), x).ir_value().owner
-        assert add.attributes["intrin"].value == cdna3.V_ADD_F32_e64.mir_intrinsic
+        assert add.attributes["opcode"].value == cdna3.V_ADD_F32_e64.form.mir
         assert add.operands[0].owner.attributes["value"].value == 2
         assert [add.operands[i].owner.attributes["value"].value for i in (2, 4, 5)] == [0, 0, 0]
         with pytest.raises(TypeError, match="NEG_ABS"):
             Mod.NEG(Mod.ABS(x))
         with pytest.raises(TypeError, match=r"does not support Mod\.ABS"):
             cdna3.V_XOR_B32_e32(Mod.ABS(1), 0)
-    assert _mir_marked_ops(instruction_module.body) == ["llvm.call_intrinsic"]
+    assert _mir_marked_ops(instruction_module.body) == ["rocdl.fly.mir.se"]
 
 
 def test_isa_keywords_follow_the_default_encoding_across_selection():
@@ -540,7 +551,7 @@ def test_isa_keywords_follow_the_default_encoding_across_selection():
     compact = cdna3.V_SUB_F32(vsrc1=y, src0=x, force=True).ir_value().owner
     assert list(compact.operands) == [x.ir_value(), y.ir_value()]
     wide = cdna3.V_SUB_F32(vsrc1=Mod.NEG(y), src0=x, force=True).ir_value().owner
-    assert wide.attributes["intrin"].value == cdna3.V_SUB_F32_e64.mir_intrinsic
+    assert wide.attributes["opcode"].value == cdna3.V_SUB_F32_e64.form.mir
     assert wide.operands[1] == x.ir_value() and wide.operands[3] == y.ir_value()
     assert wide.operands[2].owner.attributes["value"].value == 1
     assert cdna3.S_ADD_U32.literal_sources == ("ssrc0", "ssrc1")
@@ -576,9 +587,9 @@ def test_callable_machine_projection(instruction_module):
     with ScheduleRegion(mode=ScheduleMode.Manual):
         value = add(cdna4.Mod.NEG_ABS(1.0), -0.5, saturate=True)
     call = value.ir_value().owner
-    assert call.attributes["intrin"].value == add.form.intrinsic
+    assert call.attributes["opcode"].value == add.form.mir
     assert [call.operands[i].owner.attributes["value"].value for i in (0, 4)] == [3, 1]
-    assert _mir_marked_ops(instruction_module.body) == ["llvm.call_intrinsic"]
+    assert _mir_marked_ops(instruction_module.body) == ["rocdl.fly.mir.se"]
 
 
 def test_shared_dsl_implementation_marked_once(instruction_module):
@@ -600,13 +611,13 @@ def test_explicit_subtract_modifiers_and_clamp():
     x = fx.Float32(llvm.mlir_undef(fx.Float32.ir_type))
     y = fx.Float32(llvm.mlir_undef(fx.Float32.ir_type))
     op = cdna3.V_SUB_F32_e64
-    assert op(x, y).ir_value().owner.attributes["intrin"].value == op.form.intrinsic
+    assert op(x, y).ir_value().owner.attributes["opcode"].value == op.form.mir
     with ScheduleRegion(mode=ScheduleMode.Manual):
         result = op(Mod.NEG_ABS(x), Mod.ABS(y), clamp=True)
         with pytest.raises(TypeError, match="compile-time"):
             op(x, y, clamp=fx.Int32(llvm.mlir_undef(fx.Int32.ir_type)))
     call = result.ir_value().owner
-    assert call.attributes["intrin"].value == "llvm.amdgcn.inst.v.sub.f32.e64"
+    assert call.attributes["opcode"].value == "V_SUB_F32_e64"
     assert call.operands[1] == x.ir_value() and call.operands[3] == y.ir_value()
     assert [call.operands[i].owner.attributes["value"].value for i in (0, 2, 4, 5)] == [3, 2, 1, 0]
 
@@ -626,7 +637,7 @@ def test_packed_op_sel(arch):
         assert isinstance(arch.V_FMA_F16(arch.Mod.NEG(0.5), 1.0, 0.0), fx.Float16)
     assert isinstance(raw, fx.Int32)
     call = raw.ir_value().owner
-    assert call.attributes["intrin"].value == "llvm.amdgcn.inst.v.fma.f16.gfx9.e64"
+    assert call.attributes["opcode"].value == "V_FMA_F16_gfx9_e64"
     assert [call.operands[i].owner.attributes["value"].value for i in (0, 2, 4, 8)] == [15, 2, 4, 13]
 
 
@@ -665,7 +676,7 @@ def test_sparse_bf16_operand_packing(instruction_module, force):
         ops = [
             op
             for op in instruction_module.body.operations
-            if isinstance(op, llvm.CallIntrinsicOp) and op.intrin.value.startswith("llvm.amdgcn.inst.v.smfmac.")
+            if isinstance(op, rocdl.FlyMachineInstSEOp) and op.opcode.value.startswith("V_SMFMAC_")
         ]
         assert [str(op.operands[0].type) for op in ops] == ["vector<2xi32>", "vector<4xi32>"]
         assert ops[1].operands[-1] == ops[0].result
@@ -681,8 +692,8 @@ def test_scaled_mfma_infers_formats_before_ods_packing(instruction_module):
     with ScheduleRegion(mode=ScheduleMode.Manual):
         result = mma(a, b, acc, scale, scale, opsel_a=2, opsel_b=1)
     assert isinstance(result, fx.Float32x4)
-    call = next(op for op in instruction_module.body.operations if isinstance(op, llvm.CallIntrinsicOp))
-    assert ".f6.f4.vgprcd." in call.intrin.value
+    call = next(op for op in instruction_module.body.operations if isinstance(op, rocdl.FlyMachineInstSEOp))
+    assert "_f6_f4_vgprcd_" in call.opcode.value
     assert [call.operands[i].owner.attributes["value"].value for i in (3, 4, 7, 8)] == [2, 4, 8, 4]
     mma(a, b, acc, scale, scale, opsel_a=2, opsel_b=1)
     assert "fp6_e2m3, fp4_e2m1, 2" in str(instruction_module)
@@ -797,7 +808,8 @@ def test_scalar_carry_chain(mode):
     assert isinstance(high, fx.Uint32)
     if mode is ScheduleMode.Manual:
         assert [r.operation for r in region.requests] == ["S_ADD_U32", "S_ADDC_U32"]
-        addc = high.ir_value().owner.operands[0].owner
+        addc = high.ir_value().owner
+        assert [attr.value for attr in addc.attributes["props"]] == ["scc"]
         assert addc.operands[2].owner.operands[0] == carry.ir_value()
     else:
         assert not region.requests
@@ -818,7 +830,7 @@ def test_optional_scc_writeback_and_binding(instruction_module):
     assert str(instruction_module) == before
     assert op(word, -1, out=word) is None
     assert op(word, -1, return_scc=True, out=(word, flag), force=True) is None
-    assert str(instruction_module).count(op.mir_intrinsic) == 1
+    assert str(instruction_module).count(op.form.mir) == 1
 
 
 def test_return_if_preserves_machine_output_positions(monkeypatch):
@@ -832,10 +844,14 @@ def test_return_if_preserves_machine_output_positions(monkeypatch):
         forced=Machine(replace(form, outputs=(tag, word, mask))),
         result=fx.Uint32,
     )
-    monkeypatch.setattr(llvm, "call_intrinsic", lambda ty, *args: llvm.mlir_undef(ty))
+
+    def emit(types, opcode, operands, **kwargs):
+        return ir.Operation.create("builtin.unrealized_conversion_cast", results=types, operands=operands)
+
+    monkeypatch.setattr(_rocdl_ops_gen, "FlyMachineInstSEOp", emit)
 
     def position(value):
-        return value.ir_value().owner.attributes["position"][0]
+        return ir.OpResult(value.ir_value()).result_number
 
     assert position(probe(1)) == 1
     value, mask = probe(1, include_mask=True)
@@ -850,17 +866,17 @@ def test_multi_result_carry():
         total, carry = cdna3.V_ADD_CO_U32_e64(a, a)
         assert isinstance(total, fx.Uint32) and isinstance(carry, fx.Boolean)
         high, _ = cdna3.V_ADDC_CO_U32_e64(total, a, carry)
-        assert high.ir_value().owner.operands[0].owner.operands[2] == carry.ir_value()
+        assert high.ir_value().owner.operands[2] == carry.ir_value()
 
 
-def test_register_fragment_keeps_logical_type():
+def test_machine_result_is_written_to_the_selected_register_view(instruction_module):
     frag = fx.make_rmem_tensor((2, 2), fx.Uint32)
     cell = frag.ref(1, 0)
     with ScheduleRegion(mode=ScheduleMode.Manual):
         assert cdna3.V_OR_B32(0x40000000, 7, out=cell) is None
-    assert isinstance(frag[1, 0], fx.Uint32)
-    assert isinstance(frag.view(fx.make_layout(4, 1)).load()[1], fx.Uint32)
-    assert fx.Int64(cell.load()[0]).ir_value().owner.name == "arith.extui"
+    (store,) = (op for op in instruction_module.body.operations if op.operation.name == "fly.memref.store")
+    assert store.operands[1] == cell
+    assert store.operands[0].owner.attributes["opcode"].value == cdna3.V_OR_B32.form.mir
 
 
 def test_trace_only_counts_explicit_calls(instruction_module):
@@ -870,7 +886,7 @@ def test_trace_only_counts_explicit_calls(instruction_module):
         cdna4.V_OR_B32(x, 2)
         cdna4.V_XOR_B32(y, x | 2)
     assert [(r.operation, r.index, r.site) for r in region.requests] == [("V_OR_B32", 0, 1), ("V_XOR_B32", 1, 2)]
-    assert str(instruction_module).count(cdna4.V_OR_B32.mir_intrinsic) == 1
+    assert str(instruction_module).count(cdna4.V_OR_B32.form.mir) == 1
     assert (y + 1).ir_value().owner.operands[0].owner.name == "arith.ori"
     with region:
         cdna4.V_OR_B32(y, 1)
@@ -980,9 +996,10 @@ def test_buffer_policy_and_returning_atomic(instruction_module):
     load, atomic = [
         op
         for op in instruction_module.body.operations
-        if isinstance(op, llvm.CallIntrinsicOp) and op.intrin.value.startswith("llvm.amdgcn.inst.buffer.")
+        if isinstance(op, rocdl.FlyMachineInstSEOp) and op.opcode.value.startswith("BUFFER_")
     ]
     assert [load.operands[i].owner.attributes["value"].value for i in (4, 5)] == [2, 1]
+    assert atomic.access_bytes.value == 4
     assert atomic.operands[-1].owner.attributes["value"].value == 17
     assert [v.owner.attributes["value"].value for v in atomic.operands[0].owner.operands] == [11, 7]
 
@@ -996,7 +1013,7 @@ def test_partial_writes_and_multiple_results():
     assert call.operands[5] == old.ir_value()
     assert [call.operands[i].owner.attributes["value"].value for i in (0, 4)] == [8, 4]
     assert isinstance(pair, fx.Int32x2)
-    assert [v.owner.attributes["position"][0] for v in pair.ir_value().owner.operands] == [0, 1]
+    assert [ir.OpResult(v).result_number for v in pair.ir_value().owner.operands] == [0, 1]
 
 
 @pytest.mark.parametrize("arch, dtype", [(cdna3, fx.Float8E4M3FNUZ), (cdna4, fx.Float8E4M3FN)])

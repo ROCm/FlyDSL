@@ -65,51 +65,45 @@
       },
       {
         "switch": ["-amdgpu-disable-inst-isa"],
-        "file": "inst-isa.patch",
-        "description": "Bind explicit CDNA3/4 instructions. Generate intrinsic membership, AGPR requirements, selection and register bank rules from the same machine forms. Only explicit bindings and sched.mir opt a function into instruction-specific code generation.",
-        "upstream_status": "FlyDSL-specific. Requires inst-scheduling.patch."
+        "file": "fly-machine-op.patch",
+        "description": "Lower rocdl.fly.mir.se through named, effectful AMDGPU intrinsics for zero, one or two results. SelectionDAG and GlobalISel share native opcode, feature, register and memory information. Keep explicit CDNA3/4 requests through register allocation even when results are unused.",
+        "upstream_status": "Adapted from ROCm/FlyDSL#1608. Requires inst-scheduling.patch."
       },
       {
         "switch": ["-amdgpu-disable-inst-compat", "-amdgpu-fly-manual-fences"],
         "file": "inst-llvm-compat.patch",
         "description": "Restrict the buffer pointer combine workaround to explicit instruction functions. In post-RA sinking, count register dependencies of instructions fenced by the target. Only manual Fly regions use this target hook on this pin.",
-        "upstream_status": "Requires inst-isa.patch. On pin upgrades, retest inst-isa-dma-inline.ll with -amdgpu-disable-inst-compat and inst-isa-copy-use.mir with the upstream MachineSink. Drop each fix when the upstream pass preserves the invariant."
+        "upstream_status": "Requires fly-machine-op.patch. On pin upgrades, retest inst-isa-dma-inline.ll with -amdgpu-disable-inst-compat and inst-isa-copy-use.mir with the upstream MachineSink. Drop each fix when the upstream pass preserves the invariant."
       },
       {
         "switch": ["-amdgpu-disable-inst-literal"],
         "file": "inst-literal.patch",
         "description": "Carry requested literal words from llvm.amdgcn.inst.literal through register bank selection and MC encoding.",
-        "upstream_status": "FlyDSL-specific. Requires inst-isa.patch."
+        "upstream_status": "FlyDSL-specific. Requires fly-machine-op.patch."
       },
       {
         "switch": ["-amdgpu-disable-inst-dma"],
         "file": "inst-dma.patch",
         "description": "Use dedicated buffer and global async LDS intrinsics for forced DMA. Preserve both memory references and the per-lane LDS stride only on these operations.",
-        "upstream_status": "FlyDSL-specific. Reuses native DMA selection on top of inst-isa.patch."
+        "upstream_status": "FlyDSL-specific. Reuses native DMA selection on top of fly-machine-op.patch."
       },
       {
         "switch": ["-amdgpu-disable-inst-placement"],
         "file": "inst-placement.patch",
         "description": "Apply tied register pins, subregister offsets, stack pointer selection and disjoint accumulator placement to instruction functions.",
-        "upstream_status": "FlyDSL-specific. Extends schedule-bank-and-gpr.patch for inst-isa.patch."
+        "upstream_status": "FlyDSL-specific. Extends schedule-bank-and-gpr.patch for fly-machine-op.patch."
       },
       {
         "switch": ["-amdgpu-disable-inst-control-flow"],
         "file": "inst-control-flow.patch",
         "description": "Thread marked uniform loop exits and honor complete llvm.amdgcn.inst.block.order requests.",
-        "upstream_status": "FlyDSL-specific. Requires inst-scheduling.patch and inst-isa.patch."
+        "upstream_status": "FlyDSL-specific. Requires inst-scheduling.patch and fly-machine-op.patch."
       },
       {
         "switch": ["-amdgpu-disable-inst-trace"],
         "file": "inst-trace.patch",
         "description": "Attach source sites before register allocation and emit local symbols for explicit instruction tracing.",
         "upstream_status": "FlyDSL-specific. Uses the marker infrastructure in inst-control-flow.patch. Includes integration tests for the series."
-      },
-      {
-        "file": "fly-machine-op.patch",
-        "switch": ["-amdgpu-fly-machine-op"],
-        "description": "Select rocdl.fly.mir and rocdl.fly.mir.se as named AMDGPU machine instructions. The optional keep property preserves the requested encoding. Enabled by FlyDSL for modules using these operations.",
-        "upstream_status": "FlyDSL-specific experimental instruction selection interface"
       }
     ]
   }

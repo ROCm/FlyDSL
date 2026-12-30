@@ -1319,8 +1319,7 @@ class RegisterValueLowering : public OpConversionPattern<RegisterValueOp> {
     while (isa_and_nonnull<LLVM::BitcastOp, LLVM::TruncOp, LLVM::ExtractValueOp, vector::BitCastOp,
                            arith::BitcastOp>(def))
       def = def->getOperand(0).getDefiningOp();
-    auto call = dyn_cast_if_present<LLVM::CallIntrinsicOp>(def);
-    return call && call.getIntrin().starts_with("llvm.amdgcn.inst.");
+    return def && def->getName().getStringRef() == "rocdl.fly.mir.se";
   }
 
 public:

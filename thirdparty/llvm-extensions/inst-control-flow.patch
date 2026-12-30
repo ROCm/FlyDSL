@@ -1,10 +1,10 @@
 diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
 --- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
 +++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
-@@ -430,6 +430,13 @@
- defset list<AMDGPUInstIntrinsic> AMDGPUInstIntrinsics = {
-   include "llvm/IR/IntrinsicsAMDGPUInst.td"
- }
+@@ -428,6 +428,13 @@
+ def int_amdgcn_fly_mir_se : AMDGPUFlyMIR<[llvm_any_ty]>;
+ def int_amdgcn_fly_mir2_se : AMDGPUFlyMIR<[llvm_any_ty, llvm_any_ty]>;
+ def int_amdgcn_fly_mir_void : AMDGPUFlyMIR<[]>;
 +
 +class AMDGPUInstMarker :
 +  Intrinsic<[], [llvm_i32_ty],
@@ -18,7 +18,7 @@ diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/Int
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -1837,6 +1837,7 @@
+@@ -1839,6 +1839,7 @@
                      amdgcn_sched_barrier,
                      amdgcn_sched_group_barrier,
                      amdgcn_sched_mir,
@@ -29,10 +29,10 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Ta
 diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
 --- a/llvm/lib/Target/AMDGPU/InstISA.td
 +++ b/llvm/lib/Target/AMDGPU/InstISA.td
-@@ -24,6 +24,21 @@
-   let PrimaryKeyName = "lookupInstIntrinsic";
-   let PrimaryKeyEarlyOut = 1;
- }
+@@ -5,6 +5,21 @@
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ //
+ //===----------------------------------------------------------------------===//
 +
 +class InstMarker<Intrinsic intr> : SPseudoInstSI<(outs), (ins i32imm:$site),
 +                                                [(intr (i32 timm:$site))]> {
@@ -152,7 +152,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIAnnotateControlFlow.cpp b/llvm/lib/Target/
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
-@@ -2150,6 +2150,14 @@
+@@ -2275,6 +2275,14 @@
          "Reject explicit CDNA instruction bindings in the inst ISA extension"));
 
  bool llvm::AMDGPU::isInstISAEnabled() { return !DisableInstISA; }
@@ -170,14 +170,14 @@ diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SII
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.h b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.h
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.h
-@@ -1920,6 +1920,7 @@
+@@ -1913,6 +1913,7 @@
+   };
    const InstPredicateInfo *getInstPredicate(unsigned Opcode);
-   bool isInstCompare(unsigned Intr, bool IsVCC);
    bool isInstISAEnabled();
 +  bool isInstControlFlowEnabled();
 
-   struct InstMemoryInfo {
-     unsigned Intr;
+   LLVM_READONLY
+   int32_t getVOPe64(uint32_t Opcode);
 diff --git a/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp b/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp
 --- a/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp
 +++ b/llvm/lib/Target/AMDGPU/SILateBranchLowering.cpp
@@ -270,8 +270,8 @@ new file mode 100644
 +; HUB: br i1 %again, label %first, label %loop.exit.guard
 +; CFG: br i1 %go, label %second, label %even
 +; CFG: br i1 %again, label %first, label %odd
-+; CFG: %u.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
-+; CFG: %v.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++; CFG: %u.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{{[0-9]+}}, i32 %x, i32 2)
++; CFG: %v.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{{[0-9]+}}, i32 %y, i32 4)
 +; CHECK-LABEL: uniform_exits:
 +; CHECK: s_cmp_lt_i32
 +; CHECK-NEXT: s_setprio 1
@@ -296,9 +296,9 @@ new file mode 100644
 +
 +first:
 +  %prev = phi i32 [ %a, %preheader ], [ %y, %second ]
-+  %x.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %prev, i32 1)
++  %x.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %prev, i32 1)
 +  %x = extractvalue { i32, i32 } %x.pair, 0
-+  %test = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %x, i32 %b)
++  %test = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"S_CMP_LT_I32", !"keep"}, i32 %x, i32 %b)
 +  %go = trunc i32 %test to i1
 +  call void @llvm.amdgcn.sched.mir()
 +  call void @llvm.amdgcn.s.setprio(i16 1)
@@ -306,20 +306,20 @@ new file mode 100644
 +  br i1 %go, label %second, label %even
 +
 +second:
-+  %y.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 1)
++  %y.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %x, i32 1)
 +  %y = extractvalue { i32, i32 } %y.pair, 0
-+  %next = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %y, i32 %b)
++  %next = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"S_CMP_LT_I32", !"keep"}, i32 %y, i32 %b)
 +  %again = trunc i32 %next to i1
 +  call void @llvm.amdgcn.sched.mir()
 +  br i1 %again, label %first, label %odd
 +
 +even:
-+  %u.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %x, i32 2)
++  %u.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %x, i32 2)
 +  %u = extractvalue { i32, i32 } %u.pair, 0
 +  br label %end
 +
 +odd:
-+  %v.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %y, i32 4)
++  %v.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %y, i32 4)
 +  %v = extractvalue { i32, i32 } %v.pair, 0
 +  br label %end
 +
@@ -333,7 +333,7 @@ new file mode 100644
 +; CHECK: v_cmp_le_u32_e32 vcc
 +; CHECK-NEXT: s_cbranch_vccz
 +define amdgpu_kernel void @ballot(i32 %a, i32 %b) {
-+  %p = call i1 @llvm.amdgcn.inst.v.cmp.le.u32.e32(i32 %a, i32 %b)
++  %p = call i1 (metadata, ...) @llvm.amdgcn.fly.mir.se.i1(metadata !{!"V_CMP_LE_U32_e32", !"keep"}, i32 %a, i32 %b)
 +  call void @llvm.amdgcn.sched.mir()
 +  %bits = call i64 @llvm.amdgcn.ballot.i64(i1 %p)
 +  %t = icmp ne i64 %bits, 0
@@ -354,21 +354,21 @@ new file mode 100644
 +define amdgpu_kernel void @block_order(i32 %a, ptr addrspace(1) %dst) {
 +entry:
 +  call void @llvm.amdgcn.inst.block.order(i32 0)
-+  %p = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %a, i32 0)
++  %p = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"S_CMP_LT_I32", !"keep"}, i32 %a, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
 +  %c = trunc i32 %p to i1
 +  br i1 %c, label %negative, label %positive
 +
 +negative:
 +  call void @llvm.amdgcn.inst.block.order(i32 2)
-+  %x.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 31)
++  %x.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %a, i32 31)
 +  %x = extractvalue { i32, i32 } %x.pair, 0
 +  call void @llvm.amdgcn.sched.mir()
 +  br label %done
 +
 +positive:
 +  call void @llvm.amdgcn.inst.block.order(i32 1)
-+  %y.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 17)
++  %y.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %a, i32 17)
 +  %y = extractvalue { i32, i32 } %y.pair, 0
 +  call void @llvm.amdgcn.sched.mir()
 +  br label %done

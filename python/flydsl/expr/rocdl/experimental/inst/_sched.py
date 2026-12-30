@@ -9,7 +9,7 @@ VALU shares its class with ordinary arithmetic. A pair of ``sched_barrier(salu)`
 of explicit VALUs so only SALU can cross it. Moving the closing wall on each call extends the run.
 
 With ``ScheduleMode.Manual``, GPU kernels use Fly region markers for optional offline checks. Explicit
-CDNA instructions also emit typed AMDGPU intrinsics. For standalone IR and explicit block layouts,
+CDNA instructions name a machine opcode. For standalone IR and explicit block layouts,
 ``llvm.amdgcn.sched.mir`` selects the IGroupLP-only path and chains consecutive
 scheduling units in incoming MIR order, before and after register allocation. One marker covers the
 whole machine scheduling region. Marking each explicit instruction also separates adjacent accesses
@@ -38,6 +38,11 @@ _BLOCK_ORDER = "llvm.amdgcn.inst.block.order"
 _SITE_COUNT = "fly.inst_site_count"
 
 _active = ContextVar("inst_schedule_region", default=None)
+
+
+def _binding_id(mir):
+    """Keep the original per-form identifiers in reports across LLVM transport changes."""
+    return "llvm.amdgcn.inst." + mir.replace("_mac_", "_").lower().replace("_", ".")
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +123,7 @@ class ScheduleRegion:
             y = cdna3.V_FMA_F32(x + 1.0, scale, bias)
             cdna3.BUFFER_STORE_DWORD(y * 0.5, dst, offset)
 
-    CDNA bindings use the ``inst-isa`` LLVM extension. In Manual mode, ``V_FMA_F32(x, y, x)`` retains
+    CDNA bindings use the ``fly-machine-op`` LLVM extension. In Manual mode, ``V_FMA_F32(x, y, x)`` retains
     a three-source FMA and ``V_FMAC_F32(x, y, c)`` ties the destination to the accumulator. Explicit
     forms like ``V_ADD_F32_e64`` retain their encoding in all three modes. LLVM may insert register moves
     to satisfy operand constraints and choose address modes for LDS transfers. Register allocation and
@@ -286,6 +291,8 @@ class _ActiveRegion:
                     self._record(op, index, self._markers[op], binding)
                     binding = None
                     index += 1
+                elif name == "rocdl.fly.mir.se":
+                    binding = _binding_id(op.attributes["opcode"].value)
                 elif name == "llvm.call_intrinsic" and op.attributes["intrin"].value != _BLOCK_ORDER:
                     binding = op.attributes["intrin"].value
             for region in op.regions:

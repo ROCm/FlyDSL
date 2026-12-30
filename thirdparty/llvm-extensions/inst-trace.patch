@@ -1,7 +1,7 @@
 diff --git a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
 --- a/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
 +++ b/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
-@@ -436,6 +436,7 @@
+@@ -434,6 +434,7 @@
              [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects,
               IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
 
@@ -29,7 +29,7 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPUMCInstLower.cpp b/llvm/lib/Target/AMDG
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 --- a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
 +++ b/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp
-@@ -1838,6 +1838,7 @@
+@@ -1840,6 +1840,7 @@
                      amdgcn_sched_group_barrier,
                      amdgcn_sched_mir,
                      amdgcn_inst_block_order,
@@ -40,7 +40,7 @@ diff --git a/llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp b/llvm/lib/Ta
 diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.td
 --- a/llvm/lib/Target/AMDGPU/InstISA.td
 +++ b/llvm/lib/Target/AMDGPU/InstISA.td
-@@ -38,6 +38,9 @@
+@@ -19,6 +19,9 @@
    let isMeta = 1;
  }
 
@@ -53,7 +53,7 @@ diff --git a/llvm/lib/Target/AMDGPU/InstISA.td b/llvm/lib/Target/AMDGPU/InstISA.
 diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
 --- a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIISelLowering.cpp
-@@ -7016,6 +7016,9 @@
+@@ -7036,6 +7036,9 @@
    }
 
    switch (MI.getOpcode()) {
@@ -66,7 +66,7 @@ diff --git a/llvm/lib/Target/AMDGPU/SIISelLowering.cpp b/llvm/lib/Target/AMDGPU/
 diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 --- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
 +++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
-@@ -2193,6 +2193,34 @@
+@@ -2318,6 +2318,34 @@
    }
    MRI.markUsesInDebugValueAsUndef(Dst);
    MI.eraseFromParent();
@@ -130,13 +130,13 @@ new file mode 100644
 +; CHECK: s_cmp_lt_i32
 +; CHECK: s_cbranch_scc
 +define amdgpu_kernel void @uniform_add(i32 %a, i32 %b, ptr addrspace(1) %dst) {
-+  %lo = call {i32, i32} @llvm.amdgcn.inst.s.add.u32(i32 %a, i32 %b)
++  %lo = call {i32, i32} (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %a, i32 %b)
 +  call void @llvm.amdgcn.sched.mir()
 +  %carry = extractvalue {i32, i32} %lo, 1
-+  %add = call {i32, i32} @llvm.amdgcn.inst.s.addc.u32(i32 %a, i32 %b, i32 %carry)
++  %add = call {i32, i32} (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADDC_U32", !"keep", !"scc"}, i32 %a, i32 %b, i32 %carry)
 +  call void @llvm.amdgcn.sched.mir()
 +  %hi = extractvalue {i32,i32} %add, 0
-+  %less = call i32 @llvm.amdgcn.inst.s.cmp.lt.i32(i32 %hi, i32 0)
++  %less = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"S_CMP_LT_I32", !"keep"}, i32 %hi, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
 +  %cond = trunc i32 %less to i1
 +  br i1 %cond, label %store, label %done
@@ -151,10 +151,10 @@ new file mode 100644
 +; CHECK: v_mfma_f32_32x32x16_bf16 v[96:111], {{.*}}, 0
 +; CHECK: v_mfma_f32_32x32x16_bf16 v[96:111], {{.*}}, v[96:111]
 +define amdgpu_kernel void @zero_acc(<4 x i32> %a, <4 x i32> %b) #0 {
-+  %mma = call <16 x i32> @llvm.amdgcn.inst.v.mfma.f32.32x32x16.bf16.vgprcd.e64(<4 x i32> %a, <4 x i32> %b, <16 x i32> zeroinitializer, i32 0, i32 0, i32 0)
++  %mma = call <16 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v16i32(metadata !{!"V_MFMA_F32_32X32X16_BF16_mac_vgprcd_e64", !"keep"}, <4 x i32> %a, <4 x i32> %b, <16 x i32> zeroinitializer, i32 0, i32 0, i32 0)
 +  %pinned = call <16 x i32> @llvm.amdgcn.sched.vgpr.v16i32(<16 x i32> %mma, i32 96, i32 1)
 +  call void @llvm.amdgcn.sched.mir()
-+  %sum = call <16 x i32> @llvm.amdgcn.inst.v.mfma.f32.32x32x16.bf16.vgprcd.e64(<4 x i32> %a, <4 x i32> %b, <16 x i32> %pinned, i32 0, i32 0, i32 0)
++  %sum = call <16 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v16i32(metadata !{!"V_MFMA_F32_32X32X16_BF16_mac_vgprcd_e64", !"keep"}, <4 x i32> %a, <4 x i32> %b, <16 x i32> %pinned, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
 +  ret void
 +}
@@ -167,12 +167,12 @@ new file mode 100644
 +define amdgpu_kernel void @address(ptr addrspace(4) %base, i32 %step) #0 {
 +  %offset = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %step, i32 40, i32 1)
 +  call void @llvm.amdgcn.sched.mir()
-+  %val = call i32 @llvm.amdgcn.inst.s.load.dword.sgpr(ptr addrspace(4) %base, i32 %offset, i32 0)
++  %val = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"S_LOAD_DWORD_SGPR", !"keep", i32 4}, ptr addrspace(4) %base, i32 %offset, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
 +  call void @llvm.amdgcn.inst.site(i32 10)
 +  %pin = call i32 @llvm.amdgcn.sched.sgpr.i32(i32 %val, i32 32, i32 1)
 +  call void (...) @llvm.fake.use(i32 %pin)
-+  %val2.pair = call { i32, i32 } @llvm.amdgcn.inst.s.add.u32(i32 %pin, i32 64)
++  %val2.pair = call { i32, i32 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i32(metadata !{!"S_ADD_U32", !"keep"}, i32 %pin, i32 64)
 +  %val2 = extractvalue { i32, i32 } %val2.pair, 0
 +  call void @llvm.amdgcn.sched.mir()
 +  call void @llvm.write_register.i32(metadata !0, i32 %val2)
@@ -227,25 +227,25 @@ new file mode 100644
 +  %ptr = getelementptr i32, ptr addrspace(3) %lds, i32 %tid
 +  %out = getelementptr i32, ptr addrspace(1) %dst, i32 %tid
 +  call void @llvm.amdgcn.sched.barrier(i32 0)
-+  %one = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.vgprcd.e64(<2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  %one = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_vgprcd_e64", !"keep"}, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
-+  %x = call i32 @llvm.amdgcn.inst.buffer.load.dword.offen(i32 %tid, <4 x i32> %buf, i32 0, i32 0, i32 0, i32 0)
++  %x = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_LOAD_DWORD_OFFEN", !"keep", i32 4}, i32 %tid, <4 x i32> %buf, i32 0, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
-+  %two = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.vgprcd.e64(<2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  %two = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_vgprcd_e64", !"keep"}, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
-+  %three = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.vgprcd.e64(<2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
++  %three = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_vgprcd_e64", !"keep"}, <2 x i32> %a, <2 x i32> %b, <4 x i32> %c, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
-+  %z = call i32 @llvm.amdgcn.inst.buffer.load.dword.offen(i32 %tid, <4 x i32> %buf, i32 0, i32 0, i32 0, i32 0)
++  %z = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_LOAD_DWORD_OFFEN", !"keep", i32 4}, i32 %tid, <4 x i32> %buf, i32 0, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
-+  %y = call i32 @llvm.amdgcn.inst.ds.read.b32.gfx9(ptr addrspace(3) %ptr, i32 16, i32 0)
++  %y = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"DS_READ_B32_gfx9", !"keep", i32 4}, ptr addrspace(3) %ptr, i32 16, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
-+  %sum = call { i32, i1 } @llvm.amdgcn.inst.v.add.co.u32.e64(i32 %x, i32 %y, i32 0)
++  %sum = call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i1(metadata !{!"V_ADD_CO_U32_e64", !"keep"}, i32 %x, i32 %y, i32 0)
 +  %carry = extractvalue { i32, i1 } %sum, 1
 +  call void @llvm.amdgcn.sched.mir()
-+  %sum2 = call { i32, i1 } @llvm.amdgcn.inst.v.addc.u32.e64(i32 %x, i32 %y, i1 %carry, i32 0)
++  %sum2 = call { i32, i1 } (metadata, ...) @llvm.amdgcn.fly.mir2.se.i32.i1(metadata !{!"V_ADDC_U32_e64", !"keep"}, i32 %x, i32 %y, i1 %carry, i32 0)
 +  %a0 = extractvalue { i32, i1 } %sum2, 0
 +  call void @llvm.amdgcn.sched.mir()
-+  call void @llvm.amdgcn.inst.global.store.dword(ptr addrspace(1) %out, i32 %a0, i32 0, i32 0)
++  call void (metadata, ...) @llvm.amdgcn.fly.mir.void(metadata !{!"GLOBAL_STORE_DWORD", !"keep", i32 4}, ptr addrspace(1) %out, i32 %a0, i32 0, i32 0)
 +  call void @llvm.amdgcn.sched.mir()
 +  call void @llvm.amdgcn.sched.barrier(i32 0)
 +  store <4 x i32> %one, ptr addrspace(1) %dst
@@ -262,9 +262,9 @@ new file mode 100644
 +; CHECK: s_waitcnt lgkmcnt(0)
 +define amdgpu_kernel void @accumulator(<2 x i32> %x, <4 x i32> %c) "amdgpu-fly-regions"="manual" {
 +  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1)
-+  %a = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.e64(<2 x i32> %x, <2 x i32> %x, <4 x i32> %c, i32 0, i32 0, i32 0)
++  %a = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_e64", !"keep"}, <2 x i32> %x, <2 x i32> %x, <4 x i32> %c, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.inst.site(i32 42)
-+  %b = call <4 x i32> @llvm.amdgcn.inst.v.mfma.f32.16x16x16f16.e64(<2 x i32> %x, <2 x i32> %x, <4 x i32> %c, i32 0, i32 0, i32 0)
++  %b = call <4 x i32> (metadata, ...) @llvm.amdgcn.fly.mir.se.v4i32(metadata !{!"V_MFMA_F32_16X16X16F16_e64", !"keep"}, <2 x i32> %x, <2 x i32> %x, <4 x i32> %c, i32 0, i32 0, i32 0)
 +  call void @llvm.amdgcn.s.waitcnt(i32 3952)
 +  call void @llvm.amdgcn.s.waitcnt(i32 49279)
 +  call void @llvm.amdgcn.fly.region.end(i32 1)
@@ -279,9 +279,9 @@ new file mode 100644
 +; CHECK: buffer_atomic_add_f32 {{.*}} offen sc0 sc1
 +define amdgpu_kernel void @buffer_scope(i32 %v, <4 x i32> %resource) {
 +  %tid = call i32 @llvm.amdgcn.workitem.id.x()
-+  %a = call i32 @llvm.amdgcn.inst.buffer.atomic.add.f32.offen.rtn(i32 %v, i32 %tid, <4 x i32> %resource, i32 0, i32 0, i32 1)
++  %a = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_ATOMIC_ADD_F32_OFFEN_RTN", !"keep", i32 4}, i32 %v, i32 %tid, <4 x i32> %resource, i32 0, i32 0, i32 1)
 +  call void @llvm.amdgcn.sched.mir()
-+  %b = call i32 @llvm.amdgcn.inst.buffer.atomic.add.f32.offen.rtn(i32 %v, i32 %tid, <4 x i32> %resource, i32 0, i32 0, i32 17)
++  %b = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"BUFFER_ATOMIC_ADD_F32_OFFEN_RTN", !"keep", i32 4}, i32 %v, i32 %tid, <4 x i32> %resource, i32 0, i32 0, i32 17)
 +  call void @llvm.amdgcn.sched.mir()
 +  ret void
 +}
@@ -294,7 +294,7 @@ new file mode 100644
 +  br label %loop
 +loop:
 +  %i = phi i32 [0, %entry], [%next, %loop]
-+  %sum = call i32 @llvm.amdgcn.inst.v.or.b32.e32(i32 %i, i32 %tid)
++  %sum = call i32 (metadata, ...) @llvm.amdgcn.fly.mir.se.i32(metadata !{!"V_OR_B32_e32", !"keep"}, i32 %i, i32 %tid)
 +  call void @llvm.amdgcn.sched.mir()
 +  call void @llvm.amdgcn.inst.site(i32 7)
 +  %next = add i32 %i, 1
@@ -309,7 +309,7 @@ new file mode 100644
 diff --git a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
 --- a/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
 +++ b/llvm/test/CodeGen/AMDGPU/inst-placement-scope.ll
-@@ -15,3 +15,14 @@
+@@ -16,3 +16,14 @@
    store i32 %sum, ptr addrspace(1) %out
    ret void
  }

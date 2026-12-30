@@ -417,7 +417,7 @@ class MachineForm:
     predicates: tuple[str, ...]
     uses: tuple[str, ...]
     constraints: str
-    intrinsic: str | None = None
+    native_intrinsic: str | None = None
     defs: tuple[str, ...] = ()
     outputs: tuple[MachineOperand, ...] = ()
     inputs: tuple[MachineOperand, ...] = ()
@@ -427,6 +427,11 @@ class MachineForm:
     access_bytes: int = 0
     alias: str | None = None
     literal_sources: tuple[str, ...] = ()
+
+    @property
+    def intrinsic(self) -> str:
+        """Stable binding identifier used by instruction catalogs and schedule reports."""
+        return self.native_intrinsic or _sched._binding_id(self.mir)
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,6 +619,7 @@ class Instruction:
 
     @property
     def mir_intrinsic(self) -> str | None:
+        """The default binding identifier, including the selected form's encoding suffix."""
         return self.form.intrinsic if self.form else None
 
     @property
@@ -666,7 +672,7 @@ class Instruction:
             "Pass ``force=True`` for this call or inherit it from ``ScheduleRegion(mode=ScheduleMode.Manual)``."
         )
         if self.mir_intrinsic:
-            lines.append(f"force=True: defaults to {self.form.mir} via {self.mir_intrinsic} (bound).")
+            lines.append(f"force=True selects {self.form.mir} by default (binding {self.mir_intrinsic}).")
         else:
             lines.append(f"force=True: {_implementation_name(self.forced)} (schedule-only). LLVM selects the form.")
         if self.args:

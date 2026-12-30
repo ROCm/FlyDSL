@@ -23,12 +23,12 @@ from . import experimental as experimental
 from . import rdna3 as rdna3
 from . import rdna4 as rdna4
 from .enum import SyncScope as SyncScope
-from .mir import mir as mir
 from .universal import *
 from .utils import require_lds_dma_support
 
-# Expose DSL wrappers for experimental LLVM extensions, hiding their raw ODS builders.
-for _builder in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr", "fly_mir", "fly_mir_se"):
+# These ODS builders come from a not-yet-upstreamed LLVM patch. The DSL wrappers
+# live in .experimental; do not leave the raw callables on this module.
+for _builder in ("sched_bank", "sched_vgpr", "sched_sgpr", "sched_agpr", "fly_mir_se"):
     globals().pop(_builder, None)
 del _builder
 

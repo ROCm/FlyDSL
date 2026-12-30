@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ....._mlir import ir
+from ....._mlir.dialects import _rocdl_ops_gen as _rocdl
 from ....._mlir.dialects import llvm, vector
 from ....numeric import Int32
 from ....typing import as_ir_value
@@ -47,18 +48,21 @@ def _from_register(value, ty):
 
 def _emit(form, operands, result_type, immediates, result_indices=None):
     types = [a.abi_type.ir_type for a in form.outputs]
-    ty = llvm.StructType.get_literal(types) if len(types) > 1 else types[0] if types else None
-    result = extension_intrinsic(ty, form.intrinsic, operands)
+    if form.native_intrinsic:
+        op = extension_intrinsic(None, form.native_intrinsic, operands)
+    else:
+        if not hasattr(_rocdl, "FlyMachineInstSEOp"):
+            raise RuntimeError(f"{form.mir} requires LLVM built with the FlyDSL fly-machine-op.patch extension")
+        props = [reg.lower() for reg in form.uses if reg in ("SCC", "VCC")]
+        op = _rocdl.FlyMachineInstSEOp(
+            types, form.mir, operands, keep=True, props=props or None, access_bytes=form.access_bytes or None
+        )
     if immediates:
         # MLIR block merging otherwise turns different immargs into a PHI.
-        op = result.owner if types else result
         op.attributes["rocdl.inst_imm"] = ir.DenseI32ArrayAttr.get(immediates)
     if not types:
         return None
-    if len(types) == 1:
-        return _from_register(result, result_type)
-    indices = range(len(types)) if result_indices is None else result_indices
-    values = tuple(llvm.extractvalue(types[i], result, [i]) for i in indices)
+    values = op.results if result_indices is None else tuple(op.results[i] for i in result_indices)
     if len(values) == 1:
         return _from_register(values[0], result_type)
     if isinstance(result_type, tuple):
