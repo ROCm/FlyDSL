@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-30T09:53:29Z",
+ "updated": "2026-12-30T12:28:41Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52744305027,
+   "pr": 1697,
+   "commit": "c8cd7ed5efa96468f83e1ce2209ac9599dbb2a61",
+   "branch": "fujun.han/fix-int-swizzle-simplify",
+   "event": "pull_request",
+   "title": "[Bugfix][Dialect] Harden fly-int-swizzle-simplify matcher",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52744305027",
+   "created_at": "2026-12-30T11:52:38Z",
+   "updated_at": "2026-12-30T11:52:38Z",
+   "actor": "Peter9606",
+   "jobs": []
+  },
   {
    "run_id": 52714523629,
    "pr": 1675,
@@ -1568,52 +1583,6 @@
      "started_at": "2026-12-25T07:31:54Z",
      "completed_at": "2026-12-25T08:11:39Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51720537265/job/159893558533"
-    }
-   ]
-  },
-  {
-   "run_id": 51707603093,
-   "pr": null,
-   "commit": "de0a6bcf994844ab5af963ea8b0794a3304e6cfd",
-   "branch": "main",
-   "event": "push",
-   "title": "Fix the cross-wave-group C copy race in the gemm_a16w16 HTI epilogue \u2026",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093",
-   "created_at": "2026-12-25T02:13:29Z",
-   "updated_at": "2026-12-25T03:06:25Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-25T02:33:26Z",
-     "completed_at": "2026-12-25T02:42:48Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093/job/159852148439"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-25T02:33:34Z",
-     "completed_at": "2026-12-25T03:00:19Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093/job/159852148443",
-     "machine": "smci350-rck-g03-b17-12",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-25T02:33:37Z",
-     "completed_at": "2026-12-25T02:59:26Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51707603093/job/159852148456"
     }
    ]
   }
