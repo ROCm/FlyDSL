@@ -203,3 +203,33 @@ def test_struct_groups_independent_storage_across_classes_and_jit_loop():
         assert name in text
     assert "scf.for" in text
     assert "vector<4xf32>" in text
+
+
+def test_file_only_placement_omits_start_idx():
+    @flyc.kernel
+    def kernel():
+        buf = fx.make_rmem_tensor(4, fx.Float32)
+        reg.register_place(buf, reg.rocdl.AGPR32)
+        buf.fill(fx.Float32(0.0))
+        val = reg.register_value(buf.load(), reg.rocdl.AGPR32)
+        buf.store(val)
+
+    text = launch_ir(kernel)
+    assert "fly.register_place" in text
+    assert "fly.register_value" in text
+    assert "startIdx" not in text
+
+
+@pytest.mark.parametrize("bad_idx", [-1, True, 1.5])
+def test_register_place_and_value_reject_invalid_start_idx(bad_idx):
+    def place_body():
+        buf = fx.make_rmem_tensor(4, fx.Float32)
+        reg.register_place(buf, reg.rocdl.AGPR32, start_idx=bad_idx)
+
+    def value_body():
+        reg.register_value(fx.Int32(1), reg.rocdl.VGPR32, start_idx=bad_idx)
+
+    with pytest.raises(ValueError, match="start_idx"):
+        source_ir(place_body)
+    with pytest.raises(ValueError, match="start_idx"):
+        source_ir(value_body)
