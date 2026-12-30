@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-30T05:17:44Z",
+ "updated": "2026-12-30T06:32:29Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -9,14 +9,36 @@
    "commit": "f25f264a53a161e7df8e2693631b5e256af2abbd",
    "branch": "perf/moe-gemm1-rolled-streamed-pipeline",
    "event": "pull_request",
-   "title": "[Kernel][Perf] Roll K-loop and stream B/A fragments in moe_gemm1",
+   "title": "[Kernel][Perf] Use CDNA4 MFMA128, rolled ping-pong, and two-regime dispatch in moe_gemm1",
    "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52685402514",
    "created_at": "2026-12-30T05:16:28Z",
-   "updated_at": "2026-12-30T05:16:30Z",
+   "updated_at": "2026-12-30T05:31:50Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-30T05:31:50Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52685402514/job/163055787477"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-30T05:42:22Z",
+     "completed_at": "2026-12-30T06:07:47Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52685402514/job/163055787559",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
   },
   {
    "run_id": 52683543036,
@@ -24,14 +46,36 @@
    "commit": "bce5de1765359753aba065e37adb5c7c09252e0a",
    "branch": "perf/moe-gemm2-streamed-pingpong",
    "event": "pull_request",
-   "title": "[Kernel][Perf] Stream B/A fragments and ping-pong A-LDS in moe_gemm2",
-   "status": "in_progress",
+   "title": "[Kernel][Perf] Use CDNA4 MFMA128, conflict-free swizzle, and two-regime dispatch in moe_gemm2",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52683543036",
    "created_at": "2026-12-30T05:02:33Z",
-   "updated_at": "2026-12-30T05:04:11Z",
+   "updated_at": "2026-12-30T05:17:45Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-30T05:28:27Z",
+     "completed_at": "2026-12-30T05:59:50Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52683543036/job/163049744501",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2026-12-30T05:17:45Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52683543036/job/163049744573"
+    }
+   ]
   },
   {
    "run_id": 52672630366,
@@ -39,7 +83,7 @@
    "commit": "1c4027fb61475f1789b5d7d53f8a0fb916b5f6d6",
    "branch": "perf/moe-gemm1-rolled-streamed-pipeline",
    "event": "pull_request",
-   "title": "[Kernel][Perf] Roll K-loop and stream B/A fragments in moe_gemm1",
+   "title": "[Kernel][Perf] Use CDNA4 MFMA128, rolled ping-pong, and two-regime dispatch in moe_gemm1",
    "status": "completed",
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52672630366",
@@ -76,7 +120,7 @@
    "commit": "af20807f9de54eff1f93b10431114c66c1beb4a4",
    "branch": "perf/moe-gemm2-streamed-pingpong",
    "event": "pull_request",
-   "title": "[Kernel][Perf] Stream B/A fragments and ping-pong A-LDS in moe_gemm2",
+   "title": "[Kernel][Perf] Use CDNA4 MFMA128, conflict-free swizzle, and two-regime dispatch in moe_gemm2",
    "status": "completed",
    "conclusion": "cancelled",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52672625951",
