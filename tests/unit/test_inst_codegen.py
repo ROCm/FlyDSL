@@ -110,3 +110,42 @@ def test_overwritten_word_and_unused_arithmetic(monkeypatch, tmp_path, ranked):
         "v_mov_b32_e32 v45, lit(0x16)",
         "__flydsl_inst_2:",
     ]
+
+
+def test_overwritten_results_keep_placement_across_register_packing(monkeypatch, tmp_path):
+    @flyc.kernel
+    def overwrite(src: fx.Pointer, dst: fx.Pointer):
+        i = fx.Int32(fx.thread_idx.x)
+        scalar = fx.make_rmem_tensor(1, fx.Int64)
+        pair = fx.make_rmem_tensor(2, fx.Int16)
+        swapped = fx.make_rmem_tensor(2, fx.Int32)
+        reg.register_place(scalar, reg.rocdl.VGPR32, start_idx=44)
+        reg.register_place(pair, reg.rocdl.VGPR32, start_idx=46)
+        reg.register_place(swapped, reg.rocdl.VGPR32, start_idx=48)
+        with ScheduleRegion(mode=ScheduleMode.Manual):
+            cdna4.GLOBAL_LOAD_DWORDX2(src + i, out=scalar)
+            cdna4.GLOBAL_LOAD_DWORDX2(src + i + 64, out=scalar)
+            cdna4.GLOBAL_LOAD_DWORD(src + i + 128, out=pair)
+            cdna4.GLOBAL_LOAD_DWORD(src + i + 192, out=pair)
+            cdna4.V_PERMLANE16_SWAP_B32(i, i + 1, fi=True, out=swapped)
+            cdna4.V_PERMLANE16_SWAP_B32(i + 2, i + 3, fi=True, out=swapped)
+        cdna4.GLOBAL_STORE_DWORDX2(scalar, dst + i)
+        cdna4.GLOBAL_STORE_DWORD(pair, dst + i + 64)
+        cdna4.GLOBAL_STORE_DWORDX2(swapped, dst + i + 128)
+
+    @flyc.jit
+    def launch(src: fx.Pointer, dst: fx.Pointer):
+        overwrite(src, dst).launch(grid=(1, 1, 1), block=(64, 1, 1))
+
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
+    monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+    ptr = flyc.from_c_void_p(fx.Int64, 0)
+    flyc.compile(launch, ptr, ptr, compile_only=True)
+    (path,) = tmp_path.rglob("*_final_isa.s")
+    asm = path.read_text().splitlines()
+    loads = [line.split()[1] for line in asm if line.lstrip().startswith("global_load_dword")]
+    swaps = [line.split()[1:3] for line in asm if line.lstrip().startswith("v_permlane16_swap_b32")]
+    assert loads == ["v[44:45],", "v[44:45],", "v46,", "v46,"]
+    assert swaps == [["v48,", "v49"]] * 2

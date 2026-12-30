@@ -19,6 +19,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/bit.h"
 
@@ -1314,10 +1315,26 @@ bool hasNoFlyTypes(Operation *op) {
 // The hints take 32-, 64-, 128-, 256- and 512-bit values, so the slice is
 // hinted as 32-bit words, in chunks of those sizes.
 class RegisterValueLowering : public OpConversionPattern<RegisterValueOp> {
+  static bool forwardsInstResult(Operation *op) {
+    // Scalar/vector bitcasts in inst._bitcast pass through a one-element vector.
+    if (auto extract = dyn_cast<vector::ExtractOp>(op))
+      return extract.getSourceVectorType().getNumElements() == 1;
+    if (auto broadcast = dyn_cast<vector::BroadcastOp>(op))
+      return broadcast.getResultVectorType().getNumElements() == 1;
+    if (isa<vector::FromElementsOp>(op)) {
+      if (op->getNumOperands() == 1)
+        return true;
+      // V_PERMLANE*_SWAP packs both results of the same instruction in order.
+      Operation *source = op->getOperand(0).getDefiningOp();
+      return source && llvm::equal(op->getOperands(), source->getResults());
+    }
+    return isa<LLVM::BitcastOp, LLVM::TruncOp, LLVM::ExtractValueOp, vector::BitCastOp,
+               arith::BitcastOp>(op);
+  }
+
   static bool isInstResult(Value value) {
     Operation *def = value.getDefiningOp();
-    while (isa_and_nonnull<LLVM::BitcastOp, LLVM::TruncOp, LLVM::ExtractValueOp, vector::BitCastOp,
-                           arith::BitcastOp>(def))
+    while (def && forwardsInstResult(def))
       def = def->getOperand(0).getDefiningOp();
     return def && def->getName().getStringRef() == "rocdl.fly.mir.se";
   }
