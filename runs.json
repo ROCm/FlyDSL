@@ -1,8 +1,42 @@
 {
  "schema": 1,
- "updated": "2026-12-31T06:33:54Z",
+ "updated": "2026-12-31T09:19:34Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 52927523864,
+   "pr": 1698,
+   "commit": "b1e2671a92c12fcc76417520699797c564a16c18",
+   "branch": "dev/disable-insert-main",
+   "event": "pull_request",
+   "title": "[DSL] Add disable_insert to ScheduleRegion for selective control of waits and padding",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52927523864",
+   "created_at": "2026-12-31T07:59:02Z",
+   "updated_at": "2026-12-31T09:17:41Z",
+   "actor": "Phil-amd",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-31T08:27:55Z",
+     "completed_at": "2026-12-31T08:28:15Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52927523864/job/163874793378"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2026-12-31T08:54:06Z",
+     "completed_at": "2026-12-31T08:54:37Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52927523864/job/163874793432"
+    }
+   ]
+  },
   {
    "run_id": 52811995532,
    "pr": null,
@@ -1504,52 +1538,6 @@
      "completed_at": "2026-12-25T09:25:59Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/51753458472/job/160006662694",
      "machine": "gbt350-odcdh1-b04-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 51750336273,
-   "pr": 1672,
-   "commit": "d6246092facd3f535656f7a3f77bd8bcc7d5a1e2",
-   "branch": "pr/enh-regmem-ssa",
-   "event": "pull_request",
-   "title": "[Dialect] Promote register memory across GPU control flow and reuse placed lanes",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51750336273",
-   "created_at": "2026-12-25T07:50:04Z",
-   "updated_at": "2026-12-25T08:58:17Z",
-   "actor": "sjfeng1999",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-25T08:07:00Z",
-     "completed_at": "2026-12-25T08:58:16Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51750336273/job/159988410441"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-25T08:06:50Z",
-     "completed_at": "2026-12-25T08:18:25Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51750336273/job/159988410490"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-25T08:06:56Z",
-     "completed_at": "2026-12-25T08:32:39Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/51750336273/job/159988410509",
-     "machine": "cv350-1e707-c03-2",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
     }
