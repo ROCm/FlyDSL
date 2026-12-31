@@ -998,6 +998,98 @@ def test_allreduce_4gpu_ranks_agree(monkeypatch):
             pytest.fail("4-GPU rank-agreement test timed out after 600 s")
 
 
+def _cudagraph_capture_pool_worker(rank: int, world_size: int, port: int):
+    torch.cuda.set_device(rank)
+    device = torch.device(f"cuda:{rank}")
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group(backend="nccl", rank=rank, world_size=world_size)
+
+    handles = [torch.empty((1,), device="cpu", dtype=torch.uint8) for _ in range(world_size)]
+    offsets = [0 for _ in range(world_size)]
+    meta = torch.empty((meta_size(),), device=device, dtype=torch.int8)
+    fa = init_custom_ar(meta, meta, handles, offsets, rank=rank, full_nvlink=True, max_size=16 << 20)
+
+    x1 = torch.full((2560,), float(rank + 1), dtype=torch.bfloat16, device=device)
+    x2 = torch.full((2560,), float(2 * (rank + 1)), dtype=torch.bfloat16, device=device)
+    x3 = torch.full((2560,), float(3 * (rank + 1)), dtype=torch.bfloat16, device=device)
+    # Warm up JIT compilation before CUDA-graph capture.
+    fa.custom_all_reduce(x1)
+    torch.cuda.synchronize()
+    dist.barrier(device_ids=[rank])
+
+    # 1. Intra-graph freed block reuse (#1493): scratch (8 x int64) is written by a kernel inside g1 and freed
+    # before x2's first captured custom_all_reduce call; x2's pointer array must not land in scratch's block.
+    g1 = torch.cuda.CUDAGraph()
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with fa.capture():
+        with torch.cuda.graph(g1, stream=s):
+            y1 = fa.custom_all_reduce(x1)
+            scratch = torch.ones(8, dtype=torch.int64, device=device)
+            _kept = torch.empty(4096, dtype=torch.uint8, device=device)
+            freed_ptr = scratch.data_ptr()
+            del scratch
+            y2 = fa.custom_all_reduce(x2)
+    torch.cuda.synchronize()
+    assert fa._graph_ptrs_cache[x2.data_ptr()].data_ptr() != freed_ptr
+
+    # 2. Cross-capture lifetime with a shared graph memory pool: capturing g2 on the same communicator and pool
+    # must not release or overwrite g1's registered pointer arrays.
+    g2 = torch.cuda.CUDAGraph()
+    s.wait_stream(torch.cuda.current_stream())
+    with fa.capture():
+        with torch.cuda.graph(g2, pool=g1.pool(), stream=s):
+            _clobber = [torch.ones(8, dtype=torch.int64, device=device) for _ in range(16)]
+            y3 = fa.custom_all_reduce(x3)
+    torch.cuda.synchronize()
+    dist.barrier(device_ids=[rank])
+
+    base_sum = float(world_size * (world_size + 1) // 2)
+    for step in range(1, 5):
+        x1.fill_(float(step * (rank + 1)))
+        x2.fill_(float(2 * step * (rank + 1)))
+        x3.fill_(float(3 * step * (rank + 1)))
+        y1.zero_()
+        y2.zero_()
+        y3.zero_()
+        torch.cuda.synchronize()
+        dist.barrier(device_ids=[rank])
+
+        g2.replay()
+        torch.cuda.synchronize()
+        dist.barrier(device_ids=[rank])
+        exp3 = torch.full_like(y3, 3.0 * step * base_sum)
+        assert torch.equal(y3, exp3), f"[rank={rank}] step={step} g2 y3={y3[0].item()} != {exp3[0].item()}"
+
+        g1.replay()
+        torch.cuda.synchronize()
+        dist.barrier(device_ids=[rank])
+        exp1 = torch.full_like(y1, 1.0 * step * base_sum)
+        exp2 = torch.full_like(y2, 2.0 * step * base_sum)
+        assert torch.equal(y1, exp1), f"[rank={rank}] step={step} g1 y1={y1[0].item()} != {exp1[0].item()}"
+        assert torch.equal(y2, exp2), f"[rank={rank}] step={step} g1 y2={y2[0].item()} != {exp2[0].item()}"
+
+    fa.close()
+    dist.destroy_process_group()
+
+
+@pytest.mark.multi_gpu
+def test_allreduce_4gpu_cudagraph_capture_pool(monkeypatch):
+    """Graph pointer arrays live outside the capture pool and survive subsequent captures (#1493)."""
+    phys_ng = _count_physical_gpus()
+    if phys_ng < 4:
+        pytest.skip(f"Requires >= 4 physical GPUs, found {phys_ng}.")
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    context = mp.spawn(_cudagraph_capture_pool_worker, args=(4, _free_port()), nprocs=4, join=False)
+    deadline = time.monotonic() + 600
+    while not context.join(timeout=10):
+        if time.monotonic() > deadline:
+            for p in context.processes:
+                p.kill()
+            pytest.fail("4-GPU cudagraph capture-pool test timed out after 600 s")
+
+
 if __name__ == "__main__":
     freeze_support()
     # Align with AIter harness: use spawn to avoid fork+CUDA issues.
