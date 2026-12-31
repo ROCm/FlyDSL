@@ -8,7 +8,9 @@ Run this before adding anything to an `llvm_options` dict.
 
 The check distinguishes three outcomes, because they fail in different ways:
 
-  cl::opt     - a real command-line option; usable via `llvm_options`.
+  cl::opt     - a real command-line option; usable via `llvm_options` only if
+                it is a bool/int/unsigned/string cl::opt with the standard
+                parser (unsigned only while old/new values fit in signed int).
   attribute   - an IR function attribute, NOT a command-line flag. Passing it as
                 one fails outright; it must be set as a kernel attribute instead.
                 `amdgpu-waves-per-eu` and `amdgpu-num-vgpr` are both of these.
@@ -146,7 +148,10 @@ def main() -> int:
     for raw in args.flags:
         name = raw.lstrip("-").split("=", 1)[0]
         if name in opts:
-            verdict, note = "cl::opt", "usable via llvm_options"
+            verdict, note = (
+                "cl::opt",
+                "exists (llvm_options only accepts bool/int/unsigned/string cl::opts with the standard parser)",
+            )
         elif name in KNOWN_ATTRIBUTES:
             verdict, note = "attribute", "NOT a flag - set it as a kernel attribute"
             worst = max(worst, 1)

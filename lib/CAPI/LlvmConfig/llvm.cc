@@ -10,8 +10,10 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 
 using namespace llvm;
@@ -25,11 +27,35 @@ cl::Option *findOption(const std::string &name) {
   return it == options.end() ? nullptr : it->second;
 }
 
-/// Check whether \p opt is a bool-valued option (ValueOptional / ValueDisallowed)
-/// vs. a value-required option (int / string / enum).
-/// LLVM is built without RTTI, so dynamic_cast is unavailable; we use the
-/// ValueExpected flag as a proxy for the underlying C++ type.
-bool isBoolOption(cl::Option *opt) { return opt->getValueExpectedFlag() != cl::ValueRequired; }
+const void *vtableOf(const cl::Option &opt) {
+  const void *vtable;
+  std::memcpy(&vtable, static_cast<const void *>(&opt), sizeof(vtable));
+  return vtable;
+}
+
+/// Return \p opt as an \p OptT if that is exactly its dynamic type, else nullptr.
+///
+/// LLVM is built without RTTI, and nothing in cl::Option's interface names the value type: an enum,
+/// an unsigned and a string option all report cl::ValueRequired. The vtable does identify it, since
+/// every cl::opt<DataType, ExternalStorage, ParserClass> overrides cl::Option's pure virtuals. Its
+/// address is the first word of the object because cl::Option is polymorphic and the first,
+/// non-virtual base of cl::opt (Itanium and MSVC ABIs). LLVM is linked statically into this
+/// library, so a type has one vtable here; a second copy would make an option be refused, not
+/// misread.
+template <typename OptT> OptT *dynCastOption(cl::Option *opt) {
+  // An option without a name is not entered in the registry.
+  static OptT probe(cl::ReallyHidden);
+  return vtableOf(*opt) == vtableOf(probe) ? static_cast<OptT *>(opt) : nullptr;
+}
+
+/// Read \p opt if it is a cl::opt<T>, which holds its value itself or in a cl::location.
+template <typename T> std::optional<T> readOption(cl::Option *opt) {
+  if (auto *typed = dynCastOption<cl::opt<T>>(opt))
+    return typed->getValue();
+  if (auto *typed = dynCastOption<cl::opt<T, /*ExternalStorage=*/true>>(opt))
+    return typed->getValue();
+  return std::nullopt;
+}
 
 } // namespace
 
@@ -44,11 +70,11 @@ __attribute__((visibility("default"))) int flydslSetLLVMOptionBool(const char *n
   cl::Option *opt = findOption(name);
   if (!opt)
     return 1;
-  if (!isBoolOption(opt))
-    return 2; // type mismatch: option is not bool
-  auto *typed = static_cast<cl::opt<bool> *>(opt);
+  std::optional<bool> prev = readOption<bool>(opt);
+  if (!prev)
+    return 2;
   if (oldValue)
-    *oldValue = typed->getValue();
+    *oldValue = *prev;
   opt->addOccurrence(1, name, value ? "true" : "false");
   return 0;
 }
@@ -58,11 +84,16 @@ __attribute__((visibility("default"))) int flydslSetLLVMOptionInt(const char *na
   cl::Option *opt = findOption(name);
   if (!opt)
     return 1;
-  if (isBoolOption(opt))
-    return 2; // type mismatch: option is bool, not int
-  auto *typed = static_cast<cl::opt<int> *>(opt);
+  std::optional<int> prev = readOption<int>(opt);
+  if (!prev) {
+    // An unsigned option qualifies while both its values, old and new, fit in an int.
+    std::optional<unsigned> prevUnsigned = readOption<unsigned>(opt);
+    if (!prevUnsigned || *prevUnsigned > static_cast<unsigned>(INT_MAX) || value < 0)
+      return 2;
+    prev = static_cast<int>(*prevUnsigned);
+  }
   if (oldValue)
-    *oldValue = typed->getValue();
+    *oldValue = *prev;
   opt->addOccurrence(1, name, std::to_string(value));
   return 0;
 }
@@ -72,13 +103,17 @@ flydslSetLLVMOptionStr(const char *name, const char *value, char **oldValue) {
   cl::Option *opt = findOption(name);
   if (!opt)
     return 1;
-  if (isBoolOption(opt))
-    return 2; // type mismatch: option is bool, not string
-  auto *typed = static_cast<cl::opt<std::string> *>(opt);
+  std::optional<std::string> prev = readOption<std::string>(opt);
+  if (!prev)
+    return 2;
   if (oldValue) {
-    std::string prev = typed->getValue();
-    *oldValue = static_cast<char *>(std::malloc(prev.size() + 1));
-    std::memcpy(*oldValue, prev.c_str(), prev.size() + 1);
+    char *copy = static_cast<char *>(std::malloc(prev->size() + 1));
+    if (!copy) {
+      *oldValue = nullptr;
+      return 3;
+    }
+    std::memcpy(copy, prev->c_str(), prev->size() + 1);
+    *oldValue = copy;
   }
   opt->addOccurrence(1, name, value);
   return 0;

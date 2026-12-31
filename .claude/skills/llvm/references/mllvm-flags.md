@@ -32,9 +32,14 @@ enters `_llvm_options(llvm_opts)` before launching the external tool in *both*
 modes, so an option the embedded registry rejects fails before the subprocess
 ever starts. There is no "skip validation" path.
 
-⚠ **Value type selects the setter**: `bool` → bool, `int` → int, `str` → str.
-A `cl::boolOrDefault` option (like `lsr-drop-solution`) accepts only 0/1 — passing
-`4` is invalid in either mode.
+⚠ **Value type selects the setter**: `bool` → bool, `int` → int (and
+`cl::opt<unsigned>` only while both the old and new values fit in a signed
+`int`; negative values on unsigned options, and unsigned options whose current
+value is above `INT_MAX`, are type mismatches), `str` → str. A `cl::opt` of any
+other type raises `RuntimeError`: enums, `cl::boolOrDefault`, and custom parsers
+such as `misched`, `amdgpu-mfma-padding-ratio`, and
+`amdgpu-vgpr-threshold-percent`. A `cl::boolOrDefault` option (like
+`lsr-drop-solution`) accepts only 0/1 — passing `4` is invalid in either mode.
 
 ⚠ **Embedded mode mutates global process state.** The context manager restores
 prior values in a `finally`, but a concurrent compile on another thread sees the
@@ -66,6 +71,10 @@ CDNA sweep.
 names). Still present; prefer the modern selector.
 
 ## Flags worth sweeping, cheapest first
+
+Note: `-misched`, `-amdgpu-vgpr-threshold-percent`, and
+`-amdgpu-mfma-padding-ratio` still work with `llc` / `-mllvm`, but
+`llvm_options` currently rejects custom-parser options, including those three.
 
 | Flag | Default | Effect |
 |---|---|---|
