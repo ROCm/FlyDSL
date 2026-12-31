@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2026-12-31T18:25:08Z",
+ "updated": "2026-12-31T20:19:59Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53020694867,
+   "pr": 1705,
+   "commit": "fa1129c67fe2b39e800031126072563393481064",
+   "branch": "feat/fused-allreduce-rmsnorm",
+   "event": "pull_request",
+   "title": "[Kernel] Add multi-GPU fused AllReduce + Residual + RMSNorm kernel",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53020694867",
+   "created_at": "2026-12-31T18:54:17Z",
+   "updated_at": "2026-12-31T18:54:17Z",
+   "actor": "abhiksark",
+   "jobs": []
+  },
   {
    "run_id": 53016031800,
    "pr": null,
@@ -10,11 +25,11 @@
    "branch": "main",
    "event": "schedule",
    "title": "Fly DSL test",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53016031800",
    "created_at": "2026-12-31T18:21:00Z",
-   "updated_at": "2026-12-31T18:21:41Z",
+   "updated_at": "2026-12-31T20:18:26Z",
    "actor": "coderfeli",
    "jobs": []
   },
@@ -1410,21 +1425,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/51908738690",
    "created_at": "2026-12-26T06:23:12Z",
    "updated_at": "2026-12-26T06:23:12Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 51908734259,
-   "pr": null,
-   "commit": "2d91137811f5af9f4e22e78720a036512a8e89fa",
-   "branch": "feat/cdna-smfmac-sparse",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add CDNA3/CDNA4 SMFMAC 2:4 sparse MMA atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51908734259",
-   "created_at": "2026-12-26T06:23:10Z",
-   "updated_at": "2026-12-26T06:23:10Z",
    "actor": "dimitri91209",
    "jobs": []
   }
