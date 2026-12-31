@@ -16,12 +16,12 @@ pytestmark = [pytest.mark.l1b_target_dialect, pytest.mark.rocm_lower]
 
 
 def _barrier_segments(isa_text: str) -> list[list[str]]:
-    """Split kernel ISA into instruction lists preceding each s_barrier."""
+    """Split kernel ISA into comment-stripped instruction lists preceding each s_barrier."""
     segments: list[list[str]] = []
     cur: list[str] = []
     for raw in isa_text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith((".", ";", "/")):
+        line = raw.split(";")[0].split("//")[0].strip()
+        if not line or line.startswith("."):
             continue
         if line.startswith("s_barrier"):
             segments.append(cur)
@@ -70,7 +70,7 @@ def _compile_isa_segments(
     bias = torch.empty(0, dtype=torch.bfloat16, device="cpu")
 
     flyc.compile(launch_fn, c, a, b, sa, sb, bias, M, N, fx.Stream(None), compile_only=True)
-    (isa_file,) = tmp_path.rglob("*.s")
+    (isa_file,) = tmp_path.rglob("*_final_isa.s")
     return _barrier_segments(isa_file.read_text(encoding="utf-8"))
 
 
