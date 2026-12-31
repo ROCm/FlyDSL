@@ -413,7 +413,8 @@ def _dump_isa(*, dump_dir: Path, ctx: ir.Context, asm: str, verify: bool, stage_
             context=ctx,
         )
         pm.enable_verifier(bool(verify))
-        _run_pass_manager(pm, mod)
+        # The real compile already reported warnings. This pass only dumps a clone.
+        _run_pass_manager(pm, mod, emit_warnings=False)
 
         raw_mlir = mod.operation.get_asm(enable_debug_info=False)
         isa_text = _extract_isa_text(raw_mlir)
@@ -507,9 +508,9 @@ def _run_pipeline(module: ir.Module, fragments: list, *, verifier: bool, print_a
     _run_pass_manager(pm, module)
 
 
-def _run_pass_manager(pm: PassManager, module: ir.Module) -> None:
+def _run_pass_manager(pm: PassManager, module: ir.Module, *, emit_warnings=True) -> None:
     """Run *pm* on *module*, raising its errors as a DSLCompileError that points at the user's source."""
-    with dsl_ir_diagnostics(module.context) as diags:
+    with dsl_ir_diagnostics(module.context, emit_warnings=emit_warnings) as diags:
         try:
             pm.run(module.operation)
         except Exception as exc:

@@ -25,6 +25,82 @@ path. Build LLVM and the FlyDSL bindings together. On builds without the extensi
 statement-barrier implementation of `force=True` remains available. It cannot produce region reports.
 `ScheduleRegion()` still requests instruction-class grouping. Neither form supports nesting.
 
+## Control automatic waits and padding
+
+Use `force=True` in a GPU kernel with the LLVM region extension to restrict
+compiler-inserted instructions. The default
+(`disable_insert=None`) leaves automatic insertion enabled.
+
+```python
+with ScheduleRegion(force=True, disable_insert="s_nop"):
+    ...
+
+# gfx1250
+with ScheduleRegion(force=True, disable_insert=("s_wait_alu", "s_nop")):
+    ...
+
+with ScheduleRegion(force=True, disable_insert="all"):
+    ...
+```
+
+Use a mnemonic, a tuple or list of mnemonics, or `"all"` alone. The supported
+instructions are `s_nop`, `v_nop`, `s_delay_alu`, `s_wait_alu` (also spelled
+`s_waitcnt_depctr`), `s_waitcnt` and its counter variants, and the target's
+`s_wait_*` counter waits. Selecting a load, store or DS wait also covers any
+combined wait containing it. For example, `s_wait_dscnt` also matches
+`s_wait_loadcnt_dscnt` and `s_wait_storecnt_dscnt`.
+
+LLVM rejects a selector unavailable on the target and lists valid names.
+On gfx942 and gfx950, use `s_waitcnt` for VM and LGKM fields. On gfx1250,
+select individual waits such as `s_wait_loadcnt` and `s_wait_dscnt`.
+`"all"` selects the supported waits and padding on each target.
+
+On gfx1250, if you disable `s_wait_kmcnt` or use `"all"`, wait for scalar
+loads before using kernel arguments, including pointers used only in a branch.
+For example, this copy also waits for its vector load.
+
+```python
+with ScheduleRegion(force=True, disable_insert="all"):
+    fx.rocdl.s_wait_kmcnt(0)
+    x = A[tid]
+    fx.rocdl.s_wait_loadcnt(0)
+    C[tid] = x
+```
+
+**An omitted data wait can silently corrupt results.** A missing wait on
+an address can also cause an invalid memory access. Check the final ISA
+and verify dependencies on every path before launching.
+
+- Selected optional padding is skipped silently. Written instructions stay.
+- For ordinary register dependencies handled by LLVM's wait-counter pass,
+  selected automatic waits are suppressed with a compile-time warning.
+  Eligible waits include VM and LGKM fields on CDNA, load, DS, combined
+  load/DS and KM waits on gfx1250, and some `s_wait_alu` fields in expert
+  scheduling mode. Both in-process and external LLVM builds report these
+  warnings. A cache hit skips code generation and does not repeat the
+  warning.
+- Other restricted insertions still fail compilation. These include hardware
+  workarounds, ordered memory operations, synchronization (including waits
+  lowered from `wait_asyncmark`) and unclassified insertions. Store, combined
+  store/DS, async and tensor counter waits stay on this strict path. The
+  compiler attributes pending waits to the region that requested them.
+  A use of an atomic result stays strict even when an unrelated ordinary
+  load sharing the same counter can be suppressed. An atomic without a
+  result can keep the entire counter strict until it drains, including
+  unrelated loads. Waits needed by register spills and reloads also stay
+  strict, including moves to a VGPR lane. If a spill requires a disabled
+  wait, reduce register pressure or allow that wait.
+
+Disabling `s_waitcnt` on CDNA, `s_wait_kmcnt` on gfx1250, or `"all"` also
+restricts sinking and rematerialization of scalar loads across the kernel.
+This keeps argument loads ahead of the written wait and can increase SGPR
+pressure.
+
+Only insertions inside the selected region are checked. An outstanding operation
+can still require a wait after the region.
+Rebuild LLVM and the FlyDSL bindings with the updated `fly-region-check.patch`
+before using this option. Older backends can silently ignore the flags.
+
 ## Compile and check separately
 
 Normal JIT compilation and cache hits perform no order checks and create no region reports.

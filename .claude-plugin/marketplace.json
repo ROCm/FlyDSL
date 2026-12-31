@@ -35,6 +35,7 @@
         "./.claude/skills/capture-kernel-trace",
         "./.claude/skills/debug-flydsl-kernel",
         "./.claude/skills/flydsl-kernel-authoring",
+        "./.claude/skills/flydsl-schedule-region",
         "./.claude/skills/flydsl-tile-programming",
         "./.claude/skills/gemm-optimization",
         "./.claude/skills/isa-resource-diff",

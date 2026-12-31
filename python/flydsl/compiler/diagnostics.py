@@ -165,16 +165,22 @@ def install_excepthook() -> None:
 
 
 @contextmanager
-def dsl_ir_diagnostics(ctx):
+def dsl_ir_diagnostics(ctx, *, emit_warnings=True):
     """Collect MLIR error diagnostics emitted during a ``with`` block.
 
     Yields a list of :class:`DiagRecord`.
+    Region insertion warnings are forwarded separately after the pass finishes.
     Only ``ERROR`` severity messages are captured, including those of a ``PassManager.run`` in the
     block, which would otherwise keep them for the ``MLIRError`` it raises only on failure.
     """
     records: list = []
+    suppressed = []
 
     def _handler(d):
+        if d.severity == ir.DiagnosticSeverity.WARNING and "disable_insert:" in d.message:
+            if emit_warnings:
+                suppressed.append(d.message)
+            return True
         if d.severity == ir.DiagnosticSeverity.ERROR:
             records.append(diag_record_from_diagnostic(d))
             return True
@@ -189,6 +195,8 @@ def dsl_ir_diagnostics(ctx):
         ctx.emit_error_diagnostics = emit_error_diagnostics
         if handler.attached:
             handler.detach()
+    for message in suppressed:
+        warn_at_user_frame(message)
 
 
 def warn_annotation_value_mismatch(param_name, annotation, actual_type, *, context):

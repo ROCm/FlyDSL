@@ -28,11 +28,142 @@ index 0000000..149ba80
 +} // namespace llvm
 +
 +#endif
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+index 082705b..e6d6596 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.cpp
+@@ -102,13 +102,13 @@ bool AMDGPU::isFlyManualOrder(const Function &F, FlyFence Fence) {
+          F.getFnAttribute(RegionsAttr).getValueAsString() == "manual";
+ }
+
+-bool AMDGPU::isFlyManualOrder(const MachineInstr &MI, FlyFence Fence) {
++unsigned AMDGPU::flyRegionFlagsBefore(const MachineInstr &MI) {
+   if (!MI.getParent() || !MI.getMF())
+-    return false;
++    return 0;
+   const Function &F = MI.getMF()->getFunction();
+-  if (!regionEnabled(F) || !(FlyManualFences & Fence))
+-    return false;
+-  bool Default = isFlyDefaultManual(F);
++  if (!regionEnabled(F))
++    return 0;
++  unsigned Default = isFlyDefaultManual(F) ? FlyRegionManual : 0u;
+   if (!F.hasFnAttribute(RegionsAttr))
+     return Default;
+
+@@ -117,13 +117,18 @@ bool AMDGPU::isFlyManualOrder(const MachineInstr &MI, FlyFence Fence) {
+   for (auto I = std::next(MI.getReverseIterator()), E = MBB->instr_rend();
+        I != E; ++I) {
+     if (I->getOpcode() == AMDGPU::FLY_REGION_BEGIN)
+-      return I->getOperand(1).getImm() & FlyRegionManual;
++      return I->getOperand(1).getImm();
+     if (I->getOpcode() == AMDGPU::FLY_REGION_END)
+       return Default;
+   }
+   return Default;
+ }
+
++bool AMDGPU::isFlyManualOrder(const MachineInstr &MI, FlyFence Fence) {
++  return (FlyManualFences & Fence) &&
++         (flyRegionFlagsBefore(MI) & FlyRegionManual);
++}
++
+ const MDTuple *AMDGPU::getFlyTagTable(const Function &F) {
+   return dyn_cast_or_null<MDTuple>(F.getMetadata(TagsMD));
+ }
+@@ -623,7 +628,7 @@ static bool spanRegions(Function &F, const LoopInfo &LI) {
+ /// where it is written relative to control flow, which is what these passes
+ /// test before they sink or hoist a call; it does not stop the merging of
+ /// two identical placements, nor change the code otherwise.
+-static bool anchorPlacements(Function &F) {
++static bool prepareManualRegions(Function &F) {
+   bool Default = AMDGPU::isFlyDefaultManual(F);
+   bool Changed = false;
+   for (BasicBlock &BB : F) {
+@@ -632,6 +637,15 @@ static bool anchorPlacements(Function &F) {
+       unsigned Flags = 0;
+       if (int Marker = regionMarker(I, Flags)) {
+         Manual = Marker > 0 ? (Flags & AMDGPU::FlyRegionManual) != 0 : Default;
++        // Enable the final check even when no report was requested.
++        if (Marker > 0 && AMDGPU::hasInsertRestrictions(Flags)) {
++          F.addFnAttr("amdgpu-fly-disable-insert");
++          // A load defined outside the region can be rematerialized inside it.
++          if (AMDGPU::disablesInsert(Flags,
++                                     AMDGPU::FlyNoWaitcnt | AMDGPU::FlyNoKM))
++            F.addFnAttr("amdgpu-fly-keep-scalar-loads");
++          Changed = true;
++        }
+         continue;
+       }
+       auto *II = dyn_cast<IntrinsicInst>(&I);
+@@ -659,7 +673,7 @@ static bool prepare(Function &F, LoopInfo &LI) {
+   bool Changed = spanRegions(F, LI);
+   if (FlyManualFences & AMDGPU::FlyFenceLoops)
+     Changed |= fenceLoops(F, LI);
+-  Changed |= anchorPlacements(F);
++  Changed |= prepareManualRegions(F);
+   if (FlyRegionTags && !F.hasMetadata(TagsMD)) {
+     tagInstructions(F, LI);
+     Changed = true;
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-index 58b0e9a98..c06f157c4 100644
+index 58b0e9a..3c62404 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegion.h
-@@ -137,6 +137,16 @@ public:
+@@ -59,8 +59,43 @@ enum FlyFence : unsigned {
+ /// Flags of a region marker.
+ enum FlyRegionFlags : unsigned {
+   FlyRegionManual = 1 << 0, ///< The instruction order is final.
++  // Keep these bits in sync with _INSERT_FLAGS in _sched.py.
++  FlyNoInsertAll = 1u << 1,
++  FlyNoSNop = 1u << 2,
++  FlyNoDelayAlu = 1u << 3,
++  FlyNoVNop = 1u << 4,
++  FlyNoWaitAlu = 1u << 5,
++  FlyNoWaitcnt = 1u << 6,
++  FlyNoLoad = 1u << 7,
++  FlyNoStore = 1u << 8,
++  FlyNoDS = 1u << 9,
++  FlyNoKM = 1u << 10,
++  FlyNoLoadDS = 1u << 11,
++  FlyNoStoreDS = 1u << 12,
++  FlyNoAsync = 1u << 13,
++  FlyNoTensor = 1u << 14,
++  FlyNoX = 1u << 15,
++  FlyNoExp = 1u << 16,
++  FlyNoSample = 1u << 17,
++  FlyNoBVH = 1u << 18,
++  FlyNoIdle = 1u << 19,
++  FlyNoWaitcntVS = 1u << 20,
++  FlyNoWaitcntVM = 1u << 21,
++  FlyNoWaitcntExp = 1u << 22,
++  FlyNoWaitcntLGKM = 1u << 23,
+ };
+
++inline bool hasInsertRestrictions(unsigned Flags) {
++  return (Flags & FlyRegionManual) && (Flags & ~FlyRegionManual);
++}
++
++inline bool disablesInsert(unsigned Flags, unsigned Mask) {
++  return (Flags & FlyRegionManual) && (Flags & (FlyNoInsertAll | Mask));
++}
++
++/// Flags at the insertion point immediately before MI.
++unsigned flyRegionFlagsBefore(const MachineInstr &MI);
++
+ /// Standalone LLVM command line switch. JIT pipelines opt in per target machine.
+ bool flyRegionModesEnabled();
+
+@@ -107,6 +142,9 @@ const MDTuple *getFlyTagTable(const Function &F);
+ /// The tag of the IR instruction \p MI was selected from, 0 if it has none.
+ unsigned getFlyTag(const MachineInstr &MI);
+
++/// Register allocation can introduce dependencies the author cannot see.
++bool isFlySpill(const MachineInstr &MI);
++
+ /// True if region modes are enabled and \p DL is the tag of an instruction of
+ /// manual-mode code. The tag says so itself, for a place that has an
+ /// instruction or a selection node and no block to look for a region marker
+@@ -137,6 +175,16 @@ public:
  FunctionPass *createAMDGPUFlyRegionPrepareLegacyPass();
  void initializeAMDGPUFlyRegionPrepareLegacyPass(PassRegistry &);
 
@@ -51,10 +182,10 @@ index 58b0e9a98..c06f157c4 100644
  #endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGION_H
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
 new file mode 100644
-index 0000000..7bc6e5e
+index 0000000..6f5f352
 --- /dev/null
 +++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionCheck.cpp
-@@ -0,0 +1,1426 @@
+@@ -0,0 +1,1740 @@
 +//===- AMDGPUFlyRegionCheck.cpp - FlyDSL region checker -------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -82,13 +213,14 @@ index 0000000..7bc6e5e
 +/// access or a target intrinsic of manual-mode code that is in another place
 +/// (violation "moved") or in no instruction at all (violation "removed").
 +///
-+/// Waits and nops are listed apart with their origin. Nothing here aborts or
-+/// reports through the diagnostic handler: the front end reads the report.
++/// Waits and nops are listed apart with their origin. Only explicit
++/// insertion restrictions require a diagnostic without an offline report.
 +//
 +//===----------------------------------------------------------------------===//
 +
 +#include "AMDGPUFlyRegion.h"
 +#include "AMDGPUTargetMachine.h"
++#include "AMDGPUWaitcntUtils.h"
 +#include "GCNSubtarget.h"
 +#include "MCTargetDesc/AMDGPUMCTargetDesc.h"
 +#include "SIInstrInfo.h"
@@ -98,8 +230,10 @@ index 0000000..7bc6e5e
 +#include "llvm/ADT/DenseMap.h"
 +#include "llvm/ADT/DenseSet.h"
 +#include "llvm/Analysis/LoopInfo.h"
++#include "llvm/CodeGen/MachineFrameInfo.h"
 +#include "llvm/CodeGen/MachineFunctionPass.h"
 +#include "llvm/CodeGen/MachineLoopInfo.h"
++#include "llvm/CodeGen/PseudoSourceValue.h"
 +#include "llvm/Config/llvm-config.h"
 +#include "llvm/IR/Constants.h"
 +#include "llvm/IR/DebugInfoMetadata.h"
@@ -750,6 +884,150 @@ index 0000000..7bc6e5e
 +  return Prefix ? StringRef(*Prefix) : StringRef(FlyRegionReport.getValue());
 +}
 +
++// Selection can put index extensions or byte extraction directly after a
++// load, ahead of its written wait. Only repair reads of the selected counters.
++static AMDGPU::InstCounterType loadCounter(const MachineInstr &MI,
++                                           bool Extended) {
++  if (SIInstrInfo::isSMRD(MI))
++    return Extended ? AMDGPU::KM_CNT : AMDGPU::DS_CNT;
++  return SIInstrInfo::isDS(MI) ? AMDGPU::DS_CNT : AMDGPU::LOAD_CNT;
++}
++
++static bool moveReadsBehindWaits(MachineFunction &MF) {
++  if (!MF.getFunction().hasFnAttribute("amdgpu-fly-disable-insert"))
++    return false;
++  const auto &ST = MF.getSubtarget<GCNSubtarget>();
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++  DenseMap<const MachineInstr *, AMDGPU::Waitcnt> Waits;
++  AMDGPU::collectFlyAuthorWaits(MF, *ST.getInstrInfo(),
++                                AMDGPU::getIsaVersion(ST.getCPU()),
++                                ST.hasExtendedWaitCounts(), Waits);
++  using namespace AMDGPU;
++  const bool Extended = ST.hasExtendedWaitCounts();
++  constexpr InstCounterType Counters[] = {LOAD_CNT, DS_CNT, KM_CNT};
++  bool Changed = false;
++  for (MachineBasicBlock &MBB : MF) {
++    unsigned Selected = 0, Pending = 0;
++    auto Begin = MBB.begin();
++    for (MachineInstr &MI : make_early_inc_range(MBB)) {
++      if (MI.getOpcode() == FLY_REGION_BEGIN ||
++          MI.getOpcode() == FLY_REGION_END) {
++        Selected = Pending = 0;
++        if (MI.getOpcode() == FLY_REGION_END)
++          continue;
++        unsigned Flags = MI.getOperand(1).getImm();
++        if (disablesInsert(Flags,
++                           Extended ? FlyNoLoad | FlyNoLoadDS : FlyNoWaitcnt))
++          Selected |= 1u << LOAD_CNT;
++        if (disablesInsert(Flags,
++                           Extended ? FlyNoDS | FlyNoLoadDS : FlyNoWaitcnt))
++          Selected |= 1u << DS_CNT;
++        if (Extended && disablesInsert(Flags, FlyNoKM))
++          Selected |= 1u << KM_CNT;
++        continue;
++      }
++      if (!Selected)
++        continue;
++      if (MI.mayLoad()) {
++        if (!Pending)
++          Begin = MI.getIterator();
++        Pending |= Selected & (1u << loadCounter(MI, Extended));
++      }
++      if (!Pending)
++        continue;
++      auto W = Waits.find(&MI);
++      if (W == Waits.end())
++        continue;
++      unsigned Covered = 0;
++      for (auto T : Counters) {
++        unsigned Count = W->second.get(T);
++        if (Count != ~0u)
++          Covered |= Pending & (1u << T);
++        if (!Count)
++          Pending &= ~(1u << T);
++      }
++      if (!Covered)
++        continue;
++      unsigned WaitTag = AMDGPU::getFlyTag(MI);
++      DenseMap<Register, unsigned> From;
++      SmallVector<MachineInstr *, 8> Early;
++      SmallPtrSet<const MachineInstr *, 16> Front;
++      for (MachineInstr &R :
++           make_range(Begin, MachineBasicBlock::iterator(MI.getIterator()))) {
++        // Do not change the execution mask or mode of a moved instruction.
++        if (R.isCall() || R.isInlineAsm() ||
++            R.modifiesRegister(EXEC, ST.getRegisterInfo()) ||
++            R.modifiesRegister(MODE, ST.getRegisterInfo())) {
++          Early.clear();
++          From.clear();
++        }
++        Front.insert(&R);
++        unsigned Tag = AMDGPU::getFlyTag(R), Load = 0;
++        if (R.mayLoad()) {
++          if (Covered & (1u << loadCounter(R, Extended)))
++            Load = Tag;
++        } else {
++          for (const MachineOperand &Use : R.all_uses())
++            Load = std::max(Load, From.lookup(Use.getReg()));
++        }
++        if (!Load)
++          continue;
++        for (const MachineOperand &Def : R.all_defs())
++          if (Def.getReg().isVirtual())
++            From[Def.getReg()] = Load;
++        // A read written before the wait must still trigger a warning.
++        if ((Load < Tag && Tag < WaitTag) || R.mayLoadOrStore() ||
++            R.hasUnmodeledSideEffects() || R.isPHI() || R.isInlineAsm() ||
++            R.isCall() || R.isTerminator() || R.isMetaInstruction())
++          continue;
++        if (any_of(R.operands(), [&](const MachineOperand &Op) {
++              if (!Op.isReg() || !Op.getReg().isPhysical())
++                return false;
++              if (Op.isDef()) {
++                // A dead condition-code result is harmless only if moving it
++                // cannot clobber a live definition between here and the wait.
++                if (!Op.isDead())
++                  return true;
++                auto Between =
++                    make_range(std::next(R.getIterator()), MI.getIterator());
++                return any_of(Between, [&](const MachineInstr &I) {
++                  const auto *TRI = ST.getRegisterInfo();
++                  return I.modifiesRegister(Op.getReg(), TRI) &&
++                         !I.registerDefIsDead(Op.getReg(), TRI);
++                });
++              }
++              return Op.getReg() != AMDGPU::EXEC &&
++                     Op.getReg() != AMDGPU::MODE &&
++                     !MRI.isConstantPhysReg(Op.getReg());
++            }))
++          continue;
++        Early.push_back(&R);
++      }
++      // Move users first. A definition cannot cross a user that stays put.
++      MachineBasicBlock::iterator To = std::next(MI.getIterator());
++      for (MachineInstr *R : reverse(Early)) {
++        if (any_of(R->all_defs(), [&](const MachineOperand &Def) {
++              return Def.getReg().isVirtual() &&
++                     any_of(MRI.use_nodbg_instructions(Def.getReg()),
++                            [&](const MachineInstr &U) {
++                              return Front.contains(&U);
++                            });
++            }))
++          continue;
++        for (const MachineOperand &Use : R->all_uses())
++          if (Use.getReg().isVirtual())
++            MRI.clearKillFlags(Use.getReg());
++        R->clearKillInfo();
++        MBB.splice(To, &MBB, R->getIterator());
++        To = R->getIterator();
++        Front.erase(R);
++        Changed = true;
++      }
++    }
++  }
++  return Changed;
++}
++
 +class AMDGPUFlyRegionSnapshot : public MachineFunctionPass {
 +public:
 +  static char ID;
@@ -757,8 +1035,11 @@ index 0000000..7bc6e5e
 +  AMDGPUFlyRegionSnapshot() : MachineFunctionPass(ID) {}
 +
 +  bool runOnMachineFunction(MachineFunction &MF) override {
-+    if (!AMDGPU::hasFlyRegionCode(MF.getFunction()) || reportPrefix(MF).empty())
++    if (!AMDGPU::hasFlyRegionCode(MF.getFunction()))
 +      return false;
++    bool Moved = moveReadsBehindWaits(MF);
++    if (reportPrefix(MF).empty())
++      return Moved;
 +    bool Default = AMDGPU::isFlyDefaultManual(MF.getFunction());
 +    // The tags that are on an instruction after selection.
 +    DenseSet<unsigned> Selected;
@@ -833,12 +1114,12 @@ index 0000000..7bc6e5e
 +
 +    sys::ScopedLock Guard(snapshotLock());
 +    snapshots()[&MF] = std::move(Snap);
-+    return false;
++    return Moved;
 +  }
 +
 +  void getAnalysisUsage(AnalysisUsage &AU) const override {
 +    AU.addRequired<MachineLoopInfoWrapperPass>();
-+    AU.setPreservesAll();
++    AU.setPreservesCFG();
 +    MachineFunctionPass::getAnalysisUsage(AU);
 +  }
 +
@@ -999,6 +1280,161 @@ index 0000000..7bc6e5e
 +
 +} // end anonymous namespace
 +
++bool AMDGPU::isFlySpill(const MachineInstr &MI) {
++  // AGPR copies can replace stack accesses.
++  if (MI.getAsmPrinterFlag(MachineInstr::ReloadReuse))
++    return true;
++  // An SGPR can be spilled to a VGPR lane, with no memory access.
++  if (MI.getOpcode() == AMDGPU::V_WRITELANE_B32 &&
++      (MI.getAsmPrinterFlags() & AMDGPU::SGPR_SPILL))
++    return true;
++  return llvm::any_of(MI.memoperands(), [&](const MachineMemOperand *MMO) {
++    const auto *FS =
++        dyn_cast_or_null<FixedStackPseudoSourceValue>(MMO->getPseudoValue());
++    if (!FS)
++      return false;
++    const MachineFunction &MF = *MI.getMF();
++    int FI = FS->getFrameIndex();
++    // The emergency slot used to preserve a scavenged VGPR is not a spill slot.
++    return MF.getFrameInfo().isSpillSlotObjectIndex(FI) ||
++           MF.getInfo<SIMachineFunctionInfo>()->getOptionalScavengeFI() == FI;
++  });
++}
++
++namespace {
++struct InsertSelector {
++  unsigned Opcode;
++  unsigned Flag;
++  // A combined wait also matches restrictions on either of its counters.
++  unsigned Components = 0;
++  const char *Spelling = nullptr;
++
++  std::string name(const SIInstrInfo &TII) const {
++    return Spelling ? Spelling : TII.getName(Opcode).lower();
++  }
++};
++
++constexpr InsertSelector Selectors[] = {
++    {AMDGPU::S_NOP, AMDGPU::FlyNoSNop},
++    {AMDGPU::S_DELAY_ALU, AMDGPU::FlyNoDelayAlu},
++    {AMDGPU::V_NOP_e32, AMDGPU::FlyNoVNop, 0, "v_nop"},
++    {AMDGPU::S_WAITCNT_DEPCTR, AMDGPU::FlyNoWaitAlu, 0,
++     "s_wait_alu/s_waitcnt_depctr"},
++    {AMDGPU::S_WAITCNT, AMDGPU::FlyNoWaitcnt},
++    {AMDGPU::S_WAIT_LOADCNT, AMDGPU::FlyNoLoad},
++    {AMDGPU::S_WAIT_STORECNT, AMDGPU::FlyNoStore},
++    {AMDGPU::S_WAIT_DSCNT, AMDGPU::FlyNoDS},
++    {AMDGPU::S_WAIT_KMCNT, AMDGPU::FlyNoKM},
++    {AMDGPU::S_WAIT_LOADCNT_DSCNT, AMDGPU::FlyNoLoadDS,
++     AMDGPU::FlyNoLoad | AMDGPU::FlyNoDS},
++    {AMDGPU::S_WAIT_STORECNT_DSCNT, AMDGPU::FlyNoStoreDS,
++     AMDGPU::FlyNoStore | AMDGPU::FlyNoDS},
++    {AMDGPU::S_WAIT_ASYNCCNT, AMDGPU::FlyNoAsync},
++    {AMDGPU::S_WAIT_TENSORCNT, AMDGPU::FlyNoTensor},
++    {AMDGPU::S_WAIT_XCNT, AMDGPU::FlyNoX},
++    {AMDGPU::S_WAIT_EXPCNT, AMDGPU::FlyNoExp},
++    {AMDGPU::S_WAIT_SAMPLECNT, AMDGPU::FlyNoSample},
++    {AMDGPU::S_WAIT_BVHCNT, AMDGPU::FlyNoBVH},
++    {AMDGPU::S_WAIT_IDLE, AMDGPU::FlyNoIdle},
++    {AMDGPU::S_WAITCNT_VSCNT, AMDGPU::FlyNoWaitcntVS},
++    {AMDGPU::S_WAITCNT_VMCNT, AMDGPU::FlyNoWaitcntVM},
++    {AMDGPU::S_WAITCNT_EXPCNT, AMDGPU::FlyNoWaitcntExp},
++    {AMDGPU::S_WAITCNT_LGKMCNT, AMDGPU::FlyNoWaitcntLGKM},
++};
++
++static unsigned insertionMask(unsigned Opcode) {
++  Opcode = SIInstrInfo::getNonSoftWaitcntOpcode(Opcode);
++  if (Opcode == AMDGPU::V_NOP_e64)
++    Opcode = AMDGPU::V_NOP_e32;
++  for (const auto &S : Selectors)
++    if (S.Opcode == Opcode)
++      return S.Flag | S.Components;
++  return 0;
++}
++} // end anonymous namespace
++
++// Never delete mandatory waits or hardware workarounds. Reject the kernel if
++// the final code still needs one in a strict region. An inserted instruction
++// can inherit a neighbouring source location, so consume each written tag once.
++static bool checkDisabledInserts(MachineFunction &MF, ArrayRef<Span> Spans,
++                                 ArrayRef<Problem> Problems) {
++  const Function &F = MF.getFunction();
++  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
++  auto Fail = [&](const Twine &Reason) {
++    F.getContext().emitError(F.getName() + ": disable_insert: " + Reason);
++    return false;
++  };
++  if (!Problems.empty())
++    return Fail(Problems.front().Message);
++  const auto &ST = MF.getSubtarget<GCNSubtarget>();
++  const auto &TII = *ST.getInstrInfo();
++  // Encoding families share opcodes with different subtarget predicates.
++  auto Supported = [&](unsigned Op) {
++    if (TII.pseudoToMCOpcode(Op) < 0)
++      return false;
++    switch (Op) {
++    case AMDGPU::S_WAITCNT:
++      return !ST.hasGFX1250Insts();
++    case AMDGPU::S_WAIT_ASYNCCNT:
++    case AMDGPU::S_WAIT_TENSORCNT:
++      return ST.hasGFX1250Insts();
++    case AMDGPU::S_WAIT_SAMPLECNT:
++    case AMDGPU::S_WAIT_BVHCNT:
++      return ST.hasImageInsts();
++    case AMDGPU::S_WAIT_EXPCNT:
++      return ST.hasExportInsts();
++    case AMDGPU::S_WAIT_XCNT:
++      return ST.hasWaitXcnt();
++    default:
++      return true;
++    }
++  };
++  for (const Span &S : Spans) {
++    if (!AMDGPU::hasInsertRestrictions(S.Flags))
++      continue;
++    for (const auto &Sel : Selectors) {
++      if (!(S.Flags & Sel.Flag) || Supported(Sel.Opcode))
++        continue;
++      std::string Valid = "all";
++      for (const auto &Other : Selectors)
++        if (Supported(Other.Opcode))
++          Valid += ", " + Other.name(TII);
++      return Fail(Sel.name(TII) + " is unsupported on " + ST.getCPU() +
++                  ". Valid selectors: " + Valid);
++    }
++    DenseSet<unsigned> Written;
++    for (const MachineInstr *MI : S.Insts) {
++      unsigned Op = MI->getOpcode();
++      unsigned Mask = insertionMask(Op);
++      if (!Mask || !AMDGPU::disablesInsert(S.Flags, Mask))
++        continue;
++      unsigned K = AMDGPU::getFlyTag(*MI);
++      if (isWrittenPadding(*MI, Table) && tagRegion(Table, K) == S.Region) {
++        // The wait before an explicit wait may borrow the latter's tag.
++        StringRef IR = tagDescription(Table, K);
++        if (IR.consume_front("llvm.amdgcn.")) {
++          std::string Name = IR.upper();
++          std::replace(Name.begin(), Name.end(), '.', '_');
++          if (Name == TII.getName(Op) && Written.insert(K).second)
++            continue;
++        }
++      }
++      // A spill elsewhere in the region says nothing about this wait.
++      const MachineInstr *Prev = MI->getPrevNode();
++      const MachineInstr *Next = MI->getNextNode();
++      bool NearSpill = SIInstrInfo::isWaitcnt(Op) &&
++                       ((Next && AMDGPU::isFlySpill(*Next)) ||
++                        (Prev && Prev->mayLoad() && AMDGPU::isFlySpill(*Prev)));
++      return Fail(
++          regionText(F, S.Region) + " requires " + AsmText(MF).print(*MI) +
++          " in bb." + std::to_string(S.MBB->getNumber()) +
++          (NearSpill ? " (region contains spills or reloads near this wait)"
++                     : ""));
++    }
++  }
++  return true;
++}
++
 +static void restoreLocations(MachineFunction &MF) {
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(MF.getFunction());
 +  // Put back what the tags replaced, so that emitted line tables are those of
@@ -1013,14 +1449,15 @@ index 0000000..7bc6e5e
 +  const Function &F = MF.getFunction();
 +  if (!AMDGPU::hasFlyRegionCode(F))
 +    return false;
++  bool Strict = F.hasFnAttribute("amdgpu-fly-disable-insert");
 +  StringRef Prefix = reportPrefix(MF);
-+  if (Prefix.empty()) {
++  if (Prefix.empty() && !Strict) {
 +    restoreLocations(MF);
 +    return false;
 +  }
 +  Snapshot Snap;
 +  bool HaveSnap = false;
-+  {
++  if (!Prefix.empty()) {
 +    sys::ScopedLock Guard(snapshotLock());
 +    auto It = snapshots().find(&MF);
 +    if (It != snapshots().end()) {
@@ -1029,15 +1466,23 @@ index 0000000..7bc6e5e
 +      HaveSnap = true;
 +    }
 +  }
++
++  std::vector<Span> Spans;
++  std::vector<Problem> KernelProblems;
++  collectSpans(MF, Spans, KernelProblems);
++  if (Strict &&
++      (!checkDisabledInserts(MF, Spans, KernelProblems) || Prefix.empty())) {
++    restoreLocations(MF);
++    return false;
++  }
++  KernelProblems.insert(KernelProblems.begin(), Snap.Problems.begin(),
++                        Snap.Problems.end());
++
 +  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
 +  const SIRegisterInfo &TRI = *ST.getRegisterInfo();
 +  const MDTuple *Table = AMDGPU::getFlyTagTable(F);
 +  bool Default = AMDGPU::isFlyDefaultManual(F);
 +  AsmText Asm(MF);
-+
-+  std::vector<Span> Spans;
-+  std::vector<Problem> KernelProblems = std::move(Snap.Problems);
-+  collectSpans(MF, Spans, KernelProblems);
 +
 +  // On gfx1250 an integer compare can fuse with the EXEC update after
 +  // the end marker. It belongs to the branch only when it sets the mask
@@ -1481,6 +1926,280 @@ index 0000000..7bc6e5e
 +FunctionPass *llvm::createAMDGPUFlyRegionCheckPass() {
 +  return new AMDGPUFlyRegionCheck();
 +}
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionWaits.h b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionWaits.h
+new file mode 100644
+index 0000000..fea8143
+--- /dev/null
++++ b/llvm/lib/Target/AMDGPU/AMDGPUFlyRegionWaits.h
+@@ -0,0 +1,221 @@
++//===- AMDGPUFlyRegionWaits.h - FlyDSL wait restrictions --------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGIONWAITS_H
++#define LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGIONWAITS_H
++
++#include "AMDGPUFlyRegion.h"
++#include "AMDGPUWaitcntUtils.h"
++#include "GCNSubtarget.h"
++#include "SIInstrInfo.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/DenseSet.h"
++#include "llvm/IR/DiagnosticInfo.h"
++
++namespace llvm::AMDGPU {
++
++inline bool isFlyOrdered(const MachineInstr &MI) {
++  return MI.isInlineAsm() || MI.isBarrier() || MI.isTerminator() ||
++         (MI.mayLoad() && MI.mayStore() && SIInstrFlags::isMaybeAtomic(MI)) ||
++         llvm::any_of(MI.memoperands(), [](const MachineMemOperand *MMO) {
++           return MMO->isAtomic() || MMO->isVolatile();
++         });
++}
++
++// Part of each wait scoreboard. Protected traffic without a trackable result
++// keeps the counter strict until drained. Returning atomics and reloads can
++// instead protect just their result registers.
++class FlyWaitProtection {
++  unsigned Counters = 0;
++  DenseMap<MCRegUnit, unsigned> Results;
++
++public:
++  bool coversCounter(InstCounterType T) const { return Counters & (1u << T); }
++  bool hasResults() const { return !Results.empty(); }
++  bool coversResult(MCRegUnit RU, InstCounterType T) const {
++    return Results.lookup(RU) & (1u << T);
++  }
++
++  template <typename RegUnits>
++  void record(const MachineInstr &MI, InstCounterType T, RegUnits Units) {
++    bool Reload = T == LOAD_CNT && MI.mayLoad() && isFlySpill(MI);
++    if (!Reload && !isFlyOrdered(MI))
++      return;
++
++    bool Tracked = false;
++    if (Reload || ((T == LOAD_CNT || T == DS_CNT || T == KM_CNT) &&
++                   any_of(MI.memoperands(),
++                          [](const auto *M) { return M->isAtomic(); }) &&
++                   !any_of(MI.memoperands(),
++                           [](const auto *M) { return M->isVolatile(); }))) {
++      for (const auto &Def : MI.defs()) {
++        if (!Def.isReg() || !Def.getReg() || Def.getReg() == SCC)
++          continue;
++        for (MCRegUnit RU : Units(Def.getReg().asMCReg())) {
++          Results[RU] |= 1u << T;
++          Tracked = true;
++        }
++      }
++    }
++    if (!Tracked)
++      Counters |= 1u << T;
++  }
++
++  // Query the updated scoreboard: a partial in-order wait can retire an
++  // atomic while a younger ordinary load is still pending.
++  template <typename IsPending>
++  void retire(InstCounterType T, unsigned Count, IsPending Pending) {
++    if (!Count)
++      Counters &= ~(1u << T);
++    if (Results.empty() || (Count && T != LOAD_CNT))
++      return;
++    for (auto &[RU, Mask] : Results)
++      if (!Count || !Pending(RU))
++        Mask &= ~(1u << T);
++    Results.remove_if([](const auto &Entry) { return !Entry.second; });
++  }
++
++  bool merge(const FlyWaitProtection &Other) {
++    bool Changed = (Other.Counters & ~Counters) != 0;
++    Counters |= Other.Counters;
++    for (auto [RU, Mask] : Other.Results) {
++      unsigned &Current = Results[RU];
++      Changed |= (Mask & ~Current) != 0;
++      Current |= Mask;
++    }
++    return Changed;
++  }
++};
++
++// Per function. Only the active region resets at block entry. During loop
++// convergence we must remember which consumers originally had waits and
++// diagnose each suppressed wait once per region.
++class FlyRegionWaits {
++  bool Enabled;
++  const MachineInstr *Region = nullptr;
++  DenseMap<const MachineInstr *, bool> HadPriorWait;
++  DenseMap<const MachineInstr *, SmallDenseSet<StringRef, 4>> Warnings;
++
++  unsigned flags() const { return Region->getOperand(1).getImm(); }
++
++public:
++  explicit FlyRegionWaits(const Function &F)
++      : Enabled(F.hasFnAttribute("amdgpu-fly-disable-insert")) {}
++
++  bool enabled() const { return Enabled; }
++  bool active() const { return Region != nullptr; }
++  void startBlock() { Region = nullptr; }
++  void enter(const MachineInstr *Next) { Region = Next; }
++
++  bool isBoundary(const MachineInstr &MI) const {
++    return Enabled && (MI.getOpcode() == FLY_REGION_BEGIN ||
++                       MI.getOpcode() == FLY_REGION_END);
++  }
++
++  // Padding-only restrictions must not split or inhibit ordinary wait folding.
++  static const MachineInstr *nextRegion(const MachineInstr &MI) {
++    if (MI.getOpcode() != FLY_REGION_BEGIN)
++      return nullptr;
++    unsigned Flags = MI.getOperand(1).getImm();
++    return hasInsertRestrictions(Flags &
++                                 ~(FlyNoSNop | FlyNoVNop | FlyNoDelayAlu))
++               ? &MI
++               : nullptr;
++  }
++
++  // An adjacent region can end with WAIT_ASYNCMARK. Emit its pending wait
++  // before that region's end marker even if only the next region opts in.
++  static MachineInstr &flushBefore(MachineInstr &MI, const MachineInstr *Next) {
++    if (Next) {
++      auto *Prev = MI.getPrevNode();
++      while (Prev && Prev->isDebugInstr())
++        Prev = Prev->getPrevNode();
++      if (Prev && Prev->getOpcode() == FLY_REGION_END)
++        return *Prev;
++    }
++    return MI;
++  }
++
++  bool isDataWait(const MachineInstr &MI, const SIInstrInfo &TII,
++                  bool HasPriorWait, const Waitcnt &Wait, bool PendingGDS) {
++    // Waits can be recreated on later visits. The consumer is stable.
++    bool Prior = HadPriorWait.try_emplace(&MI, HasPriorWait).first->second;
++    unsigned Opc = MI.getOpcode();
++    return !Prior && !Wait.hasWait() && !isFlySpill(MI) && !isFlyOrdered(MI) &&
++           !TII.isAlwaysGDS(Opc) && !PendingGDS && Opc != S_BARRIER &&
++           !SIInstrInfo::isCBranchVCCZRead(MI);
++  }
++
++  bool restrictsLoads(const GCNSubtarget &ST) const {
++    return disablesInsert(flags(), ST.hasExtendedWaitCounts()
++                                       ? FlyNoLoad | FlyNoLoadDS
++                                       : FlyNoWaitcnt);
++  }
++
++  static bool hideTag(const MachineInstr &MI, bool AuthorWait) {
++    return AuthorWait || isFlySpill(MI);
++  }
++
++  // Filter only newly inferred register / LDS data dependencies. Do this before
++  // simplification: a discarded load wait must not discharge VM_VSRC or XCNT.
++  template <typename Scoreboard>
++  void filter(const MachineInstr &MI, const Scoreboard &Scores, Waitcnt &Wait,
++              const GCNSubtarget &ST) {
++    const auto &TII = *ST.getInstrInfo();
++    unsigned Flags = flags();
++    Waitcnt Needed = Wait;
++    Scores.simplifyWaitcnt(Needed);
++    if (TII.isVALU(MI, /*AllowLDSDMA=*/false)) {
++      Needed.clear(VA_VDST_RD);
++      Needed.clear(VA_VDST_WR);
++    }
++    auto Drop = [&](InstCounterType T, unsigned Mask, StringRef Name) {
++      if (Needed.get(T) == ~0u || !disablesInsert(Flags, Mask) ||
++          Scores.flyProtected(T, MI))
++        return;
++      Wait.clear(T);
++      if (!Warnings[Region].insert(Name).second)
++        return;
++      const Function &F = MI.getMF()->getFunction();
++      F.getContext().diagnose(DiagnosticInfoUnsupported(
++          F,
++          "disable_insert: region " + Twine(Region->getOperand(0).getImm()) +
++              " suppressed " + Name + " in bb." +
++              Twine(MI.getParent()->getNumber()) +
++              " (data dependency). Verify synchronization before execution.",
++          DiagnosticLocation(), DS_Warning));
++    };
++    if (!ST.hasExtendedWaitCounts()) {
++      Drop(LOAD_CNT, FlyNoWaitcnt, "s_waitcnt vmcnt");
++      Drop(DS_CNT, FlyNoWaitcnt, "s_waitcnt lgkmcnt");
++      return;
++    }
++
++    // Restricting one half keeps the unrelated half as a single wait.
++    Drop(LOAD_CNT, FlyNoLoad, "s_wait_loadcnt");
++    Drop(DS_CNT, FlyNoDS, "s_wait_dscnt");
++    if (Wait.get(DS_CNT) != ~0u && Needed.get(DS_CNT) != ~0u &&
++        Wait.get(LOAD_CNT) != ~0u && Needed.get(LOAD_CNT) != ~0u) {
++      Drop(LOAD_CNT, FlyNoLoadDS, "s_wait_loadcnt_dscnt");
++      Drop(DS_CNT, FlyNoLoadDS, "s_wait_loadcnt_dscnt");
++    }
++    Drop(KM_CNT, FlyNoKM, "s_wait_kmcnt");
++    // Store, async and tensor waits arise outside this operand path. Leave
++    // their synchronization semantics to the normal generators and final check.
++    Drop(VA_VDST_RD, FlyNoWaitAlu, "s_wait_alu");
++    Drop(VA_VDST_WR, FlyNoWaitAlu, "s_wait_alu");
++    // VM_VSRC may have been implied by a completion wait we just dropped.
++    Needed.set(VM_VSRC, Wait.get(VM_VSRC));
++    Scores.simplifyVmVsrc(Wait, Needed);
++    Drop(VM_VSRC, FlyNoWaitAlu, "s_wait_alu");
++  }
++};
++
++} // namespace llvm::AMDGPU
++
++#endif // LLVM_LIB_TARGET_AMDGPU_AMDGPUFLYREGIONWAITS_H
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp b/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp
+index f0962a6..e5c262c 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUInsertDelayAlu.cpp
+@@ -12,6 +12,7 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "SIInstrInfo.h"
+ #include "SIMachineFunctionInfo.h"
+@@ -355,6 +356,7 @@ public:
+
+     bool Changed = false;
+     MachineInstr *LastDelayAlu = nullptr;
++    bool SuppressDelays = false;
+
+     // FIXME: 0 is a valid register unit.
+     MCRegUnit LastSGPRFromVALU = static_cast<MCRegUnit>(0);
+@@ -365,6 +367,17 @@ public:
+     // Iterate over the contents of bundles, but don't emit any instructions
+     // inside a bundle.
+     for (auto &MI : MBB.instrs()) {
++      // A delay can encode a second consumer several instructions later.
++      // Never pack across a strict boundary. Keep tracking dependencies.
++      if (MI.getOpcode() == AMDGPU::FLY_REGION_BEGIN &&
++          AMDGPU::disablesInsert(MI.getOperand(1).getImm(),
++                                 AMDGPU::FlyNoDelayAlu)) {
++        SuppressDelays = true;
++        LastDelayAlu = nullptr;
++      } else if (SuppressDelays && MI.getOpcode() == AMDGPU::FLY_REGION_END) {
++        SuppressDelays = false;
++        LastDelayAlu = nullptr;
++      }
+       if (MI.isBundle() || MI.isMetaInstruction())
+         continue;
+
+@@ -432,7 +445,7 @@ public:
+           }
+         }
+
+-        if (Emit && !MI.isBundledWithPred()) {
++        if (Emit && !SuppressDelays && !MI.isBundledWithPred()) {
+           // TODO: For VALU->SALU delays should we use s_delay_alu or s_nop or
+           // just ignore them?
+           LastDelayAlu = emitDelayAlu(MI, Delay, LastDelayAlu);
 diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
 index 6d1f5e7..89633d1 100644
 --- a/llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp
@@ -1583,6 +2302,292 @@ index 98ed0d780..1e4394309 100644
    AMDGPUFrameLowering.cpp
    AMDGPUGlobalISelDivergenceLowering.cpp
    AMDGPUGlobalISelUtils.cpp
+diff --git a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
+index a8d4bd3..3e29d82 100644
+--- a/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
++++ b/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp
+@@ -11,6 +11,7 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "GCNHazardRecognizer.h"
++#include "AMDGPUFlyRegion.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "AMDGPUWaitcntUtils.h"
+ #include "GCNSubtarget.h"
+@@ -706,6 +707,10 @@ unsigned GCNHazardRecognizer::PreEmitNoops(MachineInstr *MI) {
+   unsigned W = PreEmitNoopsCommon(MI);
+   fixHazards(MI);
+   CurrCycleInstr = nullptr;
++  // Optional padding can be suppressed, hardware hazards cannot.
++  if (NopPadding && AMDGPU::disablesInsert(AMDGPU::flyRegionFlagsBefore(*MI),
++                                           AMDGPU::FlyNoSNop))
++    return W;
+   return std::max(W, NopPadding.getValue());
+ }
+
+@@ -3136,7 +3141,9 @@ int GCNHazardRecognizer::checkMAIHazards(MachineInstr *MI) const {
+
+ int GCNHazardRecognizer::checkMFMAPadding(MachineInstr *MI) const {
+   // Early exit if no padding is requested.
+-  if (MFMAPaddingRatio == 0)
++  if (MFMAPaddingRatio == 0 ||
++      AMDGPU::disablesInsert(AMDGPU::flyRegionFlagsBefore(*MI),
++                             AMDGPU::FlyNoSNop))
+     return 0;
+
+   const SIMachineFunctionInfo *MFI = MF.getInfo<SIMachineFunctionInfo>();
+diff --git a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
+index e73c580..945db5d 100644
+--- a/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp
+@@ -25,6 +25,7 @@
+
+ #include "AMDGPU.h"
+ #include "AMDGPUFlyRegion.h"
++#include "AMDGPUFlyRegionWaits.h"
+ #include "AMDGPUHWEvents.h"
+ #include "AMDGPUWaitcntUtils.h"
+ #include "GCNSubtarget.h"
+@@ -394,6 +395,7 @@ public:
+   AMDGPU::InstCounterType MaxCounter;
+   bool IsExpertMode = false;
+   const bool TgSplit;
++  AMDGPU::FlyRegionWaits FlyWaits{MF.getFunction()};
+
+   SIInsertWaitcnts(MachineLoopInfo &MLI, MachinePostDominatorTree &PDT,
+                    AliasAnalysis *AA, MachineFunction &MF)
+@@ -600,6 +602,24 @@ public:
+   void recordAsyncMark(MachineInstr &MI);
+
+   HWEvents getPendingEvents() const { return PendingEvents; }
++  bool flyProtected(AMDGPU::InstCounterType T, const MachineInstr &MI) const {
++    if (FlyProtection.coversCounter(T))
++      return true;
++    if (!FlyProtection.hasResults())
++      return false;
++    for (const auto &Op : MI.operands()) {
++      if (!Op.isReg() || !Op.getReg() || Op.getReg() == AMDGPU::SCC)
++        continue;
++      MCPhysReg Reg = Op.getReg().asMCReg();
++      if (Context->TRI.isVectorRegister(Context->MRI, Reg))
++        Reg = determineVGPR16Dependency(MI, T, Reg);
++      for (MCRegUnit RU : regunits(Reg))
++        if (FlyProtection.coversResult(RU, T))
++          return true;
++    }
++    return false;
++  }
++
+   bool hasPendingEvent() const { return PendingEvents.any(); }
+   bool hasPendingEvent(HWEvents E) const { return PendingEvents.contains(E); }
+   bool hasPendingEvent(AMDGPU::InstCounterType T) const {
+@@ -751,6 +771,7 @@ private:
+
+   const SIInsertWaitcnts *Context;
+
++  AMDGPU::FlyWaitProtection FlyProtection;
+   unsigned ScoreLBs[AMDGPU::NUM_INST_CNTS] = {0};
+   unsigned ScoreUBs[AMDGPU::NUM_INST_CNTS] = {0};
+   HWEvents PendingEvents;
+@@ -916,6 +937,8 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
+   // Examples including vm_cnt when buffer-store or lgkm_cnt when send-message.
+   PendingEvents |= E;
+   setScoreUB(T, CurrScore);
++  if (Context->FlyWaits.enabled())
++    FlyProtection.record(Inst, T, [&](MCPhysReg Reg) { return regunits(Reg); });
+
+   const SIRegisterInfo &TRI = Context->TRI;
+   const MachineRegisterInfo &MRI = Context->MRI;
+@@ -1552,6 +1575,9 @@ void WaitcntBrackets::applyWaitcnt(AMDGPU::InstCounterType T, unsigned Count) {
+     PendingEvents -= Context->getWaitEvents(T);
+   }
+
++  FlyProtection.retire(
++      T, Count, [&](MCRegUnit RU) { return hasPendingVMEM(toVMEMID(RU), T); });
++
+   if (T == AMDGPU::KM_CNT && Count == 0 &&
+       hasPendingEvent(HWEvents::SMEM_GROUP)) {
+     if (!hasMixedPendingEvents(AMDGPU::X_CNT))
+@@ -2341,6 +2367,7 @@ bool SIInsertWaitcnts::generateWaitcntInstBefore(
+   assert(!isNonWaitcntMetaInst(MI));
+
+   AMDGPU::Waitcnt Wait;
++  bool FlyData = false;
+   const unsigned Opc = MI.getOpcode();
+
+   switch (Opc) {
+@@ -2495,6 +2522,10 @@ bool SIInsertWaitcnts::generateWaitcntInstBefore(
+         }
+       }
+
++      if (FlyWaits.active())
++        FlyData = FlyWaits.isDataWait(MI, TII, OldWaitcntInstr != nullptr, Wait,
++                                      ScoreBrackets.hasPendingGDS());
++
+       // Loop over use and def operands.
+       for (const MachineOperand &Op : MI.operands()) {
+         if (!Op.isReg())
+@@ -2542,7 +2573,8 @@ bool SIInsertWaitcnts::generateWaitcntInstBefore(
+                                                   MI);
+             ScoreBrackets.determineWaitForPhysReg(AMDGPU::BVH_CNT, Reg, Wait,
+                                                   MI);
+-            ScoreBrackets.clearVGPRPendingEvents(Reg);
++            if (!FlyData || !FlyWaits.restrictsLoads(ST))
++              ScoreBrackets.clearVGPRPendingEvents(Reg);
+           }
+
+           if (Op.isDef() ||
+@@ -2590,6 +2622,9 @@ bool SIInsertWaitcnts::generateWaitcntInstBefore(
+     Wait.set(AMDGPU::DS_CNT, 0);
+   }
+
++  if (FlyData && Wait.hasWait())
++    FlyWaits.filter(MI, ScoreBrackets, Wait, ST);
++
+   // Verify that the wait is actually needed.
+   ScoreBrackets.simplifyWaitcnt(Wait);
+
+@@ -2667,8 +2702,20 @@ bool SIInsertWaitcnts::generateWaitcnt(AMDGPU::Waitcnt Wait,
+                       << "Update Instr: " << *It);
+   }
+
++  // A spill can inherit a following author's wait tag. Do not copy that
++  // tag to the wait inserted before the spill or the written wait itself.
++  bool HideTag = FlyWaits.active() && It != Block.instr_end() &&
++                 Wait.hasWait() &&
++                 FlyWaits.hideTag(*It, AuthorWaits.contains(&*It));
++  DebugLoc Saved;
++  if (HideTag) {
++    Saved = It->getDebugLoc();
++    It->setDebugLoc(DebugLoc());
++  }
+   if (WCG->createNewWaitcnt(Block, It, Wait, ScoreBrackets))
+     Modified = true;
++  if (HideTag)
++    It->setDebugLoc(Saved);
+
+   // Any counts that could have been applied to any existing waitcnt
+   // instructions will have been done so, now deal with any remaining.
+@@ -2880,6 +2927,8 @@ bool WaitcntBrackets::merge(const WaitcntBrackets &Other) {
+   for (auto K : Other.SGPRs.keys())
+     SGPRs.try_emplace(K);
+
++  StrictDom |= FlyProtection.merge(Other.FlyProtection);
++
+   // Array to store MergeInfo for each counter type
+   MergeInfo MergeInfos[AMDGPU::NUM_INST_CNTS];
+
+@@ -3092,6 +3141,7 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+     Block.printName(dbgs());
+     ScoreBrackets.dump();
+   });
++  FlyWaits.startBlock();
+   VCCZWorkaround VCCZW(ScoreBrackets, ST, TII, TRI);
+
+   // Walk over the instructions.
+@@ -3103,6 +3153,17 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
+                                          E = Block.instr_end();
+        Iter != E; ++Iter) {
+     MachineInstr &Inst = *Iter;
++    if (FlyWaits.isBoundary(Inst)) {
++      const MachineInstr *Next = FlyWaits.nextRegion(Inst);
++      // Settle pending waits in the old region before changing restrictions.
++      if (OldWaitcntInstr && (FlyWaits.active() || Next)) {
++        auto At = FlyWaits.flushBefore(Inst, Next).getIterator();
++        Modified |= generateWaitcnt(AMDGPU::Waitcnt(), At, Block, ScoreBrackets,
++                                    OldWaitcntInstr);
++        OldWaitcntInstr = nullptr;
++      }
++      FlyWaits.enter(Next);
++    }
+     if (isNonWaitcntMetaInst(Inst))
+       continue;
+     // Track pre-existing waitcnts that were added in earlier iterations or by
+diff --git a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+index 96bc631..64a81c5 100644
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -177,8 +177,18 @@ splitGlobalAddressRelocFlags(const GCNSubtarget &ST,
+   return {BaseFlags, LoReloc, HiReloc};
+ }
+
++// Repeating or sinking a scalar load can move it past its explicit wait.
++static bool isFlyFixedScalarLoad(const MachineInstr &MI) {
++  return SIInstrInfo::isSMRD(MI) && MI.mayLoad() && MI.getParent() &&
++         MI.getMF() &&
++         MI.getMF()->getFunction().hasFnAttribute(
++             "amdgpu-fly-keep-scalar-loads");
++}
++
+ bool SIInstrInfo::isReMaterializableImpl(
+     const MachineInstr &MI) const {
++  if (isFlyFixedScalarLoad(MI))
++    return false;
+
+   if (canRemat(MI)) {
+     // Normally VALU use of exec would block the rematerialization, but that
+@@ -4797,11 +4807,11 @@ bool SIInstrInfo::isSchedulingBoundary(const MachineInstr &MI,
+
+ // FlyDSL: manual-mode code stays where its author wrote it.
+ bool SIInstrInfo::shouldSink(const MachineInstr &MI) const {
+-  return !AMDGPU::isFlySinkFenced(&MI);
++  return !AMDGPU::isFlySinkFenced(&MI) && !isFlyFixedScalarLoad(MI);
+ }
+
+ bool SIInstrInfo::shouldPostRASink(const MachineInstr &MI) const {
+-  return !AMDGPU::isFlySinkFenced(&MI);
++  return !AMDGPU::isFlySinkFenced(&MI) && !isFlyFixedScalarLoad(MI);
+ }
+
+ bool SIInstrInfo::shouldHoist(const MachineInstr &MI,
+diff --git a/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp b/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp
+index 8cd10f1..03f143c 100644
+--- a/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIRegisterInfo.cpp
+@@ -2215,6 +2215,7 @@ bool SIRegisterInfo::spillSGPR(MachineBasicBlock::iterator MI, int Index,
+                      .addReg(SubReg, getKillRegState(UseKill))
+                      .addImm(Spill.Lane)
+                      .addReg(Spill.VGPR);
++      MIB->setAsmPrinterFlag(AMDGPU::SGPR_SPILL);
+
+       MachineInstr *CFI = nullptr;
+       if (NeedsCFI) {
+@@ -2278,6 +2279,7 @@ bool SIRegisterInfo::spillSGPR(MachineBasicBlock::iterator MI, int Index,
+                 .addReg(SubReg, SubKillState)
+                 .addImm(i % PVD.PerVGPR)
+                 .addReg(SB.TmpVGPR, TmpVGPRFlags);
++        WriteLane->setAsmPrinterFlag(AMDGPU::SGPR_SPILL);
+         TmpVGPRFlags = {};
+
+         if (Indexes) {
+diff --git a/llvm/lib/Transforms/Scalar/Sink.cpp b/llvm/lib/Transforms/Scalar/Sink.cpp
+index b502b01..d8731fa 100644
+--- a/llvm/lib/Transforms/Scalar/Sink.cpp
++++ b/llvm/lib/Transforms/Scalar/Sink.cpp
+@@ -17,6 +17,7 @@
+ #include "llvm/Analysis/LoopInfo.h"
+ #include "llvm/IR/Dominators.h"
+ #include "llvm/InitializePasses.h"
++#include "llvm/Support/AMDGPUAddrSpace.h"
+ #include "llvm/Support/Debug.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include "llvm/Transforms/Scalar.h"
+@@ -41,6 +42,15 @@ static bool isSafeToMove(Instruction *Inst, AliasAnalysis &AA,
+     if (AI->isStaticAlloca())
+       return false;
+
++  // A kernel argument or an address formed from it can cross a manual
++  // scalar wait if sunk into a branch or past a pipelined loop.
++  auto *Load = dyn_cast<LoadInst>(Inst);
++  if (auto *GEP = dyn_cast<GetElementPtrInst>(Inst))
++    Load = dyn_cast<LoadInst>(GEP->getPointerOperand());
++  if (Load && Load->getPointerAddressSpace() == AMDGPUAS::CONSTANT_ADDRESS &&
++      Inst->getFunction()->hasFnAttribute("amdgpu-fly-keep-scalar-loads"))
++    return false;
++
+   if (LoadInst *L = dyn_cast<LoadInst>(Inst)) {
+     MemoryLocation Loc = MemoryLocation::get(L);
+     for (Instruction *S : Stores)
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-access.ll b/llvm/test/CodeGen/AMDGPU/fly-region-access.ll
 new file mode 100644
 index 000000000..c668caeeb
@@ -2541,6 +3546,179 @@ index 000000000..21d653060
 +    S_WAITCNT 0, debug-location !12
 +    S_ENDPGM 0
 +...
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-disable-insert.ll b/llvm/test/CodeGen/AMDGPU/fly-region-disable-insert.ll
+new file mode 100644
+index 0000000..17b0c41
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-disable-insert.ll
+@@ -0,0 +1,96 @@
++; RUN: split-file %s %t
++; Force spills with a small register budget. Check both load-to-spill and
++; reload-to-use dependencies, even if every source load has a written wait.
++; RUN: sed 's/i32 65)/i32 129)/;s/s.waitcnt(i32 49279)/s.wait.kmcnt(i16 0)/;s/s.waitcnt(i32 3952)/s.wait.loadcnt(i16 0)/' %t/spill.ll > %t/split.ll
++; RUN: not llc -mtriple=amdgpu9.42-amd-amdhsa -amdgpu-fly-region-modes < %t/spill.ll 2>&1 | FileCheck %s --check-prefix=RELOAD
++; RUN: not llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes < %t/split.ll 2>&1 | FileCheck %s --check-prefix=RELOAD
++; RUN: sed '/waitcnt(i32 3952)/d' %t/spill.ll | not llc -mtriple=amdgpu9.42-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=SPILL
++; RUN: sed '/wait.loadcnt/d' %t/split.ll | not llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=SPILL
++; RELOAD: region 1 requires s_wait{{.*}}region contains spills or reloads
++; RELOAD: scratch_load
++; SPILL: region 1 requires s_wait{{.*}}region contains spills or reloads
++; SPILL: global_load
++; SPILL: s_wait{{cnt vmcnt|_loadcnt}}
++; SPILL: scratch_store
++
++; The allowed DS wait added in the first iteration is not a preexisting wait.
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes < %t/loop.ll 2>&1 | FileCheck %s --check-prefix=LOOP
++; RUN: sed 's/%g = load /%g = load volatile /' %t/loop.ll | not llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=VOL
++; RUN: sed 's/i32 129)/i32 65)/' %t/loop.ll | not llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=BAD
++; LOOP: region 1 suppressed s_wait_loadcnt
++; LOOP: fly_region_begin
++; LOOP-NOT: s_wait_loadcnt
++; LOOP: s_wait_dscnt
++; LOOP-NOT: s_wait_loadcnt
++; LOOP: fly_region_end
++; VOL: region 1 requires s_wait_loadcnt
++; BAD: s_waitcnt is unsupported on gfx1250
++; BAD-SAME: s_wait_loadcnt
++
++; The author wrote lgkmcnt(0). Report the wait inserted for wait_asyncmark.
++; RUN: not llc -mtriple=amdgpu9.50-amd-amdhsa -amdgpu-fly-region-modes < %t/dma.ll 2>&1 | FileCheck %s --check-prefix=DMA
++; DMA: region 2 requires s_waitcnt vmcnt(0)
++
++;--- spill.ll
++define amdgpu_kernel void @spill(ptr addrspace(1) %a, ptr addrspace(1) %b) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %tid
++  %q = getelementptr i32, ptr addrspace(1) %b, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 65)
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  %v0 = load <16 x i32>, ptr addrspace(1) %p, align 16
++  call void @llvm.amdgcn.s.waitcnt(i32 3952)
++  %p1 = getelementptr <16 x i32>, ptr addrspace(1) %p, i32 1
++  %v1 = load <16 x i32>, ptr addrspace(1) %p1, align 16
++  call void @llvm.amdgcn.s.waitcnt(i32 3952)
++  %r = xor <16 x i32> %v0, %v1
++  store <16 x i32> %r, ptr addrspace(1) %q, align 16
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++attributes #0 = { "amdgpu-num-vgpr"="12" "amdgpu-fly-regions"="manual" }
++
++;--- loop.ll
++@lds = external addrspace(3) global [1024 x i32], align 16
++define amdgpu_kernel void @k(ptr addrspace(1) %a, ptr addrspace(1) %c, i32 %n) #0 {
++entry:
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.s.wait.kmcnt(i16 0)
++  br label %body
++body:
++  %i = phi i32 [0, %entry], [%i1, %body]
++  %off = add i32 %i, %tid
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %off
++  %q = getelementptr i32, ptr addrspace(3) @lds, i32 %off
++  %d = getelementptr i32, ptr addrspace(1) %c, i32 %off
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 129)
++  %g = load i32, ptr addrspace(1) %p, align 4
++  %l = load i32, ptr addrspace(3) %q, align 4
++  %s = add i32 %g, %l
++  store i32 %s, ptr addrspace(1) %d, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %i1 = add i32 %i, 1
++  %cc = icmp slt i32 %i1, %n
++  br i1 %cc, label %body, label %x
++x:
++  ret void
++}
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
++
++;--- dma.ll
++@lds = external addrspace(3) global [1024 x i8], align 16
++define amdgpu_kernel void @k(ptr addrspace(1) %a) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %r = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %o = mul i32 %tid, 16
++  call void @llvm.amdgcn.fly.region.begin(i32 2, i32 65)
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %r, ptr addrspace(3) @lds, i32 16, i32 %o, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.asyncmark()
++  call void @llvm.amdgcn.wait.asyncmark(i16 0)
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.fly.region.end(i32 2)
++  ret void
++}
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-explicit-load-waits.ll b/llvm/test/CodeGen/AMDGPU/fly-region-explicit-load-waits.ll
+new file mode 100644
+index 0000000..3a1eb90
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-explicit-load-waits.ll
+@@ -0,0 +1,65 @@
++; RUN: split-file %s %t
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -amdgpu-fly-region-modes -verify-machineinstrs < %t/gather.ll 2>&1 | FileCheck %s --check-prefix=GATHER --implicit-check-not=suppressed
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes -verify-machineinstrs < %t/bytes.ll 2>&1 | FileCheck %s --check-prefix=BYTES --implicit-check-not=suppressed
++
++; The index extension and byte extraction must not read a pending load.
++; GATHER: global_load_dword
++; GATHER: s_waitcnt vmcnt(0)
++; GATHER: v_ashrrev
++; GATHER: global_load_dword
++; GATHER: s_waitcnt vmcnt(0)
++; GATHER: global_store_dword
++
++; Only the branch uses %c. Wait for its kernarg load before the branch,
++; and for the vector load before extracting bytes from it.
++; BYTES: s_load_b128
++; BYTES: s_wait_kmcnt 0
++; BYTES: global_load_b32
++; BYTES: s_wait_loadcnt 0
++; BYTES: v_lshrrev
++; BYTES: s_cbranch_execz
++; BYTES-NOT: s_load
++; BYTES: global_store_b32
++
++;--- gather.ll
++define amdgpu_kernel void @k(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %tid
++  %d = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 65)
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  %x = load i32, ptr addrspace(1) %p, align 4
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  %q = getelementptr i32, ptr addrspace(1) %a, i32 %x
++  %y = load i32, ptr addrspace(1) %q, align 4
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  store i32 %y, ptr addrspace(1) %d, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
++
++;--- bytes.ll
++define amdgpu_kernel void @k(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %tid
++  %d = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 1153)
++  call void @llvm.amdgcn.s.wait.kmcnt(i16 0)
++  %v = load <4 x i8>, ptr addrspace(1) %p, align 4
++  call void @llvm.amdgcn.s.wait.loadcnt(i16 0)
++  %cc = icmp slt i32 %tid, 5
++  br i1 %cc, label %then, label %end
++then:
++  %e0 = extractelement <4 x i8> %v, i32 1
++  %e1 = extractelement <4 x i8> %v, i32 2
++  %x0 = sext i8 %e0 to i32
++  %x1 = sext i8 %e1 to i32
++  %r = add i32 %x0, %x1
++  store i32 %r, ptr addrspace(1) %d, align 4
++  br label %end
++end:
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll b/llvm/test/CodeGen/AMDGPU/fly-region-load-order.ll
 new file mode 100644
 index 000000000..2f641d06f
@@ -2666,6 +3844,70 @@ index 000000000..b590d7d05
 +  ret void
 +}
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-no-auto-insert.ll b/llvm/test/CodeGen/AMDGPU/fly-region-no-auto-insert.ll
+new file mode 100644
+index 0000000..f5a32c4
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-no-auto-insert.ll
+@@ -0,0 +1,58 @@
++; The same kernel with and without automatic insertion. Explicit waits and
++; nops survive. Suppress the optional delay, warn on suppressed data waits.
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes < %s | FileCheck %s --check-prefix=STRICT
++; RUN: sed 's/begin(i32 1, i32 3)/begin(i32 1, i32 1)/' %s | llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes | FileCheck %s --check-prefix=NORMAL
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes -amdgpu-expert-scheduling-mode < %s 2>&1 | FileCheck %s --check-prefix=WARN
++; Bit 2 disables s_nop, bit 3 disables s_delay_alu, bit 5 disables s_wait_alu.
++; RUN: sed 's/begin(i32 1, i32 3)/begin(i32 1, i32 5)/' %s | llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes | FileCheck %s --check-prefix=NOPONLY
++; RUN: sed 's/begin(i32 1, i32 3)/begin(i32 1, i32 9)/' %s | llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes | FileCheck %s --check-prefix=DELAYONLY
++; RUN: sed 's/begin(i32 1, i32 3)/begin(i32 1, i32 33)/' %s | llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes -amdgpu-expert-scheduling-mode 2>&1 | FileCheck %s --check-prefix=WARN
++;
++; RUN: sed -e '/call void @llvm.amdgcn.s.wait.loadcnt/d' -e 's/= load </= load volatile </' %s | not llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=ORDERED
++; ORDERED: disable_insert: region 1 requires s_wait_loadcnt
++; STRICT: fly_region_begin id(1) flags(3)
++; STRICT: s_wait_loadcnt 0x0
++; STRICT: s_nop 2
++; STRICT-NOT: s_delay_alu
++; STRICT: fly_region_end id(1)
++; NORMAL: fly_region_begin id(1) flags(1)
++; NORMAL: s_delay_alu
++; NORMAL: fly_region_end id(1)
++; NOPONLY: fly_region_begin id(1) flags(5)
++; NOPONLY: s_nop 2
++; NOPONLY: s_delay_alu
++; NOPONLY: fly_region_end id(1)
++; DELAYONLY: fly_region_begin id(1) flags(9)
++; DELAYONLY-NOT: s_delay_alu
++; DELAYONLY: fly_region_end id(1)
++; WARN: warning: {{.*}}disable_insert: region 1 suppressed s_wait_alu
++; WARN: fly_region_begin id(1)
++; WARN-NOT: s_wait_alu
++; WARN: s_wait_loadcnt 0x0
++; WARN-NOT: s_wait_alu
++; WARN: fly_region_end id(1)
++
++define amdgpu_kernel void @pad(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %pa = getelementptr <4 x float>, ptr addrspace(1) %a, i32 %tid
++  %pa1 = getelementptr <4 x float>, ptr addrspace(1) %pa, i32 64
++  %pa2 = getelementptr <4 x float>, ptr addrspace(1) %pa, i32 128
++  call void @llvm.amdgcn.s.wait.kmcnt(i16 0)
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 3)
++  %l0 = load <4 x float>, ptr addrspace(1) %pa
++  %l1 = load <4 x float>, ptr addrspace(1) %pa1
++  %l2 = load <4 x float>, ptr addrspace(1) %pa2
++  call void @llvm.amdgcn.s.wait.loadcnt(i16 0)
++  call void @llvm.amdgcn.s.nop(i16 2)
++  %s0 = fadd <4 x float> %l0, %l1
++  %s1 = fmul <4 x float> %s0, %l2
++  %s2 = fadd <4 x float> %s1, %l0
++  %hi = call <4 x float> @llvm.amdgcn.sched.vgpr.v4f32(<4 x float> %s2, i32 300, i32 1)
++  %s3 = fmul <4 x float> %hi, %s0
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %gc = getelementptr <4 x float>, ptr addrspace(1) %c, i32 %tid
++  store <4 x float> %s3, ptr addrspace(1) %gc
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="256,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-padding-gfx1250.ll b/llvm/test/CodeGen/AMDGPU/fly-region-padding-gfx1250.ll
 new file mode 100644
 index 000000000..a06d6dedf
@@ -2721,6 +3963,58 @@ index 000000000..a06d6dedf
 +}
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="256,256" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-scalar-waits.ll b/llvm/test/CodeGen/AMDGPU/fly-region-scalar-waits.ll
+new file mode 100644
+index 0000000..2087718
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-scalar-waits.ll
+@@ -0,0 +1,46 @@
++; Force an SGPR spill between a load and its written wait. The diagnostic
++; must name the missing LGKM wait, not the author's full wait.
++; RUN: not llc -mtriple=amdgpu9.42-amd-amdhsa -amdgpu-fly-region-modes < %s 2>&1 | FileCheck %s --check-prefix=LANE
++; RUN: sed 's/i32 65)/i32 1025)/;s/s.waitcnt(i32 0)/s.wait.kmcnt(i16 0)/g' %s > %t.ll
++; RUN: not llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes < %t.ll 2>&1 | FileCheck %s --check-prefix=KM
++; LANE: region 1 requires s_waitcnt lgkmcnt(0)
++; LANE-SAME: spills or reloads
++; LANE: s_load_dwordx16
++; LANE-NEXT: s_waitcnt lgkmcnt(0)
++; LANE-NEXT: v_writelane_b32
++; KM: region 1 requires s_wait_kmcnt
++; KM: s_load_b512
++; KM-NEXT: s_wait_kmcnt
++; KM-NEXT: v_writelane_b32
++
++; The emergency slot used to restore a scavenged VGPR also needs a wait.
++; RUN: not llc -mtriple=amdgpu9.42-amd-amdhsa -amdgpu-fly-region-modes -amdgpu-spill-sgpr-to-vgpr=0 < %s 2>&1 | FileCheck %s --check-prefix=STACK
++; STACK-NOT: suppressed s_waitcnt vmcnt
++; STACK: fly_region_begin
++; STACK: scratch_load_dword
++; STACK-NEXT: s_waitcnt vmcnt(0){{$}}
++
++; Only disabling scalar completion waits should block SMRD rematerialization.
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -amdgpu-fly-region-modes -stop-before=greedy < %s | FileCheck %s --check-prefix=GUARD
++; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes -stop-before=greedy < %t.ll | FileCheck %s --check-prefix=GUARD
++; RUN: sed 's/i32 1025)/i32 5)/' %t.ll | llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-fly-region-modes -stop-before=greedy | FileCheck %s --check-prefix=NOP
++; GUARD: "amdgpu-fly-keep-scalar-loads"
++; NOP: "amdgpu-fly-disable-insert"
++; NOP-NOT: "amdgpu-fly-keep-scalar-loads"
++
++define amdgpu_kernel void @scalar(ptr addrspace(4) %a, ptr addrspace(1) %out) #0 {
++  %id = call i32 @llvm.amdgcn.workitem.id.x()
++  %d = getelementptr i32, ptr addrspace(1) %out, i32 %id
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 65)
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  %v0 = load <16 x i32>, ptr addrspace(4) %a, align 16
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  %p1 = getelementptr <16 x i32>, ptr addrspace(4) %a, i32 1
++  %v1 = load <16 x i32>, ptr addrspace(4) %p1, align 16
++  call void @llvm.amdgcn.s.waitcnt(i32 0)
++  %r = xor <16 x i32> %v0, %v1
++  store <16 x i32> %r, ptr addrspace(1) %d, align 16
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  ret void
++}
++attributes #0 = { "amdgpu-num-sgpr"="40" "amdgpu-fly-regions"="manual" }
 diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll b/llvm/test/CodeGen/AMDGPU/fly-region-spans-loop.ll
 new file mode 100644
 index 000000000..b9eff652d
@@ -2951,11 +4245,122 @@ index 000000000..c18474188
 +}
 +
 +attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-fly-regions"="manual" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-region-wait-origin.ll b/llvm/test/CodeGen/AMDGPU/fly-region-wait-origin.ll
+new file mode 100644
+index 0000000..79f0d5b
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-region-wait-origin.ll
+@@ -0,0 +1,105 @@
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -amdgpu-fly-region-modes < %s | FileCheck %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -amdgpu-fly-region-modes -o /dev/null < %s 2>&1 | FileCheck %s --check-prefix=DIAG
++; RUN: sed 's/begin(i32 2, i32 1)/begin(i32 2, i32 65)/' %s | not llc -mtriple=amdgpu9.50-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=BATCH
++; RUN: sed 's/add i32 %ordinary/add i32 %atomic/' %s | not llc -mtriple=amdgpu9.50-amd-amdhsa -amdgpu-fly-region-modes 2>&1 | FileCheck %s --check-prefix=ATOMIC
++
++; Sharing vmcnt with an atomic must not make an unrelated load strict.
++; DIAG: disable_insert: region 1 suppressed s_waitcnt vmcnt
++; DIAG: disable_insert: region 4 suppressed s_waitcnt vmcnt
++; CHECK: fly_region_begin id(1)
++; CHECK: global_load_dword
++; CHECK: global_load_dword
++; CHECK-NOT: s_waitcnt vmcnt
++; CHECK: v_add_u32
++; CHECK: fly_region_end id(1)
++; CHECK: s_waitcnt vmcnt
++; CHECK: global_store_dword
++; ATOMIC: disable_insert: region 1 requires s_waitcnt vmcnt
++define amdgpu_kernel void @mixed(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  call void @llvm.amdgcn.fly.region.begin(i32 1, i32 65)
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %tid
++  %q = getelementptr i32, ptr addrspace(1) %p, i32 64
++  %ordinary = load i32, ptr addrspace(1) %p, align 4
++  %atomic = load atomic i32, ptr addrspace(1) %q monotonic, align 4
++  %sum = add i32 %ordinary, 1
++  %dst = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %sum, ptr addrspace(1) %dst, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 1)
++  %next = getelementptr i32, ptr addrspace(1) %dst, i32 64
++  store i32 %atomic, ptr addrspace(1) %next, align 4
++  ret void
++}
++
++; Attribute wait_asyncmark to its producer region before the adjacent barrier.
++; CHECK: fly_region_begin id(2)
++; CHECK: s_waitcnt vmcnt(0)
++; CHECK: fly_region_end id(2)
++; CHECK: fly_region_begin id(3)
++; CHECK-NOT: s_waitcnt vmcnt
++; CHECK: s_barrier
++; BATCH: disable_insert: region 2 requires s_waitcnt vmcnt
++@lds = external addrspace(3) global [1024 x i8], align 16
++define amdgpu_kernel void @batch(ptr addrspace(1) %a) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %r = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i64(ptr addrspace(1) %a, i16 0, i64 4294967295, i32 159744)
++  %offset = mul i32 %tid, 16
++  call void @llvm.amdgcn.fly.region.begin(i32 2, i32 1)
++  call void @llvm.amdgcn.raw.ptr.buffer.load.async.lds(ptr addrspace(8) %r, ptr addrspace(3) @lds, i32 16, i32 %offset, i32 0, i32 0, i32 0)
++  call void @llvm.amdgcn.asyncmark()
++  call void @llvm.amdgcn.wait.asyncmark(i16 0)
++  call void @llvm.amdgcn.fly.region.end(i32 2)
++  call void @llvm.amdgcn.fly.region.begin(i32 3, i32 65)
++  call void @llvm.amdgcn.s.barrier()
++  call void @llvm.amdgcn.fly.region.end(i32 3)
++  ret void
++}
++
++; vmcnt(1) retires the older atomic. Only the ordinary load needs a wait.
++; CHECK: fly_region_begin id(4)
++; CHECK: s_waitcnt vmcnt(1)
++; CHECK-NOT: s_waitcnt vmcnt
++; CHECK: v_add_u32
++; CHECK: fly_region_end id(4)
++define amdgpu_kernel void @partial(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %tid
++  %q = getelementptr i32, ptr addrspace(1) %p, i32 64
++  call void @llvm.amdgcn.fly.region.begin(i32 4, i32 65)
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  %first = load atomic i32, ptr addrspace(1) %p monotonic, align 4
++  %second = load i32, ptr addrspace(1) %q, align 4
++  call void @llvm.amdgcn.s.waitcnt(i32 3953)
++  %sum = add i32 %first, %second
++  %dst = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %sum, ptr addrspace(1) %dst, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 4)
++  ret void
++}
++
++; Restricting padding in a later region must not split a prior combined wait.
++; CHECK: global_load_dword
++; CHECK: s_waitcnt vmcnt(0) lgkmcnt(0)
++; CHECK: fly_region_begin id(5)
++; CHECK-NOT: s_waitcnt
++; CHECK: v_add_u32
++; CHECK: fly_region_begin id(6)
++; CHECK: s_nop 2
++define amdgpu_kernel void @isolated(ptr addrspace(1) %a, ptr addrspace(1) %c) #0 {
++  %tid = call i32 @llvm.amdgcn.workitem.id.x()
++  %p = getelementptr i32, ptr addrspace(1) %a, i32 %tid
++  %x = load i32, ptr addrspace(1) %p, align 4
++  call void @llvm.amdgcn.s.waitcnt(i32 49279)
++  call void @llvm.amdgcn.fly.region.begin(i32 5, i32 1)
++  %sum = add i32 %x, 1
++  %dst = getelementptr i32, ptr addrspace(1) %c, i32 %tid
++  store i32 %sum, ptr addrspace(1) %dst, align 4
++  call void @llvm.amdgcn.fly.region.end(i32 5)
++  call void @llvm.amdgcn.fly.region.begin(i32 6, i32 5)
++  call void @llvm.amdgcn.s.nop(i16 2)
++  call void @llvm.amdgcn.fly.region.end(i32 6)
++  ret void
++}
++
++attributes #0 = { "amdgpu-flat-work-group-size"="64,64" "amdgpu-fly-regions"="manual" "uniform-work-group-size" }
 diff --git a/mlir/lib/Target/LLVM/ROCDL/Target.cpp b/mlir/lib/Target/LLVM/ROCDL/Target.cpp
-index 9d9cb90..5c66718 100644
+index 9d9cb90..c64163d 100644
 --- a/mlir/lib/Target/LLVM/ROCDL/Target.cpp
 +++ b/mlir/lib/Target/LLVM/ROCDL/Target.cpp
-@@ -19,7 +19,10 @@
+@@ -19,8 +19,12 @@
  #include "mlir/Target/LLVM/ROCDL/Utils.h"
  #include "mlir/Target/LLVMIR/Export.h"
 
@@ -2964,9 +4369,23 @@ index 9d9cb90..5c66718 100644
 +#include "llvm/Target/TargetMachine.h"
 +#include "llvm/Target/AMDGPU/FlyRegion.h"
  #include "llvm/IR/Constants.h"
++#include "llvm/IR/DiagnosticHandler.h"
  #include "llvm/MC/MCAsmBackend.h"
  #include "llvm/MC/MCAsmInfo.h"
-@@ -450,6 +453,23 @@ FailureOr<SmallVector<char, 0>> SerializeGPUModuleBase::moduleToObjectImpl(
+ #include "llvm/MC/MCCodeEmitter.h"
+@@ -423,6 +427,11 @@ FailureOr<SmallVector<char, 0>> SerializeGPUModuleBase::moduleToObjectImpl(
+   FailureOr<SmallString<0>> serializedISA =
+       translateModuleToISA(llvmModule, **targetMachine,
+                            [&]() { return getOperation().emitError(); });
++  // LLVM diagnostics are forwarded to MLIR, but the legacy codegen pass
++  // manager can still return assembly. Never assemble or cache it on error.
++  if (const auto *Handler = llvmModule.getContext().getDiagHandlerPtr();
++      Handler && Handler->HasErrors)
++    return failure();
+   if (failed(serializedISA))
+     return getOperation().emitError() << "failed translating the module to ISA";
+
+@@ -450,6 +459,23 @@ FailureOr<SmallVector<char, 0>> SerializeGPUModuleBase::moduleToObjectImpl(
  namespace {
  class AMDGPUSerializer : public SerializeGPUModuleBase {
  public:
@@ -2990,7 +4409,7 @@ index 9d9cb90..5c66718 100644
    AMDGPUSerializer(Operation &module, ROCDLTargetAttr target,
                     const gpu::TargetOptions &targetOptions);
 
-@@ -459,6 +479,7 @@ public:
+@@ -459,6 +485,7 @@ public:
  private:
    // Target options.
    gpu::TargetOptions targetOptions;
@@ -2998,7 +4417,7 @@ index 9d9cb90..5c66718 100644
  };
  } // namespace
 
-@@ -488,6 +509,10 @@ ROCDLTargetAttrImpl::serializeToObject(
+@@ -488,6 +515,10 @@ ROCDLTargetAttrImpl::serializeToObject(
    AMDGPUSerializer serializer(*module, cast<ROCDLTargetAttr>(attribute),
                                options);
    serializer.init();
