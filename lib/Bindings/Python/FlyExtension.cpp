@@ -1245,6 +1245,13 @@ NB_MODULE(_mlirDialectsFly, m) {
           throw std::runtime_error("Unknown LLVM option: " + name);
         if (rc == 2)
           throw std::runtime_error("LLVM option '" + name + "' is not a string option");
+        if (rc == 3)
+          throw std::runtime_error("Failed to save previous value for LLVM option '" + name + "'");
+        if (rc != 0) {
+          flydslFreeLLVMOptionStr(oldValue);
+          throw std::runtime_error("Failed to set LLVM option '" + name +
+                                   "' (rc=" + std::to_string(rc) + ")");
+        }
         std::string result(oldValue ? oldValue : "");
         flydslFreeLLVMOptionStr(oldValue);
         return result;

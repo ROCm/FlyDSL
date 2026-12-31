@@ -272,9 +272,10 @@ concluding anything about the hardware:
 2. **Flag does not exist** — differs between LLVM trees, so check against the
    one that will compile. Check: `llvm_knob_check.py`.
 3. **Dead lane** — anything routed through `gpu-module-to-binary opts=` on AMD.
-4. **Type confusion** — `llvm_options` dispatches on the Python type;
-   `boolOrDefault` options mis-route. External mode does not skip this — both
-   modes run the in-process setter first.
+4. **Type mismatch** — `llvm_options` dispatches on the Python type and raises
+   `RuntimeError` for a `cl::opt` of another type (enum, `boolOrDefault`, custom
+   parser). External mode does not skip this — both modes run the in-process
+   setter first.
 5. **Verify-then-vanish** — the op selects on one arch and is *silently dropped*
    on another (e.g. `rocdl.global_prefetch` without the gfx1250 ISel pattern; <!-- api-check: ignore -->
    this is why `BufferCopyLDS64b` was deprecated). Check: the mnemonic in

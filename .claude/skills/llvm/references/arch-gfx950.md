@@ -73,8 +73,8 @@ reverting to the default `1024` — with **no diagnostic**.
 
 ## 4. gfx950-relevant `-mllvm` flags
 
-All are cl::opts usable through `llvm_options`. Check existence first with
-`llvm_knob_check.py`.
+All are cl::opts. `llvm_options` can set them except `-amdgpu-mfma-padding-ratio`,
+which has a custom parser. Check existence first with `llvm_knob_check.py`.
 
 | Flag | Default | Use |
 |---|---|---|
