@@ -7,11 +7,14 @@ Only the A-operand loader is conv-specific: it computes im2col addresses into th
 swizzled half-block LDS layout ``S2RLoader`` reads. B (weight) is a plain KTRSC
 ``(k, crs)`` matrix, so ``G2SLoader`` is reused verbatim.
 
-x: (N, C, D, H, W) fp8 E4M3FN, weight: (K, C, T, R, S) fp8. Returns
-(N, K, Do, Ho, Wo) bf16. No scales, no split-K. Requires ``c % 16 == 0``;
-N-partial, K-partial and tiny-K shapes are handled via OOB/masked zeros.
+x: (N, C, D, H, W) or (N, D, H, W, C) fp8 E4M3FN, weight: (K, C, T, R, S) fp8.
+Returns (N, K, Do, Ho, Wo) or (N, Do, Ho, Wo, K) bf16. Layouts NCDHW/NDHWC
+(NCHW/NHWC for 2D, NCW/NWC for 1D) are independent; unbatched inputs are accepted.
+No scales, no split-K. Input channels are padded to a multiple of 16; N-partial,
+K-partial and tiny-K shapes are handled via OOB/masked zeros.
 """
 
+import contextlib
 import functools
 import os
 import weakref
@@ -24,6 +27,7 @@ from flydsl._mlir.dialects import llvm
 from flydsl.expr import const_expr, range_constexpr
 from flydsl.expr.rocdl.universal import make_buffer_ptr
 from flydsl.expr.typing import Vector as Vec
+from kernels.common.tensor_shim import _run_compiled
 from kernels.gemm.fp8_gemm_8wave import TiledMmaDriver
 from kernels.gemm.fp8_gemm_utils import (
     G2SLoader,
@@ -35,11 +39,33 @@ from kernels.gemm.fp8_gemm_utils import (
 )
 
 
-def _normalize_3(v):
+def _as_tuple(v, rank, name):
     if isinstance(v, int):
-        return (v, v, v)
-    assert len(v) == 3, f"expected int or length-3 tuple, got {v!r}"
-    return tuple(v)
+        return (v,) * rank
+    t = tuple(v)
+    if len(t) == 1:
+        return t * rank
+    if len(t) != rank:
+        raise ValueError(f"{name} must be an int or a sequence of 1 or {rank} ints, got {v!r}")
+    return t
+
+
+def _normalize_3(v, name="value"):
+    return _as_tuple(v, 3, name)
+
+
+LAYOUTS = {
+    3: ("NCDHW", "NDHWC"),
+    2: ("NCHW", "NHWC"),
+    1: ("NCW", "NWC"),
+}
+
+
+def _check_layouts(rank, input_layout, output_layout):
+    names = LAYOUTS[rank]
+    for what, v in (("input_layout", input_layout), ("output_layout", output_layout)):
+        if v not in names:
+            raise ValueError(f"{what} must be one of {names}, got {v!r}")
 
 
 def _global_ptr_from_addr(addr_i64, elem_ty, ref_tensor, *, alignment=None):
@@ -74,8 +100,11 @@ def _pad_channels(c):
     return (c + C_ALIGN - 1) // C_ALIGN * C_ALIGN
 
 
-def _pad_c_dim(t, c, cp):
-    return t if cp == c else torch.nn.functional.pad(t, (0, 0, 0, 0, 0, 0, 0, cp - c))
+def _pad_c_dim(t, c, cp, *, channels_last=False):
+    if cp == c:
+        return t
+    pad = (0, cp - c) if channels_last else (0, 0, 0, 0, 0, 0, 0, cp - c)
+    return torch.nn.functional.pad(t, pad)
 
 
 def _prep_weight_fp8(weight: torch.Tensor) -> torch.Tensor:
@@ -219,18 +248,27 @@ def compile_transpose_ncdhw_ndhwc_fp8(n, c, s):
     return launch
 
 
-def _transpose_activation_fp8(x_fp8):
+def _dispatch_fp8(exe, *args):
+    """Run a @flyc.jit launcher via its cached CompiledFunction (skipping re-tracing)."""
+    if not hasattr(exe, "_compile_or_execute"):
+        return exe(*args)
+    _run_compiled(exe, *args)
+
+
+def _transpose_activation_fp8(x_fp8, stream=None):
     """Fast tiled NCDHW->NDHWC fp8 transpose; falls back to torch for odd shapes."""
+    launch_stream = (torch.cuda.current_stream(x_fp8.device) if x_fp8.is_cuda else None) if stream is None else stream
     n, c, d, h, w = x_fp8.shape
     s = d * h * w
-    if not (x_fp8.is_contiguous() and c % TR_VEC == 0 and s % 4 == 0):
-        return x_fp8.permute(0, 2, 3, 4, 1).contiguous().view(torch.int8).view(-1)
+    if not (x_fp8.is_cuda and x_fp8.is_contiguous() and c % TR_VEC == 0 and s % 4 == 0):
+        return x_fp8.permute(0, 2, 3, 4, 1).contiguous().view(torch.int8).reshape(-1)
     out = torch.empty((n * s * c,), device=x_fp8.device, dtype=torch.int8)
     exe = compile_transpose_ncdhw_ndhwc_fp8(n, c, s)
-    exe(
+    _dispatch_fp8(
+        exe,
         flyc.from_torch_tensor(out),
-        flyc.from_torch_tensor(x_fp8.view(torch.int8).view(-1)),
-        torch.cuda.current_stream(),
+        flyc.from_torch_tensor(x_fp8.view(torch.int8).reshape(-1)),
+        launch_stream,
     )
     return out
 
@@ -239,8 +277,28 @@ FP8_BYTES = 1
 
 
 @functools.lru_cache(maxsize=256)
-def compile_conv3d_implicit_fp8(n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt, ph, pw, has_bias=False, wgm=1):
+def compile_conv3d_implicit_fp8(
+    n,
+    c,
+    d,
+    h,
+    width,
+    k,
+    kt,
+    kh,
+    kw,
+    st,
+    sh,
+    sw,
+    pt,
+    ph,
+    pw,
+    has_bias=False,
+    wgm=1,
+    out_ndhwc=False,
+):
     WGM = max(1, int(wgm))
+    out_ndhwc = bool(out_ndhwc)
     do = (d + 2 * pt - kt) // st + 1
     ho = (h + 2 * ph - kh) // sh + 1
     wo = (width + 2 * pw - kw) // sw + 1
@@ -259,10 +317,11 @@ def compile_conv3d_implicit_fp8(n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt
 
     BIG_IN = (n * c * d * h * width) > 0x7FFFFFFF
     BIG_OUT = (n * k * do * ho * wo * 2) > 0x7FFFFFFF
-    # When n == 1 the 4 accumulator rows a lane owns are contiguous in the output,
-    # so one 4xbf16 store replaces four 16-bit stores. dhw % 4 == 0 keeps the
-    # wave's row range 4-row-group aligned.
-    _vec_store = (n == 1) and (dhw % 4 == 0) and (not BIG_OUT)
+    # In NCDHW with n == 1, the 4 accumulator rows a lane owns are contiguous in
+    # memory, so one 4xbf16 store replaces four 16-bit stores. dhw % 4 == 0 keeps
+    # the wave's row range 4-row-group aligned. NDHWC is (npq, k) row-major, so
+    # adjacent lanes coalesce along k via BufferCopy16b instead.
+    _vec_store = (not out_ndhwc) and (n == 1) and (dhw % 4 == 0) and (not BIG_OUT)
     temporal_only_fast = (
         kh == 1
         and kw == 1
@@ -309,15 +368,16 @@ def compile_conv3d_implicit_fp8(n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt
         # A value < 0x80000000 would be in-bounds there and read live data as padding.
         OOB_SENTINEL_ELEM = 0xF0000000
 
-        y_div = fx.logical_divide(
-            fx.rocdl.make_buffer_tensor(y, max_size=False, num_records_bytes=npq * k * 2),
-            fx.make_layout(1, 1),
-        )
-        y_atom_1 = fx.make_copy_atom(fx.rocdl.BufferCopy16b(), fx.BFloat16)
-        y_reg_1 = fx.make_rmem_tensor(1, fx.BFloat16)
-        if const_expr(_vec_store):
-            y_atom_4 = fx.make_copy_atom(fx.rocdl.BufferCopy64b(), fx.BFloat16)
-            y_reg_4 = fx.make_rmem_tensor(4, fx.BFloat16)
+        if const_expr(not BIG_OUT):
+            y_div = fx.logical_divide(
+                fx.rocdl.make_buffer_tensor(y, max_size=False, num_records_bytes=npq * k * 2),
+                fx.make_layout(1, 1),
+            )
+            y_atom_1 = fx.make_copy_atom(fx.rocdl.BufferCopy16b(), fx.BFloat16)
+            y_reg_1 = fx.make_rmem_tensor(1, fx.BFloat16)
+            if const_expr(_vec_store):
+                y_atom_4 = fx.make_copy_atom(fx.rocdl.BufferCopy64b(), fx.BFloat16)
+                y_reg_4 = fx.make_rmem_tensor(4, fx.BFloat16)
         if const_expr(has_bias):
             bias_div = fx.logical_divide(
                 fx.rocdl.make_buffer_tensor(bias, max_size=False, num_records_bytes=k * 4),
@@ -626,19 +686,30 @@ def compile_conv3d_implicit_fp8(n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt
             fx.generic_store(ptr, value)
 
         def store_cfrag(c_frag, base_row, base_col):
+            cols = []
+            col_valids = []
+            bias_vals = []
+            for tj in range_constexpr(N_TILES_B):
+                col = base_col + fx.Int64(tj * 16) + fx.Int64(lane_id % 16)
+                col_valid = col < fx.Int64(k)
+                cols.append(col)
+                col_valids.append(col_valid)
+                if const_expr(has_bias):
+                    col_i = fx.Int32(col_valid.select(col, fx.Int64(0)))
+                    fx.copy(bias_atom, fx.slice(bias_div, (None, col_i)), bias_reg)
+                    bias_vals.append(fx.memref_load_vec(bias_reg)[0])
+
             for ti in range_constexpr(N_TILES_A):
+                row_base = base_row + fx.Int64(ti * 16) + fx.Int64((lane_id // 16) * 4)
                 for tj in range_constexpr(N_TILES_B):
-                    col = base_col + fx.Int64(tj * 16) + lane_id % 16
-                    col_valid = col < fx.Int64(k)
+                    col = cols[tj]
+                    col_valid = col_valids[tj]
                     if const_expr(has_bias):
-                        col_i = fx.Int32(col_valid.select(col, fx.Int64(0)))
-                        fx.copy(bias_atom, fx.slice(bias_div, (None, col_i)), bias_reg)
-                        bias_val = fx.memref_load_vec(bias_reg)[0]
+                        bias_val = bias_vals[tj]
                     vec_f32 = Vec(c_frag[mfma.idx(ti, tj)])
-                    row_base = base_row + fx.Int64(ti * 16) + (lane_id // 16) * 4
 
                     if const_expr(_vec_store):
-                        off0 = col * dhw + row_base
+                        off0 = col * fx.Int64(dhw) + row_base
                         row_ok = col_valid & (row_base + fx.Int64(3) < fx.Int64(npq))
                         if row_ok:
                             vals = []
@@ -656,26 +727,28 @@ def compile_conv3d_implicit_fp8(n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt
                         if const_expr(has_bias):
                             out = out + bias_val
                         valid = col_valid & (row < fx.Int64(npq))
-                        if const_expr(n == 1):
-                            off_ncdhw = col * dhw + row
+                        if const_expr(out_ndhwc):
+                            off_out = row * fx.Int64(k) + col
+                        elif const_expr(n == 1):
+                            off_out = col * fx.Int64(dhw) + row
                         else:
-                            n_idx = row // dhw
-                            sp = row % dhw
-                            off_ncdhw = n_idx * (k * dhw) + col * dhw + sp
+                            n_idx = row // fx.Int64(dhw)
+                            sp = row % fx.Int64(dhw)
+                            off_out = n_idx * fx.Int64(k * dhw) + col * fx.Int64(dhw) + sp
                         if const_expr(BIG_OUT):
                             if valid:
-                                _big_store(off_ncdhw, out.to(fx.BFloat16))
+                                _big_store(off_out, out.to(fx.BFloat16))
                         else:
                             # Route masked-off lanes one element past the end; the
                             # descriptor's num_records bound drops them in hardware.
-                            off_i = fx.Int32(valid.select(off_ncdhw, fx.Int64(npq * k)))
+                            off_i = fx.Int32(valid.select(off_out, fx.Int64(npq * k)))
                             fx.memref_store_vec(fx.full(1, out.to(fx.BFloat16), fx.BFloat16), y_reg_1)
                             fx.copy(y_atom_1, y_reg_1, fx.slice(y_div, (None, off_i)))
 
         wave_m_offset = wave_m * (N_TILES_A * 16)
         wave_n_offset = wave_n * (N_TILES_B * 16)
-        base_row = m_offset + fx.Int64(wave_m_offset)
-        base_col = block_n * BLOCK_N + fx.Int64(wave_n_offset)
+        base_row = fx.Int64(m_offset) + fx.Int64(wave_m_offset)
+        base_col = fx.Int64(block_n) * fx.Int64(BLOCK_N) + fx.Int64(wave_n_offset)
 
         store_cfrag(c00_frag, base_row, base_col)
         store_cfrag(c01_frag, base_row, base_col + fx.Int64(LDS_BLOCK_N))
@@ -702,113 +775,214 @@ def _autotune_enabled():
     return os.environ.get("FLYDSL_CONV3D_AUTOTUNE", "0").lower() in ("1", "true", "yes")
 
 
-def _conv3d_impl_fp8(x, weight, bias=None, stride=1, padding=0, stream=None, wgm=None, autotune=None):
+def _conv3d_impl_fp8(
+    x,
+    weight,
+    bias=None,
+    stride=1,
+    padding=0,
+    stream=None,
+    wgm=None,
+    autotune=None,
+    input_layout="NCDHW",
+    output_layout="NCDHW",
+):
     """FP8 (E4M3FN) 3D implicit-GEMM conv (fp8_gemm 8-wave pipeline).
 
-    The only tunable is WGM (L2-swizzle grouping): wgm=<int> forces it; autotune=True
-    (or FLYDSL_CONV3D_AUTOTUNE=1) sweeps WGM_VALUES and caches the winner per shape."""
-    n, c, d, h, width = x.shape
+    Layouts NCDHW/NDHWC are independent. The only tunable is WGM (L2-swizzle
+    grouping): wgm=<int> forces it; autotune=True (or FLYDSL_CONV3D_AUTOTUNE=1)
+    sweeps WGM_VALUES and caches the winner per shape.
+    """
+    _check_layouts(3, input_layout, output_layout)
+    in_ndhwc = input_layout == "NDHWC"
+    out_ndhwc = output_layout == "NDHWC"
+    if in_ndhwc:
+        n, d, h, width, c = x.shape
+    else:
+        n, c, d, h, width = x.shape
     k, wc, kt, kh, kw = weight.shape
-    assert c == wc, f"in-channel mismatch: x has {c}, weight has {wc}"
-    assert (
-        x.dtype == torch.float8_e4m3fn and weight.dtype == torch.float8_e4m3fn
-    ), f"expected FP8 E4M3FN x/weight, got x={x.dtype}, weight={weight.dtype}"
-    st, sh, sw = _normalize_3(stride)
-    pt, ph, pw = _normalize_3(padding)
+    if c != wc:
+        raise ValueError(f"in-channel mismatch: x has {c}, weight has {wc}")
+    if c < 1 or k < 1:
+        raise ValueError(f"channels must be >= 1, got C={c}, K={k}")
+    if x.dtype != torch.float8_e4m3fn or weight.dtype != torch.float8_e4m3fn:
+        raise ValueError(f"expected FP8 E4M3FN x/weight, got x={x.dtype}, weight={weight.dtype}")
+    st, sh, sw = _normalize_3(stride, "stride")
+    pt, ph, pw = _normalize_3(padding, "padding")
+    if min(st, sh, sw) < 1:
+        raise ValueError(f"stride must be >= 1, got {(st, sh, sw)}")
+    if min(pt, ph, pw) < 0:
+        raise ValueError(f"negative padding is not supported, got {(pt, ph, pw)}")
 
     do = (d + 2 * pt - kt) // st + 1
     ho = (h + 2 * ph - kh) // sh + 1
     wo = (width + 2 * pw - kw) // sw + 1
-
-    # Zero-pad C to the gather's vector width; padded channels see zero weights.
-    cp = _pad_channels(c)
-    x = _pad_c_dim(x, c, cp)
-    c = cp
-
-    launch_stream = torch.cuda.current_stream() if stream is None else stream
-    x_arg = _transpose_activation_fp8(x)
-    w_arg = _prep_weight_fp8(weight)
-
-    # The k-loop runs over crs_pad, so zero-pad the weight's crs dimension to match.
-    crs = c * kt * kh * kw
-    crs_pad = max(2 * 128, ((crs + 128 - 1) // 128) * 128)
-    if crs_pad != crs:
-        w_mat = w_arg.view(k, crs)
-        w_padded = torch.zeros((k, crs_pad), device=w_mat.device, dtype=w_mat.dtype)
-        w_padded[:, :crs] = w_mat
-        w_arg = w_padded.view(-1)
+    if min(do, ho, wo) < 1:
+        raise ValueError(f"filter is larger than the padded input: output ({do}, {ho}, {wo})")
 
     has_bias = bias is not None
-    bias_arg = (
-        bias.to(device=x.device, dtype=torch.float32).contiguous().view(-1)
-        if has_bias
-        else torch.empty(1, device=x.device, dtype=torch.float32)
+    if has_bias and (bias.dim() != 1 or bias.numel() != k):
+        raise ValueError(f"bias must be a 1-D tensor with {k} elements, got shape {tuple(bias.shape)}")
+
+    out_shape = (n, do, ho, wo, k) if out_ndhwc else (n, k, do, ho, wo)
+    if n == 0:
+        return torch.empty(out_shape, device=x.device, dtype=torch.bfloat16)
+
+    launch_stream = (torch.cuda.current_stream(x.device) if x.is_cuda else None) if stream is None else stream
+    stream_ctx = (
+        torch.cuda.stream(launch_stream) if isinstance(launch_stream, torch.cuda.Stream) else contextlib.nullcontext()
     )
-    if has_bias:
-        assert bias_arg.numel() == k, f"bias must have {k} elements, got {bias_arg.numel()}"
+    with stream_ctx:
+        # Zero-pad C to the gather's vector width; padded channels see zero weights.
+        cp = _pad_channels(c)
+        x = _pad_c_dim(x, c, cp, channels_last=in_ndhwc)
+        c = cp
+
+        x_arg = (
+            x.contiguous().view(torch.int8).reshape(-1)
+            if in_ndhwc
+            else _transpose_activation_fp8(x, stream=launch_stream)
+        )
+        w_arg = _prep_weight_fp8(weight)
+
+        # The k-loop runs over crs_pad, so zero-pad the weight's crs dimension to match.
+        crs = c * kt * kh * kw
+        crs_pad = max(2 * 128, ((crs + 128 - 1) // 128) * 128)
+        if crs_pad != crs:
+            w_mat = w_arg.view(k, crs)
+            w_padded = torch.zeros((k, crs_pad), device=w_mat.device, dtype=w_mat.dtype)
+            w_padded[:, :crs] = w_mat
+            w_arg = w_padded.view(-1)
+
+        bias_arg = (
+            bias.to(device=x.device, dtype=torch.float32).contiguous().view(-1)
+            if has_bias
+            else torch.empty(1, device=x.device, dtype=torch.float32)
+        )
 
     x_arg_t = flyc.from_torch_tensor(x_arg)
     w_arg_t = flyc.from_torch_tensor(w_arg)
     bias_t = flyc.from_torch_tensor(bias_arg)
 
     def _run(the_wgm):
-        y = torch.empty((n, k, do, ho, wo), device=x.device, dtype=torch.bfloat16)
-        exe = compile_conv3d_implicit_fp8(n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt, ph, pw, has_bias, the_wgm)
-        exe(flyc.from_torch_tensor(y.view(-1)), x_arg_t, w_arg_t, bias_t, launch_stream)
+        y = torch.empty(out_shape, device=x.device, dtype=torch.bfloat16)
+        exe = compile_conv3d_implicit_fp8(
+            n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt, ph, pw, has_bias, the_wgm, out_ndhwc
+        )
+        _dispatch_fp8(exe, flyc.from_torch_tensor(y.view(-1)), x_arg_t, w_arg_t, bias_t, launch_stream)
         return y
 
     if wgm is not None:
-        return _run(int(wgm))
+        return _run(max(1, int(wgm)))
     if autotune or (autotune is None and _autotune_enabled()):
         from kernels.conv.conv3d_autotune import WGM_VALUES, autotune_conv3d
 
         # Fixed 256x256x128 tile; only WGM varies. The tile marker keeps the shared
         # (candidate, wgm) autotune cache key well-formed.
         candidates = [((256, 256, 8, 4), w) for w in WGM_VALUES]
-        shape = (n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt, ph, pw, has_bias)
+        shape = (n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt, ph, pw, has_bias, out_ndhwc)
         best = autotune_conv3d("fp8", shape, "fp8", candidates, x.device, lambda cand: _run(cand[1]))
         return _run(best[1])
     return _run(8)  # default WGM
 
 
-def _conv2d_impl_fp8(x, weight, bias=None, stride=1, padding=0, **kwargs):
-    assert x.dim() == 4 and weight.dim() == 4, "conv2d fp8 expects (N,C,H,W) / (K,C,R,S)"
-    sh, sw = (stride, stride) if isinstance(stride, int) else stride
-    ph, pw = (padding, padding) if isinstance(padding, int) else padding
-    n, c, hh, ww = x.shape
+def _conv2d_impl_fp8(
+    x,
+    weight,
+    bias=None,
+    stride=1,
+    padding=0,
+    input_layout="NCHW",
+    output_layout="NCHW",
+    **kwargs,
+):
+    if x.dim() != 4 or weight.dim() != 4:
+        raise ValueError("conv2d fp8 expects 4D x and weight")
+    _check_layouts(2, input_layout, output_layout)
+    sh, sw = _as_tuple(stride, 2, "stride")
+    ph, pw = _as_tuple(padding, 2, "padding")
     k, wc, r, s = weight.shape
-    x5 = x.reshape(n, c, 1, hh, ww)
+    if input_layout == "NHWC":
+        n, hh, ww, c = x.shape
+        x5, in5 = x.reshape(n, 1, hh, ww, c), "NDHWC"
+    else:
+        n, c, hh, ww = x.shape
+        x5, in5 = x.reshape(n, c, 1, hh, ww), "NCDHW"
+    out5 = "NDHWC" if output_layout == "NHWC" else "NCDHW"
     w5 = weight.reshape(k, wc, 1, r, s)
-    y5 = _conv3d_impl_fp8(x5, w5, bias=bias, stride=(1, sh, sw), padding=(0, ph, pw), **kwargs)
+    y5 = _conv3d_impl_fp8(
+        x5,
+        w5,
+        bias=bias,
+        stride=(1, sh, sw),
+        padding=(0, ph, pw),
+        input_layout=in5,
+        output_layout=out5,
+        **kwargs,
+    )
+    if output_layout == "NHWC":
+        return y5.reshape(y5.shape[0], y5.shape[2], y5.shape[3], y5.shape[4])
     return y5.reshape(y5.shape[0], y5.shape[1], y5.shape[3], y5.shape[4])
 
 
-def _conv1d_impl_fp8(x, weight, bias=None, stride=1, padding=0, **kwargs):
-    assert x.dim() == 3 and weight.dim() == 3, "conv1d fp8 expects (N,C,W) / (K,C,S)"
-    sw = stride if isinstance(stride, int) else stride[0]
-    pw = padding if isinstance(padding, int) else padding[0]
-    n, c, ww = x.shape
+def _conv1d_impl_fp8(
+    x,
+    weight,
+    bias=None,
+    stride=1,
+    padding=0,
+    input_layout="NCW",
+    output_layout="NCW",
+    **kwargs,
+):
+    if x.dim() != 3 or weight.dim() != 3:
+        raise ValueError("conv1d fp8 expects 3D x and weight")
+    _check_layouts(1, input_layout, output_layout)
+    (sw,) = _as_tuple(stride, 1, "stride")
+    (pw,) = _as_tuple(padding, 1, "padding")
     k, wc, s = weight.shape
-    x5 = x.reshape(n, c, 1, 1, ww)
+    if input_layout == "NWC":
+        n, ww, c = x.shape
+        x5, in5 = x.reshape(n, 1, 1, ww, c), "NDHWC"
+    else:
+        n, c, ww = x.shape
+        x5, in5 = x.reshape(n, c, 1, 1, ww), "NCDHW"
+    out5 = "NDHWC" if output_layout == "NWC" else "NCDHW"
     w5 = weight.reshape(k, wc, 1, 1, s)
-    y5 = _conv3d_impl_fp8(x5, w5, bias=bias, stride=(1, 1, sw), padding=(0, 0, pw), **kwargs)
+    y5 = _conv3d_impl_fp8(
+        x5,
+        w5,
+        bias=bias,
+        stride=(1, 1, sw),
+        padding=(0, 0, pw),
+        input_layout=in5,
+        output_layout=out5,
+        **kwargs,
+    )
+    if output_layout == "NWC":
+        return y5.reshape(y5.shape[0], y5.shape[3], y5.shape[4])
     return y5.reshape(y5.shape[0], y5.shape[1], y5.shape[4])
 
 
 def conv3d_implicit_fp8(x, weight, bias=None, stride=1, padding=0, **kwargs):
     """FP8 implicit-GEMM conv; dispatches 1D/2D/3D by filter rank.
 
-    x/weight are FP8 E4M3FN; requires c % 16 == 0. Returns bf16.
+    Layouts are independent: NCDHW/NDHWC (or NCHW/NHWC, NCW/NWC). Weight stays
+    KC*. NDHWC input skips the pre-transpose. Unbatched inputs are accepted.
+    x/weight are FP8 E4M3FN; input channels are zero-padded to a multiple of 16.
+    Returns bf16.
     """
-    assert x.dim() == weight.dim(), f"x rank {x.dim()} != weight rank {weight.dim()}"
     spatial_rank = weight.dim() - 2
-    if spatial_rank == 3:
-        return _conv3d_impl_fp8(x, weight, bias=bias, stride=stride, padding=padding, **kwargs)
-    if spatial_rank == 2:
-        return _conv2d_impl_fp8(x, weight, bias=bias, stride=stride, padding=padding, **kwargs)
-    if spatial_rank == 1:
-        return _conv1d_impl_fp8(x, weight, bias=bias, stride=stride, padding=padding, **kwargs)
-    raise ValueError(f"conv3d_implicit_fp8 supports 1D/2D/3D; got filter rank {weight.dim()}")
+    if spatial_rank not in (1, 2, 3):
+        raise ValueError(f"conv3d_implicit_fp8 supports 1D/2D/3D; got filter rank {weight.dim()}")
+    unbatched = x.dim() == weight.dim() - 1
+    if unbatched:
+        x = x.unsqueeze(0)
+    if x.dim() != weight.dim():
+        raise ValueError(f"x rank {x.dim()} != weight rank {weight.dim()}")
+    impl = {3: _conv3d_impl_fp8, 2: _conv2d_impl_fp8, 1: _conv1d_impl_fp8}[spatial_rank]
+    y = impl(x, weight, bias=bias, stride=stride, padding=padding, **kwargs)
+    return y.squeeze(0) if unbatched else y
 
 
 __all__ = ["conv3d_implicit_fp8", "compile_conv3d_implicit_fp8"]

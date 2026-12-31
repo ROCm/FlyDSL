@@ -207,3 +207,169 @@ def test_fp8_transpose_dword_aligned_spatial(c, t, h, w):
 
     ref = x.permute(0, 2, 3, 4, 1).contiguous().view(torch.int8).view(-1)
     assert torch.equal(got, ref)
+
+
+# All four (input_layout, output_layout) combinations across multi-batch, partial
+# M/N/K tiles, bias, and unaligned C / K (including K not a multiple of 16, where
+# NDHWC col >= K lanes would alias row + 1 if unmasked).
+@_skip_no_fp8
+@pytest.mark.parametrize("input_layout", ["NCDHW", "NDHWC"])
+@pytest.mark.parametrize("output_layout", ["NCDHW", "NDHWC"])
+@pytest.mark.parametrize(
+    "n,c,t,h,w,k,has_bias",
+    [
+        # n=1, dhw % 4 == 0: exercises NCDHW _vec_store vs NDHWC BufferCopy16b.
+        (1, 128, 2, 8, 8, 128, False),
+        # Multi-batch, partial M/N/K tiles, odd spatial product (s % 4 != 0), bias.
+        (2, 96, 3, 7, 9, 96, True),
+        # Unaligned input C=12 (padded along last dim in NDHWC) and unaligned
+        # output K=19 and K=3 (RGB decoder tail: col >= K must not alias next row).
+        (2, 12, 3, 7, 9, 19, True),
+        (1, 24, 4, 9, 11, 3, True),
+    ],
+)
+def test_conv3d_fp8_layouts(n, c, t, h, w, k, has_bias, input_layout, output_layout):
+    torch.manual_seed(8100 + n * 31 + c + k + (1 if has_bias else 0))
+    x_ncdhw = _fp8(torch.randn((n, c, t, h, w), device="cuda", dtype=torch.bfloat16))
+    weight = _fp8(torch.randn((k, c, 3, 3, 3), device="cuda", dtype=torch.bfloat16))
+    bias = torch.randn((k,), device="cuda", dtype=torch.float32) if has_bias else None
+
+    x_in = x_ncdhw.permute(0, 2, 3, 4, 1).contiguous() if input_layout == "NDHWC" else x_ncdhw
+    y = conv3d_implicit_fp8(
+        x_in,
+        weight,
+        bias=bias,
+        stride=1,
+        padding=1,
+        input_layout=input_layout,
+        output_layout=output_layout,
+    )
+    y_canon = conv3d_implicit_fp8(x_ncdhw, weight, bias=bias, stride=1, padding=1)
+    ref_ncdhw = F.conv3d(
+        x_ncdhw.to(torch.bfloat16),
+        weight.to(torch.bfloat16),
+        bias=bias.to(torch.bfloat16) if has_bias else None,
+        stride=1,
+        padding=1,
+    )
+    torch.cuda.synchronize()
+
+    expected_canon = y_canon.permute(0, 2, 3, 4, 1) if output_layout == "NDHWC" else y_canon
+    expected_ref = ref_ncdhw.permute(0, 2, 3, 4, 1) if output_layout == "NDHWC" else ref_ncdhw
+    assert y.shape == expected_ref.shape
+    assert torch.equal(y, expected_canon), f"layout ({input_layout} -> {output_layout}) diverged from NCDHW"
+    rel = (y.float() - expected_ref.float()).abs().mean() / expected_ref.float().abs().mean().clamp_min(1e-6)
+    crs = ((c + 15) // 16 * 16) * 27
+    threshold = 5e-2 if crs % 128 != 0 else 2e-2
+    assert rel.item() < threshold, f"FP8 conv layout rel_err {rel.item():.3e}"
+
+
+@_skip_no_fp8
+@pytest.mark.parametrize("input_layout", ["NCHW", "NHWC"])
+@pytest.mark.parametrize("output_layout", ["NCHW", "NHWC"])
+def test_conv2d_fp8_layouts(input_layout, output_layout):
+    torch.manual_seed(8400)
+    n, c, h, w, k = 2, 48, 17, 19, 64
+    x_nchw = _fp8(torch.randn((n, c, h, w), device="cuda", dtype=torch.bfloat16))
+    weight = _fp8(torch.randn((k, c, 3, 3), device="cuda", dtype=torch.bfloat16))
+    bias = torch.randn((k,), device="cuda", dtype=torch.float32)
+
+    # Pass a non-contiguous permute view for NHWC to cover strided channels-last inputs too.
+    x_in = x_nchw.permute(0, 2, 3, 1) if input_layout == "NHWC" else x_nchw
+    y = conv3d_implicit_fp8(
+        x_in,
+        weight,
+        bias=bias,
+        padding=1,
+        input_layout=input_layout,
+        output_layout=output_layout,
+    )
+    y_canon = conv3d_implicit_fp8(x_nchw, weight, bias=bias, padding=1)
+    torch.cuda.synchronize()
+
+    expected = y_canon.permute(0, 2, 3, 1) if output_layout == "NHWC" else y_canon
+    assert y.shape == expected.shape
+    assert torch.equal(y, expected)
+
+
+@_skip_no_fp8
+@pytest.mark.parametrize("input_layout", ["NCW", "NWC"])
+@pytest.mark.parametrize("output_layout", ["NCW", "NWC"])
+def test_conv1d_fp8_layouts_and_unbatched(input_layout, output_layout):
+    torch.manual_seed(8500)
+    c, w, k = 32, 65, 48
+    x_cw = _fp8(torch.randn((c, w), device="cuda", dtype=torch.bfloat16))
+    weight = _fp8(torch.randn((k, c, 3), device="cuda", dtype=torch.bfloat16))
+
+    x_in = x_cw.permute(1, 0).contiguous() if input_layout == "NWC" else x_cw
+    y = conv3d_implicit_fp8(x_in, weight, padding=1, input_layout=input_layout, output_layout=output_layout)
+    y_canon = conv3d_implicit_fp8(x_cw, weight, padding=1)
+    torch.cuda.synchronize()
+
+    expected = y_canon.permute(1, 0) if output_layout == "NWC" else y_canon
+    assert y.shape == expected.shape
+    assert torch.equal(y, expected)
+
+
+# Back-to-back chained FP8 convs in NDHWC (#993): skip both output->NCDHW and
+# NCDHW->NDHWC pre-transpose round-trips while matching the NCDHW chain bitwise.
+@_skip_no_fp8
+def test_conv3d_fp8_chained_ndhwc_skips_transpose(monkeypatch):
+    from kernels.conv import conv3d_implicit_fp8 as conv_fp8
+
+    torch.manual_seed(8600)
+    x_ncdhw = _fp8(torch.randn((1, 96, 4, 12, 14), device="cuda", dtype=torch.bfloat16))
+    w1 = _fp8(torch.randn((96, 96, 3, 3, 3), device="cuda", dtype=torch.bfloat16))
+    b1 = torch.randn((96,), device="cuda", dtype=torch.float32)
+    w2 = _fp8(torch.randn((64, 96, 3, 3, 3), device="cuda", dtype=torch.bfloat16))
+    b2 = torch.randn((64,), device="cuda", dtype=torch.float32)
+
+    # Baseline NCDHW chain (incurs two pre-transposes).
+    h_ncdhw = _fp8(conv3d_implicit_fp8(x_ncdhw, w1, bias=b1, padding=1))
+    y_ncdhw = conv3d_implicit_fp8(h_ncdhw, w2, bias=b2, padding=1)
+
+    # NDHWC chain: forbid _transpose_activation_fp8 across both layers.
+    x_ndhwc = x_ncdhw.permute(0, 2, 3, 4, 1).contiguous()
+    monkeypatch.setattr(
+        conv_fp8,
+        "_transpose_activation_fp8",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("NDHWC chain must skip pre-transpose")),
+    )
+    h_ndhwc = _fp8(conv3d_implicit_fp8(x_ndhwc, w1, bias=b1, padding=1, input_layout="NDHWC", output_layout="NDHWC"))
+    y_ndhwc = conv3d_implicit_fp8(h_ndhwc, w2, bias=b2, padding=1, input_layout="NDHWC", output_layout="NDHWC")
+    torch.cuda.synchronize()
+
+    assert y_ndhwc.is_contiguous()
+    assert y_ndhwc.shape == (1, 4, 12, 14, 64)
+    assert torch.equal(y_ndhwc, y_ncdhw.permute(0, 2, 3, 4, 1))
+
+
+# BIG_OUT (> 2 GB bf16 output) in NDHWC with unaligned K (tail col masking on 64-bit stores).
+@_skip_no_fp8
+@pytest.mark.large_shape
+def test_conv3d_fp8_big_out_ndhwc():
+    torch.manual_seed(9200)
+    n, c, d, h, w, k = 1, 16, 108, 128, 128, 620  # out = 2.19 GB (> 2^31 bytes), K % 16 != 0
+    assert n * k * d * h * w * 2 > 0x7FFFFFFF, "shape must be BIG_OUT"
+    x_ndhwc = _fp8(torch.randn((n, d, h, w, c), device="cuda", dtype=torch.bfloat16))
+    weight = _fp8(torch.randn((k, c, 1, 3, 3), device="cuda", dtype=torch.bfloat16))
+
+    y = conv3d_implicit_fp8(
+        x_ndhwc,
+        weight,
+        stride=1,
+        padding=(0, 1, 1),
+        input_layout="NDHWC",
+        output_layout="NDHWC",
+    )
+    torch.cuda.synchronize()
+    assert y.shape == (n, d, h, w, k)
+    assert torch.isfinite(y).all().item(), "BIG_OUT NDHWC output has non-finite values"
+
+    # Spot-check first and last depth slices against F.conv3d (1x3x3 has no temporal halo).
+    for sl in (slice(0, 2), slice(d - 2, d)):
+        x_sl = x_ndhwc[:, sl].permute(0, 4, 1, 2, 3).to(torch.bfloat16)
+        ref_sl = F.conv3d(x_sl, weight.to(torch.bfloat16), stride=1, padding=(0, 1, 1)).permute(0, 2, 3, 4, 1)
+        got_sl = y[:, sl]
+        rel = (got_sl.float() - ref_sl.float()).abs().mean() / ref_sl.float().abs().mean().clamp_min(1e-6)
+        assert rel.item() < 2e-2, f"BIG_OUT NDHWC slice rel_err {rel.item():.3e}"
