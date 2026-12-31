@@ -45,6 +45,7 @@ __all__ = [
     "SyncScope",
     # Re-exported from .universal
     "s_waitcnt",
+    "s_wait_kmcnt",
     "asyncmark",
     "wait_asyncmark",
     "BufferCopy",

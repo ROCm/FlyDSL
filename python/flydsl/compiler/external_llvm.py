@@ -13,6 +13,7 @@ from typing import Optional
 
 from .._mlir import ir
 from .._mlir.passmanager import PassManager
+from ..expr.meta import warn_at_user_frame
 from ..utils import env
 
 
@@ -210,7 +211,7 @@ def run_external_binary_codegen(
             *llvm_cli_args,
         ]
         try:
-            subprocess.run(
+            result = subprocess.run(
                 cmd,
                 check=True,
                 capture_output=True,
@@ -232,6 +233,11 @@ def run_external_binary_codegen(
                 f"stdout:\n{exc.stdout}\n"
                 f"stderr:\n{exc.stderr}"
             ) from exc
+
+        # Successful external codegen bypasses the in-process diagnostic handler.
+        for line in result.stderr.splitlines():
+            if "warning:" in line and "disable_insert:" in line:
+                warn_at_user_frame(line.partition("warning:")[2].strip())
 
     # Serialize only the gpu.module into a minimal wrapper so the external
     # tool never sees host-side IR that may fail to parse with a different

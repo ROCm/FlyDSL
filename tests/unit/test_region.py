@@ -117,6 +117,92 @@ def test_unscoped_lds_load_is_reported_offline(monkeypatch, tmp_path):
 
 
 @pytest.mark.l1b_target_dialect
+def test_manual_disable_insert(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="s_typo"):
+        ScheduleRegion(force=True, disable_insert="s_typo")
+    with pytest.raises(ValueError, match="alone"):
+        ScheduleRegion(force=True, disable_insert=("all", "s_nop"))
+    with pytest.raises(ValueError, match="force=True"):
+        ScheduleRegion(disable_insert="all")
+
+    def compile_case(disabled, explicit):
+        @flyc.kernel
+        def kernel(A: fx.Pointer, C: fx.Pointer):
+            tid = fx.thread_idx.x
+            with ScheduleRegion(force=True, disable_insert=disabled):
+                fx.rocdl.s_waitcnt(lgkmcnt=0)
+                x = A[tid]
+                if fx.const_expr(explicit):
+                    fx.rocdl.s_waitcnt(vmcnt=0)
+                C[tid] = x + 1
+
+        return _compile(_launch(kernel))
+
+    # Compile only. A skipped load wait can make the result unsafe to use.
+    def isa(disabled, explicit=False):
+        out = tmp_path / f"{disabled}-{explicit}"
+        monkeypatch.setenv("FLYDSL_DUMP_DIR", str(out))
+        compile_case(disabled, explicit)
+        (path,) = out.rglob("*_final_isa.s")
+        return path.read_text()
+
+    wait = "s_waitcnt vmcnt(0)"
+    assert wait in isa(None)
+    assert wait in isa("s_nop")
+    with pytest.raises(RuntimeError, match="s_wait_loadcnt is unsupported on gfx942"):
+        compile_case("s_wait_loadcnt", False)
+    for disabled in ("s_waitcnt", ("s_waitcnt", "s_nop"), "all"):
+        with pytest.warns(UserWarning, match=r"disable_insert.*region 1 suppressed s_waitcnt vmcnt") as caught:
+            assert wait not in isa(disabled)
+        assert len(caught) == 1  # ISA dumping compiles a clone.
+    assert wait in isa("all", explicit=True)
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize("arch", ["gfx942", "gfx1250"])
+def test_manual_explicit_load_waits(monkeypatch, recwarn, arch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+    split = arch == "gfx1250"
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        with ScheduleRegion(force=True, disable_insert="all"):
+            if fx.const_expr(split):
+                fx.rocdl.s_wait_kmcnt()
+            else:
+                fx.rocdl.s_waitcnt(lgkmcnt=0)
+            x = A[tid]
+            if fx.const_expr(split):
+                fx.rocdl.s_wait_loadcnt(0)
+            else:
+                fx.rocdl.s_waitcnt(vmcnt=0)
+            if tid < fx.Int32(5):
+                C[x] = tid
+
+    # C is only used inside the branch. Its argument load must precede the wait.
+    _compile(_launch(kernel))
+    assert not [w for w in recwarn if "disable_insert:" in str(w.message)]
+
+
+@pytest.mark.l1b_target_dialect
+def test_manual_disable_insert_loop(monkeypatch):
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx1250")
+
+    @flyc.kernel
+    def kernel(A: fx.Pointer, C: fx.Pointer):
+        tid = fx.thread_idx.x
+        for i in range(fx.Int32(0), fx.Int32(A[0]), fx.Int32(1)):
+            with ScheduleRegion(force=True, disable_insert="s_wait_loadcnt"):
+                x = A[tid + i]
+                C[tid + i] = A[tid + x] + x
+
+    # Compile only. Revisiting the loop must not turn a warning into an error.
+    with pytest.warns(UserWarning, match="suppressed s_wait_loadcnt"):
+        _compile(_launch(kernel))
+
+
+@pytest.mark.l1b_target_dialect
 def test_two_adjacent_waits_are_both_kept(tmp_path):
     _compile(_two_reads())
     (hot,) = _report(tmp_path)["regions"]

@@ -60,6 +60,20 @@ def s_waitcnt(bitfield=None, *, vmcnt=None, lgkmcnt=None, expcnt=None):
 
 
 @dsl_loc_tracing
+def s_wait_kmcnt(count=0):
+    """Wait for at most ``count`` outstanding scalar memory/message operations on gfx12."""
+    from ..._mlir.dialects import arith, llvm
+
+    arch = get_rocm_arch()
+    if not arch.startswith("gfx12"):
+        raise ValueError(f"s_wait_kmcnt requires gfx12, got {arch!r}")
+    n = normalize_s_waitcnt_field("count", count, 0x1F)
+    # The pinned ROCDL dialect has no builder for this intrinsic.
+    imm = arith.constant(ir.IntegerType.get_signless(16), n)
+    llvm.call_intrinsic(None, "llvm.amdgcn.s.wait.kmcnt", [imm], [], [])
+
+
+@dsl_loc_tracing
 def asyncmark():
     """Close the current group of async operations (``rocdl.asyncmark``).
 

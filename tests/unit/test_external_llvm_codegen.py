@@ -45,6 +45,9 @@ if "--version" in sys.argv:
     raise SystemExit(0)
 
 input_path = pathlib.Path(sys.argv[1])
+if input_path.name == "region_input.mlir":
+    print("warning: unrelated backend diagnostic", file=sys.stderr)
+    print("loc(test): warning: disable_insert: region 1 suppressed s_waitcnt vmcnt in bb.0", file=sys.stderr)
 output_path = pathlib.Path(sys.argv[sys.argv.index("-o") + 1])
 
 # Dump argv to a JSON sidecar for test inspection.
@@ -230,6 +233,16 @@ module attributes {gpu.container_module} {
   }
 }
 """
+
+
+def test_external_region_warning(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLYDSL_COMPILE_LLVM_DIR", str(_make_fake_llvm(tmp_path)))
+    with ir.Context() as ctx, ir.Location.unknown(ctx):
+        ctx.load_all_available_dialects()
+        module = ir.Module.parse(_MODULE_WITH_HOST, context=ctx)
+        with pytest.warns(UserWarning, match="disable_insert: region 1 suppressed s_waitcnt") as caught:
+            run_external_binary_codegen(module, 'gpu-module-to-binary{format=fatbin opts=""}', stage_prefix="region")
+        assert len(caught) == 1
 
 
 def test_llvm_options_forwarded_to_external_mlir_opt(tmp_path, monkeypatch):

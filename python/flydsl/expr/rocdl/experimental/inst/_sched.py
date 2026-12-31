@@ -74,6 +74,51 @@ _BARRIER = "rocdl.sched.barrier"
 _open = ContextVar("open_schedule_region", default=None)
 
 
+# FlyRegionFlags in AMDGPUFlyRegion.h. Bit 0 marks a manual region.
+_INSERT_FLAGS = {
+    "all": 1 << 1,
+    "s_nop": 1 << 2,
+    "s_delay_alu": 1 << 3,
+    "v_nop": 1 << 4,
+    "s_wait_alu": 1 << 5,
+    "s_waitcnt_depctr": 1 << 5,  # pre-GFX12 spelling of s_wait_alu
+    "s_waitcnt": 1 << 6,
+    "s_wait_loadcnt": 1 << 7,
+    "s_wait_storecnt": 1 << 8,
+    "s_wait_dscnt": 1 << 9,
+    "s_wait_kmcnt": 1 << 10,
+    "s_wait_loadcnt_dscnt": 1 << 11,
+    "s_wait_storecnt_dscnt": 1 << 12,
+    "s_wait_asynccnt": 1 << 13,
+    "s_wait_tensorcnt": 1 << 14,
+    "s_wait_xcnt": 1 << 15,
+    "s_wait_expcnt": 1 << 16,
+    "s_wait_samplecnt": 1 << 17,
+    "s_wait_bvhcnt": 1 << 18,
+    "s_wait_idle": 1 << 19,
+    "s_waitcnt_vscnt": 1 << 20,
+    "s_waitcnt_vmcnt": 1 << 21,
+    "s_waitcnt_expcnt": 1 << 22,
+    "s_waitcnt_lgkmcnt": 1 << 23,
+}
+
+
+def _insert_flags(value):
+    if value is None:
+        return 0
+    names = (value,) if isinstance(value, str) else value
+    if not isinstance(names, (tuple, list)) or not all(isinstance(n, str) for n in names):
+        raise TypeError("ScheduleRegion: disable_insert expects an instruction name or a tuple/list of names")
+    if not names or ("all" in names and len(names) != 1):
+        raise ValueError("ScheduleRegion: disable_insert expects one or more instructions or 'all' alone")
+    flags = 0
+    for name in names:
+        if name not in _INSERT_FLAGS:
+            raise ValueError(f"ScheduleRegion: unknown disable_insert instruction {name!r}")
+        flags |= _INSERT_FLAGS[name]
+    return flags
+
+
 def _mask(names):
     return ir.Attribute.parse(f"#rocdl.sched_group_mask<{names}>")
 
@@ -115,6 +160,12 @@ class ScheduleRegion:
     accesses, matrix operations, waits and barriers within each basic block. The compiler can still
     optimize arithmetic and insert waits. Use ``tools/region_check.py`` on an IR dump to check the result.
 
+    With the extension and ``force=True``, ``disable_insert`` accepts an instruction name, a tuple/list
+    of names, or ``"all"`` for all supported waits, nops and ALU delays. Optional
+    padding is skipped. Suppressing a supported data wait emits a warning and
+    can produce incorrect results. Verify the dependency before execution.
+    Other restricted insertions fail compilation. Explicit instructions stay.
+
     Without the extension, ``force=True`` orders statements: the code of a statement is issued after that of the
     statements written before it and before that of the statements after it, everything included (DSL arithmetic,
     copies, scalar loads, ``fx.copy`` / ``fx.gemm``). Within a statement the backend orders freely, so instruction
@@ -143,7 +194,10 @@ class ScheduleRegion:
     around the branch.
     """
 
-    def __init__(self, priority=None, max_priority=3, force=False):
+    def __init__(self, priority=None, max_priority=3, force=False, *, disable_insert=None):
+        self._insert_flags = _insert_flags(disable_insert)
+        if self._insert_flags and not force:
+            raise ValueError("ScheduleRegion: disable_insert requires force=True")
         self.priority = priority
         self.max_priority = max_priority
         self.force = force
@@ -153,6 +207,8 @@ class ScheduleRegion:
             raise RuntimeError("ScheduleRegion: regions do not nest")
         region_id = _next_region_id() if self.force and hasattr(_rocdl, "fly_region_begin") else None
         if self.force and region_id is None:
+            if self._insert_flags:
+                raise RuntimeError("ScheduleRegion: disable_insert requires the LLVM region extension in a kernel")
             region = _StatementRegion(self, sys._getframe(1))
         else:
             region = _ActiveRegion(self, region_id)
@@ -189,7 +245,7 @@ class _ActiveRegion:
         if self.priority is not None:
             _set_priority(self.priority, config.max_priority)
         self._entry = (
-            _rocdl.fly_region_begin(region_id, 1, loc=capture_user_location())
+            _rocdl.fly_region_begin(region_id, 1 | config._insert_flags, loc=capture_user_location())
             if region_id is not None
             else _rocdl.SchedBarrier(_mask("none"))
         )
