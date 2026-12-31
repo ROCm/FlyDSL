@@ -219,6 +219,9 @@ def compile_preshuffle_gemm(
     if tile_m % thrs_m != 0:
         raise ValueError(f"tile_m={tile_m} must be divisible by thrs_m={thrs_m}")
     num_b_loads = (tile_n * tile_k * elem_bytes) // total_threads // 16
+    # CDNA3/CDNA4 vmcnt is 6 bits and 63 encodes "no wait", so clamp at 62 to
+    # keep the immediate in-range while draining all older A DMA loads.
+    a_dma_wait_vmcnt = min(num_b_loads, 62)
     num_ds_load = (tile_m * tile_k * elem_bytes) // 64 // 16  # A LDS reads per wave
     num_gmem_loads = num_a_loads + num_b_loads
     if preload is not None:
@@ -541,16 +544,16 @@ def compile_preshuffle_gemm(
             if const_expr(use_async_copy):
                 if const_expr(do_next):
                     dma_a_to_lds(next_k_val, a_write)
-                    # The s_waitcnt(num_b_loads) below relies on the A DMA issuing before
+                    # The s_waitcnt(vmcnt=...) below relies on the A DMA issuing before
                     # the B loads; without this fence the scheduler hoists B above the DMA
-                    # and the wait degrades to vmcnt(0).
+                    # and SIInsertWaitcnts clamps the wait down toward vmcnt(0).
                     rocdl.sched_barrier(0)
                     fx.copy(buf_copy, pB_g[None, None, None, next_k_val], frag_B_retile_stages[write_stage])
                 mma_kloop(a_read, cur_frag_B)
                 if const_expr(enable_scheduler):
                     hot_loop_scheduler()
                 if const_expr(do_next):
-                    rocdl.s_waitcnt(num_b_loads)
+                    rocdl.s_waitcnt(vmcnt=a_dma_wait_vmcnt)
                 gpu.barrier()
                 return
             if const_expr(do_next):
@@ -568,9 +571,10 @@ def compile_preshuffle_gemm(
         acc_zero = fx.full(acc_size, 0, Int32) if const_expr(is_int8) else fx.full(acc_size, 0.0, Float32)
         if const_expr(use_async_copy):
             dma_a_to_lds(fx.Int32(0), 0)
+            rocdl.sched_barrier(0)
             fx.copy(buf_copy, pB_g[None, None, None, 0], frag_B_retile_stages[0])
             frag_C.store(acc_zero)
-            rocdl.s_waitcnt(num_b_loads)
+            rocdl.s_waitcnt(vmcnt=a_dma_wait_vmcnt)
             gpu.barrier()
         else:
             fx.copy(buf_copy, pA_g[None, None, None, 0], frag_copy_A)
@@ -599,7 +603,9 @@ def compile_preshuffle_gemm(
                 if const_expr(enable_scheduler):
                     hot_loop_scheduler()
                 if const_expr(use_async_copy):
-                    rocdl.s_waitcnt(num_b_loads)
+                    # Single-stage issues B before the barrier and A DMA after it, so A is
+                    # the newest VMEM operation and needs a full vmcnt(0) drain.
+                    rocdl.s_waitcnt(vmcnt=0)
                 gpu.barrier()
                 results = yield [frag_C.load()]
             frag_C.store(results)

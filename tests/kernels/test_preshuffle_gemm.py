@@ -243,6 +243,7 @@ def test_mfma_a8_flyc_preshuffle(
     run_aiter_bench: bool = False,
     waves_per_eu: int = 0,
     xcd_swizzle: int = 0,
+    lds_stage: int = DEFAULT_LDS_STAGE,
 ):
     """Preshuffle GEMM using the layout-API v2 kernel (fp8/int8/fp16/bf16)."""
     if use_async_copy and get_rocm_arch() != "gfx950":
@@ -273,6 +274,7 @@ def test_mfma_a8_flyc_preshuffle(
         waves_per_eu=_wpe,
         use_async_copy=bool(use_async_copy),
         xcd_swizzle=int(xcd_swizzle),
+        lds_stage=int(lds_stage),
     )
     print(f"✓ Kernel prepared (async_copy={use_async_copy}, waves_per_eu={_wpe}, xcd_swizzle={int(xcd_swizzle)})")
 
@@ -1040,6 +1042,7 @@ if __name__ == "__main__":
                 run_aiter_bench=bool(args.run_aiter_bench),
                 waves_per_eu=int(args.waves_per_eu),
                 xcd_swizzle=int(args.xcd_swizzle),
+                lds_stage=int(args.lds_stage),
             )
         else:
             test_mfma_w4_flyc_preshuffle(
@@ -1489,3 +1492,33 @@ def test_mfma_a8w8_preshuffle_blockscale(
         tflops = (2 * M * N * K) / (us / 1e6) / 1e12
         tbps = bytes_moved / 1e12 / (us / 1e6)
         print(f"[flyc] A8W8 blockscale Throughput: {us:.1f} us, {tflops:.2f} TFLOPS, BW: {tbps:.3f} TB/s")
+
+
+@pytest.mark.parametrize("lds_stage", [1, 2])
+@pytest.mark.parametrize(
+    "in_dtype,tile_m,tile_n,tile_k,N,K",
+    [
+        ("fp8", 64, 128, 256, 1024, 1024),  # num_b_loads = 8
+        ("fp8", 64, 256, 256, 1024, 1024),  # num_b_loads = 16
+        ("fp8", 64, 192, 512, 1536, 2048),  # num_b_loads = 24
+        ("fp8", 16, 256, 512, 1024, 2048),  # num_b_loads = 32
+        ("bf16", 64, 256, 256, 1024, 1024),  # num_b_loads = 32 (2-byte dtype)
+    ],
+)
+def test_preshuffle_async_copy_lds_stages(lds_stage, in_dtype, tile_m, tile_n, tile_k, N, K):
+    """Exercise async-copy preshuffle GEMM across both LDS stage counts and 8/16/24/32 B loads (#1683)."""
+    if get_rocm_arch() != "gfx950":
+        pytest.skip(f"async copy (buffer_load_lds) requires gfx950, got {get_rocm_arch()}")
+    test_mfma_a8_flyc_preshuffle(
+        in_dtype,
+        M=tile_m * 2 + 17,
+        N=N,
+        K=K,
+        tile_m=tile_m,
+        tile_n=tile_n,
+        tile_k=tile_k,
+        use_async_copy=True,
+        test_graph=False,
+        run_aiter_bench=False,
+        lds_stage=lds_stage,
+    )
