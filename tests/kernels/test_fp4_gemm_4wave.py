@@ -131,12 +131,72 @@ def _bench_fp4_gemm(M, N, K, num_warmups=10, num_iters=100):
 @pytest.mark.parametrize(
     "M, N, K",
     [
+        pytest.param(512, 512, 1536, id="512x512x1536"),
         pytest.param(8192, 8192, 8192, marks=pytest.mark.large_shape, id="8192x8192x8192"),
         pytest.param(16384, 16384, 16384, marks=pytest.mark.large_shape, id="16384x16384x16384"),
     ],
 )
 def test_fp4_gemm_4wave(M, N, K):
-    _bench_fp4_gemm(M=M, N=N, K=K)
+    _bench_fp4_gemm(M=M, N=N, K=K, num_warmups=2 if M <= 512 else 10, num_iters=5 if M <= 512 else 100)
+
+
+def test_fp4_gemm_4wave_g2s_m0_increment_preserves_scalar_branch_on_device():
+    """G2SLoaderAsm's s_add_u32 m0 must not corrupt a live scalar branch predicate on gfx950 (#1682)."""
+    if ARCH != "gfx950":
+        pytest.skip(f"FP4 4-wave GEMM requires gfx950, got {ARCH}")
+    import flydsl.expr as fx
+    from kernels.gemm.fp4_gemm_4wave import G2SLoaderAsm, _Buf
+
+    @fx.struct
+    class ProbeLDS:
+        buf: fx.Array[fx.Int8, 8192, 16]
+
+    @flyc.kernel(known_block_size=[64, 1, 1])
+    def probe_g2s_scc(src: fx.Pointer, out: fx.Pointer, soff: fx.Int32, cut: fx.Int32):
+        lds = fx.SharedAllocator().allocate(ProbeLDS).peek()
+        rsrc = fx.rocdl.cdna4.make_buffer_rsrc(src, max_size=False, num_records_bytes=fx.Int64(8192))
+        g2s = G2SLoaderAsm(rsrc, [fx.Int32(0), fx.Int32(16)], 2, fx.thread_idx.x // 64)
+        g2s.set_wave_base(lds.buf.ptr)
+        dst = _Buf(lds.buf.ptr, 0)
+
+        pred = soff < cut
+        step1_soff = pred.select(soff, fx.Int32(0))
+        g2s.load_one(dst, soff, 0)
+        g2s.load_one(dst, step1_soff, 1)
+        fx.rocdl.s_waitcnt(vmcnt=0)
+        if pred:
+            (out + fx.thread_idx.x).store(fx.Int32(1))
+
+    @flyc.jit
+    def launch_probe(
+        src: fx.Pointer,
+        out: fx.Pointer,
+        soff: fx.Int32,
+        cut: fx.Int32,
+        stream: fx.Stream,
+    ):
+        probe_g2s_scc(src, out, soff, cut).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    src = torch.zeros(8192, dtype=torch.int8, device="cuda")
+    out = torch.zeros(64, dtype=torch.int32, device="cuda")
+    src_ptr = flyc.from_c_void_p(fx.Int8, src.data_ptr())
+    out_ptr = flyc.from_c_void_p(fx.Int32, out.data_ptr())
+    exe = flyc.compile(launch_probe, src_ptr, out_ptr, 16, 16, torch.cuda.current_stream(), compile_only=True)
+
+    # Case 1: soff == cut == 16 -> pred (soff < cut) is False (s_cmp_ge_u32 sets SCC=1).
+    # Without ~{scc}, s_add_u32 m0, 4096, m0 clears SCC=0 (no carry) and all 64 lanes spuriously store 1.
+    out.zero_()
+    exe(src_ptr, out_ptr, 16, 16, torch.cuda.current_stream())
+    torch.cuda.synchronize()
+    assert (
+        int((out == 0).sum().item()) == 64
+    ), f"Expected 0 lanes to store when soff >= cut, got {int(out.sum().item())}"
+
+    # Case 2: soff=0, cut=16 -> pred (soff < cut) is True -> all 64 lanes must store 1.
+    out.zero_()
+    exe(src_ptr, out_ptr, 0, 16, torch.cuda.current_stream())
+    torch.cuda.synchronize()
+    assert int((out == 1).sum().item()) == 64, f"Expected all 64 lanes to store 1, got {int((out == 1).sum().item())}"
 
 
 def test_fp4_gemm_4wave_lds_reads_wait_for_their_loads(monkeypatch):
