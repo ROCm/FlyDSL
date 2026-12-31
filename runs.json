@@ -1,8 +1,38 @@
 {
  "schema": 1,
- "updated": "2026-12-31T21:23:02Z",
+ "updated": "2026-12-31T23:43:52Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53056633530,
+   "pr": 1708,
+   "commit": "bd5d73315882912e542fcc49f050c61dc055e027",
+   "branch": "perf/moe-gemm1-llt-superblock",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Add CDNA4 conflict-free LDS, async DMA, super-block fusion, and 2D XCD tiling in moe_gemm1",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056633530",
+   "created_at": "2026-12-31T23:38:30Z",
+   "updated_at": "2026-12-31T23:42:12Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
+  {
+   "run_id": 53056629797,
+   "pr": 1707,
+   "commit": "e3c9aa3c6ea9eed211bcd7aade9baaa4016dfdfd",
+   "branch": "perf/moe-gemm2-llt-pair",
+   "event": "pull_request",
+   "title": "[Kernel][Perf] Add CDNA4 async DMA, AGPR placement, and fused 2xM-block pair kernels in moe_gemm2",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797",
+   "created_at": "2026-12-31T23:38:28Z",
+   "updated_at": "2026-12-31T23:41:03Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
   {
    "run_id": 53020694867,
    "pr": 1705,
@@ -1397,36 +1427,6 @@
      "bench_skipped": "host MI350 != MI355"
     }
    ]
-  },
-  {
-   "run_id": 51915295372,
-   "pr": null,
-   "commit": "a98519b0e711fac80c1c7d550df31adb90df6c52",
-   "branch": "feat/cdna-smfmac-sparse",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add CDNA3/CDNA4 SMFMAC 2:4 sparse MMA atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51915295372",
-   "created_at": "2026-12-26T07:25:38Z",
-   "updated_at": "2026-12-26T07:25:38Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 51908738690,
-   "pr": null,
-   "commit": "43d20fb08c6b997eb211120a02378f042ac2d2dd",
-   "branch": "feat/gfx1250-swmmac-sparse",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add GFX1250 SWMMAC 2:4 sparse MMA atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/51908738690",
-   "created_at": "2026-12-26T06:23:12Z",
-   "updated_at": "2026-12-26T06:23:12Z",
-   "actor": "dimitri91209",
-   "jobs": []
   }
  ]
 }
