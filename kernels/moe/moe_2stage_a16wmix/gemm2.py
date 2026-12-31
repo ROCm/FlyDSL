@@ -456,6 +456,9 @@ def compile_gemm2_a16w4_port(
         raise ValueError(f"reduce epilog requires topk>=1, got {_topk}")
     _K = D_INTER
     assert _K % TILE_K == 0, f"D_INTER (K) must be a multiple of {TILE_K}, got {_K}"
+    # One A fragment pass reads 128 K (4 sub-lanes x 32) of the BM x TILE_K LDS tile, and
+    # BM*TILE_K*2 < 4096 B stages no A at all (16 B per thread): both read stale LDS.
+    assert TILE_K % 128 == 0, f"TILE_K must be a multiple of 128, got {TILE_K}"
     assert N_OUT % TILE_N == 0, f"model_dim (N_OUT) must be a multiple of {TILE_N}, got {N_OUT}"
     # 4 waves split TILE_N (TILE_N//4 cols each) -> num_acc_n = (TILE_N//4)//16.
     # num_acc_n==0 makes every accumulate/store loop empty -> silent all-zero
