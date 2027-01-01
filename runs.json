@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2027-01-01T03:23:12Z",
+ "updated": "2027-01-01T03:26:48Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53081694795,
+   "pr": 1724,
+   "commit": "77ce70ace8d814873c62623f6c6714674b06a267",
+   "branch": "feat/groupnorm-kernel",
+   "event": "pull_request",
+   "title": "[Kernel] Add channels-last and channels-first GroupNorm (+ fused SiLU) kernel",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53081694795",
+   "created_at": "2027-01-01T03:22:44Z",
+   "updated_at": "2027-01-01T03:22:44Z",
+   "actor": "abhiksark",
+   "jobs": []
+  },
   {
    "run_id": 53065187794,
    "pr": 1723,
@@ -115,11 +130,11 @@
    "branch": "perf/mxfp4-moe-l2-agpr-pair",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add L2 weight reuse, 2xM-block AGPR32 pairing, and zero-conflict epilogues in mxfp_moe",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061180184",
    "created_at": "2027-01-01T00:18:57Z",
-   "updated_at": "2027-01-01T02:47:15Z",
+   "updated_at": "2027-01-01T03:25:13Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -1564,21 +1579,6 @@
    "status": "completed",
    "conclusion": "action_required",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055720803",
-   "created_at": "2026-12-27T04:17:37Z",
-   "updated_at": "2026-12-27T04:17:37Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 52055720654,
-   "pr": null,
-   "commit": "b0ee0000084e07f52028b74e9a4a166b4c80823b",
-   "branch": "feat/cdna-smfmac-sparse",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add CDNA3/CDNA4 SMFMAC 2:4 sparse MMA atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055720654",
    "created_at": "2026-12-27T04:17:37Z",
    "updated_at": "2026-12-27T04:17:37Z",
    "actor": "dimitri91209",
