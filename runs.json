@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T00:57:39Z",
+ "updated": "2027-01-01T01:32:20Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -35,19 +35,19 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "failure",
      "started_at": "2027-01-01T00:55:47Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T00:57:22Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164317479813"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2027-01-01T00:48:05Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T00:57:25Z",
+     "completed_at": "2027-01-01T01:23:37Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164317479825"
     }
    ]
@@ -69,9 +69,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:38:03Z",
+     "started_at": "2027-01-01T01:07:34Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061237445/job/164313665715"
     },
@@ -103,19 +103,19 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:34:07Z",
+     "started_at": "2027-01-01T01:31:26Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061180184/job/164312121091"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T00:43:50Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T01:08:25Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061180184/job/164312121139"
     }
    ]
@@ -161,30 +161,33 @@
    "branch": "fix/test-flash-attn-fp8-cli",
    "event": "pull_request",
    "title": "[Test][Bugfix] Dispatch genuine FP8 FlashAttention path on standalone --dtype fp8 CLI",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060578319",
    "created_at": "2027-01-01T00:13:51Z",
-   "updated_at": "2027-01-01T00:28:27Z",
+   "updated_at": "2027-01-01T01:31:05Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T00:32:25Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T00:57:09Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060578319/job/164309919210"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2027-01-01T00:28:27Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060578319/job/164309919234"
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T00:58:36Z",
+     "completed_at": "2027-01-01T01:31:05Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060578319/job/164309919234",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -239,18 +242,18 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2027-01-01T00:38:54Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2027-01-01T01:20:53Z",
+     "completed_at": "2027-01-01T01:21:18Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164314004564"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:38:54Z",
+     "started_at": "2027-01-01T01:29:36Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164314004586"
     }
@@ -282,9 +285,9 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:29:39Z",
+     "started_at": "2027-01-01T01:27:51Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059942738/job/164310366949"
     }
@@ -307,9 +310,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:32:20Z",
+     "started_at": "2027-01-01T01:08:38Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059904172/job/164311437140"
     },
