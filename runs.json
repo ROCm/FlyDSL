@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T02:51:17Z",
+ "updated": "2027-01-01T03:13:11Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,11 +10,11 @@
    "branch": "compiler/gfx950-mfma-pk-f32-coexec",
    "event": "pull_request",
    "title": "[LLVM][Perf] Unpack v_pk_*_f32 in gfx940/gfx950 MFMA scheduling regions before MachineScheduler",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794",
    "created_at": "2027-01-01T00:53:06Z",
-   "updated_at": "2027-01-01T01:41:58Z",
+   "updated_at": "2027-01-01T02:58:11Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -223,11 +223,11 @@
    "branch": "perf/pa-decode-tile-nt-bypass",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add non-temporal KV loads, peeled V-load pipelining, and auto-partitioning in pa_decode_tile",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060405032",
    "created_at": "2027-01-01T00:12:20Z",
-   "updated_at": "2027-01-01T02:34:19Z",
+   "updated_at": "2027-01-01T03:11:46Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -242,11 +242,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T02:16:08Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060405032/job/164309550801"
+     "completed_at": "2027-01-01T02:57:52Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060405032/job/164309550801",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
