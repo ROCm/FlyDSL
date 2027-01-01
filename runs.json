@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T11:20:11Z",
+ "updated": "2027-01-01T11:40:33Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -506,20 +506,20 @@
    "branch": "perf/moe-gemm2-llt-pair",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add CDNA4 async DMA, AGPR placement, and fused 2xM-block pair kernels in moe_gemm2",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797",
    "created_at": "2026-12-31T23:38:28Z",
-   "updated_at": "2027-01-01T11:13:38Z",
+   "updated_at": "2027-01-01T11:39:05Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T11:13:38Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T11:39:04Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164525444923"
     },
     {
