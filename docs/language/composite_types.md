@@ -33,6 +33,11 @@ pair.left                       # ⇒ Int32(1)
 pair.replace(left=3).left       # ⇒ Int32(3); `pair` is unchanged
 ```
 
+The declaration also works in a module with `from __future__ import annotations`. There, a field type
+can use module globals and, if the decorator is applied directly in a function, the locals of that
+function. Do not use other locals: the result is a `NameError`, or the module global if one has the
+same name.
+
 `@fx.union` declares alternative views of the same bytes. It is for scratch memory whose
 interpretation changes across phases, not for a tagged sum type: it carries no discriminant, tracks
 no active variant, and has **no value form** at all — a union is only ever reached through [Storable

@@ -185,6 +185,56 @@ class TestOverlayForm:
             Inline(1)
 
 
+# ── Postponed annotations (PEP 563) ─────────────────────────────────────────
+
+
+_POSTPONED_SOURCE = """
+from __future__ import annotations
+import flydsl.expr as fx
+
+SIZE = 8
+
+def with_local_size(size):
+    @fx.struct
+    class Shared:
+        data: fx.Array[fx.Float32, size, 16]
+    return Shared
+
+def with_parentheses(size):
+    @fx.union()
+    class Shared:
+        data: fx.Array[fx.Float32, size, 16]
+    return Shared
+
+def wrap(klass):
+    SIZE = 1000
+    return fx.struct(klass)
+
+def with_wrapper():
+    @wrap
+    class Wrapped:
+        data: fx.Array[fx.Float32, SIZE]
+    return Wrapped
+"""
+
+
+class TestPostponedAnnotations:
+    """String annotations declare the same fields as evaluated annotations."""
+
+    @pytest.fixture
+    def module(self):
+        namespace = {"__name__": "postponed_annotations"}
+        exec(_POSTPONED_SOURCE, namespace)
+        return SimpleNamespace(**namespace)
+
+    @pytest.mark.parametrize("make", ["with_local_size", "with_parentheses"])
+    def test_local_of_the_containing_function(self, module, make):
+        assert dsl_size_of(getattr(module, make)(64)) == 256
+
+    def test_wrapper_does_not_lend_its_locals(self, module):
+        assert dsl_size_of(module.with_wrapper()) == 32
+
+
 # ── Inline forms and field names ────────────────────────────────────────────
 
 

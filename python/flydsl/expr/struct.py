@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
+import sys
 from dataclasses import FrozenInstanceError, dataclass
 from enum import Enum
 from itertools import chain
@@ -142,8 +144,16 @@ def _validate_field_name(name: str, context: str):
         raise ValueError(f"{context}: field name '{name}' is reserved")
 
 
-def _normalize_decorator_fields(klass: type) -> tuple[FieldDef, ...]:
+def _normalize_decorator_fields(klass: type, frame) -> tuple[FieldDef, ...]:
     annotations = getattr(klass, "__annotations__", {})
+    if any(isinstance(annotation, str) for annotation in annotations.values()):
+        # PEP 563: use the caller's locals only if it directly contains the class; a wrapper can reuse a name.
+        globalns = None
+        if frame.f_globals.get("__name__") == klass.__module__:
+            globalns = frame.f_globals
+            if klass.__qualname__.split(".")[-3:] == [frame.f_code.co_name, "<locals>", klass.__name__]:
+                globalns = {**globalns, **frame.f_locals}
+        annotations = inspect.get_annotations(klass, globals=globalns, eval_str=True)
     context = klass.__name__
     for name in annotations:
         _validate_field_name(name, context)
@@ -619,25 +629,18 @@ class CompositeMeta(type):
 
     def __call__(cls, klass=None, /, **kwargs):
         # Preserve the decorator API's acceptance of ignored keyword options.
-        policy = cls._policy
-
-        def wrap(wrapped):
-            fields = _normalize_decorator_fields(wrapped)
-            members = _normalize_members(wrapped)
-            return _make_composite_class(
-                name=wrapped.__name__,
-                module=wrapped.__module__,
-                fields=fields,
-                policy=policy,
-                display_name=wrapped.__name__,
-                members=members,
-                qualname=wrapped.__qualname__,
-                doc=wrapped.__doc__,
-            )
-
         if klass is None:
-            return wrap
-        return wrap(klass)
+            return cls
+        return _make_composite_class(
+            name=klass.__name__,
+            module=klass.__module__,
+            fields=_normalize_decorator_fields(klass, sys._getframe(1)),
+            policy=cls._policy,
+            display_name=klass.__name__,
+            members=_normalize_members(klass),
+            qualname=klass.__qualname__,
+            doc=klass.__doc__,
+        )
 
     def __getitem__(cls, params):
         fields = _normalize_inline_fields(params, cls._display)
