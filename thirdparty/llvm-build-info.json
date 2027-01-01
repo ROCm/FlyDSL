@@ -56,6 +56,12 @@
         "file": "fly-region-check.patch",
         "description": "Requires fly-region-modes.patch. Derive scheduling from the lowered markers. Only an explicit report prefix enables snapshots and order diagnostics. tools/region_check.py replays a dump with a private prefix and checks it against the original ISA.",
         "upstream_status": "FlyDSL-specific, not for upstream"
+      },
+      {
+        "switch": ["-amdgpu-unpack-mfma-pk-f32", "-amdgpu-disable-unpack-mfma-pk-f32", "env FLYDSL_LLVM_UNPACK_MFMA_PK_F32=0|1", "attr amdgpu-fly-unpack-mfma-pk-f32=true"],
+        "file": "amdgpu-unpack-mfma-pk-f32.patch",
+        "description": "Unpack V_PK_{ADD,MUL,FMA}_F32 to scalar 32-bit FP32 VALU ops inside MFMA scheduling regions on gfx940/gfx950 before MachineScheduler (in pre-RA SSA SIShrinkInstructions), so AMDGPUIGroupLP and the scheduler distribute co-issuable scalar VALU ops across MFMA shadows instead of packing 2x work into one slot and leaving non-coissuing v_pk_*_f32 behind (ROCm/FlyDSL#1712). Non-MFMA blocks/regions, post-barrier epilogues, manual FlyDSL regions, and non-gfx940+ targets stay packed. Enabled per-module by MLIR's ROCDL AMDGPUSerializer and switchable at runtime via -amdgpu-disable-unpack-mfma-pk-f32 or FLYDSL_LLVM_UNPACK_MFMA_PK_F32=0; standalone llc defaults to off and opts in with -amdgpu-unpack-mfma-pk-f32.",
+        "upstream_status": "not yet submitted; addresses ROCm/FlyDSL#1712 Item 1 (pre-scheduling counterpart to SIPreEmitPeephole co-issue unpacking)"
       }
     ]
   }
