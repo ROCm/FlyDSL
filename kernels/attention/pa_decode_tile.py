@@ -36,6 +36,8 @@ import torch
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl._mlir import ir as _ir
+from flydsl._mlir.dialects import llvm as _llvm
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.compiler.protocol import dsl_size_of
 from flydsl.expr import arith, const_expr, gpu, range_constexpr
@@ -233,10 +235,40 @@ def compile_pa_decode_tile(
 
             return _load
 
-        _k_load_fp8x16 = _make_flat_loader(key_cache_ptr, FP8, 16, fx.UniversalCopy128b())
-        _v_load_fp8x16 = _make_flat_loader(value_cache_ptr, FP8, 16, fx.UniversalCopy128b())
-        _k_load_bf16x8 = _make_flat_loader(key_cache_ptr, fx.BFloat16, 8, fx.UniversalCopy128b())
-        _v_load_bf16x8 = _make_flat_loader(value_cache_ptr, fx.BFloat16, 8, fx.UniversalCopy128b())
+        def _make_nt_i64x2_loader(tensor_ptr):
+            base_iter = fx.get_iter(tensor_ptr)
+            ptr_ty = fx.PointerType.get(fx.Int64.ir_type, fx.AddressSpace.Global, 16)
+
+            def _load(elem_idx):
+                p = fx.add_offset(base_iter, fx.make_int_tuple(elem_idx))
+                return fx.generic_load(fx.recast_iter(ptr_ty, p), dtype=fx.Int64, count=2, nontemporal=True)
+
+            return _load
+
+        if const_expr(is_gfx950):
+            # Bypass MALL on cold KV streams via 64-bit nontemporal global loads.
+            _k_load16 = _make_nt_i64x2_loader(key_cache_ptr)
+            _v_load16 = _make_nt_i64x2_loader(value_cache_ptr)
+            _k_load_bf16x8_words = _make_nt_i64x2_loader(key_cache_ptr)
+            _v_load_bf16x8_words = _make_nt_i64x2_loader(value_cache_ptr)
+        else:
+            _k_load_fp8x16 = _make_flat_loader(key_cache_ptr, FP8, 16, fx.UniversalCopy128b())
+            _v_load_fp8x16 = _make_flat_loader(value_cache_ptr, FP8, 16, fx.UniversalCopy128b())
+            _k_load_bf16x8 = _make_flat_loader(key_cache_ptr, fx.BFloat16, 8, fx.UniversalCopy128b())
+            _v_load_bf16x8 = _make_flat_loader(value_cache_ptr, fx.BFloat16, 8, fx.UniversalCopy128b())
+
+            def _k_load16(byte_off):
+                return _k_load_fp8x16(byte_off).bitcast(fx.Int64)
+
+            def _v_load16(byte_off):
+                return _v_load_fp8x16(byte_off).bitcast(fx.Int64)
+
+            def _k_load_bf16x8_words(elem_off):
+                return _k_load_bf16x8(elem_off).bitcast(fx.Int64)
+
+            def _v_load_bf16x8_words(elem_off):
+                return _v_load_bf16x8(elem_off).bitcast(fx.Int64)
+
         # Per-lane Q chunk (QCHUNK 16-bit elems) fetched in QLOAD_UNIT-wide
         # pieces (128b max per buffer load). Use 64-bit loads when QCHUNK is
         # not divisible by 8: head_dim=192 gives QCHUNK=12 and therefore needs
@@ -247,18 +279,6 @@ def compile_pa_decode_tile(
         _q_copy_op = fx.rocdl.BufferCopy128b() if QLOAD_UNIT == 8 else fx.rocdl.BufferCopy64b()
         _q_load_chunk = _make_flat_loader(query_ptr, Q_DTYPE, QLOAD_UNIT, _q_copy_op)
         _ctxlen_load = _make_flat_loader(context_lengths_ptr, fx.Int32, 1, fx.rocdl.BufferCopy32b())
-
-        def _k_load16(byte_off):
-            return _k_load_fp8x16(byte_off).bitcast(fx.Int64)
-
-        def _v_load16(byte_off):
-            return _v_load_fp8x16(byte_off).bitcast(fx.Int64)
-
-        def _k_load_bf16x8_words(elem_off):
-            return _k_load_bf16x8(elem_off).bitcast(fx.Int64)
-
-        def _v_load_bf16x8_words(elem_off):
-            return _v_load_bf16x8(elem_off).bitcast(fx.Int64)
 
         def _bf16_mfma_operand(word):
             # K16 BF16 MFMA consumes four i16 lanes per thread. Keep the
@@ -354,8 +374,23 @@ def compile_pa_decode_tile(
                 phys = fx.Int32(phys_vec[0])
                 base_tok = lane16 * NCHUNK
                 scale_idx = phys * stride_ks_block + kv_h * stride_ks_head + base_tok
-                k_scale_vec = fx.Vector(buffer_ops.buffer_load(ks_rsrc, scale_idx, vec_width=NCHUNK, dtype=fx.Float32))
-                v_scale_vec = fx.Vector(buffer_ops.buffer_load(vs_rsrc, scale_idx, vec_width=NCHUNK, dtype=fx.Float32))
+                if const_expr(is_gfx950):
+                    ks_p = fx.add_offset(fx.get_iter(key_scale_ptr), fx.make_int_tuple(fx.Int64(scale_idx)))
+                    vs_p = fx.add_offset(fx.get_iter(value_scale_ptr), fx.make_int_tuple(fx.Int64(scale_idx)))
+                    f4_ty = fx.PointerType.get(fx.Float32.ir_type, fx.AddressSpace.Global, 16)
+                    k_scale_vec = fx.generic_load(
+                        fx.recast_iter(f4_ty, ks_p), dtype=fx.Float32, count=NCHUNK, nontemporal=True
+                    )
+                    v_scale_vec = fx.generic_load(
+                        fx.recast_iter(f4_ty, vs_p), dtype=fx.Float32, count=NCHUNK, nontemporal=True
+                    )
+                else:
+                    k_scale_vec = fx.Vector(
+                        buffer_ops.buffer_load(ks_rsrc, scale_idx, vec_width=NCHUNK, dtype=fx.Float32)
+                    )
+                    v_scale_vec = fx.Vector(
+                        buffer_ops.buffer_load(vs_rsrc, scale_idx, vec_width=NCHUNK, dtype=fx.Float32)
+                    )
                 slot = (warp * TOK_PER_WARP + base_tok) * f32
                 _lds_store(sKScale_off + buf_off + slot, fx.Float32, k_scale_vec)
                 _lds_store(sVScale_off + buf_off + slot, fx.Float32, v_scale_vec)
@@ -458,6 +493,37 @@ def compile_pa_decode_tile(
         # hazard) and fuse to v_max3. (ninf must NOT be set: -inf is load-bearing.)
         fm_nnan = arith.FastMathFlags.nnan
 
+        def _max4_nnan(v4, init=None):
+            m0 = fx.maxnumf(v4[0], v4[1], fastmath=fm_nnan)
+            m1 = fx.maxnumf(v4[2], v4[3], fastmath=fm_nnan)
+            m = fx.maxnumf(m0, m1, fastmath=fm_nnan)
+            return m if init is None else fx.maxnumf(init, m, fastmath=fm_nnan)
+
+        _pair_i32_ty = _ir.Type.parse("!llvm.struct<(i32, i32)>")
+
+        def _swap_reduce_f32(val, swap_fn, reduce_fn):
+            v_i32 = fx.as_ir_value(fx.Float32(val).bitcast(fx.Int32))
+            sw = swap_fn(_pair_i32_ty, v_i32, v_i32, False, True)
+            lhs = fx.Int32(_llvm.extractvalue(T.i32, sw, [0])).bitcast(fx.Float32)
+            rhs = fx.Int32(_llvm.extractvalue(T.i32, sw, [1])).bitcast(fx.Float32)
+            return reduce_fn(lhs, rhs)
+
+        def _warp_rgroup_max(val):
+            if const_expr(is_gfx950):
+                val = _swap_reduce_f32(val, fx.rocdl.permlane16_swap, lambda a, b: fx.maxnumf(a, b, fastmath=fm_nnan))
+                return _swap_reduce_f32(val, fx.rocdl.permlane32_swap, lambda a, b: fx.maxnumf(a, b, fastmath=fm_nnan))
+            for sh in (16, 32):
+                val = fx.maxnumf(val, val.shuffle_xor(sh, WAVE), fastmath=fm_nnan)
+            return val
+
+        def _warp_rgroup_sum(val):
+            if const_expr(is_gfx950):
+                val = _swap_reduce_f32(val, fx.rocdl.permlane16_swap, lambda a, b: a + b)
+                return _swap_reduce_f32(val, fx.rocdl.permlane32_swap, lambda a, b: a + b)
+            for sh in (16, 32):
+                val = val + val.shuffle_xor(sh, WAVE)
+            return val
+
         def _row_off(byte_off, m_idx, width, elem_ty):
             return byte_off + m_idx * (width * dsl_size_of(elem_ty))
 
@@ -518,8 +584,9 @@ def compile_pa_decode_tile(
                 for sh in (8, 4, 2, 1):
                     absmax = fx.maxnumf(absmax, dpp_utils.dpp_xor_f32(absmax, sh))
 
-                q_scale = absmax * fx.Float32(1.0 / FP8_MAX)
-                inv = fx.Float32(rcp_f32(fx.maxnumf(q_scale, fx.Float32(1e-20))))
+                # Clamp q_scale > 0 so masked -inf logits never form (-inf)*0 = NaN on zero query rows.
+                q_scale = fx.maxnumf(absmax * fx.Float32(1.0 / FP8_MAX), fx.Float32(1e-20))
+                inv = fx.Float32(rcp_f32(q_scale))
                 inv_b = fx.full(QLOAD_UNIT, inv, fx.Float32)
 
                 for u in range_constexpr(N_QLOADS):
@@ -661,55 +728,202 @@ def compile_pa_decode_tile(
         init_state = [k_pf0, v_page_pf0]
         for _m in range_constexpr(M_TILES):
             init_state.extend([o_zero] * VHE_CHUNKS + [NEG_INF, ZERO_F])
-        for tt, ostate in range(part_start, part_end, 1, init=init_state):
-            k_cur = ostate[K_SLOT]  # this tile's prefetched K, as one (NCHUNK*N_SUBCHUNKS,) i64 vector
-            v_page_cur = ostate[V_SLOT]  # this tile's V pages, as one PAGES_PER_CHUNK-wide i32 vector
+
+        def _run_m1_tile(tt, ostate, do_prefetch):
+            k_cur = ostate[K_SLOT]
+            v_page_cur = ostate[V_SLOT]
             tt = fx.Int32(tt)
             tok0 = tt * TILE_TOK
-            # per_tensor phase-split: let IGLP interleave MFMA with softmax
-            # VALU/LDS to hide the MFMA-hazard s_nop (per_token is VGPR-cliffed).
-            if const_expr(not per_token_kv and M_TILES > 1):
-                fx.rocdl.iglp_opt(0)
-
             tt1 = tt + 1
-
-            next_state = [None, None]  # slots 0/1 (K_SLOT/V_SLOT) filled in at m==0 below
-
-            # This tile's ping-pong scale buffer; the tt+1 prefetch stages the other.
             cur_kv_buf = _kv_buf_off(tt)
+            next_state = [k_cur, v_page_cur]
 
-            # V data doesn't depend on `m`; hoist once for the phase-split
-            # instead of reloading per M-tile.
-            v_vh_shared = None
-            if const_expr(M_TILES > 1):
+            o_acc = [ostate[_o_slot(0, vh)] for vh in range_constexpr(VHE_CHUNKS)]
+            m_prev = ostate[_m_slot(0)]
+            l_prev = ostate[_l_slot(0)]
+            # Issue V loads ahead of K prefetch so V occupies the older FIFO
+            # slots and overlaps QK + both softmax passes + barriers.
+            v_vh_batch = None
+            if const_expr(not per_token_kv):
+                v_vh_batch = [_v_ops(v_page_cur, vh) for vh in range_constexpr(VHE_CHUNKS)]
+            # QK: each NCHUNK chunk accumulates N_SUBCHUNKS k_steps into an f32x4.
+            frag_Ss = []
+            for a in range_constexpr(NCHUNK):
+                acc = fx.full(4, 0.0, fx.Float32)
+                for s in range_constexpr(N_SUBCHUNKS):
+                    acc = _mfma(
+                        k_cur[a * N_SUBCHUNKS + s],
+                        q_ops_all[s],
+                        acc,
+                    )
+                frag_Ss.append(fx.Vector(acc))
+            if const_expr(per_token_kv):
+                # Issue V after QK (still ahead of k_next) to avoid spilling on per-token scale pressure.
+                v_vh_batch = [_v_ops(v_page_cur, vh) for vh in range_constexpr(VHE_CHUNKS)]
+            if const_expr(do_prefetch):
+                k_next, phys_vec1 = _k_ops_flat(tt1)
+                _v_page_fetch_and_stage(tt1)
+                if const_expr(per_token_kv):
+                    _stage_kv_scale_to_lds(phys_vec1, _kv_buf_off(tt1))
+                next_state[K_SLOT] = k_next
+            scale = scale_qk if const_expr(is_bf16_kv) else scale_qk * _ld1(sQscale_off, lane16)
+            if const_expr(per_token_kv):
+                scaled_frags = [
+                    frag_Ss[a] * _load_scale_vec(sKScale_off, a, cur_kv_buf) for a in range_constexpr(NCHUNK)
+                ]
+            else:
+                scaled_frags = frag_Ss
+            neg4 = fx.full(4, float("-inf"), fx.Float32)
+            if const_expr(query_length == 1):
+                mc0, mc1, mc2, mc3 = scaled_frags[0], scaled_frags[1], scaled_frags[2], scaled_frags[3]
+                if tok0 + TILE_TOK > causal_bound[0]:
+                    n_valid_tile = (causal_bound[0] - tok0).to(fx.Float32)
+                    base_tok_f = fx.Int32(warp * TOK_CHUNK + rgroup * 4).to(fx.Float32)
+                    thr = fx.full(4, fx.Float32(n_valid_tile - base_tok_f), fx.Float32)
+                    mc0 = (_ct[0] < thr).select(mc0, neg4)
+                    mc1 = (_ct[1] < thr).select(mc1, neg4)
+                    mc2 = (_ct[2] < thr).select(mc2, neg4)
+                    mc3 = (_ct[3] < thr).select(mc3, neg4)
+                masked_chunks = [mc0, mc1, mc2, mc3]
+            else:
+                n_valid_tile = (causal_bound[0] - tok0).to(fx.Float32)
+                base_tok_f = fx.Int32(warp * TOK_CHUNK + rgroup * 4).to(fx.Float32)
+                thr = fx.full(4, fx.Float32(n_valid_tile - base_tok_f), fx.Float32)
+                masked_chunks = [(_ct[a] < thr).select(scaled_frags[a], neg4) for a in range_constexpr(NCHUNK)]
+            pm = _max4_nnan(masked_chunks[0])
+            for a in range_constexpr(1, NCHUNK):
+                pm = _max4_nnan(masked_chunks[a], pm)
+            pm = _warp_rgroup_max(pm)
+            _st_lw(sLmax_off, lane16, warp, pm * scale)
+            if const_expr(per_token_kv):
+                pv_max = fx.Float32(0.0)
+                for a in range_constexpr(NCHUNK):
+                    pv_max = _max4_nnan(_load_scale_vec(sVScale_off, a, cur_kv_buf), pv_max)
+                pv_max = _warp_rgroup_max(pv_max)
+                _st_lw(sVScaleMax_off, 0, warp, pv_max)
+            gpu.barrier()
+            if const_expr(do_prefetch):
+                next_state[V_SLOT] = _v_page_read_row()
+            v_max_scaled = None
+            norm_factor_b = None
+            if const_expr(per_token_kv):
+                v_max_global = _max4_nnan(_ld_lw_row(sVScaleMax_off, 0))
+                v_max_scaled = v_max_global * fx.Float32(1.0 / FP8_MAX)
+                v_max_safe = v_max_scaled + fx.Float32(1e-8 / FP8_MAX)
+                norm_factor = fx.Float32(rcp_f32(v_max_safe))
+                norm_factor_b = fx.full(4, norm_factor, fx.Float32)
+            m_new = _max4_nnan(_ld_lw_row(sLmax_off, lane16), m_prev)
+            safe_max = (m_new > NEG_INF).select(m_new, ZERO_F)
+            m_new_b = fx.full(4, fx.Float32(safe_max), fx.Float32)
+            ls = fx.Float32(0.0)
+            p_chunks = []
+            for a in range_constexpr(NCHUNK):
+                Pa = fx.Vector(exp2_f32_fast(masked_chunks[a] * scale - m_new_b))
+                ls = ls + Pa.reduce(ReductionOp.ADD)
+                if const_expr(per_token_kv):
+                    v_scale_this = _load_scale_vec(sVScale_off, a, cur_kv_buf)
+                    p_scaled = Pa * v_scale_this * norm_factor_b
+                elif const_expr(is_bf16_kv):
+                    p_scaled = Pa
+                else:
+                    p_scaled = Pa * fx.full(4, FP8_MAX, fx.Float32)
+                if const_expr(is_bf16_kv):
+                    p_chunks.append(p_scaled.to(fx.BFloat16))
+                else:
+                    p_chunks.append(_f32_to_fp8_words(p_scaled)[0])
+            p_off0 = sP_off + lane16 * SP_ROW_BYTES + (warp * TOK_CHUNK + rgroup * 4) * QP_ELEM_BYTES
+            for a in range_constexpr(NCHUNK):
+                if const_expr(is_bf16_kv):
+                    _lds_store(
+                        p_off0 + a * c16 * QP_ELEM_BYTES,
+                        fx.BFloat16,
+                        p_chunks[a],
+                    )
+                else:
+                    _lds_store(
+                        p_off0 + a * c16,
+                        fx.Int32,
+                        fx.Vector.from_elements([p_chunks[a]], dtype=fx.Int32),
+                    )
+            if const_expr(head_dim == 64):
+                fx.rocdl.sched_dswr(NCHUNK)
+            ls = _warp_rgroup_sum(ls)
+            safe_prev = (m_prev > NEG_INF).select(m_prev, ZERO_F)
+            corr_reg = fx.Float32(fx.rocdl.exp2(T.f32, fx.as_ir_value(safe_prev - safe_max)))
+            if rgroup == 0:
+                _st_lw(sLsum_off, lane16, warp, ls)
+            gpu.barrier()
+            gsum = _ld_lw_row(sLsum_off, lane16).reduce(ReductionOp.ADD)
+            l_new = l_prev * corr_reg + gsum
+            p_ops = _lds_load(
+                sP_off + lane16 * SP_ROW_BYTES + rgroup * 64 * QP_ELEM_BYTES,
+                fx.Int64,
+                NVOPS,
+            )
+            corr_b = fx.full(OP_ELEMS, corr_reg, fx.Float32)
+            for vh in range_constexpr(VHE_CHUNKS):
+                v_vh = v_vh_batch[vh]
+                acc = fx.full(4, 0.0, fx.Float32)
+                for s in range_constexpr(NVOPS):
+                    acc = _mfma(v_vh[s], p_ops[s], acc)
+                op = fx.Vector(acc)
+                if const_expr(per_token_kv):
+                    op = op * fx.full(OP_ELEMS, fx.Float32(v_max_scaled), fx.Float32)
+                o_acc[vh] = o_acc[vh] * corr_b + op
+            next_state.extend([*o_acc, m_new, l_new])
+            return next_state
+
+        if const_expr(M_TILES == 1):
+            # Peel the last tile so interior iterations prefetch k_next unconditionally
+            # (PV drains to vmcnt(N_K_LOADS)) with zero wasted final-tile K loads.
+            part_end_m1 = part_end - 1
+            main_end = (part_end_m1 > part_start).select(part_end_m1, part_start)
+            for tt, ostate in range(part_start, main_end, 1, init=init_state):
+                main_results = yield _run_m1_tile(tt, ostate, True)
+            o_final = list(main_results)
+            if part_start < part_end:
+                o_final = _run_m1_tile(part_end_m1, o_final, False)
+        else:
+            for tt, ostate in range(part_start, part_end, 1, init=init_state):
+                k_cur = ostate[K_SLOT]  # this tile's prefetched K, as one (NCHUNK*N_SUBCHUNKS,) i64 vector
+                v_page_cur = ostate[V_SLOT]  # this tile's V pages, as one PAGES_PER_CHUNK-wide i32 vector
+                tt = fx.Int32(tt)
+                tok0 = tt * TILE_TOK
+                # per_tensor phase-split: let IGLP interleave MFMA with softmax
+                # VALU/LDS to hide the MFMA-hazard s_nop (per_token is VGPR-cliffed).
+                if const_expr(not per_token_kv and M_TILES > 1):
+                    fx.rocdl.iglp_opt(0)
+
+                tt1 = tt + 1
+
+                next_state = [None, None]  # slots 0/1 (K_SLOT/V_SLOT) filled in at m==0 below
+
+                # This tile's ping-pong scale buffer; the tt+1 prefetch stages the other.
+                cur_kv_buf = _kv_buf_off(tt)
+
+                # V data doesn't depend on `m`; hoist once for the phase-split
+                # instead of reloading per M-tile.
                 v_vh_shared = [_v_ops(v_page_cur, vh) for vh in range_constexpr(VHE_CHUNKS)]
 
-            # q_scale doesn't depend on `m`; read the whole M_TILES-wide row once
-            # (contiguous via the transposed [qh][m] sQscale layout).
-            q_scale_vec = None
-            if const_expr(M_TILES > 1 and not is_bf16_kv):
-                q_scale_vec = _lds_load(sQscale_off + lane16 * (M_TILES * f32), fx.Float32, M_TILES)
+                # q_scale doesn't depend on `m`; read the whole M_TILES-wide row once
+                # (contiguous via the transposed [qh][m] sQscale layout).
+                q_scale_vec = None
+                if const_expr(not is_bf16_kv):
+                    q_scale_vec = _lds_load(sQscale_off + lane16 * (M_TILES * f32), fx.Float32, M_TILES)
 
-            def _lmax_off_m(m):
-                return sLmax_off + (m * MFMA_MNK * NWARP_PAD * f32 if const_expr(M_TILES > 1) else 0)
+                def _lmax_off_m(m):
+                    return sLmax_off + m * MFMA_MNK * NWARP_PAD * f32
 
-            # Phase-split (M_TILES>1): pass-1 (QK+mask+max) loops all M-tiles into
-            # per-M-tile LDS slices so they share ONE barrier. M_TILES==1: else below.
-            if const_expr(M_TILES > 1):
                 masked_chunks_saved = [None] * M_TILES
                 scale_saved = [None] * M_TILES
 
-                # per_token: compute the m-independent pv_max once, hold only
-                # k_scale across Phase A, re-read v_scale for Phase B after the
-                # barrier (peak scale liveness 16, not 32).
                 k_scale_shared = None
                 if const_expr(per_token_kv):
                     v_scale_A = [_load_scale_vec(sVScale_off, a, cur_kv_buf) for a in range_constexpr(NCHUNK)]
                     pv_max = fx.Float32(0.0)
                     for a in range_constexpr(NCHUNK):
-                        pv_max = fx.maxnumf(pv_max, v_scale_A[a].reduce(ReductionOp.MAX))
-                    for sh in (16, 32):
-                        pv_max = fx.maxnumf(pv_max, pv_max.shuffle_xor(sh, WAVE))
+                        pv_max = _max4_nnan(v_scale_A[a], pv_max)
+                    pv_max = _warp_rgroup_max(pv_max)
                     _st_lw(sVScaleMax_off, 0, warp, pv_max)
                     k_scale_shared = [_load_scale_vec(sKScale_off, a, cur_kv_buf) for a in range_constexpr(NCHUNK)]
 
@@ -738,26 +952,20 @@ def compile_pa_decode_tile(
 
                     masked_chunks = [(_ct[a] < thr).select(scaled_frags[a], neg4) for a in range_constexpr(NCHUNK)]
 
-                    pm = fx.Float32(float("-inf"))
-                    for a in range_constexpr(NCHUNK):
-                        pm = fx.maxnumf(
-                            pm, masked_chunks[a].reduce(ReductionOp.MAX, fastmath=fm_nnan), fastmath=fm_nnan
-                        )
-                    for sh in (16, 32):
-                        pm = fx.maxnumf(pm, pm.shuffle_xor(sh, WAVE), fastmath=fm_nnan)
+                    pm = _max4_nnan(masked_chunks[0])
+                    for a in range_constexpr(1, NCHUNK):
+                        pm = _max4_nnan(masked_chunks[a], pm)
+                    pm = _warp_rgroup_max(pm)
                     _st_lw(_lmax_off_m(m), lane16, warp, pm * scale)
 
                     masked_chunks_saved[m] = masked_chunks
                     scale_saved[m] = scale
 
-                # tt+1 K/V/scale prefetch, issued once here so the V-page read
-                # reuses this barrier.
                 k_next = k_cur
                 if tt1 < part_end:
                     k_next, phys_vec1 = _k_ops_flat(tt1)
                     _v_page_fetch_and_stage(tt1)
                     if const_expr(per_token_kv):
-                        # stage tt+1 into the OTHER buffer (current v_scale re-read below)
                         _stage_kv_scale_to_lds(phys_vec1, _kv_buf_off(tt1))
                 next_state[K_SLOT] = k_next
 
@@ -768,16 +976,14 @@ def compile_pa_decode_tile(
                     v_page_next = _v_page_read_row()
                 next_state[V_SLOT] = v_page_next
 
-                # Phase B v_scale: M_TILES>=4 re-reads per chunk (VGPR cliff);
-                # smaller M_TILES hold all NCHUNK. Both read the current buffer.
                 v_scale_shared = None
                 if const_expr(per_token_kv and M_TILES < 4):
                     v_scale_shared = [_load_scale_vec(sVScale_off, a, cur_kv_buf) for a in range_constexpr(NCHUNK)]
 
                 for m in range_constexpr(M_TILES):
                     o_acc = [ostate[_o_slot(m, vh)] for vh in range_constexpr(VHE_CHUNKS)]
-                    m_prev = ostate[_m_slot(m)]  # this thread's own running max, carried from last tile
-                    l_prev = ostate[_l_slot(m)]  # this thread's own running denom, carried from last tile
+                    m_prev = ostate[_m_slot(m)]
+                    l_prev = ostate[_l_slot(m)]
 
                     masked_chunks = masked_chunks_saved[m]
                     scale = scale_saved[m]
@@ -785,19 +991,13 @@ def compile_pa_decode_tile(
                     v_max_scaled = None
                     norm_factor_b = None
                     if const_expr(per_token_kv):
-                        v_max_global = _ld_lw_row(sVScaleMax_off, 0).reduce(ReductionOp.MAX)
+                        v_max_global = _max4_nnan(_ld_lw_row(sVScaleMax_off, 0))
                         v_max_scaled = v_max_global * fx.Float32(1.0 / FP8_MAX)
                         v_max_safe = v_max_scaled + fx.Float32(1e-8 / FP8_MAX)
                         norm_factor = fx.Float32(rcp_f32(v_max_safe))
                         norm_factor_b = fx.full(4, norm_factor, fx.Float32)
 
-                    m_new = fx.maxnumf(
-                        m_prev,
-                        _ld_lw_row(_lmax_off_m(m), lane16).reduce(ReductionOp.MAX, fastmath=fm_nnan),
-                        fastmath=fm_nnan,
-                    )
-                    # Fully-invalid row: use 0 as the effective max so masked lanes
-                    # give exp2(-inf-0)==0 (avoids the -inf-(-inf) cancellation).
+                    m_new = _max4_nnan(_ld_lw_row(_lmax_off_m(m), lane16), m_prev)
                     safe_max = (m_new > NEG_INF).select(m_new, ZERO_F)
                     m_new_b = fx.full(4, fx.Float32(safe_max), fx.Float32)
                     ls = fx.Float32(0.0)
@@ -835,10 +1035,7 @@ def compile_pa_decode_tile(
                                 fx.Int32,
                                 fx.Vector.from_elements([p_chunks[a]], dtype=fx.Int32),
                             )
-                    for sh in (16, 32):
-                        ls = ls + ls.shuffle_xor(sh, WAVE)
-                    # PV output is [head-dim, query-row=lane16] after the operand
-                    # swap, so correction/denominator are per-lane scalars (no sCorr).
+                    ls = _warp_rgroup_sum(ls)
                     safe_prev = (m_prev > NEG_INF).select(m_prev, ZERO_F)
                     corr_reg = fx.Float32(fx.rocdl.exp2(T.f32, fx.as_ir_value(safe_prev - safe_max)))
                     if rgroup == 0:
@@ -858,168 +1055,17 @@ def compile_pa_decode_tile(
                         v_vh = v_vh_shared[vh]
                         acc = fx.full(4, 0.0, fx.Float32)
                         for s in range_constexpr(NVOPS):
-                            # SWAPPED operands (V=A, P=B): output row =
-                            # head-dim, output col = query-row=lane16.
                             acc = _mfma(v_vh[s], p_ops[s], acc)
                         op = fx.Vector(acc)
                         if const_expr(per_token_kv):
                             op = op * fx.full(OP_ELEMS, fx.Float32(v_max_scaled), fx.Float32)
                         o_acc[vh] = o_acc[vh] * corr_b + op
                     next_state.extend([*o_acc, m_new, l_new])
-                    # sP and sLsum are reused by the next M-tile. Synchronize
-                    # all waves after their LDS reads before any wave overwrites
-                    # those regions, then retire this tile's dependency chain.
                     if const_expr(m < M_TILES - 1):
                         gpu.barrier()
                         fx.rocdl.sched_barrier(0)
-            else:
-                # M_TILES==1 single tile (m==0 for the _o_slot/_m_slot/_l_slot helpers).
-                o_acc = [ostate[_o_slot(0, vh)] for vh in range_constexpr(VHE_CHUNKS)]
-                m_prev = ostate[_m_slot(0)]  # running max, carried from last tile
-                l_prev = ostate[_l_slot(0)]  # running denom, carried from last tile
-                # QK: each NCHUNK chunk accumulates N_SUBCHUNKS k_steps into an f32x4.
-                frag_Ss = []
-                for a in range_constexpr(NCHUNK):
-                    acc = fx.full(4, 0.0, fx.Float32)
-                    for s in range_constexpr(N_SUBCHUNKS):
-                        acc = _mfma(
-                            k_cur[a * N_SUBCHUNKS + s],
-                            q_ops_all[s],
-                            acc,
-                        )
-                    frag_Ss.append(fx.Vector(acc))
-                # tt+1 K/V/scale prefetch, issued here to reuse the pass-1 barrier.
-                k_next = k_cur
-                if tt1 < part_end:
-                    k_next, phys_vec1 = _k_ops_flat(tt1)
-                    _v_page_fetch_and_stage(tt1)
-                    if const_expr(per_token_kv):
-                        _stage_kv_scale_to_lds(phys_vec1, _kv_buf_off(tt1))
-                next_state[K_SLOT] = k_next
-                # Softmax: each lane owns one qhead (lane%16); register reduce + shuffle_xor.
-                scale = scale_qk if const_expr(is_bf16_kv) else scale_qk * _ld1(sQscale_off, lane16)
-                n_valid_tile = (causal_bound[0] - tok0).to(fx.Float32)
-                base_tok_f = fx.Int32(warp * TOK_CHUNK + rgroup * 4).to(fx.Float32)
-                thr = fx.full(4, fx.Float32(n_valid_tile - base_tok_f), fx.Float32)
-                neg4 = fx.full(4, -1e30, fx.Float32)
-                # per_token_kv: K-scale varies per token, so fold it in BEFORE the max-reduce.
-                v_scale_vecs = None
-                if const_expr(per_token_kv):
-                    v_scale_vecs = []
-                    scaled_frags = []
-                    for a in range_constexpr(NCHUNK):
-                        k_scale_vec, v_scale_vec = _load_kv_scale_vecs(a, cur_kv_buf)
-                        v_scale_vecs.append(v_scale_vec)
-                        scaled_frags.append(frag_Ss[a] * k_scale_vec)
-                else:
-                    scaled_frags = frag_Ss
-                # Reused in pass 2 below, halving the mask instruction count.
-                masked_chunks = [(_ct[a] < thr).select(scaled_frags[a], neg4) for a in range_constexpr(NCHUNK)]
-                # pass 1: per-warp max for this qhead
-                pm = fx.Float32(float("-inf"))
-                for a in range_constexpr(NCHUNK):
-                    pm = fx.maxnumf(pm, masked_chunks[a].reduce(ReductionOp.MAX))
-                for sh in (16, 32):
-                    pm = fx.maxnumf(pm, pm.shuffle_xor(sh, WAVE))
-                _st_lw(sLmax_off, lane16, warp, pm * scale)  # redundant across the 4 lanes sharing this qhead
-                # per_token_kv: max V-scale for the per-tile fp8 normalization
-                # (any positive value is correct, so skip the causal mask).
-                if const_expr(per_token_kv):
-                    pv_max = fx.Float32(0.0)
-                    for a in range_constexpr(NCHUNK):
-                        pv_max = fx.maxnumf(pv_max, v_scale_vecs[a].reduce(ReductionOp.MAX))
-                    for sh in (16, 32):
-                        pv_max = fx.maxnumf(pv_max, pv_max.shuffle_xor(sh, WAVE))
-                    _st_lw(sVScaleMax_off, 0, warp, pv_max)
-                gpu.barrier()
-                # V page-index row for next tile, now visible after the barrier.
-                v_page_next = v_page_cur
-                if tt1 < part_end:
-                    v_page_next = _v_page_read_row()
-                next_state[V_SLOT] = v_page_next
-                # per_token_kv: combine warps' max V-scale into the tile's
-                # normalization factor (also the PV correction below).
-                v_max_scaled = None
-                norm_factor_b = None
-                if const_expr(per_token_kv):
-                    v_max_global = _ld_lw_row(sVScaleMax_off, 0).reduce(ReductionOp.MAX)
-                    v_max_scaled = v_max_global * fx.Float32(1.0 / FP8_MAX)
-                    v_max_safe = v_max_scaled + fx.Float32(1e-8 / FP8_MAX)
-                    norm_factor = fx.Float32(rcp_f32(v_max_safe))
-                    norm_factor_b = fx.full(4, norm_factor, fx.Float32)
-                # pass 2: global max over warps -> exp -> fp8 P pack (-> sP) -> sum
-                m_new = fx.maxnumf(m_prev, _ld_lw_row(sLmax_off, lane16).reduce(ReductionOp.MAX))
-                m_new_b = fx.full(4, fx.Float32(m_new), fx.Float32)
-                ls = fx.Float32(0.0)
-                p_chunks = []
-                zero4_p = fx.full(4, 0.0, fx.Float32)
-                for a in range_constexpr(NCHUNK):
-                    # re-mask Pa so a fully-masked chunk contributes exactly 0
-                    valid_a = masked_chunks[a] > fx.full(4, -1e29, fx.Float32)
-                    Pa = valid_a.select(fx.Vector(exp2_f32_fast(masked_chunks[a] * scale - m_new_b)), zero4_p)
-                    ls = ls + Pa.reduce(ReductionOp.ADD)
-                    if const_expr(per_token_kv):
-                        v_scale_this = (
-                            _load_scale_vec(sVScale_off, a, cur_kv_buf)
-                            if const_expr(head_dim == 64)
-                            else v_scale_vecs[a]
-                        )
-                        p_scaled = Pa * v_scale_this * norm_factor_b
-                    elif const_expr(is_bf16_kv):
-                        p_scaled = Pa
-                    else:
-                        p_scaled = Pa * fx.full(4, FP8_MAX, fx.Float32)
-                    if const_expr(is_bf16_kv):
-                        p_chunks.append(p_scaled.to(fx.BFloat16))
-                    else:
-                        p_chunks.append(_f32_to_fp8_words(p_scaled)[0])
-                p_off0 = sP_off + lane16 * SP_ROW_BYTES + (warp * TOK_CHUNK + rgroup * 4) * QP_ELEM_BYTES
-                for a in range_constexpr(NCHUNK):
-                    if const_expr(is_bf16_kv):
-                        _lds_store(
-                            p_off0 + a * c16 * QP_ELEM_BYTES,
-                            fx.BFloat16,
-                            p_chunks[a],
-                        )
-                    else:
-                        _lds_store(
-                            p_off0 + a * c16,
-                            fx.Int32,
-                            fx.Vector.from_elements([p_chunks[a]], dtype=fx.Int32),
-                        )
-                if const_expr(head_dim == 64):
-                    fx.rocdl.sched_dswr(NCHUNK)
-                for sh in (16, 32):
-                    ls = ls + ls.shuffle_xor(sh, WAVE)
-                # PV (V=A, P=B) -> output [head-dim, query-row=lane16]; same as
-                # the phase-split path.
-                corr_reg = fx.Float32(fx.rocdl.exp2(T.f32, fx.as_ir_value(m_prev - m_new)))
-                if rgroup == 0:
-                    _st_lw(sLsum_off, lane16, warp, ls)
-                gpu.barrier()
-                gsum = _ld_lw_row(sLsum_off, lane16).reduce(ReductionOp.ADD)
-                l_new = l_prev * corr_reg + gsum
-                p_ops = _lds_load(
-                    sP_off + lane16 * SP_ROW_BYTES + rgroup * 64 * QP_ELEM_BYTES,
-                    fx.Int64,
-                    NVOPS,
-                )
-                corr_b = fx.full(OP_ELEMS, corr_reg, fx.Float32)
-                # Single tile: batch both vh's V loads upfront (no sibling chain
-                # to hide the latency behind).
-                v_vh_batch = [_v_ops(v_page_cur, vh) for vh in range_constexpr(VHE_CHUNKS)]
-                for vh in range_constexpr(VHE_CHUNKS):
-                    v_vh = v_vh_batch[vh]
-                    acc = fx.full(4, 0.0, fx.Float32)
-                    for s in range_constexpr(NVOPS):
-                        acc = _mfma(v_vh[s], p_ops[s], acc)
-                    op = fx.Vector(acc)
-                    if const_expr(per_token_kv):
-                        op = op * fx.full(OP_ELEMS, fx.Float32(v_max_scaled), fx.Float32)
-                    o_acc[vh] = o_acc[vh] * corr_b + op
-                next_state.extend([*o_acc, m_new, l_new])
-            results = yield next_state
-        o_final = results
+                results = yield next_state
+            o_final = results
 
         # Direct-store epilogue: after the PV swap each lane holds its 4 head-dim
         # values for one query-row and writes them straight to global.
@@ -1252,14 +1298,13 @@ def pa_decode_tile(
         ), f"value_scale tensor must be float32 on {dev}, got {value_scale_t.dtype} on {value_scale_t.device}"
 
     if not num_partitions:
-        from kernels.attention.pa_decode_fp8 import KV_COMPUTE_BLOCK, get_recommended_splits
-
-        blocks_per_partition = KV_COMPUTE_BLOCK // block_size
-        num_partitions = get_recommended_splits(
-            num_seqs,
-            num_kv_heads,
-            split_kv_blocks=blocks_per_partition,
-        )
+        props = torch.cuda.get_device_properties(dev)
+        target_ctas = props.multi_processor_count * 2
+        base_ctas = max(1, num_seqs * num_kv_heads)
+        if base_ctas >= target_ctas:
+            num_partitions = 1
+        else:
+            num_partitions = max(2, min(cdiv(target_ctas, base_ctas), 8))
 
     compiled = compile_pa_decode_tile(
         head_dim=head_dim,
