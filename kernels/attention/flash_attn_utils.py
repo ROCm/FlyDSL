@@ -362,11 +362,26 @@ def _score_pair_max(v_s, neg_inf, fm_fast):
     return _lane_pair_reduce(_reduce_score_pair(v_s, neg_inf, reducer, fm_fast), reducer, fm_fast)
 
 
-def _score_pair_sum(v_s, zero_f, fm_fast):
+def _score_pair_sum_local(v_s, zero_f, fm_fast):
+    """Per-lane sum of a 32-element score pair without cross-half-wave swap."""
     s_lo, s_hi = _score_lists_to_vecs(v_s)
     tile = Vec(s_lo) + Vec(s_hi)
+    return tile.reduce("add", init_val=zero_f, fastmath=fm_fast)
+
+
+def _score_pair_sum_local_packed(v_s, zero_f, fm_fast):
+    """Explicit 2-wide packed tree sum (15 v_pk_add_f32) for FP8 where VGPR headroom is ample."""
+    s_lo, s_hi = _score_lists_to_vecs(v_s)
+    t16 = Vec(s_lo) + Vec(s_hi)
+    t8 = t16.shuffle(t16, [0, 1, 2, 3, 4, 5, 6, 7]) + t16.shuffle(t16, [8, 9, 10, 11, 12, 13, 14, 15])
+    t4 = t8.shuffle(t8, [0, 1, 2, 3]) + t8.shuffle(t8, [4, 5, 6, 7])
+    t2 = t4.shuffle(t4, [0, 1]) + t4.shuffle(t4, [2, 3])
+    return t2[0] + t2[1]
+
+
+def _score_pair_sum(v_s, zero_f, fm_fast):
     reducer = lambda a, b, _fm: a + b  # noqa: E731
-    return _lane_pair_reduce(tile.reduce("add", init_val=zero_f, fastmath=fm_fast), reducer, fm_fast)
+    return _lane_pair_reduce(_score_pair_sum_local(v_s, zero_f, fm_fast), reducer, fm_fast)
 
 
 def _sub_score_pair(v_s, row_max, fm_fast):
@@ -590,9 +605,12 @@ def _read_v8f16_off(traits, v_base_ptr, const_off, kv_mfma_pack_type):
 
 
 def _load_k_pack_aligned(traits, lds_kv_base_ptr, elem_idx, buf_id, kv_mfma_pack_type):
-    scope_name = _dualwave_lds_scope("k", buf_id)
+    scope_idx = buf_id if const_expr(isinstance(buf_id, int) and buf_id < 2) else 0
+    scope_name = _dualwave_lds_scope("k", scope_idx)
     byte_offset = elem_idx * traits.BF16_BYTES
     ptr = (lds_kv_base_ptr + fx.Int64(byte_offset)).llvm_ptr
+    if const_expr(not isinstance(buf_id, int) or buf_id >= 2):
+        return llvm.LoadOp(kv_mfma_pack_type, ptr, alignment=16).result
     return llvm.LoadOp(
         kv_mfma_pack_type,
         ptr,
@@ -980,7 +998,15 @@ def _init_dualwave_thread_mapping(ctx):
     # so output is bit-identical; split-K's third grid axis would not survive it.
     # Non-causal only: under a causal mask q-block i does work proportional to i, so
     # making q_block the fast axis clusters unequal work and costs 7% (measured).
-    if const_expr(
+    causal_pair = bool(getattr(traits, "CAUSAL_PAIR", False))
+    if const_expr(causal_pair):
+        # Symmetric causal block pairing: grid = (ceil(num_q_blocks/2), H, B).
+        # Each WG runs both (q_lo, q_hi) so every WG has identical KV tile work
+        # while grouping contiguous Q heads per KV head for L2/MALL locality.
+        ctx.q_block_idx = fx.Index(gpu.block_idx.x)
+        ctx.h_idx = fx.Index(gpu.block_idx.y)
+        ctx.batch_idx = fx.Int64(gpu.block_idx.z)
+    elif const_expr(
         traits.XCD_SWIZZLE and not traits.SPLITK and not traits.CAUSAL and traits.NUM_HEADS_Q % NUM_XCD_GFX950 == 0
     ):
         num_q_blocks = fx.Index(gpu.grid_dim.y)
@@ -1009,7 +1035,7 @@ def _init_dualwave_thread_mapping(ctx):
         ctx.batch_idx = ctx.bz_idx // traits.NUM_KV_SPLITS
         ctx.split_idx = ctx.bz_idx % traits.NUM_KV_SPLITS
     else:
-        if const_expr(batch_interleave_group <= 1):
+        if const_expr(batch_interleave_group <= 1 and not causal_pair):
             ctx.batch_idx = fx.Int64(gpu.block_idx.z)
         ctx.split_idx = None
     ctx.tid = fx.Index(gpu.thread_idx.x)
@@ -1031,10 +1057,16 @@ def _init_dualwave_thread_mapping(ctx):
     ctx.wave_q_offset = ctx.wave_id * traits.ROWS_PER_WAVE
     ctx.q_start = ctx.q_block_idx * traits.BLOCK_M
 
-    ctx.h_kv_idx = ctx.h_idx % traits.NUM_HEADS_KV
-    ctx.group_id = ctx.h_idx // traits.NUM_HEADS_KV
-    ctx.q_head_idx = ctx.h_kv_idx * traits.GQA_GROUP_SIZE + ctx.group_id
-    ctx.kv_head_idx = ctx.h_kv_idx
+    if const_expr(causal_pair):
+        ctx.q_head_idx = ctx.h_idx
+        ctx.kv_head_idx = ctx.h_idx // traits.GQA_GROUP_SIZE
+        ctx.h_kv_idx = ctx.kv_head_idx
+        ctx.group_id = ctx.h_idx % traits.GQA_GROUP_SIZE
+    else:
+        ctx.h_kv_idx = ctx.h_idx % traits.NUM_HEADS_KV
+        ctx.group_id = ctx.h_idx // traits.NUM_HEADS_KV
+        ctx.q_head_idx = ctx.h_kv_idx * traits.GQA_GROUP_SIZE + ctx.group_id
+        ctx.kv_head_idx = ctx.h_kv_idx
 
 
 def _init_dualwave_q_row(ctx):
@@ -1554,6 +1586,8 @@ class DualwaveSwpTraits:
     LGKMCNT_0_ONLY: int
     RETURN_LSE: bool = False
     XCD_SWIZZLE: bool = False
+    USE_6BAR: bool = False
+    CAUSAL_PAIR: bool = False
 
     @property
     def cache_tag(self):
@@ -1578,6 +1612,8 @@ class DualwaveSwpTraits:
             self.KV_VECTORIZED,
             self.RETURN_LSE,
             self.XCD_SWIZZLE,
+            self.USE_6BAR,
+            self.CAUSAL_PAIR,
         )
 
 
@@ -1601,6 +1637,9 @@ def _make_dualwave_swp_traits(
     kv_vectorized=None,
     return_lse=False,
     xcd_swizzle=False,
+    has_bias=False,
+    has_alibi=False,
+    has_sink=False,
 ):
     """Build gfx950 DUALWAVE_SWP compile-time layout traits."""
     # Tile shape and wave geometry follow the gfx950 dual-wave 8-wave CTA.
@@ -1642,14 +1681,44 @@ def _make_dualwave_swp_traits(
     smem_v_line_stride = smem_linear_wave + smem_v_pad
     smem_k_tile_elems = smem_n_rpt * smem_d_rpt * smem_k_line_stride
     smem_v_tile_elems = smem_n_rpt * smem_d_rpt * smem_v_line_stride
-    num_prefetch_k = 2
-    dualwave_swp_kv_per_buffer = smem_k_tile_elems + smem_v_tile_elems
-    lds_kv_total_size = num_prefetch_k * dualwave_swp_kv_per_buffer
-    dualwave_swp_k_buf_base = (0, dualwave_swp_kv_per_buffer)
-    dualwave_swp_v_buf_base = (
-        smem_k_tile_elems,
-        smem_k_tile_elems + dualwave_swp_kv_per_buffer,
+    causal_pair = bool(
+        causal
+        and not varlen
+        and num_kv_splits <= 1
+        and not paged
+        and not cross_seqlen
+        and not return_lse
+        and not has_bias
+        and not has_alibi
+        and not has_sink
+        and gqa_group_size >= 2
     )
+    use_6bar = bool(
+        head_dim == 128
+        and dtype_str == "bf16"
+        and not causal_pair
+        and not paged
+        and num_kv_splits <= 1
+        and not varlen
+        and not cross_seqlen
+        and not has_bias
+        and bool(dualwave_swp_enable_stagger)
+    )
+    num_prefetch_k = 4 if use_6bar else 2
+    if use_6bar:
+        # 4 K buffers (0..3) + 2 V buffers (0..1) = 101.4 KB LDS <= 160 KB (2w/EU).
+        dualwave_swp_kv_per_buffer = smem_k_tile_elems
+        lds_kv_total_size = 4 * smem_k_tile_elems + 2 * smem_v_tile_elems
+        dualwave_swp_k_buf_base = tuple(i * smem_k_tile_elems for i in range(4))
+        dualwave_swp_v_buf_base = (4 * smem_k_tile_elems, 4 * smem_k_tile_elems + smem_v_tile_elems)
+    else:
+        dualwave_swp_kv_per_buffer = smem_k_tile_elems + smem_v_tile_elems
+        lds_kv_total_size = num_prefetch_k * dualwave_swp_kv_per_buffer
+        dualwave_swp_k_buf_base = (0, dualwave_swp_kv_per_buffer)
+        dualwave_swp_v_buf_base = (
+            smem_k_tile_elems,
+            smem_k_tile_elems + dualwave_swp_kv_per_buffer,
+        )
 
     # K LDS->VGPR reads: hi half jumps one N strip; ks uses inner stride then d_rpt stride.
     k_lds_to_reg_n_strip_stride = 256
@@ -1753,6 +1822,8 @@ def _make_dualwave_swp_traits(
         LGKMCNT_0_ONLY=0xC07F,
         RETURN_LSE=bool(return_lse),
         XCD_SWIZZLE=bool(xcd_swizzle),
+        USE_6BAR=use_6bar,
+        CAUSAL_PAIR=causal_pair,
     )
 
 
@@ -1821,6 +1892,8 @@ class DualwaveSwpFp8Traits:
     LGKMCNT_0_ONLY: int
     XCD_SWIZZLE: bool = False
     BATCH_INTERLEAVE_GROUP: int = 1
+    Q_REUSE_KV_LDS: bool = False
+    CAUSAL_PAIR: bool = False
     PAGED: bool = False
     KV_VECTORIZED: bool = False
     FP8_PV_SEGMENTED: bool = False
@@ -1855,6 +1928,8 @@ class DualwaveSwpFp8Traits:
             self.NUM_PREFETCH_K,
             self.XCD_SWIZZLE,
             self.BATCH_INTERLEAVE_GROUP,
+            self.Q_REUSE_KV_LDS,
+            self.CAUSAL_PAIR,
             self.BLOCK_M,
             self.BLOCK_SIZE,
             self.NUM_WAVES,
@@ -1944,7 +2019,14 @@ def _make_dualwave_swp_fp8_traits(
         for _o in range(0, chunk, 64):
             k_ws_band.append(_bi)
             k_ws_off.append(_o)
-    num_prefetch_k = 6
+    splitk = num_kv_splits > 1
+    if block_m == 128 and head_dim <= 128 and head_dim_v <= 128 and not varlen and not splitk:
+        # 4 buffers + Q-in-KV reuse = 64.5 KB LDS -> 2 independent 4-wave WGs per CU (2w/EU).
+        num_prefetch_k = 4
+    elif head_dim <= 128 and head_dim_v <= 128 and not varlen and not splitk:
+        num_prefetch_k = 8
+    else:
+        num_prefetch_k = 6
     dualwave_swp_kv_per_buffer = smem_k_tile_elems
     lds_kv_total_size = num_prefetch_k * dualwave_swp_kv_per_buffer
     dualwave_swp_k_buf_base = tuple(i * dualwave_swp_kv_per_buffer for i in range(num_prefetch_k))
@@ -1955,12 +2037,13 @@ def _make_dualwave_swp_fp8_traits(
     fp8_v_tile_bytes = (block_n // 8) * (head_dim_v // 16) * 128
     vt_bf16_total = num_prefetch_k * (fp8_v_tile_bytes // eb_bf) + 128
 
-    splitk = num_kv_splits > 1
-
     qlds = head_dim <= 128
+    # Reuse K's LDS buffer for prologue Q staging when it is large enough, saving 32 KB LDS
+    # so NPF=8 fits cleanly under 160 KB.
+    q_reuse_kv_lds = bool(qlds and (lds_kv_total_size * elem_bytes >= block_m * head_dim * elem_bytes))
 
     lds_bytes = lds_kv_total_size * elem_bytes + vt_bf16_total * eb_bf
-    if qlds:
+    if qlds and not q_reuse_kv_lds:
         lds_bytes += block_m * head_dim * elem_bytes
     if lds_bytes > LDS_BYTES_GFX950:
         raise RuntimeError(
@@ -2032,6 +2115,15 @@ def _make_dualwave_swp_fp8_traits(
         LGKMCNT_0_ONLY=0xC07F,
         XCD_SWIZZLE=bool(xcd_swizzle),
         BATCH_INTERLEAVE_GROUP=int(batch_interleave_group),
+        Q_REUSE_KV_LDS=q_reuse_kv_lds,
+        CAUSAL_PAIR=bool(
+            causal
+            and not varlen
+            and not splitk
+            and not cross_seqlen
+            and gqa_group_size >= 2
+            and batch_interleave_group <= 1
+        ),
     )
 
 
@@ -3708,12 +3800,12 @@ class DualwaveKernelContext:
             wave_id_uni=self.wave_id_uni,
         )
 
-    def dma_m0_table(self, base_fn, count):
-        return tuple(tuple(base_fn(buf, d) for d in range(count)) for buf in range(2))
+    def dma_m0_table(self, base_fn, count, num_bufs=2):
+        return tuple(tuple(base_fn(buf, d) for d in range(count)) for buf in range(num_bufs))
 
     def init_dma_m0_tables(self):
-        self.k_dma_m0 = self.dma_m0_table(self.k_dma_base, self.NUM_DMA_K)
-        self.v_dma_m0 = self.dma_m0_table(self.v_dma_base, self.NUM_DMA_V)
+        self.k_dma_m0 = self.dma_m0_table(self.k_dma_base, self.NUM_DMA_K, num_bufs=self.traits.NUM_PREFETCH_K)
+        self.v_dma_m0 = self.dma_m0_table(self.v_dma_base, self.NUM_DMA_V, num_bufs=2)
 
     def init_tile_bounds(self):
         traits = self.traits
@@ -4160,9 +4252,15 @@ class DualwaveKvGmemToLdsLoader(DualwaveKernelContext):
 
     def _async_load_kv_linear(self, dma_m0, buf_id, src_div, src_base, soffset, num_dma):
         for d in range_constexpr(num_dma):
+            if const_expr(isinstance(buf_id, int)):
+                m0_addr = dma_m0[buf_id][d]
+            else:
+                m0_addr = dma_m0[0][d] + fx.Int32(
+                    buf_id * fx.Index(self.traits.SMEM_K_TILE_ELEMS * self.traits.BF16_BYTES)
+                )
             self._issue_kv_dma(
                 src_div,
-                dma_m0[buf_id][d],
+                m0_addr,
                 _linear_kv_src_elem(
                     self.traits,
                     src_base,
@@ -4613,7 +4711,10 @@ class DualwaveFp8KernelContext:
                 fx.make_view(fx.recast_iter(fx.Int32, lds.vt.ptr), fx.make_layout(self.traits.VT_BF16_TOTAL // 2, 1)),
                 fx.make_layout(4, 1),
             )
-        if hasattr(lds, "q"):
+        if getattr(self.traits, "Q_REUSE_KV_LDS", False):
+            self.lds_q_base_idx = fx.Int64(self.lds_kv_base_idx)
+            self.lds_q_base_ptr = self.lds_kv_base_ptr
+        elif hasattr(lds, "q"):
             self.lds_q_base_idx = fx.Int64(fx.ptrtoint(lds.q.ptr))
             self.lds_q_base_ptr = fx.recast_iter(fx.Int8, lds.q.ptr)
         else:
@@ -4729,7 +4830,9 @@ class DualwaveFp8KernelContext:
         self.load_atom_64 = fx.make_copy_atom(fx.rocdl.BufferCopy64b(), fx.Int32)
         self.store_atom_64 = fx.make_copy_atom(fx.rocdl.BufferCopy64b(), fx.Int32)
         self.store_atom_128 = fx.make_copy_atom(fx.rocdl.BufferCopy128b(), fx.Int32)
-        self.dma_atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS128b(), 128)
+        # Async DMA: explicit vmcnt waits order it against LDS reads; synchronous
+        # BufferCopyLDS128b forces LLVM to insert s_waitcnt vmcnt(0) before ds_read_tr8.
+        self.dma_atom = fx.make_copy_atom(fx.rocdl.cdna4.BufferLoadAsyncLDS128b(), 128)
         self.o_store_reg = fx.make_rmem_tensor(fx.make_layout(2, 1), fx.Int32)
         self.o_store_reg_128 = fx.make_rmem_tensor(fx.make_layout(4, 1), fx.Int32)
         # fp8 global->LDS DMA uses i8 destination typing; K/V LDS reads are byte-addressed.
@@ -4972,11 +5075,17 @@ class DualwaveFp8QLoader(DualwaveFp8KernelContext):
         traits = self.traits
         chunks_per_row = traits.HEAD_DIM // 16  # 16-byte DMA chunks per Q row
         total_chunks = (traits.BLOCK_M * traits.HEAD_DIM) // 16
+        swz_q = traits.HEAD_DIM == 128
         for p in range_constexpr(total_chunks // traits.BLOCK_SIZE):
             c = self.tid + fx.Index(p * traits.BLOCK_SIZE)
             row = c // fx.Index(chunks_per_row)
             dchunk = c % fx.Index(chunks_per_row)
-            src_elem = self.q_gmem_elem_offset + row * self.stride_q_n_v + dchunk * fx.Index(16)
+            if const_expr(swz_q):
+                # XOR by (row >> 1) & 7 spreads all 16 lanes in a quarter-wave across all 64 LDS banks.
+                src_dchunk = dchunk ^ ((row // fx.Index(2)) % fx.Index(8))
+            else:
+                src_dchunk = dchunk
+            src_elem = self.q_gmem_elem_offset + row * self.stride_q_n_v + src_dchunk * fx.Index(16)
             lds_addr = self.lds_q_base_idx + c * fx.Index(16)
             self.buffer_load_lds_128(self.q_div, lds_addr, src_elem, 0)
 
@@ -5054,6 +5163,25 @@ class DualwaveFp8GemmHelper(DualwaveFp8KernelContext):
     def _load_q_wide_lds(self):
         traits = self.traits
         q_row_in_block = self.ctx_ref.q_row_in_block
+        if const_expr(traits.HEAD_DIM == 128):
+            swz_mask = (q_row_in_block // fx.Index(2)) % fx.Index(8)
+            row_base = q_row_in_block * fx.Index(traits.HEAD_DIM)
+            packs = []
+            for ws in range_constexpr(traits.HEAD_DIM // 64):
+                c0 = fx.Index(ws * 4) + self.lane_div_32 * fx.Index(2)
+                c1 = c0 + fx.Index(1)
+                p0 = fx.recast_iter(
+                    fx.PointerType.get(T.i32, fx.AddressSpace.Shared, 16),
+                    self.lds_q_base_ptr + fx.Int32(row_base + (c0 ^ swz_mask) * fx.Index(16)),
+                )
+                p1 = fx.recast_iter(
+                    fx.PointerType.get(T.i32, fx.AddressSpace.Shared, 16),
+                    self.lds_q_base_ptr + fx.Int32(row_base + (c1 ^ swz_mask) * fx.Index(16)),
+                )
+                lo = fx.generic_load(p0, count=4)
+                hi = fx.generic_load(p1, count=4)
+                packs.append(lo.shuffle(hi, [0, 1, 2, 3, 4, 5, 6, 7]).ir_value())
+            return packs
         d_base = self.lane_div_32 * 32
         packs = []
         for ws in range_constexpr(traits.HEAD_DIM // 64):
@@ -5907,10 +6035,21 @@ class DualwaveFp8SoftmaxHelper(DualwaveFp8KernelContext):
         return _exp2_score_slice(v_s, start, length)
 
     def tile_sum(self, v_p):
-        return _score_pair_sum(v_p, self.c_zero_f, self.fm_fast)
+        reducer = lambda a, b, _fm: a + b  # noqa: E731
+        return _lane_pair_reduce(_score_pair_sum_local_packed(v_p, self.c_zero_f, self.fm_fast), reducer, self.fm_fast)
+
+    def tile_sum_local(self, v_p):
+        return _score_pair_sum_local_packed(v_p, self.c_zero_f, self.fm_fast)
 
     def reduce_sum(self, l_row, v_p):
         return l_row + self.tile_sum(v_p)
+
+    def reduce_sum_local(self, l_row, v_p):
+        return l_row + self.tile_sum_local(v_p)
+
+    def finalize_l_row(self, l_row):
+        lhs, rhs = _reduction_pair(l_row)
+        return lhs + rhs
 
     def cast_p(self, v_p):
         # Pack the finished softmax probabilities into v8 bf16 P packs for PV.
