@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T02:33:39Z",
+ "updated": "2027-01-01T02:51:17Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -29,9 +29,9 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T01:41:58Z",
+     "started_at": "2027-01-01T02:50:12Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794/job/164337592200"
     }
@@ -112,11 +112,11 @@
    "branch": "perf/mxfp4-moe-l2-agpr-pair",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add L2 weight reuse, 2xM-block AGPR32 pairing, and zero-conflict epilogues in mxfp_moe",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061180184",
    "created_at": "2027-01-01T00:18:57Z",
-   "updated_at": "2027-01-01T00:34:07Z",
+   "updated_at": "2027-01-01T02:47:15Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -223,11 +223,11 @@
    "branch": "perf/pa-decode-tile-nt-bypass",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add non-temporal KV loads, peeled V-load pipelining, and auto-partitioning in pa_decode_tile",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060405032",
    "created_at": "2027-01-01T00:12:20Z",
-   "updated_at": "2027-01-01T00:27:28Z",
+   "updated_at": "2027-01-01T02:34:19Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -328,11 +328,11 @@
    "branch": "perf/softmax-bwd-vdot2-buffer",
    "event": "pull_request",
    "title": "[Kernel][Perf] Use packed dot2 accumulation, 512-thread register buffering, and nt stores in softmax_bwd",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059904172",
    "created_at": "2027-01-01T00:08:06Z",
-   "updated_at": "2027-01-01T02:26:03Z",
+   "updated_at": "2027-01-01T02:50:01Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -347,11 +347,14 @@
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T02:10:21Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059904172/job/164311437205"
+     "completed_at": "2027-01-01T02:46:01Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059904172/job/164311437205",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
