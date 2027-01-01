@@ -8,6 +8,7 @@ This guide covers the available FlyDSL kernels — normalization, softmax, GEMM,
 |---|---|---|---|---|
 | **LayerNorm** | `build_layernorm_module(N, dtype)` | Layout API (`@flyc.kernel`) | f32, f16, bf16 | Two-pass vectorized normalization |
 | **RMSNorm** | `build_rmsnorm_module(N, dtype)` | Layout API (`@flyc.kernel`) | f32, f16, bf16; optional fp32 weight | LDS-cached 3-pass pipeline |
+| **GroupNorm** | `build_groupnorm_module(C, num_groups, dtype)` | Layout API (`@flyc.kernel`) | f32, f16, bf16; optional fp32 affine | Channels-last (`NDHWC`/`NHWC`/`NWC`) & channels-first + fused `SiLU` |
 | **Softmax** | `build_softmax_module(M, N, dtype)` | Layout API (`@flyc.kernel`) | f32, f16, bf16 | Register-buffered softmax, opt-in autotuning |
 | **Softmax backward** | `build_softmax_bwd_module(N, dtype)` | Layout API (`@flyc.kernel`) | f32, f16, bf16 | fp32 dot reduction, native-dtype register buffering |
 | **GEMM** | `compile_preshuffle_gemm(...)` | `@flyc.kernel` | fp8, int8, fp16, bf16 | Preshuffle B, ping-pong LDS, MFMA 16x16 |
@@ -120,6 +121,33 @@ rmsnorm_kernel(Input, Gamma, Rstd, Output)
 launch_rmsnorm(Input, Gamma, Output, m_in, stream=...)
 # store_rstd=True inserts Rstd between Output and m_in
 ```
+
+### 1.3 GroupNorm (`kernels/norm/groupnorm_kernel.py`)
+
+Computes `GroupNorm(x) = ((x - mean_{n,g}) / sqrt(var_{n,g} + eps)) * gamma + beta`
+over `(spatial, C / num_groups)` with optional fused `SiLU` (`act="silu"`), supporting
+both **channels-last** (`NDHWC`, `NHWC`, `NWC`, `channels_last` — eliminating layout
+round-trips between `conv3d_implicit` / `conv3d_implicit_fp8` layers in 2D/3D VAEs)
+and **channels-first** (`NCDHW`, `NCHW`, `NCW`, `channels_first`, plus zero-copy
+PyTorch `memory_format=torch.channels_last` / `torch.channels_last_3d` tensors).
+
+**Public entry point & builder:**
+```python
+from kernels.norm.groupnorm_kernel import build_groupnorm_module, groupnorm, groupnorm_fwd
+
+# High-level PyTorch wrapper (matches F.group_norm positional args + layout & fused SiLU)
+out = groupnorm(x, num_groups=32, weight=weight, bias=bias, eps=1e-5, layout="NDHWC", act="silu")
+
+# Low-level builder (C and num_groups specialize codegen; N and HW are runtime args)
+mod = build_groupnorm_module(C=128, num_groups=32, dtype_str="bf16", layout="NDHWC", act="silu")
+```
+
+| Property | Value |
+|---|---|
+| Layouts | `"NDHWC"`, `"NHWC"`, `"NWC"`, `"channels_last"` (`(N, *spatial, C)`) and `"NCDHW"`, `"NCHW"`, `"NCW"`, `"channels_first"` (`(N, C, *spatial)`) |
+| Dtypes | `bf16`, `f16`, `f32` activations; matching `weight`/`bias` dtype or `f32` affine params with `bf16`/`f16` activations; optional `weight=None` / `bias=None` |
+| Activations | `act="none"` (default) or `act="silu"` (`"swish"`) |
+| Algorithm | Chan/Welford parallel variance reduction, 128-bit `BufferCopy128b` streaming, hoisted `(x - mean) * scale + beta` normalization, dynamic spatial splitting across CUs (collapsing to `launch_single` when `s_splits == 1`) |
 
 ---
 
@@ -497,6 +525,7 @@ def launch_fn(arg_c: fx.Tensor, ..., stream: fx.Stream = fx.Stream(None)):
 What operation do you need?
 │
 ├── Normalization
+│   ├── Per-group spatial+channel norm (+ optional SiLU, NDHWC/NCDHW) → GroupNorm (kernels/norm/groupnorm_kernel.py)
 │   ├── Need bias (beta) term? → LayerNorm (kernels/norm/layernorm_kernel.py)
 │   └── No bias term?         → RMSNorm (kernels/norm/rmsnorm_kernel.py)
 │
@@ -541,6 +570,7 @@ What operation do you need?
 | `kernels/attention/flash_attn_fp8_gfx950.py` | FlashAttention gfx950 fp8 dense fast path |
 | `kernels/norm/layernorm_kernel.py` | LayerNorm (layout API) |
 | `kernels/norm/rmsnorm_kernel.py` | RMSNorm (layout API) |
+| `kernels/norm/groupnorm_kernel.py` | GroupNorm + optional fused SiLU (channels-last & channels-first) |
 | `kernels/norm/softmax_kernel.py` | Softmax (layout API) |
 | `kernels/norm/softmax_bwd_kernel.py` | Softmax backward (layout API) |
 | `kernels/norm/softmax_autotune.py` | Softmax opt-in autotune adopter |
@@ -573,6 +603,7 @@ What operation do you need?
 | `tests/kernels/test_flash_attn_fwd.py` | FlashAttention |
 | `tests/kernels/test_layernorm.py` | LayerNorm |
 | `tests/kernels/test_rmsnorm.py` | RMSNorm |
+| `tests/kernels/test_groupnorm.py` | GroupNorm (NDHWC/NHWC/NWC & NCDHW/NCHW/NCW + fused SiLU) |
 | `tests/kernels/test_softmax.py` | Softmax |
 | `tests/kernels/test_softmax_bwd.py` | Softmax backward |
 | `tests/kernels/test_softmax_autotune.py` | Softmax autotune selection and candidate correctness |
