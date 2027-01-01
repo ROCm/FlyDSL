@@ -941,7 +941,10 @@ def _precompute_paged_kv_inputs_and_ref(
 
 def compute_md5(tensor: torch.Tensor) -> str:
     """Compute MD5 hash of a tensor's raw bytes."""
-    return hashlib.md5(tensor.contiguous().view(torch.uint8).detach().cpu().numpy().tobytes()).hexdigest()
+    return hashlib.md5(
+        tensor.contiguous().view(torch.uint8).detach().cpu().numpy().tobytes(),
+        usedforsecurity=False,
+    ).hexdigest()
 
 
 def compare_arrays(
