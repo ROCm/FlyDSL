@@ -941,7 +941,10 @@ def _precompute_paged_kv_inputs_and_ref(
 
 def compute_md5(tensor: torch.Tensor) -> str:
     """Compute MD5 hash of a tensor's raw bytes."""
-    return hashlib.md5(tensor.contiguous().view(torch.uint8).detach().cpu().numpy().tobytes()).hexdigest()
+    return hashlib.md5(
+        tensor.contiguous().view(torch.uint8).detach().cpu().numpy().tobytes(),
+        usedforsecurity=False,
+    ).hexdigest()
 
 
 def compare_arrays(
@@ -1125,6 +1128,9 @@ def run_attn_config(
     device = "cuda"
     varlen = varlen_seqlens_q is not None
     splitk = num_kv_splits > 1
+
+    if dtype_str == "fp8" or dtype is None:
+        raise ValueError("run_attn_config handles bf16/fp16 only; use run_fp8_config for fp8")
 
     if use_block_table and page_size < 1:
         return {"err": f"invalid page_size={page_size}"}
@@ -2866,6 +2872,10 @@ def main():
         parser.error("--sink is not supported with --block-table (paged KV)")
     if args.sink and args.dtype == "fp8":
         parser.error("--sink is not supported with --dtype fp8")
+    if args.block_table and args.dtype == "fp8":
+        parser.error("--block-table is not supported with --dtype fp8")
+    if args.trigger_lazy_else and args.dtype == "fp8":
+        parser.error("--trigger-lazy-else is not supported with --dtype fp8")
     if args.sink_share != DEFAULT_SINK_SHARE and not args.sink:
         parser.error("--sink-share requires --sink")
     if not 0.0 < args.sink_share < 1.0:
@@ -2885,7 +2895,7 @@ def main():
     dtype_map = {
         "fp16": (torch.float16, "f16"),
         "bf16": (torch.bfloat16, "bf16"),
-        "fp8": (torch.bfloat16, "fp8"),
+        "fp8": (None, "fp8"),
     }
     dtypes_to_test = [args.dtype] if args.dtype else ["bf16", "fp16"]
     causals_to_test = [args.causal] if args.causal is not None else [True, False]
@@ -3239,6 +3249,8 @@ def main():
             varlen_cmp_rows = []
             for dtype_key in dtypes_to_test:
                 dtype, dtype_str = dtype_map[dtype_key]
+                if dtype_str == "fp8":
+                    continue
                 for causal in causals_to_test:
                     ctag = "causal" if causal else "nocausal"
                     for case, hd in extra_run_cases:
@@ -3436,62 +3448,79 @@ def main():
                             _kv_layout_label(path, args.page_size),
                         )
                         try:
-                            precomputed_inputs = None
-                            precomputed_ref = None
-                            if args.block_table:
-                                precomputed_inputs, precomputed_ref, precompute_status = (
-                                    _precompute_paged_kv_inputs_and_ref(
-                                        batch=batch,
-                                        seqlen_q=seq_len,
-                                        seqlen_kv=None,
-                                        varlen_seqlens_q=None,
-                                        varlen_seqlens_kv=None,
-                                        num_heads=nh,
-                                        head_dim=hd,
-                                        num_kv_heads=nh_kv,
-                                        dtype=dtype,
-                                        causal=causal,
-                                        seed=args.seed,
-                                        page_size=args.page_size,
-                                        kv_cache_layout=kv_cache_layout or "linear",
-                                        trigger_lazy_else=args.trigger_lazy_else,
-                                        use_bias=args.bias,
-                                    )
+                            if dtype_str == "fp8":
+                                if args.block_table:
+                                    raise ValueError("fp8 flash_attn does not support --block-table")
+                                r = run_fp8_config(
+                                    batch,
+                                    seq_len,
+                                    nh,
+                                    hd,
+                                    causal,
+                                    warmup=args.warmup,
+                                    iters=args.iters,
+                                    seed=args.seed,
+                                    verbose=args.verbose,
+                                    num_kv_heads=nh_kv,
+                                    num_kv_splits=kv_splits,
                                 )
-                                if precompute_status is not None:
-                                    status = "ERROR" if "err" in precompute_status else "SKIP"
-                                    if status == "ERROR":
-                                        all_passed = False
-                                    print(_fmt_normal_row(cfg, path, status, precompute_status))
-                                    rows.append((cfg, path, status, precompute_status))
-                                    continue
+                            else:
+                                precomputed_inputs = None
+                                precomputed_ref = None
+                                if args.block_table:
+                                    precomputed_inputs, precomputed_ref, precompute_status = (
+                                        _precompute_paged_kv_inputs_and_ref(
+                                            batch=batch,
+                                            seqlen_q=seq_len,
+                                            seqlen_kv=None,
+                                            varlen_seqlens_q=None,
+                                            varlen_seqlens_kv=None,
+                                            num_heads=nh,
+                                            head_dim=hd,
+                                            num_kv_heads=nh_kv,
+                                            dtype=dtype,
+                                            causal=causal,
+                                            seed=args.seed,
+                                            page_size=args.page_size,
+                                            kv_cache_layout=kv_cache_layout or "linear",
+                                            trigger_lazy_else=args.trigger_lazy_else,
+                                            use_bias=args.bias,
+                                        )
+                                    )
+                                    if precompute_status is not None:
+                                        status = "ERROR" if "err" in precompute_status else "SKIP"
+                                        if status == "ERROR":
+                                            all_passed = False
+                                        print(_fmt_normal_row(cfg, path, status, precompute_status))
+                                        rows.append((cfg, path, status, precompute_status))
+                                        continue
 
-                            r = run_attn_config(
-                                nh,
-                                hd,
-                                dtype,
-                                causal,
-                                args.warmup,
-                                args.iters,
-                                batch=batch,
-                                seqlen_q=seq_len,
-                                num_kv_heads=nh_kv,
-                                num_kv_splits=kv_splits,
-                                seed=args.seed,
-                                dtype_str=dtype_str,
-                                verbose=True,
-                                trigger_lazy_else=args.trigger_lazy_else,
-                                use_block_table=args.block_table,
-                                precomputed_ref=precomputed_ref,
-                                precomputed_inputs=precomputed_inputs,
-                                page_size=args.page_size,
-                                kv_cache_layout=kv_cache_layout or "linear",
-                                use_bias=args.bias,
-                                use_alibi=args.alibi,
-                                use_sink=args.sink,
-                                sink_share=args.sink_share,
-                                alibi_two_d=args.alibi_two_d,
-                            )
+                                r = run_attn_config(
+                                    nh,
+                                    hd,
+                                    dtype,
+                                    causal,
+                                    args.warmup,
+                                    args.iters,
+                                    batch=batch,
+                                    seqlen_q=seq_len,
+                                    num_kv_heads=nh_kv,
+                                    num_kv_splits=kv_splits,
+                                    seed=args.seed,
+                                    dtype_str=dtype_str,
+                                    verbose=True,
+                                    trigger_lazy_else=args.trigger_lazy_else,
+                                    use_block_table=args.block_table,
+                                    precomputed_ref=precomputed_ref,
+                                    precomputed_inputs=precomputed_inputs,
+                                    page_size=args.page_size,
+                                    kv_cache_layout=kv_cache_layout or "linear",
+                                    use_bias=args.bias,
+                                    use_alibi=args.alibi,
+                                    use_sink=args.sink,
+                                    sink_share=args.sink_share,
+                                    alibi_two_d=args.alibi_two_d,
+                                )
                             if "err" in r:
                                 print(f"    [FlyDSL unsupported] {_fmt_cfg(cfg)} {path}: {r['err']}", flush=True)
                                 print(_fmt_normal_row(cfg, path, "ERROR", r))
@@ -7320,3 +7349,54 @@ def test_bf16_split_kv_writes_every_row(seq_len, num_heads, head_dim):
     if isinstance(unsplit, (tuple, list)):
         unsplit = unsplit[0]
     torch.testing.assert_close(out.float(), unsplit.float(), rtol=2e-3, atol=2e-3)
+
+
+def test_fp8_cli_standalone_dispatches_run_fp8_config(monkeypatch, tmp_path):
+    """Standalone ``--dtype fp8`` CLI must dispatch ``run_fp8_config``, never BF16 ``run_attn_config``."""
+    with pytest.raises(ValueError, match="run_fp8_config"):
+        run_attn_config(8, 128, torch.bfloat16, True, 0, 1, batch=1, seqlen_q=128, dtype_str="fp8")
+
+    fp8_calls = []
+
+    def fake_run_fp8_config(*args, **kwargs):
+        fp8_calls.append((args, kwargs))
+        return {"max_err": 1e-2, "min_cos": 0.999, "passed": True, "us": 100.0, "tflops": 1500.0}
+
+    def unexpected_run_attn_config(*args, **kwargs):
+        raise AssertionError("standalone --dtype fp8 dispatched BF16 run_attn_config")
+
+    monkeypatch.setattr(sys.modules[__name__], "run_fp8_config", fake_run_fp8_config)
+    monkeypatch.setattr(sys.modules[__name__], "run_attn_config", unexpected_run_attn_config)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "test_flash_attn_fwd.py",
+            "--batch",
+            "4",
+            "--seq_len",
+            "8192",
+            "--num_heads",
+            "64",
+            "--num_kv_heads",
+            "8",
+            "--head_dim",
+            "128",
+            "--dtype",
+            "fp8",
+            "--causal",
+            "--warmup",
+            "2",
+            "--iters",
+            "5",
+        ],
+    )
+    main()
+    assert len(fp8_calls) == 1
+    args, kwargs = fp8_calls[0]
+    assert args == (4, 8192, 64, 128, True)
+    assert kwargs["num_kv_heads"] == 8
+    assert kwargs["num_kv_splits"] == 1
+    assert kwargs["warmup"] == 2
+    assert kwargs["iters"] == 5
