@@ -234,20 +234,38 @@ def test_softmax_bwd_is_deterministic(M, N, dtype):
 
 
 def test_register_buffering_threshold():
-    """Pin the dispatch tiers so retuning MAX_RESIDENT_COLS is deliberate.
+    """Pin the per-arch dispatch tiers so retuning residency caps is deliberate."""
+    from flydsl.runtime.device import get_rocm_arch
 
-    The cap is on elements held per thread (N / BLOCK_THREADS), so the tier
-    boundaries land on the same N for every dtype.
-    """
-    # Both operands resident -- ideal 3-unit traffic.
-    assert softmax_bwd_buffered_operands(1024, "f32") == 2
-    assert softmax_bwd_buffered_operands(16384, "f32") == 2  # at the cap
-    assert softmax_bwd_buffered_operands(16384, "bf16") == 2  # at the cap
-    # Y only, DY re-read -- 4 units.
-    assert softmax_bwd_buffered_operands(32768, "f32") == 1
-    assert softmax_bwd_buffered_operands(32768, "bf16") == 1
-    # Neither -- 5 units.
-    assert softmax_bwd_buffered_operands(65536, "bf16") == 0
+    # gfx950: packed dot2 on bf16/f16 + 512 threads keeps both operands resident up to 65536.
+    assert softmax_bwd_buffered_operands(1024, "f32", arch="gfx950") == 2
+    assert softmax_bwd_buffered_operands(32768, "f32", arch="gfx950") == 2
+    assert softmax_bwd_buffered_operands(65536, "f32", arch="gfx950") == 1
+    assert softmax_bwd_buffered_operands(131072, "f32", arch="gfx950") == 0
+    assert softmax_bwd_buffered_operands(65536, "bf16", arch="gfx950") == 2
+    assert softmax_bwd_buffered_operands(131072, "bf16", arch="gfx950") == 1
+    assert softmax_bwd_buffered_operands(262144, "bf16", arch="gfx950") == 0
+    assert softmax_bwd_buffered_operands(65536, "f16", arch="gfx950") == 2
+
+    # gfx942: dot2 on f16 (65536 both-resident); bf16 uses 8-VGPR unpacked tiles (32768 cap).
+    assert softmax_bwd_buffered_operands(65536, "f16", arch="gfx942") == 2
+    assert softmax_bwd_buffered_operands(131072, "f16", arch="gfx942") == 1
+    assert softmax_bwd_buffered_operands(32768, "bf16", arch="gfx942") == 2
+    assert softmax_bwd_buffered_operands(65536, "bf16", arch="gfx942") == 1
+    assert softmax_bwd_buffered_operands(131072, "bf16", arch="gfx942") == 0
+
+    # gfx1250: no CDNA dot2, 8-VGPR unpacked tiles on 16-bit and 4-VGPR tiles on f32.
+    assert softmax_bwd_buffered_operands(32768, "bf16", arch="gfx1250") == 2
+    assert softmax_bwd_buffered_operands(65536, "bf16", arch="gfx1250") == 1
+    assert softmax_bwd_buffered_operands(32768, "f16", arch="gfx1250") == 2
+    assert softmax_bwd_buffered_operands(32768, "f32", arch="gfx1250") == 2
+
+    # Default arch resolves to the active device.
+    active_arch = get_rocm_arch()
+    assert softmax_bwd_buffered_operands(65536, "bf16") == softmax_bwd_buffered_operands(
+        65536, "bf16", arch=active_arch
+    )
+
     # Not on the vectorized path at all.
     assert softmax_bwd_buffered_operands(2000, "f32") == 0  # not a multiple
     assert softmax_bwd_buffered_operands(512, "bf16") == 0  # below tile_cols
