@@ -13,14 +13,20 @@ import functools
 import torch
 
 from kernels.common.tensor_shim import _run_compiled
-from kernels.moe.mxfp_moe.gemm1 import compile_gemm1_a4w4_port, gemm1_grid
-from kernels.moe.mxfp_moe.gemm2 import compile_gemm2_a4w4_port
+from kernels.moe.mxfp_moe.gemm1 import (
+    compile_gemm1_a4w4_paired_port,
+    compile_gemm1_a4w4_port,
+    gemm1_grid,
+    gemm1_paired_grid,
+)
+from kernels.moe.mxfp_moe.gemm2 import compile_gemm2_a4w4_paired_port, compile_gemm2_a4w4_port
 
 # gemm1 (BM, use_nt, inline_quant, a_dtype) variants the kernel supports.
 # a_dtype="fp4" is a4w4 (mxfp4 A); "fp8" is a8w4 (fp8 e4m3 A x mxfp4 W1).
 _G1_SUPPORTED = {
     (32, True, False, "fp4"),
     (32, False, False, "fp4"),
+    (64, True, False, "fp4"),
     (64, False, False, "fp4"),
     (128, False, False, "fp4"),
     (16, True, True, "fp4"),
@@ -69,6 +75,22 @@ def _get_compiled_gemm1(
 
 
 @functools.cache
+def _get_compiled_gemm1_paired(BM, use_nt, D_HIDDEN, D_INTER, NE, topk, BN, BK, interleave, xcd_swizzle):
+    return compile_gemm1_a4w4_paired_port(
+        BM=BM,
+        use_nt=use_nt,
+        D_HIDDEN=D_HIDDEN,
+        D_INTER=D_INTER,
+        NE=NE,
+        TOPK=topk,
+        BN=BN,
+        BK=BK,
+        interleave=interleave,
+        xcd_swizzle=xcd_swizzle,
+    )
+
+
+@functools.cache
 def _get_compiled_gemm2(BM, use_nt, NE, N_OUT, epilog, D_INTER, D_INTER_REAL, BN, BK, xcd_swizzle):
     return compile_gemm2_a4w4_port(
         BM=BM,
@@ -76,6 +98,21 @@ def _get_compiled_gemm2(BM, use_nt, NE, N_OUT, epilog, D_INTER, D_INTER_REAL, BN
         NE=NE,
         N_OUT=N_OUT,
         epilog=epilog,
+        D_INTER=D_INTER,
+        D_INTER_REAL=D_INTER_REAL,
+        BN=BN,
+        BK=BK,
+        xcd_swizzle=xcd_swizzle,
+    )
+
+
+@functools.cache
+def _get_compiled_gemm2_paired(BM, use_nt, NE, N_OUT, D_INTER, D_INTER_REAL, BN, BK, xcd_swizzle):
+    return compile_gemm2_a4w4_paired_port(
+        BM=BM,
+        use_nt=use_nt,
+        NE=NE,
+        N_OUT=N_OUT,
         D_INTER=D_INTER,
         D_INTER_REAL=D_INTER_REAL,
         BN=BN,
@@ -144,10 +181,29 @@ def flydsl_mxfp4_gemm1(
             f"(BM={BM}, use_nt={use_nt}, inline_quant={inline_quant}, a_dtype={a_dtype})"
         )
 
-    launch = _get_compiled_gemm1(
-        BM, use_nt, inline_quant, D_HIDDEN, D_INTER, NE, topk, BN, BK, interleave, xcd_swizzle, a_dtype
+    est_m_blocks_g1 = (int(n_tokens) * int(topk) + BM - 1) // BM
+    # At small M (<= 1 block/expert), W1 has zero cross-M-block reuse; streaming
+    # B loads (nt) keep A hot in L2 without polluting L2 with one-shot weights.
+    if BM == 64 and a_dtype == "fp4" and (not inline_quant) and (not use_nt) and est_m_blocks_g1 <= int(NE):
+        use_nt = True
+    # Pair consecutive M-blocks when each expert has multiple blocks and W1 per
+    # expert spans >= 4 N-blocks (exceeds per-XCD L2 capacity).
+    use_paired_g1 = (
+        BM == 64
+        and a_dtype == "fp4"
+        and (not inline_quant)
+        and (not use_nt)
+        and D_INTER >= 2 * BN
+        and est_m_blocks_g1 >= 2 * int(NE)
     )
-    grid = gemm1_grid(n_tokens, BM, NE=NE, TOPK=topk, INTER=D_INTER, BN=BN)
+    if use_paired_g1:
+        launch = _get_compiled_gemm1_paired(BM, use_nt, D_HIDDEN, D_INTER, NE, topk, BN, BK, interleave, xcd_swizzle)
+        grid = gemm1_paired_grid(n_tokens, BM, NE=NE, TOPK=topk, INTER=D_INTER, BN=BN)
+    else:
+        launch = _get_compiled_gemm1(
+            BM, use_nt, inline_quant, D_HIDDEN, D_INTER, NE, topk, BN, BK, interleave, xcd_swizzle, a_dtype
+        )
+        grid = gemm1_grid(n_tokens, BM, NE=NE, TOPK=topk, INTER=D_INTER, BN=BN)
     _run_compiled(
         launch,
         a_quant.data_ptr(),
@@ -202,14 +258,27 @@ def flydsl_mxfp4_gemm2(
     if D_HIDDEN % BN != 0:
         raise NotImplementedError(f"mxfp_moe gemm2 requires D_HIDDEN (N_OUT=model_dim) % {BN} == 0, got H={D_HIDDEN}")
     _cshuffle_default = epilog == "nonatomic" and BM == 128
+    est_m_blocks = (int(M_logical) * int(topk) + BM - 1) // BM
+    # Cached B loads preserve L2 weight reuse across M-blocks of the same expert.
+    if use_nt and epilog == "atomic":
+        if BM == 64 or (BM == 32 and est_m_blocks >= int(NE)):
+            use_nt = False
     if (BM, use_nt, epilog) not in _G2_SUPPORTED:
         raise NotImplementedError(f"mxfp_moe gemm2 unsupported variant (BM={BM}, use_nt={use_nt}, epilog={epilog})")
 
     if xcd_swizzle == 0 and epilog in ("nonatomic", "nonatomic_fp8"):
         xcd_swizzle = 3
+    use_paired_g2 = False
+    if epilog == "atomic" and BM == 64 and est_m_blocks >= 2 * int(NE):
+        use_paired_g2 = True
+        if xcd_swizzle == 0:
+            xcd_swizzle = 6
     if _cshuffle_default:
         epilog = "nonatomic_cshuffle"
-    launch = _get_compiled_gemm2(BM, use_nt, NE, D_HIDDEN, epilog, D_INTER, D_INTER_REAL, BN, BK, xcd_swizzle)
+    if use_paired_g2:
+        launch = _get_compiled_gemm2_paired(BM, use_nt, NE, D_HIDDEN, D_INTER, D_INTER_REAL, BN, BK, xcd_swizzle)
+    else:
+        launch = _get_compiled_gemm2(BM, use_nt, NE, D_HIDDEN, epilog, D_INTER, D_INTER_REAL, BN, BK, xcd_swizzle)
     max_m_blocks = (max_sorted + BM - 1) // BM
     if flat_out_scale is None:
         flat_out_scale = torch.empty(1, dtype=torch.uint8, device=flat_out.device)

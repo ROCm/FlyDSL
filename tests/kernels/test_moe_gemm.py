@@ -869,7 +869,7 @@ def _run_mxfp_moe_e2e(
                 M_logical=tokens,
                 max_sorted=sorted_size,
                 BM=BM,
-                use_nt=True,
+                use_nt=BM < 64,
                 epilog="atomic",
                 NE=experts,
                 D_HIDDEN=model_dim,
