@@ -1,0 +1,615 @@
+diff --git a/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp b/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
+index 1483fd43a..37d517e11 100644
+--- a/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
++++ b/llvm/lib/Target/AMDGPU/SIShrinkInstructions.cpp
+@@ -10,10 +10,15 @@
+ 
+ #include "SIShrinkInstructions.h"
+ #include "AMDGPU.h"
++#include "AMDGPUFlyRegion.h"
+ #include "GCNSubtarget.h"
+ #include "Utils/AMDGPUBaseInfo.h"
++#include "llvm/ADT/SmallVector.h"
+ #include "llvm/ADT/Statistic.h"
+ #include "llvm/CodeGen/MachineFunctionPass.h"
++#include "llvm/IR/Function.h"
++#include "llvm/Support/CommandLine.h"
++#include <cstdlib>
+ 
+ #define DEBUG_TYPE "si-shrink-instructions"
+ 
+@@ -21,9 +26,36 @@ STATISTIC(NumInstructionsShrunk,
+           "Number of 64-bit instruction reduced to 32-bit.");
+ STATISTIC(NumLiteralConstantsFolded,
+           "Number of literal constants folded into 32-bit instructions.");
++STATISTIC(NumMFMAPackedF32Unpacked,
++          "Number of V_PK_{ADD,MUL,FMA}_F32 unpacked in MFMA regions.");
+ 
+ using namespace llvm;
+ 
++static cl::opt<bool> EnableUnpackMFMAPackedF32(
++    "amdgpu-unpack-mfma-pk-f32", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: unpack V_PK_{ADD,MUL,FMA}_F32 in MFMA scheduling "
++             "regions before MachineScheduler on gfx940/gfx950 so scalar "
++             "FP32 VALU ops co-execute with MFMA"));
++
++static cl::opt<bool> DisableUnpackMFMAPackedF32(
++    "amdgpu-disable-unpack-mfma-pk-f32", cl::Hidden, cl::init(false),
++    cl::desc("FlyDSL: disable unpacking V_PK_{ADD,MUL,FMA}_F32 in MFMA "
++             "scheduling regions"));
++
++static bool shouldUnpackMFMAPackedF32(const Function &F) {
++  if (DisableUnpackMFMAPackedF32)
++    return false;
++  if (const char *Env = std::getenv("FLYDSL_LLVM_UNPACK_MFMA_PK_F32")) {
++    if (Env[0] == '0' && Env[1] == '\0')
++      return false;
++    if (Env[0] == '1' && Env[1] == '\0')
++      return true;
++  }
++  if (EnableUnpackMFMAPackedF32)
++    return true;
++  return F.getFnAttribute("amdgpu-fly-unpack-mfma-pk-f32").getValueAsBool();
++}
++
+ namespace {
+ 
+ enum ChangeKind { None, UpdateHint, UpdateInst };
+@@ -57,6 +89,8 @@ class SIShrinkInstructions {
+                                                    unsigned I) const;
+   void dropInstructionKeepingImpDefs(MachineInstr &MI) const;
+   MachineInstr *matchSwap(MachineInstr &MovT) const;
++  bool unpackMFMAPackedF32(MachineBasicBlock &MBB) const;
++  bool unpackOnePackedF32(MachineInstr &MI) const;
+ 
+ public:
+   SIShrinkInstructions() = default;
+@@ -867,6 +901,292 @@ bool SIShrinkInstructions::tryReplaceDeadSDST(MachineInstr &MI) const {
+   return true;
+ }
+ 
++static bool isMFMARegionBoundary(const SIInstrInfo *TII,
++                                 const MachineInstr &MI,
++                                 const MachineBasicBlock &MBB,
++                                 const MachineFunction &MF) {
++  if (TII->isSchedulingBoundary(MI, &MBB, MF))
++    return true;
++  switch (MI.getOpcode()) {
++  case AMDGPU::S_BARRIER:
++  case AMDGPU::S_BARRIER_WAIT:
++  case AMDGPU::S_BARRIER_SIGNAL_M0:
++  case AMDGPU::S_BARRIER_SIGNAL_IMM:
++  case AMDGPU::S_BARRIER_SIGNAL_ISFIRST_IMM:
++    return true;
++  default:
++    return false;
++  }
++}
++
++bool SIShrinkInstructions::unpackOnePackedF32(MachineInstr &MI) const {
++  unsigned Opc = MI.getOpcode();
++  unsigned BaseUnpackedOpc = 0;
++  bool HasSrc2 = false;
++  switch (Opc) {
++  case AMDGPU::V_PK_ADD_F32:
++    BaseUnpackedOpc = AMDGPU::V_ADD_F32_e64;
++    break;
++  case AMDGPU::V_PK_MUL_F32:
++    BaseUnpackedOpc = AMDGPU::V_MUL_F32_e64;
++    break;
++  case AMDGPU::V_PK_FMA_F32:
++    BaseUnpackedOpc = AMDGPU::V_FMA_F32_e64;
++    HasSrc2 = true;
++    break;
++  default:
++    return false;
++  }
++
++  // Respect FlyDSL manual regions so region-check snapshots stay intact.
++  if (AMDGPU::isFlyManualOrder(MI, AMDGPU::FlyFenceAll))
++    return false;
++
++  for (const MachineOperand &ImpMO : MI.implicit_operands()) {
++    if (ImpMO.isDef() ||
++        (ImpMO.isReg() && ImpMO.getReg() != AMDGPU::MODE &&
++         ImpMO.getReg() != AMDGPU::EXEC))
++      return false;
++  }
++
++  const MachineOperand &DstMO = MI.getOperand(0);
++  if (!DstMO.isReg() || !DstMO.getReg().isVirtual() || DstMO.getSubReg() != 0)
++    return false;
++  if (TRI->getRegSizeInBits(*MRI->getRegClass(DstMO.getReg())) != 64)
++    return false;
++
++  const MachineOperand *SrcMOs[3] = {
++      TII->getNamedOperand(MI, AMDGPU::OpName::src0),
++      TII->getNamedOperand(MI, AMDGPU::OpName::src1),
++      HasSrc2 ? TII->getNamedOperand(MI, AMDGPU::OpName::src2) : nullptr};
++  const MachineOperand *ModMOs[3] = {
++      TII->getNamedOperand(MI, AMDGPU::OpName::src0_modifiers),
++      TII->getNamedOperand(MI, AMDGPU::OpName::src1_modifiers),
++      HasSrc2 ? TII->getNamedOperand(MI, AMDGPU::OpName::src2_modifiers)
++              : nullptr};
++  const MachineOperand *ClampMO =
++      TII->getNamedOperand(MI, AMDGPU::OpName::clamp);
++  if (!SrcMOs[0] || !SrcMOs[1] || !ModMOs[0] || !ModMOs[1] || !ClampMO)
++    return false;
++  if (HasSrc2 && (!SrcMOs[2] || !ModMOs[2]))
++    return false;
++
++  unsigned NumSrcs = HasSrc2 ? 3 : 2;
++  int64_t ClampVal = ClampMO->getImm();
++
++  struct LaneOp {
++    bool IsReg = false;
++    Register Reg;
++    unsigned SubReg = 0;
++    bool IsUndef = false;
++    bool NeedsLitMat = false;
++    int64_t Imm = 0;
++    unsigned Mod = 0;
++  };
++
++  auto ResolveLane = [&](unsigned Idx, bool IsHi, LaneOp &Out) -> bool {
++    const MachineOperand &MO = *SrcMOs[Idx];
++    unsigned Mods = ModMOs[Idx]->getImm();
++    unsigned OpSelBit = IsHi ? SISrcMods::OP_SEL_1 : SISrcMods::OP_SEL_0;
++    unsigned NegBit = IsHi ? SISrcMods::NEG_HI : SISrcMods::NEG;
++    Out.Mod = (Mods & NegBit) ? SISrcMods::NEG : 0;
++
++    if (MO.isImm()) {
++      Out.IsReg = false;
++      Out.Imm = MO.getImm();
++      if (!ST->hasVOP3Literal() &&
++          !TII->isInlineConstant(Out.Imm, AMDGPU::OPERAND_REG_IMM_FP32))
++        Out.NeedsLitMat = true;
++      return true;
++    }
++
++    if (!MO.isReg() || !MO.getReg().isValid())
++      return false;
++
++    unsigned LaneSub = (Mods & OpSelBit) ? AMDGPU::sub1 : AMDGPU::sub0;
++    Out.IsReg = true;
++    Out.IsUndef = MO.isUndef();
++
++    if (MO.getReg().isVirtual()) {
++      // Forward scalar 32-bit inputs directly through SSA REG_SEQUENCE defs to
++      // avoid keeping unnecessary aligned 64-bit VGPR pairs alive.
++      if (MO.getSubReg() == 0 && !MO.isUndef()) {
++        if (MachineInstr *DefMI = MRI->getUniqueVRegDef(MO.getReg());
++            DefMI && DefMI->isRegSequence()) {
++          for (unsigned I = 1, E = DefMI->getNumOperands(); I + 1 < E;
++               I += 2) {
++            if (DefMI->getOperand(I + 1).getImm() != LaneSub)
++              continue;
++            const MachineOperand &Fwd = DefMI->getOperand(I);
++            if (Fwd.isReg() && Fwd.getReg().isVirtual() &&
++                Fwd.getSubReg() == 0) {
++              const TargetRegisterClass *FwdRC =
++                  MRI->getRegClass(Fwd.getReg());
++              if (TRI->getRegSizeInBits(*FwdRC) == 32 &&
++                  (TRI->isVGPRClass(FwdRC) || TRI->isSGPRClass(FwdRC))) {
++                Out.Reg = Fwd.getReg();
++                Out.SubReg = 0;
++                Out.IsUndef = Fwd.isUndef();
++                return true;
++              }
++            }
++          }
++        }
++      }
++
++      const TargetRegisterClass *SrcRC = MRI->getRegClass(MO.getReg());
++      if (TRI->isAGPRClass(SrcRC))
++        return false;
++      unsigned CompSub =
++          MO.getSubReg() ? TRI->composeSubRegIndices(MO.getSubReg(), LaneSub)
++                         : LaneSub;
++      if (!CompSub || !TRI->getSubClassWithSubReg(SrcRC, CompSub))
++        return false;
++      Out.Reg = MO.getReg();
++      Out.SubReg = CompSub;
++      return true;
++    }
++
++    Register SubPhys = TRI->getSubReg(MO.getReg(), LaneSub);
++    if (!SubPhys)
++      return false;
++    Out.Reg = SubPhys;
++    Out.SubReg = 0;
++    return true;
++  };
++
++  LaneOp Lanes[2][3];
++  unsigned LaneOpc[2] = {BaseUnpackedOpc, BaseUnpackedOpc};
++  for (unsigned L = 0; L < 2; ++L) {
++    for (unsigned I = 0; I < NumSrcs; ++I) {
++      if (!ResolveLane(I, L == 1, Lanes[L][I]))
++        return false;
++    }
++    // Fold single-operand negation on V_PK_ADD_F32 to V_SUB[_REV]_F32_e64 so
++    // SIShrinkInstructions immediately shrinks it to 32-bit VOP2.
++    if (Opc == AMDGPU::V_PK_ADD_F32) {
++      if (Lanes[L][0].Mod == 0 && Lanes[L][1].Mod == SISrcMods::NEG) {
++        LaneOpc[L] = AMDGPU::V_SUB_F32_e64;
++        Lanes[L][1].Mod = 0;
++      } else if (Lanes[L][0].Mod == SISrcMods::NEG && Lanes[L][1].Mod == 0) {
++        LaneOpc[L] = AMDGPU::V_SUBREV_F32_e64;
++        Lanes[L][0].Mod = 0;
++      }
++    }
++
++    // Verify constant bus limit for each unpacked VOP3 instruction before
++    // mutating MIR (e.g. a single 64-bit SGPR pair split into sub0 and sub1
++    // becomes two distinct 32-bit SGPR reads).
++    SmallVector<std::pair<Register, unsigned>, 3> SGPRsUsed;
++    SmallVector<int64_t, 2> LitsUsed;
++    for (unsigned I = 0; I < NumSrcs; ++I) {
++      const LaneOp &Op = Lanes[L][I];
++      if (Op.IsReg) {
++        if (TRI->isSGPRReg(*MRI, Op.Reg)) {
++          auto Key = std::make_pair(Op.Reg, Op.SubReg);
++          if (!llvm::is_contained(SGPRsUsed, Key))
++            SGPRsUsed.push_back(Key);
++        }
++      } else if (!Op.NeedsLitMat &&
++                 !TII->isInlineConstant(Op.Imm,
++                                        AMDGPU::OPERAND_REG_IMM_FP32)) {
++        if (!llvm::is_contained(LitsUsed, Op.Imm))
++          LitsUsed.push_back(Op.Imm);
++      }
++    }
++    if (SGPRsUsed.size() + LitsUsed.size() >
++        ST->getConstantBusLimit(LaneOpc[L]))
++      return false;
++  }
++
++  MachineBasicBlock &MBB = *MI.getParent();
++  const DebugLoc &DL = MI.getDebugLoc();
++
++  // Materialize any non-inline 32-bit literal once into a VGPR_32 when VOP3
++  // cannot encode literals directly (gfx940/gfx950).
++  SmallDenseMap<int64_t, Register, 2> MatLits;
++  for (unsigned L = 0; L < 2; ++L) {
++    for (unsigned I = 0; I < NumSrcs; ++I) {
++      LaneOp &Op = Lanes[L][I];
++      if (!Op.NeedsLitMat)
++        continue;
++      auto [It, Inserted] = MatLits.try_emplace(Op.Imm);
++      if (Inserted) {
++        Register LitReg = MRI->createVirtualRegister(&AMDGPU::VGPR_32RegClass);
++        BuildMI(MBB, MI, DL, TII->get(AMDGPU::V_MOV_B32_e32), LitReg)
++            .addImm(Op.Imm);
++        It->second = LitReg;
++      }
++      Op.IsReg = true;
++      Op.Reg = It->second;
++      Op.SubReg = 0;
++      Op.IsUndef = false;
++      Op.NeedsLitMat = false;
++    }
++  }
++
++  Register LaneDst[2] = {MRI->createVirtualRegister(&AMDGPU::VGPR_32RegClass),
++                         MRI->createVirtualRegister(&AMDGPU::VGPR_32RegClass)};
++  uint32_t IFlags = MI.getFlags();
++
++  for (unsigned L = 0; L < 2; ++L) {
++    MachineInstrBuilder NewMI =
++        BuildMI(MBB, MI, DL, TII->get(LaneOpc[L]), LaneDst[L]);
++    for (unsigned I = 0; I < NumSrcs; ++I) {
++      const LaneOp &Op = Lanes[L][I];
++      NewMI.addImm(Op.Mod);
++      if (Op.IsReg) {
++        if (Op.Reg.isVirtual())
++          MRI->clearKillFlags(Op.Reg);
++        NewMI.addReg(Op.Reg, getUndefRegState(Op.IsUndef), Op.SubReg);
++      } else {
++        NewMI.addImm(Op.Imm);
++      }
++    }
++    NewMI.addImm(ClampVal);
++    NewMI.addImm(0); // omod
++    NewMI->setFlags(IFlags);
++  }
++
++  BuildMI(MBB, MI, DL, TII->get(TargetOpcode::REG_SEQUENCE), DstMO.getReg())
++      .addReg(LaneDst[0])
++      .addImm(AMDGPU::sub0)
++      .addReg(LaneDst[1])
++      .addImm(AMDGPU::sub1);
++
++  MI.eraseFromParent();
++  ++NumMFMAPackedF32Unpacked;
++  return true;
++}
++
++bool SIShrinkInstructions::unpackMFMAPackedF32(MachineBasicBlock &MBB) const {
++  bool Changed = false;
++  auto I = MBB.begin(), E = MBB.end();
++  while (I != E) {
++    bool HasMFMA = false;
++    SmallVector<MachineInstr *, 16> Candidates;
++    for (; I != E; ++I) {
++      MachineInstr &MI = *I;
++      if (isMFMARegionBoundary(TII, MI, MBB, *MF)) {
++        ++I;
++        break;
++      }
++      if (SIInstrInfo::isMFMA(MI)) {
++        HasMFMA = true;
++      } else if (MI.getOpcode() == AMDGPU::V_PK_ADD_F32 ||
++                 MI.getOpcode() == AMDGPU::V_PK_MUL_F32 ||
++                 MI.getOpcode() == AMDGPU::V_PK_FMA_F32) {
++        Candidates.push_back(&MI);
++      }
++    }
++    if (!HasMFMA || Candidates.empty())
++      continue;
++    for (MachineInstr *Cand : Candidates)
++      Changed |= unpackOnePackedF32(*Cand);
++  }
++  return Changed;
++}
++
+ bool SIShrinkInstructions::run(MachineFunction &MF) {
+ 
+   this->MF = &MF;
+@@ -879,7 +1199,14 @@ bool SIShrinkInstructions::run(MachineFunction &MF) {
+   unsigned VCCReg = ST->isWave32() ? AMDGPU::VCC_LO : AMDGPU::VCC;
+   bool Changed = false;
+ 
++  const bool DoUnpackMFMAPkF32 = !IsPostRA && MRI->isSSA() &&
++                                 ST->hasGFX940Insts() &&
++                                 shouldUnpackMFMAPackedF32(MF.getFunction());
++
+   for (MachineBasicBlock &MBB : MF) {
++    if (DoUnpackMFMAPkF32)
++      Changed |= unpackMFMAPackedF32(MBB);
++
+     MachineBasicBlock::iterator I, Next;
+     for (I = MBB.begin(); I != MBB.end(); I = Next) {
+       Next = std::next(I);
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-unpack-mfma-pk-f32.ll b/llvm/test/CodeGen/AMDGPU/fly-unpack-mfma-pk-f32.ll
+new file mode 100644
+index 000000000..7dc9c7fda
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-unpack-mfma-pk-f32.ll
+@@ -0,0 +1,146 @@
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -O3 -verify-machineinstrs < %s | FileCheck --check-prefixes=GCN,OFF %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -O3 -amdgpu-unpack-mfma-pk-f32 -verify-machineinstrs < %s | FileCheck --check-prefixes=GCN,ON %s
++; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa -O3 -amdgpu-unpack-mfma-pk-f32 -verify-machineinstrs < %s | FileCheck --check-prefixes=GCN,ON %s
++; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -O3 -amdgpu-unpack-mfma-pk-f32 -amdgpu-disable-unpack-mfma-pk-f32 -verify-machineinstrs < %s | FileCheck --check-prefixes=GCN,DIS %s
++; RUN: llc -mtriple=amdgpu9.0a-amd-amdhsa -O3 -amdgpu-unpack-mfma-pk-f32 -verify-machineinstrs < %s | FileCheck --check-prefixes=GFX90A %s
++
++; FlyDSL: unpacking V_PK_{ADD,MUL,FMA}_F32 in MFMA scheduling regions before
++; MachineScheduler lets AMDGPUIGroupLP schedule scalar FP32 VALUs across MFMA
++; shadows on gfx942/gfx950 while preserving packed FP32 in non-MFMA blocks and
++; on gfx90a.
++
++declare <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half>, <4 x half>, <16 x float>, i32, i32, i32)
++declare void @llvm.amdgcn.sched.barrier(i32)
++declare void @llvm.amdgcn.sched.group.barrier(i32, i32, i32)
++
++; MFMA region with packed fsub + fadd: unpacked to scalar VALU when ON,
++; while a separate non-MFMA rescale block stays packed (v_pk_mul_f32).
++define amdgpu_kernel void @mfma_region_unpack_and_non_mfma_block_keep_packed(
++    <4 x half> %a, <4 x half> %b,
++    ptr addrspace(1) %in, ptr addrspace(1) %out,
++    float %bias, float %scale, i32 %flag) {
++entry:
++  %v0 = load <2 x float>, ptr addrspace(1) %in, align 8
++  %v1p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 1
++  %v1 = load <2 x float>, ptr addrspace(1) %v1p, align 8
++  %v2p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 2
++  %v2 = load <2 x float>, ptr addrspace(1) %v2p, align 8
++  %v3p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 3
++  %v3 = load <2 x float>, ptr addrspace(1) %v3p, align 8
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++
++  ; MFMA scheduling region.
++  %c0 = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> zeroinitializer, i32 0, i32 0, i32 0)
++  %c1 = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> %c0, i32 0, i32 0, i32 0)
++  %b0 = insertelement <2 x float> poison, float %bias, i64 0
++  %bvec = shufflevector <2 x float> %b0, <2 x float> poison, <2 x i32> zeroinitializer
++  %s0 = fsub fast <2 x float> %v0, %bvec
++  %s1 = fsub fast <2 x float> %v1, %bvec
++  %s2 = fsub fast <2 x float> %v2, %bvec
++  %s3 = fsub fast <2 x float> %v3, %bvec
++  %sum01 = fadd fast <2 x float> %s0, %s1
++  %sum23 = fadd fast <2 x float> %s2, %s3
++  call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 2, i32 6, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 1, i32 0)
++  call void @llvm.amdgcn.sched.group.barrier(i32 2, i32 6, i32 0)
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++  %out2 = getelementptr <2 x float>, ptr addrspace(1) %out, i64 2
++  store <16 x float> %c1, ptr addrspace(1) %out2, align 64
++  %out3 = getelementptr <2 x float>, ptr addrspace(1) %out, i64 10
++  store <2 x float> %sum01, ptr addrspace(1) %out3, align 8
++  %out4 = getelementptr <2 x float>, ptr addrspace(1) %out, i64 11
++  store <2 x float> %sum23, ptr addrspace(1) %out4, align 8
++  %cond = icmp ne i32 %flag, 0
++  br i1 %cond, label %rescale, label %exit
++
++rescale:
++  ; Non-MFMA block (like lazy O rescale): must stay packed (v_pk_mul_f32).
++  %sc0 = insertelement <2 x float> poison, float %scale, i64 0
++  %scvec = shufflevector <2 x float> %sc0, <2 x float> poison, <2 x i32> zeroinitializer
++  %p0 = fmul fast <2 x float> %sum01, %scvec
++  %p1 = fmul fast <2 x float> %sum23, %scvec
++  store <2 x float> %p0, ptr addrspace(1) %out, align 8
++  %out1 = getelementptr <2 x float>, ptr addrspace(1) %out, i64 1
++  store <2 x float> %p1, ptr addrspace(1) %out1, align 8
++  br label %exit
++
++exit:
++  ret void
++}
++
++; GCN-LABEL: mfma_region_unpack_and_non_mfma_block_keep_packed:
++; OFF: v_pk_add_f32
++; OFF: v_mfma_f32_32x32x8_f16
++; OFF: v_pk_mul_f32
++;
++; ON-NOT: v_pk_add_f32
++; ON: v_mfma_f32_32x32x8_f16
++; ON-NOT: v_pk_add_f32
++; ON: v_sub_f32_e32
++; ON-NOT: v_pk_add_f32
++; ON: v_add_f32_e32
++; ON-NOT: v_pk_add_f32
++; ON: v_pk_mul_f32
++; ON: v_pk_mul_f32
++;
++; DIS: v_pk_add_f32
++; DIS: v_mfma_f32_32x32x8_f16
++; DIS: v_pk_mul_f32
++;
++; GFX90A-LABEL: mfma_region_unpack_and_non_mfma_block_keep_packed:
++; GFX90A: v_pk_add_f32
++; GFX90A: v_pk_mul_f32
++
++; Function-attribute opt-in (used by FlyDSL ROCDL serializer) and explicit
++; CLI override (-amdgpu-disable-unpack-mfma-pk-f32).
++define amdgpu_kernel void @attr_enabled_with_disable_override(
++    <4 x half> %a, <4 x half> %b,
++    ptr addrspace(1) %in, ptr addrspace(1) %out,
++    float %scale) #0 {
++entry:
++  %v0 = load <2 x float>, ptr addrspace(1) %in, align 8
++  %v1p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 1
++  %v1 = load <2 x float>, ptr addrspace(1) %v1p, align 8
++  %v2p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 2
++  %v2 = load <2 x float>, ptr addrspace(1) %v2p, align 8
++  %v3p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 3
++  %v3 = load <2 x float>, ptr addrspace(1) %v3p, align 8
++  %v4p = getelementptr <2 x float>, ptr addrspace(1) %in, i64 4
++  %v4 = load <2 x float>, ptr addrspace(1) %v4p, align 8
++  call void @llvm.amdgcn.sched.barrier(i32 0)
++
++  %c0 = call <16 x float> @llvm.amdgcn.mfma.f32.32x32x8f16(<4 x half> %a, <4 x half> %b, <16 x float> zeroinitializer, i32 0, i32 0, i32 0)
++  %sc0 = insertelement <2 x float> poison, float %scale, i64 0
++  %scvec = shufflevector <2 x float> %sc0, <2 x float> poison, <2 x i32> zeroinitializer
++  %m0 = fmul fast <2 x float> %v0, %scvec
++  %m1 = fmul fast <2 x float> %v1, %scvec
++  %m2 = fmul fast <2 x float> %v2, %scvec
++  %m3 = fmul fast <2 x float> %v3, %scvec
++  %m4 = fmul fast <2 x float> %v4, %scvec
++  %sum0 = fadd fast <2 x float> %m0, %m1
++  %sum1 = fadd fast <2 x float> %m2, %m3
++  %sum2 = fadd fast <2 x float> %sum0, %sum1
++  %sum3 = fadd fast <2 x float> %sum2, %m4
++  store <2 x float> %sum3, ptr addrspace(1) %out, align 8
++  %out1 = getelementptr <2 x float>, ptr addrspace(1) %out, i64 1
++  store <16 x float> %c0, ptr addrspace(1) %out1, align 64
++  ret void
++}
++
++; GCN-LABEL: attr_enabled_with_disable_override:
++; OFF-NOT: v_pk_mul_f32
++; OFF-NOT: v_pk_fma_f32
++; OFF-NOT: v_pk_add_f32
++; OFF: v_mul_f32_e32
++; OFF: v_fma_f32
++;
++; ON-NOT: v_pk_mul_f32
++; ON-NOT: v_pk_fma_f32
++; ON-NOT: v_pk_add_f32
++; ON: v_mul_f32_e32
++; ON: v_fma_f32
++;
++; DIS: v_pk_fma_f32
++
++attributes #0 = { "amdgpu-fly-unpack-mfma-pk-f32"="true" }
+diff --git a/llvm/test/CodeGen/AMDGPU/fly-unpack-mfma-pk-f32.mir b/llvm/test/CodeGen/AMDGPU/fly-unpack-mfma-pk-f32.mir
+new file mode 100644
+index 000000000..f1d04bd7e
+--- /dev/null
++++ b/llvm/test/CodeGen/AMDGPU/fly-unpack-mfma-pk-f32.mir
+@@ -0,0 +1,60 @@
++# RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=si-shrink-instructions -amdgpu-unpack-mfma-pk-f32 -verify-machineinstrs -o - %s | FileCheck --check-prefix=ON %s
++# RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=si-shrink-instructions -verify-machineinstrs -o - %s | FileCheck --check-prefix=OFF %s
++
++---
++name: unpack_sub_inline_constbus_and_barrier
++tracksRegLiveness: true
++body: |
++  bb.0:
++    liveins: $vgpr0_vgpr1, $vgpr2_vgpr3, $vgpr4_vgpr5_vgpr6_vgpr7, $sgpr0_sgpr1
++
++    %a:vreg_128_align2 = COPY $vgpr4_vgpr5_vgpr6_vgpr7
++    %v0:vreg_64_align2 = COPY $vgpr0_vgpr1
++    %v1:vreg_64_align2 = COPY $vgpr2_vgpr3
++    %s0:sreg_64 = COPY $sgpr0_sgpr1
++
++    ; MFMA inside region 0 triggers unpacking of safe V_PK_*_F32 instructions.
++    %c:vreg_512_align2 = V_MFMA_F32_32X32X16_BF16_vgprcd_e64 %a, %a, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; 1) V_PK_ADD_F32 with broadcast+negation (op_sel_hi:[1,0], neg_lo:[0,1], neg_hi:[0,1])
++    ;    folds to 32-bit V_SUB_F32_e32 x2.
++    %sub:vreg_64_align2 = nofpexcept V_PK_ADD_F32 8, %v0, 3, %v1, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; 2) V_PK_MUL_F32 with inline FP32 constant (0.5 = 0x3f000000) unpacks and
++    ;    shrinks cleanly to V_MUL_F32_e32 x2.
++    %inlmul:vreg_64_align2 = nofpexcept V_PK_MUL_F32 8, %v0, 0, 1056964608, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; 3) V_PK_FMA_F32 unpacks cleanly to V_FMA_F32_e64 x2.
++    %fma:vreg_64_align2 = nofpexcept V_PK_FMA_F32 8, %v0, 8, %v1, 8, %sub, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; 4) Legal gfx950 encoding op_sel:[1,0] (src0=sub1, src1=sub0) on the same
++    ;    64-bit SGPR pair would require two distinct 32-bit SGPR constant bus
++    ;    reads when unpacked: must NOT be unpacked.
++    %sgpr_unsafe:vreg_64_align2 = nofpexcept V_PK_ADD_F32 4, %s0, 8, %s0, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++
++    ; Barrier starts a non-MFMA region: V_PK_MUL_F32 after it must stay packed.
++    S_BARRIER
++    %epilogue:vreg_64_align2 = nofpexcept V_PK_MUL_F32 8, %fma, 8, %inlmul, 0, 0, 0, 0, 0, implicit $mode, implicit $exec
++    S_ENDPGM 0, implicit %c, implicit %sgpr_unsafe, implicit %epilogue
++...
++
++# ON-LABEL: name: unpack_sub_inline_constbus_and_barrier
++# ON: V_MFMA_F32_32X32X16_BF16_vgprcd_e64
++# ON: V_SUB_F32_e32 %v0.sub0, %v1.sub0
++# ON: V_SUB_F32_e32 %v0.sub1, %v1.sub0
++# ON: V_MUL_F32_e32 1056964608, %v0.sub0
++# ON: V_MUL_F32_e32 1056964608, %v0.sub1
++# ON: V_FMA_F32_e64 0, %v0.sub0, 0, %v1.sub0, 0, {{%[0-9]+}}, 0, 0
++# ON: V_FMA_F32_e64 0, %v0.sub1, 0, %v1.sub1, 0, {{%[0-9]+}}, 0, 0
++# ON: V_PK_ADD_F32 4, %s0, 8, %s0
++# ON: S_BARRIER
++# ON: V_PK_MUL_F32 8, %fma, 8, %inlmul
++
++# OFF-LABEL: name: unpack_sub_inline_constbus_and_barrier
++# OFF: V_MFMA_F32_32X32X16_BF16_vgprcd_e64
++# OFF: V_PK_ADD_F32 8, %v0, 3, %v1
++# OFF: V_PK_MUL_F32 8, %v0, 0, 1056964608
++# OFF: V_PK_FMA_F32 8, %v0, 8, %v1, 8, %sub
++# OFF: V_PK_ADD_F32 4, %s0, 8, %s0
++# OFF: S_BARRIER
++# OFF: V_PK_MUL_F32 8, %fma, 8, %inlmul
+diff --git a/mlir/lib/Target/LLVM/ROCDL/Target.cpp b/mlir/lib/Target/LLVM/ROCDL/Target.cpp
+index 5c66718df..08195f03d 100644
+--- a/mlir/lib/Target/LLVM/ROCDL/Target.cpp
++++ b/mlir/lib/Target/LLVM/ROCDL/Target.cpp
+@@ -463,9 +463,15 @@ public:
+ 
+   void handleModulePreLink(llvm::Module &module) override {
+     SerializeGPUModuleBase::handleModulePreLink(module);
+-    if (!reportPrefix.empty() || module.getFunction("llvm.amdgcn.fly.region.begin")) {
+-      auto tm = getOrCreateTargetMachine();
+-      if (succeeded(tm) && (**tm).getTargetTriple().isAMDGCN())
++    auto tm = getOrCreateTargetMachine();
++    if (succeeded(tm) && (**tm).getTargetTriple().isAMDGCN()) {
++      for (llvm::Function &fn : module) {
++        if (!fn.isDeclaration() &&
++            !fn.hasFnAttribute("amdgpu-fly-unpack-mfma-pk-f32"))
++          fn.addFnAttr("amdgpu-fly-unpack-mfma-pk-f32", "true");
++      }
++      if (!reportPrefix.empty() ||
++          module.getFunction("llvm.amdgcn.fly.region.begin"))
+         llvm::AMDGPU::configureFlyRegions(**tm, module, reportPrefix);
+     }
+   }
