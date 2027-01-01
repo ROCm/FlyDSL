@@ -856,17 +856,29 @@ def raw_ptr_buffer_load(res, rsrc, offset, soffset, aux=None, **kw):
     )
 
 
+def _coerce_optional_i32_attr(name, value):
+    from ..._mlir import ir as _ir
+    from ..numeric import Boolean, Numeric
+
+    if value is None or isinstance(value, _ir.IntegerAttr):
+        return value
+    if isinstance(value, Numeric):
+        if isinstance(value, Boolean) or not value.dtype.is_integer:
+            raise TypeError(f"{name} must be a static integer or ir.IntegerAttr, got {type(value).__name__}")
+        if not value.is_static():
+            raise TypeError(f"{name} must be a static integer or ir.IntegerAttr, got a run-time {type(value).__name__}")
+        value = value.value
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be a static integer or ir.IntegerAttr, got {type(value).__name__}")
+    return _ir.IntegerAttr.get(_ir.IntegerType.get_signless(32), value)
+
+
 @dsl_loc_tracing
 def raw_ptr_buffer_load_lds(rsrc, lds_ptr, size, voffset, soffset, offset, aux=None, **kw):
-    from ..._mlir import ir as _ir
     from ..._mlir.dialects.rocdl import raw_ptr_buffer_load_lds as _op
 
     require_lds_dma_support("raw_ptr_buffer_load_lds")
-    if aux is not None and not isinstance(aux, _ir.Attribute):
-        if isinstance(aux, int):
-            aux = _ir.IntegerAttr.get(_ir.IntegerType.get_signless(32), aux)
-        else:
-            aux = None
+    aux = _coerce_optional_i32_attr("aux", aux)
     return _op(
         _to_ir(rsrc),
         _to_ir(lds_ptr),
