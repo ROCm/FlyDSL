@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T02:17:19Z",
+ "updated": "2027-01-01T02:33:39Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -20,10 +20,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T01:58:02Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T02:27:35Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794/job/164337592165"
     },
     {
@@ -149,21 +149,24 @@
    "branch": "perf/fp8-gemm-8wave-rolled-nt",
    "event": "pull_request",
    "title": "[Kernel][Perf] Roll K-loop, add 2D XCD swizzle, and coalesce 128-bit nt epilogue in fp8_gemm_8wave",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060855677",
    "created_at": "2027-01-01T00:16:11Z",
-   "updated_at": "2027-01-01T01:53:39Z",
+   "updated_at": "2027-01-01T02:32:24Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T01:53:39Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060855677/job/164313917640"
+     "completed_at": "2027-01-01T02:32:23Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060855677/job/164313917640",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -325,11 +328,11 @@
    "branch": "perf/softmax-bwd-vdot2-buffer",
    "event": "pull_request",
    "title": "[Kernel][Perf] Use packed dot2 accumulation, 512-thread register buffering, and nt stores in softmax_bwd",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059904172",
    "created_at": "2027-01-01T00:08:06Z",
-   "updated_at": "2027-01-01T00:32:20Z",
+   "updated_at": "2027-01-01T02:26:03Z",
    "actor": "jhinpan",
    "jobs": [
     {
