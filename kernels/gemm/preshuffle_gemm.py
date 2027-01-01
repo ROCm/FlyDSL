@@ -8,6 +8,7 @@ from typing import Optional
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.compiler.kernel_function import CompilationContext
+from flydsl.experimental import register_allocation as reg
 from flydsl.expr import const_expr, gpu, math, range_constexpr, rocdl
 from flydsl.expr.typing import BFloat16, Float8E4M3FN, Float8E4M3FNUZ, Float16, Float32, Int8, Int32
 from flydsl.expr.typing import Vector as Vec
@@ -233,12 +234,26 @@ def compile_preshuffle_gemm(
         dsrd_preload, dvmem_preload = (0, 0)
 
     a_lds_elems = tile_m * tile_k
+    c_shuf_vec = 8
+    c_lds_bytes = lds_stage * tile_m * tile_k * elem_bytes
+    c_m_group = min(m_repeat, c_lds_bytes // (16 * tile_n * 2))
+    while c_m_group > 1 and m_repeat % c_m_group != 0:
+        c_m_group -= 1
+    use_lds_cshuffle = (
+        c_m_group >= 1
+        and (tile_n % c_shuf_vec == 0)
+        and (tile_n % 32 == 0)
+        and ((c_m_group * 16 * tile_n // c_shuf_vec) % total_threads == 0)
+    )
 
     @fx.struct
     class SharedStorage:
         a0: fx.Array[layout_elem, a_lds_elems, 16]
         if lds_stage == 2:
             a1: fx.Array[layout_elem, a_lds_elems, 16]
+
+    use_agpr_acc = is_gfx950 and acc_size >= 64 and acc_size <= 128
+    auto_xcd_swizzle = is_gfx950 and xcd_swizzle == 0
 
     # ── Kernel ────────────────────────────────────────────────────────
     @flyc.kernel
@@ -257,7 +272,29 @@ def compile_preshuffle_gemm(
         tid = fx.thread_idx.x
         bid_x, bid_y, _ = fx.block_idx
 
-        if const_expr(xcd_swizzle > 0):
+        if const_expr(auto_xcd_swizzle):
+            _gx = (i32_m + fx.Int32(tile_m - 1)) // fx.Int32(tile_m)
+            _gy = fx.Int32(N // tile_n)
+            _num_wgs = _gx * _gy
+            _hw_lin = fx.Int32(bid_y) * _gx + fx.Int32(bid_x)
+            _q = _num_wgs // fx.Int32(8)
+            _r = _num_wgs % fx.Int32(8)
+            _xcd = _hw_lin % fx.Int32(8)
+            _in_xcd = _hw_lin // fx.Int32(8)
+            _clip = (_xcd < _r).select(_xcd, _r)
+            _wgid = _xcd * _q + _clip + _in_xcd
+            _gw = fx.Int32(8) * _gy
+            _gid = _wgid // _gw
+            _intra = _wgid % _gw
+            _fm = _gid * fx.Int32(8)
+            _rm = _gx - _fm
+            _gm = (_rm < fx.Int32(8)).select(_rm, fx.Int32(8))
+            _swz_x = _fm + (_intra % _gm)
+            _swz_y = _intra // _gm
+            _use_swz = _num_wgs >= fx.Int32(256)
+            bid_x = _use_swz.select(_swz_x, fx.Int32(bid_x))
+            bid_y = _use_swz.select(_swz_y, fx.Int32(bid_y))
+        elif const_expr(xcd_swizzle > 0):
             _bx, _by = xcd_remap_bx_by(
                 gpu.block_id("x"),
                 gpu.block_id("y"),
@@ -353,17 +390,20 @@ def compile_preshuffle_gemm(
         frag_B_single_layout = thr_mma.partition_B(tB).layout(None, None, None, 0)
         frag_B_stages = [fx.make_fragment_like(frag_B_single_layout, layout_elem.ir_type) for _ in range(2)]
         frag_C = thr_mma.make_fragment_C(tC)
+        if const_expr(use_agpr_acc):
+            reg.register_place(frag_C, reg.rocdl.AGPR32, start_idx=0)
         frag_A_retile = thr_s2r.retile(frag_A)
         frag_B_retile_stages = [thr_g2r_B.retile(b) for b in frag_B_stages]
-        buf_copy_out = fx.make_copy_atom(fx.rocdl.BufferCopy16b(), out_elem_cls)
-        thr_r2g_C = fx.make_tiled_copy_C(buf_copy_out, tiled_mma).get_slice(tid)
-        pC_g = thr_r2g_C.partition_S(tC)
-        frag_C_out = fx.make_fragment_like(frag_C, out_elem_cls.ir_type)
-        frag_C_retile = thr_r2g_C.retile(frag_C_out)
+        if const_expr(not use_lds_cshuffle):
+            buf_copy_out = fx.make_copy_atom(fx.rocdl.BufferCopy16b(), out_elem_cls)
+            thr_r2g_C = fx.make_tiled_copy_C(buf_copy_out, tiled_mma).get_slice(tid)
+            pC_g = thr_r2g_C.partition_S(tC)
+            frag_C_out = fx.make_fragment_like(frag_C, out_elem_cls.ir_type)
+            frag_C_retile = thr_r2g_C.retile(frag_C_out)
 
         # ── Async gmem->LDS DMA (buffer_load_lds) for the A tile ──
         if const_expr(use_async_copy):
-            dma_atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS128b(), 128)
+            dma_atom = fx.make_copy_atom(fx.rocdl.cdna4.BufferLoadAsyncLDS128b(), 128)
             # Bound to the real M extent (like the sync gA) so ragged-M blocks DMA-read
             # OOB rows as 0 instead of faulting past the allocation.
             gA_flat = fx.rocdl.make_buffer_tensor(
@@ -474,8 +514,9 @@ def compile_preshuffle_gemm(
                 if const_expr(dswr_tail > mfma_total):
                     dswr_tail = mfma_total
                 dsrd_preload_eff = min(int(dsrd_preload), num_ds_load)
-                dvmem_preload_eff = min(int(dvmem_preload), num_gmem_loads)
-                vmem_remaining = num_gmem_loads - dvmem_preload_eff
+                sched_vmem_total = num_b_loads if use_async_copy else num_gmem_loads
+                dvmem_preload_eff = min(int(dvmem_preload), sched_vmem_total)
+                vmem_remaining = sched_vmem_total - dvmem_preload_eff
                 dsrd_remaining = num_ds_load - dsrd_preload_eff
                 if const_expr(vmem_remaining > 0 and vmem_remaining < mfma_total):
                     vmem_schedule = build_scheduler(vmem_remaining, vmem_remaining) + [0] * (
@@ -507,9 +548,9 @@ def compile_preshuffle_gemm(
                             rocdl.sched_dsrd(n_dsrd)
                             idx_ds_read += n_dsrd
                     n_vmem = vmem_schedule[mfma_idx]
-                    if const_expr(n_vmem and (idx_gmem_load < num_gmem_loads)):
-                        if const_expr(idx_gmem_load + n_vmem > num_gmem_loads):
-                            n_vmem = num_gmem_loads - idx_gmem_load
+                    if const_expr(n_vmem and (idx_gmem_load < sched_vmem_total)):
+                        if const_expr(idx_gmem_load + n_vmem > sched_vmem_total):
+                            n_vmem = sched_vmem_total - idx_gmem_load
                         if const_expr(n_vmem):
                             rocdl.sched_vmem(n_vmem)
                             idx_gmem_load += n_vmem
@@ -541,16 +582,16 @@ def compile_preshuffle_gemm(
             if const_expr(use_async_copy):
                 if const_expr(do_next):
                     dma_a_to_lds(next_k_val, a_write)
-                    # The s_waitcnt(num_b_loads) below relies on the A DMA issuing before
-                    # the B loads; without this fence the scheduler hoists B above the DMA
-                    # and the wait degrades to vmcnt(0).
+                    rocdl.asyncmark()
+                    # Keep the A DMA group ahead of the B loads so wait_asyncmark(0)
+                    # retires only the A DMA and leaves B loads overlapping the barrier.
                     rocdl.sched_barrier(0)
                     fx.copy(buf_copy, pB_g[None, None, None, next_k_val], frag_B_retile_stages[write_stage])
                 mma_kloop(a_read, cur_frag_B)
                 if const_expr(enable_scheduler):
                     hot_loop_scheduler()
                 if const_expr(do_next):
-                    rocdl.s_waitcnt(num_b_loads)
+                    rocdl.wait_asyncmark(0)
                 gpu.barrier()
                 return
             if const_expr(do_next):
@@ -568,9 +609,11 @@ def compile_preshuffle_gemm(
         acc_zero = fx.full(acc_size, 0, Int32) if const_expr(is_int8) else fx.full(acc_size, 0.0, Float32)
         if const_expr(use_async_copy):
             dma_a_to_lds(fx.Int32(0), 0)
+            rocdl.asyncmark()
+            rocdl.sched_barrier(0)
             fx.copy(buf_copy, pB_g[None, None, None, 0], frag_B_retile_stages[0])
             frag_C.store(acc_zero)
-            rocdl.s_waitcnt(num_b_loads)
+            rocdl.wait_asyncmark(0)
             gpu.barrier()
         else:
             fx.copy(buf_copy, pA_g[None, None, None, 0], frag_copy_A)
@@ -594,12 +637,13 @@ def compile_preshuffle_gemm(
                 gpu.barrier()  # single buffer: all reads done before overwrite
                 if const_expr(use_async_copy):
                     dma_a_to_lds(k_next, 0)
+                    rocdl.asyncmark()
                 else:
                     fx.copy(uni_copy, frag_copy_A, pA_s_stages[0][None, None, None])
                 if const_expr(enable_scheduler):
                     hot_loop_scheduler()
                 if const_expr(use_async_copy):
-                    rocdl.s_waitcnt(num_b_loads)
+                    rocdl.wait_asyncmark(0)
                 gpu.barrier()
                 results = yield [frag_C.load()]
             frag_C.store(results)
@@ -613,15 +657,9 @@ def compile_preshuffle_gemm(
                 pipeline_2stage(read_stage=0, next_k_val=k_base + fx.Int32(1))
                 pipeline_2stage(read_stage=1, next_k_val=k_base + fx.Int32(2))
 
-            if const_expr(loop_end > 0 and use_async_copy):
-                for iv in range_constexpr(loop_end):
+            if const_expr(loop_end > 0):
+                for iv in range(0, loop_end, 1):
                     two_tiles(fx.Int32(iv * 2))
-            elif const_expr(loop_end > 0):
-                for iv, state in range(0, loop_end, 1, init=[frag_C.load()]):
-                    frag_C.store(state[0])
-                    two_tiles(fx.Int32(iv * 2))
-                    results = yield [frag_C.load()]
-                frag_C.store(results)
             k_tail0 = num_tiles - tail  # first tile handled by the peeled tail
             for j in range_constexpr(tail - 1):
                 pipeline_2stage(read_stage=(k_tail0 + j) % 2, next_k_val=fx.Int32(k_tail0 + j + 1))
@@ -680,7 +718,7 @@ def compile_preshuffle_gemm(
                     bias.append(fx.Float32(f.load()[0]))
             return s_a, s_b, bias
 
-        overlap_epi_load = acc_size <= 64  # small enough accumulator to keep operands live over the MMA
+        overlap_epi_load = (acc_size <= 64) or use_agpr_acc
         s_a_vals = s_b_vals = bias_vals = None
         if const_expr(overlap_epi_load):
             s_a_vals, s_b_vals, bias_vals = load_epi_operands()
@@ -692,34 +730,95 @@ def compile_preshuffle_gemm(
             pipeline_2stage(read_stage=(num_tiles - 1) % 2, read_next=False)
 
         # ── Epilogue ─────────────────────────────────────────────
-        if const_expr(not is_8bit and not _has_epilogue):
+        def apply_activation(val_s):
+            # ReLU/SiLU/GeLU : fx.max for relu; exp+rcp for silu;
+            # tanh-approx gelu expanded through a non-positive exponent (no overflow).
+            if const_expr(_has_relu):
+                return fx.max(fx.Float32(val_s), fx.Float32(0.0))
+            if const_expr(_has_silu):
+                exp_neg = math.exp(val_s * fx.Float32(-1.0))
+                return val_s * (fx.Float32(1.0) / (fx.Float32(1.0) + exp_neg))
+            if const_expr(_has_gelu):
+                half_f32 = fx.Float32(0.5)
+                one_f32 = fx.Float32(1.0)
+                zero_f32 = fx.Float32(0.0)
+                two_f32 = fx.Float32(2.0)
+                x3 = val_s * val_s * val_s
+                y = fx.Float32(0.7978845608) * (val_s + fx.Float32(0.044715) * x3)
+                abs_y = fx.max(fx.Float32(y), zero_f32 - y)
+                e_neg2abs = math.exp(fx.Float32(-2.0) * abs_y)
+                denom = one_f32 + e_neg2abs
+                numerator = (y > zero_f32).select(two_f32, two_f32 * e_neg2abs)
+                return half_f32 * val_s * (numerator * (one_f32 / denom))
+            return val_s
+
+        if const_expr(use_lds_cshuffle):
+            if const_expr((is_8bit or _has_epilogue) and not overlap_epi_load):
+                s_a_vals, s_b_vals, bias_vals = load_epi_operands()
+
+            acc_vec = Vec(frag_C.load())
+            sC_ptr = fx.recast_iter(out_elem_cls, lds.a0.ptr)
+            sC_buf = fx.make_view(sC_ptr, fx.make_layout(c_m_group * 16 * tile_n, 1))
+            sC_read_atom = fx.make_copy_atom(fx.UniversalCopy128b(), out_elem_cls)
+            buf_store_128b_nt = fx.make_copy_atom(fx.rocdl.BufferCopy128b(cache_modifier=2), out_elem_cls)
+            gC_flat = fx.logical_divide(
+                fx.rocdl.make_buffer_tensor(
+                    fx.Tensor(fx.make_view(fx.get_iter(arg_c), fx.make_layout(65536 * N, 1))),
+                    max_size=False,
+                    num_records_bytes=fx.Int64(i32_m) * fx.Int64(N) * 2,
+                ),
+                fx.make_layout(c_shuf_vec, 1),
+            )
+            vecs_per_row = tile_n // c_shuf_vec
+            c_store_iters = (c_m_group * 16 * vecs_per_row) // total_threads
+            if const_expr(lds_stage == 1 or not use_async_copy):
+                gpu.barrier()
+
+            for mg in range_constexpr(m_repeat // c_m_group):
+                if const_expr(mg > 0):
+                    gpu.barrier()
+                mi_base = mg * c_m_group
+                for mi_loc in range_constexpr(c_m_group):
+                    mi = mi_base + mi_loc
+                    for ni in range_constexpr(num_acc_n):
+                        col = (ni * num_waves + wave_id) * 16 + lane_mod_16
+                        for ii in range_constexpr(4):
+                            p = ni * (m_repeat * 4) + mi * 4 + ii
+                            val = acc_vec[p]
+                            if const_expr(is_int8):
+                                val = val.to(Float32)
+                            if const_expr(is_8bit):
+                                val_s = (val * s_a_vals[mi][ii]) * s_b_vals[ni]
+                            else:
+                                val_s = val
+                            if const_expr(_has_bias):
+                                val_s = val_s + bias_vals[ni]
+                            val_s = apply_activation(val_s)
+                            r_loc = mi_loc * 16 + lane_div_16 * 4 + ii
+                            col_swz = col ^ (((r_loc // 4) % 4) * c_shuf_vec)
+                            sC_buf[r_loc * tile_n + col_swz] = val_s.to(out_elem_cls)
+                gpu.barrier()
+                for it in range_constexpr(c_store_iters):
+                    vec_idx = it * total_threads + tid
+                    r_loc = vec_idx // vecs_per_row
+                    c_chunk = vec_idx % vecs_per_row
+                    c_chunk_swz = c_chunk ^ ((r_loc // 4) % 4)
+                    lds_vec_view = fx.make_view(
+                        sC_ptr + (r_loc * tile_n + c_chunk_swz * c_shuf_vec),
+                        fx.make_layout(c_shuf_vec, 1),
+                    )
+                    rmem_c = fx.make_rmem_tensor(c_shuf_vec, out_elem_cls)
+                    fx.copy(sC_read_atom, lds_vec_view, rmem_c)
+                    g_row = bx_m + mi_base * 16 + r_loc
+                    g_col = by_n + c_chunk * c_shuf_vec
+                    g_vec_idx = (g_row * N + g_col) // c_shuf_vec
+                    fx.copy(buf_store_128b_nt, rmem_c, gC_flat[None, fx.Int32(g_vec_idx)])
+        elif const_expr(not is_8bit and not _has_epilogue):
             frag_C_out.store(Vec(frag_C.load()).to(out_elem_cls))
             fx.copy(buf_copy_out, frag_C_retile, pC_g)
         else:
             if const_expr(not overlap_epi_load):
                 s_a_vals, s_b_vals, bias_vals = load_epi_operands()
-
-            def apply_activation(val_s):
-                # ReLU/SiLU/GeLU : maximumf for relu; exp+rcp for silu;
-                # tanh-approx gelu expanded through a non-positive exponent (no overflow).
-                if const_expr(_has_relu):
-                    return fx.Float32(val_s).maximumf(fx.Float32(0.0))
-                if const_expr(_has_silu):
-                    exp_neg = math.exp(val_s * fx.Float32(-1.0))
-                    return val_s * (fx.Float32(1.0) / (fx.Float32(1.0) + exp_neg))
-                if const_expr(_has_gelu):
-                    half_f32 = fx.Float32(0.5)
-                    one_f32 = fx.Float32(1.0)
-                    zero_f32 = fx.Float32(0.0)
-                    two_f32 = fx.Float32(2.0)
-                    x3 = val_s * val_s * val_s
-                    y = fx.Float32(0.7978845608) * (val_s + fx.Float32(0.044715) * x3)
-                    abs_y = fx.Float32(y).maximumf(zero_f32 - y)
-                    e_neg2abs = math.exp(fx.Float32(-2.0) * abs_y)
-                    denom = one_f32 + e_neg2abs
-                    numerator = (y > zero_f32).select(two_f32, two_f32 * e_neg2abs)
-                    return half_f32 * val_s * (numerator * (one_f32 / denom))
-                return val_s
 
             acc_vec = Vec(frag_C.load())
             out_elems = []
