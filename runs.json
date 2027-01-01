@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T01:32:20Z",
+ "updated": "2027-01-01T01:56:03Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -10,13 +10,32 @@
    "branch": "compiler/gfx950-mfma-pk-f32-coexec",
    "event": "pull_request",
    "title": "[LLVM][Perf] Unpack v_pk_*_f32 in gfx940/gfx950 MFMA scheduling regions before MachineScheduler",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794",
    "created_at": "2027-01-01T00:53:06Z",
-   "updated_at": "2027-01-01T00:55:14Z",
+   "updated_at": "2027-01-01T01:41:58Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2027-01-01T01:41:58Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794/job/164337592165"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2027-01-01T01:41:58Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794/job/164337592200"
+    }
+   ]
   },
   {
    "run_id": 53061511651,
@@ -25,11 +44,11 @@
    "branch": "perf/flash-attn-gfx950-fp8-bf16",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add CDNA4 async DMA, zero-conflict Q LDS, AGPR32, and causal Q-block pairing in gfx950 FlashAttention",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651",
    "created_at": "2027-01-01T00:21:44Z",
-   "updated_at": "2027-01-01T00:48:05Z",
+   "updated_at": "2027-01-01T01:52:56Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -69,10 +88,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T01:07:34Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T01:32:11Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061237445/job/164313665715"
     },
     {
@@ -127,28 +146,28 @@
    "branch": "perf/fp8-gemm-8wave-rolled-nt",
    "event": "pull_request",
    "title": "[Kernel][Perf] Roll K-loop, add 2D XCD swizzle, and coalesce 128-bit nt epilogue in fp8_gemm_8wave",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060855677",
    "created_at": "2027-01-01T00:16:11Z",
-   "updated_at": "2027-01-01T00:38:41Z",
+   "updated_at": "2027-01-01T01:53:39Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:38:41Z",
+     "started_at": "2027-01-01T01:53:39Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060855677/job/164313917640"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:38:41Z",
+     "started_at": "2027-01-01T01:50:10Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060855677/job/164313917872"
     }
@@ -232,11 +251,11 @@
    "branch": "perf/preshuffle-gemm-zero-spill-rolled",
    "event": "pull_request",
    "title": "[Kernel][Perf] Fix waitcnt bitfield bug, eliminate scratch spill via AGPR32, and roll K-loop in preshuffle_gemm",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930",
    "created_at": "2027-01-01T00:12:13Z",
-   "updated_at": "2027-01-01T00:38:55Z",
+   "updated_at": "2027-01-01T01:54:52Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -251,10 +270,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T01:29:36Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T01:54:52Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164314004586"
     }
    ]
@@ -266,30 +285,33 @@
    "branch": "perf/swa-gfx950-skip-coalesce",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add per-wave out-of-band tile skipping and coalesced nt Q/O staging in swa_gfx950",
-   "status": "queued",
+   "status": "in_progress",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059942738",
    "created_at": "2027-01-01T00:08:25Z",
-   "updated_at": "2027-01-01T00:29:39Z",
+   "updated_at": "2027-01-01T01:32:23Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:29:39Z",
+     "started_at": "2027-01-01T01:32:23Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059942738/job/164310366810"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T01:27:51Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059942738/job/164310366949"
+     "completed_at": "2027-01-01T01:52:41Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059942738/job/164310366949",
+     "machine": "smci350-rck-g03-b17-12",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -310,10 +332,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T01:08:38Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T01:33:48Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059904172/job/164311437140"
     },
     {
