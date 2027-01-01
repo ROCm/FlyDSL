@@ -4,6 +4,7 @@
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir.dialects import llvm
+from flydsl.experimental import register_allocation as reg
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
@@ -106,16 +107,23 @@ def compile_gemm2_a4w4_port(
     _slot_bytes = saq_slot_bytes(BM, KH_TILE)
     _pipelined_stages = (
         _A_STAGES_PIPELINED_NONATOMIC
-        if epilog in ("nonatomic", "nonatomic_cshuffle", "nonatomic_fp8")
+        if epilog in ("nonatomic", "nonatomic_cshuffle", "nonatomic_fp8") or (epilog == "atomic" and BM == 64)
         else _A_STAGES_PIPELINED
     )
     _aStages = kStages if _K_TILES_TOTAL <= kStages else _pipelined_stages
     _acc_rows = min(BM, 64) if epilog in ("nonatomic_cshuffle", "nonatomic_fp8") else BM
-    _lds_bytes = (
-        max(lds_acc_bytes_for(_acc_rows, BN), _aStages * _slot_bytes)
-        if epilog != "nonatomic"
-        else _aStages * _slot_bytes
-    )
+    if epilog == "atomic":
+        # 2-pass padded f32 CShuffle (stride=BN+4 eliminates 4-way LDS bank conflicts
+        # on ds_write_b32 and caps LDS at 33,280 B so 4 WG/CU fit in 160 KiB LDS).
+        _atomic_pass_rows = min(BM, 32)
+        _atomic_lds_bytes = _atomic_pass_rows * (BN + 4) * 4
+        _lds_bytes = max(_atomic_lds_bytes, _aStages * _slot_bytes)
+    else:
+        _lds_bytes = (
+            max(lds_acc_bytes_for(_acc_rows, BN), _aStages * _slot_bytes)
+            if epilog != "nonatomic"
+            else _aStages * _slot_bytes
+        )
     _num_n_blocks = num_n_blocks_for(N_OUT, BN)
     _n_load_waves, _rows_per_wave, _kSubBlocks = tiling(BM)
     _epi_tag = {
@@ -169,7 +177,7 @@ def compile_gemm2_a4w4_port(
         s_aq_i32x4_tiles = fx.logical_divide(s_aq_i32_flat, fx.make_layout(4, 1))
 
         def _issue_all_a_loads(m_row0):
-            for slot in range_constexpr(kStages):
+            for slot in range_constexpr(min(kStages, _K_TILES_TOTAL)):
                 for sub in range_constexpr(_kSubBlocks):
                     lds_row = wave * fx.Int32(_rows_per_wave) + fx.Int32(sub * 8)
                     car = m_row0 + lds_row + (lane // 8)
@@ -335,6 +343,8 @@ def compile_gemm2_a4w4_port(
 
     if BM == 16:
         launch_gemm2.compile_hints["llvm_options"] = {"enable-post-misched": False}
+    elif BM == 64 and epilog == "atomic" and _K_TILES_TOTAL > kStages:
+        launch_gemm2.compile_hints["waves_per_eu"] = (4, 4)
 
     return launch_gemm2
 
@@ -475,22 +485,25 @@ def _gemm2_body(
             out[mw] = r.load()[0]
         return out
 
-    def load_b_tile(kt):
-        v_voff_b = (lane_div_16 * fx.Int32(256)) + (lane_mod_16 * fx.Int32(16)) + fx.Int32(kt * 2048)
-        out = [[None, None] for _ in range(4)]
+    def load_b_half(b_slot, kt, half):
+        if const_expr(kt * 2 + half >= _n_real_half):
+            return
+        v_voff_b = (lane_div_16 * fx.Int32(256)) + (lane_mod_16 * fx.Int32(16)) + fx.Int32(kt * 2048 + half * 1024)
+        idx = v_voff_b // fx.Int32(16)
         for j in range_constexpr(4):
-            for half in range_constexpr(2):
-                if const_expr(kt * 2 + half >= _n_real_half):
-                    continue
-                idx = (v_voff_b + fx.Int32(half * 1024)) // fx.Int32(16)
-                r = fx.make_rmem_tensor(bq_reg_lay, fx.Int32)
-                fx.copy(
-                    bq_copy_atom,
-                    fx.slice(bq_tiles, (None, idx)),
-                    r,
-                    soffset=b_load_s_base[j] // fx.Int32(4),
-                )
-                out[j][half] = r
+            r = fx.make_rmem_tensor(bq_reg_lay, fx.Int32)
+            fx.copy(
+                bq_copy_atom,
+                fx.slice(bq_tiles, (None, idx)),
+                r,
+                soffset=b_load_s_base[j] // fx.Int32(4),
+            )
+            b_slot[j][half] = r
+
+    def load_b_tile(kt):
+        out = [[None, None] for _ in range(4)]
+        for half in range_constexpr(2):
+            load_b_half(out, kt, half)
         return out
 
     def issue_a_load_lds(slot, kt):
@@ -586,6 +599,34 @@ def _gemm2_body(
             mfma_body(sub, frags[sub])
             rocdl.sched_barrier(0)
 
+    def issue_a_ds_read_chunk_k(slot, i, k):
+        lane_row = lane_mod_16
+        lane_col = lane_div_16 * fx.Int32(16)
+        mask = _lds_swizzle_mask(lane_row)
+        lds_col = (lane_col + fx.Int32(k * 64)) ^ mask
+        lds_row = lane_row + fx.Int32(i * 16)
+        byte_off = fx.Int32(slot * _slot_bytes) + lds_row * fx.Int32(KH_TILE) + lds_col
+        r = fx.make_rmem_tensor(lds_a_read_lay, fx.Int32)
+        fx.copy(lds_a_read_atom, fx.slice(s_aq_i32x4_tiles, (None, byte_off // fx.Int32(16))), r)
+        return r
+
+    def mfma_chunk_k(b_tile, a_frag, a_scale_cur, b_scale_cur, init, sub, loc, k, kt=0):
+        if const_expr(k == 1 and (kt * 2 + 1) >= _n_real_half):
+            return
+        osa = (0 if k == 0 else 2) + loc
+        osb_base = 0 if k == 0 else 2
+        sa = a_scale_cur[sub]
+        i = sub * 2 + loc
+        for J in range_constexpr(4):
+            mni = J // 2
+            in_b = J % 2
+            sb = b_scale_cur[mni]
+            b_Jk = b_tile[J][k]
+            if const_expr(init and k == 0):
+                accm[i][J] = fx.make_rmem_tensor(4, fx.Float32)
+                accm[i][J].store(zero4)
+            _mma(scale_atoms[(osa, osb_base + in_b)], accm[i][J], a_frag, b_Jk, sa, sb)
+
     def _kloop_fence():
         gpu.barrier()
 
@@ -600,6 +641,47 @@ def _gemm2_body(
             a = issue_a_ds_read(slot)
             a_scale_sub = [a_scale_v[kt][sub] for sub in range_constexpr(_kSubBlocks)]
             mfma_cluster(b[slot], a, a_scale_sub, b_scale_v[slot], init=(S == 0), kt=kt)
+    elif const_expr(epilog == "atomic" and BM == 64):
+        # Ping-pong B by half-tile (32 VGPRs) and stream A per M-chunk to stay
+        # within 128 VGPRs (4w/SIMD); issue next B half=0 and scales before A DMA.
+        b_cur = load_b_tile(0)
+        as_cur = load_a_scale_tile(0)
+        bs_cur = load_b_scale_tile(0)
+
+        for kt in range_constexpr(_K_TILES_TOTAL):
+            slot = kt % _aStages
+            if const_expr(kt % _kFenceEvery == 0):
+                _kloop_fence()
+
+            for i in range_constexpr(_kMChunks):
+                a_i = issue_a_ds_read_chunk_k(slot, i, 0)
+                rocdl.sched_barrier(0)
+                mfma_chunk_k(b_cur, a_i, as_cur, bs_cur, kt == 0, i // 2, i % 2, 0, kt=kt)
+                rocdl.sched_barrier(0)
+
+            # b_cur[J][0] is dead: reload next K-tile's half=0 AND scales FIRST in FIFO
+            if const_expr(kt + 1 < _K_TILES_TOTAL):
+                load_b_half(b_cur, kt + 1, 0)
+                as_next = load_a_scale_tile(kt + 1)
+                bs_next = load_b_scale_tile(kt + 1)
+
+            for i in range_constexpr(_kMChunks):
+                a_i = issue_a_ds_read_chunk_k(slot, i, 1)
+                # Issue the next pair of A LDS slots ONLY on odd kt after the last
+                # ds_read of the current pair so no ds_read follows buffer_load..lds
+                # within the same barrier epoch (eliminates LLVM's vmcnt(0) stalls).
+                if const_expr(i == _kMChunks - 1 and (kt % 2 == 1) and (kt + 1 < _K_TILES_TOTAL)):
+                    issue_a_load_lds((kt + 1) % _aStages, kt + 1)
+                    if const_expr(kt + 2 < _K_TILES_TOTAL):
+                        issue_a_load_lds((kt + 2) % _aStages, kt + 2)
+                rocdl.sched_barrier(0)
+                mfma_chunk_k(b_cur, a_i, as_cur, bs_cur, False, i // 2, i % 2, 1, kt=kt)
+                rocdl.sched_barrier(0)
+
+            if const_expr(kt + 1 < _K_TILES_TOTAL):
+                load_b_half(b_cur, kt + 1, 1)
+                as_cur = as_next
+                bs_cur = bs_next
     else:
         # Software-pipeline the B tiles instead of preloading all _K_TILES_TOTAL of
         # them: preloading all K tiles keeps every B fragment live across the whole
@@ -946,7 +1028,12 @@ def _atomic_bf16_epilog(
     BN,
 ):
     _kMChunks = kmchunks_for(BM)
-    M_REPS = BM // 8
+    _pass_chunks = min(_kMChunks, 2)
+    _n_passes = _kMChunks // _pass_chunks
+    _pass_m_reps = (_pass_chunks * 16) // 8
+    # Stride BN+4 (260 f32 = 1040 B): 4*260 % 32 == 16, so lanes 0..15 (row 0)
+    # and lanes 16..31 (row 4) hit disjoint 16-bank halves (0% bank conflicts).
+    _lds_stride = BN + 4
     lane_div_16 = lane // fx.Int32(16)
     lane_mod_16 = lane % fx.Int32(16)
 
@@ -957,33 +1044,610 @@ def _atomic_bf16_epilog(
     stids_base = _global_base_ptr1(arg_stids)
     sweights_base = _global_base_ptr1(arg_sweights)
 
+    M_REPS = BM // 8
     packed = []
     weight = []
     for mr in range_constexpr(M_REPS):
         sorted_pos = m_row + fx.Int32(mr * 8) + m_lane
         packed.append(llvm.load(T.i32, _gep1(stids_base, sorted_pos * fx.Int32(4)), invariant=True))
         weight.append(llvm.load(T.f32, _gep1(sweights_base, sorted_pos * fx.Int32(4)), invariant=True))
+    rocdl.sched_barrier(0)
 
+    for p in range_constexpr(_n_passes):
+        if const_expr(p > 0):
+            gpu.barrier()
+        for ii in range_constexpr(_pass_chunks):
+            i = p * _pass_chunks + ii
+            row_base = fx.Int32(ii * 16) + lane_div_16 * fx.Int32(4)
+            for J in range_constexpr(4):
+                col = wave * fx.Int32(64) + fx.Int32(J * 16) + lane_mod_16
+                vec = Vec(accm[i][J])
+                for v in range_constexpr(4):
+                    idx = (row_base + fx.Int32(v)) * fx.Int32(_lds_stride) + col
+                    fx.ptr_store(vec[v], lds_typed_ptr(lds_acc_base_i32, T.f32, byte_offset=idx * fx.Int32(4)))
+
+        gpu.barrier()
+        if const_expr(p == 0):
+            rocdl.s_waitcnt(vmcnt=0)
+
+        for lm in range_constexpr(_pass_m_reps):
+            mr = p * _pass_m_reps + lm
+            row_in_pass = fx.Int32(lm * 8) + m_lane
+            token_id = packed[mr] & fx.Int32(0x00FFFFFF)
+            if token_id < i32_M:
+                row_base_addr = token_id * fx.Int32(N_OUT) + n_block_idx * fx.Int32(BN) + col_start
+                # Batch all 4 ds_read_b64 before global_atomic_pk_add_bf16 so
+                # LLVM pipelines LDS reads instead of serializing 4x lgkmcnt(0).
+                v2s = [
+                    lds_vec_load(
+                        lds_acc_base_i32,
+                        (row_in_pass * fx.Int32(_lds_stride) + col_start + fx.Int32(s * 64)) * fx.Int32(4),
+                        T.vec(2, T.f32),
+                        T.f32,
+                        align=8,
+                    )
+                    for s in range_constexpr(4)
+                ]
+                for s in range_constexpr(4):
+                    v2 = v2s[s]
+                    pk = Vec.from_elements([v2[0] * weight[mr], v2[1] * weight[mr]], fx.Float32).to(fx.BFloat16)
+                    off = (row_base_addr + fx.Int32(s * 64)) * fx.Int32(2)
+                    out_ptr = global_typed_ptr(arg_out, T.bf16, align=4, byte_offset=off)
+                    fx.atomic_add(out_ptr, pk, syncscope="agent")
+
+
+@flyc.jit
+def _atomic_bf16_epilog_agpr(
+    lds_acc_base_i32,
+    accm,
+    arg_out,
+    arg_stids,
+    arg_sweights,
+    m_row,
+    n_block_idx,
+    wave,
+    lane,
+    i32_M,
+    BM_EFF,
+    N_OUT,
+    BN,
+):
+    _kMChunks = kmchunks_for(BM_EFF)
+    # 64 rows per pass (stride=BN+4=260 f32 -> 66,560 B, 0% LDS bank conflicts,
+    # 0 v_accvgpr reads since ds_write_b32 stores directly from AGPR on gfx950).
+    _pass_chunks = min(_kMChunks, 4)
+    _n_passes = _kMChunks // _pass_chunks
+    _pass_m_reps = (_pass_chunks * 16) // 8
+    _lds_stride = BN + 4
+    lane_div_16 = lane // fx.Int32(16)
+    lane_mod_16 = lane % fx.Int32(16)
+
+    tx_i32 = fx.Int32(gpu.thread_id("x"))
+    m_lane = tx_i32 // 32
+    n_lane = tx_i32 % 32
+    col_start = n_lane * 2
+    stids_base = _global_base_ptr1(arg_stids)
+    sweights_base = _global_base_ptr1(arg_sweights)
+
+    M_REPS = BM_EFF // 8
+    packed = []
+    weight = []
+    for mr in range_constexpr(M_REPS):
+        sorted_pos = m_row + fx.Int32(mr * 8) + m_lane
+        packed.append(llvm.load(T.i32, _gep1(stids_base, sorted_pos * fx.Int32(4)), invariant=True))
+        weight.append(llvm.load(T.f32, _gep1(sweights_base, sorted_pos * fx.Int32(4)), invariant=True))
+    rocdl.sched_barrier(0)
+
+    for p in range_constexpr(_n_passes):
+        if const_expr(p > 0):
+            gpu.barrier()
+        for ii in range_constexpr(_pass_chunks):
+            i = p * _pass_chunks + ii
+            row_base = fx.Int32(ii * 16) + lane_div_16 * fx.Int32(4)
+            for J in range_constexpr(4):
+                col = wave * fx.Int32(64) + fx.Int32(J * 16) + lane_mod_16
+                vec = accm[i][J].load()
+                for v in range_constexpr(4):
+                    idx = (row_base + fx.Int32(v)) * fx.Int32(_lds_stride) + col
+                    fx.ptr_store(vec[v], lds_typed_ptr(lds_acc_base_i32, T.f32, byte_offset=idx * fx.Int32(4)))
+
+        gpu.barrier()
+        if const_expr(p == 0):
+            rocdl.s_waitcnt(vmcnt=0)
+
+        for lm in range_constexpr(_pass_m_reps):
+            mr = p * _pass_m_reps + lm
+            row_in_pass = fx.Int32(lm * 8) + m_lane
+            token_id = packed[mr] & fx.Int32(0x00FFFFFF)
+            if token_id < i32_M:
+                row_base_addr = token_id * fx.Int32(N_OUT) + n_block_idx * fx.Int32(BN) + col_start
+                v2s = [
+                    lds_vec_load(
+                        lds_acc_base_i32,
+                        (row_in_pass * fx.Int32(_lds_stride) + col_start + fx.Int32(s * 64)) * fx.Int32(4),
+                        T.vec(2, T.f32),
+                        T.f32,
+                        align=8,
+                    )
+                    for s in range_constexpr(4)
+                ]
+                for s in range_constexpr(4):
+                    v2 = v2s[s]
+                    pk = Vec.from_elements([v2[0] * weight[mr], v2[1] * weight[mr]], fx.Float32).to(fx.BFloat16)
+                    off = (row_base_addr + fx.Int32(s * 64)) * fx.Int32(2)
+                    out_ptr = global_typed_ptr(arg_out, T.bf16, align=4, byte_offset=off)
+                    fx.atomic_add(out_ptr, pk, syncscope="agent")
+
+
+@flyc.jit
+def _gemm2_agpr_body(
+    lds_raw_ptr,
+    arg_aq,
+    arg_ascale,
+    arg_bq,
+    arg_bscale,
+    arg_stids,
+    arg_sweights,
+    i32_M,
+    i32_max_m_blocks,
+    arg_out,
+    m_block_idx,
+    n_block_idx,
+    e,
+    lane,
+    wave,
+    *,
+    BM_EFF,
+    BM_ROUTING,
+    use_nt,
+    NE,
+    N_OUT,
+    D_INTER,
+    D_INTER_REAL=None,
+    aStages=3,
+    BN=256,
+    BK=256,
+    KH_TILE=128,
+):
+    _kMChunks = kmchunks_for(BM_EFF)
+    _slot_bytes = saq_slot_bytes(BM_EFF, KH_TILE)
+    _K = D_INTER
+    _K_HALF = k_half_for(_K)
+    _K_TILES_TOTAL = k_tiles_total_for(_K, BK)
+    _K_REAL = D_INTER if D_INTER_REAL is None else D_INTER_REAL
+    _n_real_half = (_K_REAL + 127) // 128
+    _kAS_per_chunk_dw = kas_per_chunk_dw_for(_K)
+    _kBS_stride_n0_dw = kbs_stride_n0_dw_for(_K)
+    _asc_per_routing_mb = (BM_ROUTING // 32) * _kAS_per_chunk_dw * 4
+    _bq_bytes = bq_bytes_for(NE, N_OUT, _K)
+    _bscale_bytes = bscale_bytes_for(NE, N_OUT, _K)
+    _kbs_per_expert_dw = kbs_per_expert_dw_for(N_OUT, _K)
+    _n_load_waves, _rows_per_wave, _kSubBlocks = tiling(BM_EFF)
+    b_aux = 2 if use_nt else 0
+
+    m_row = m_block_idx * fx.Int32(BM_ROUTING)
+
+    _aq_num_bytes = fx.Int64(i32_max_m_blocks) * fx.Int64(BM_ROUTING * _K_HALF)
+    _asc_num_bytes = fx.Int64(i32_max_m_blocks) * fx.Int64(_asc_per_routing_mb)
+    aq_dma_tiles4 = _global_i32_buffer_tiles(arg_aq, _aq_num_bytes, 4)
+    ascale_tiles = _global_i32_buffer_tiles(arg_ascale, _asc_num_bytes, 1)
+    bq_tiles = _global_i32_buffer_tiles(arg_bq, _bq_bytes, 4)
+    bscale_tiles = _global_i32_buffer_tiles(arg_bscale, _bscale_bytes, 1)
+    ascale_copy_atom = fx.make_copy_atom(fx.rocdl.BufferCopy32b(), fx.Int32)
+    bscale_copy_atom = fx.make_copy_atom(fx.rocdl.BufferCopy32b(), fx.Int32)
+    bq_copy_atom = fx.make_copy_atom(fx.rocdl.BufferCopy128b(b_aux), fx.Int32)
+    bq_reg_lay = fx.make_layout(4, 1)
+    scalar_reg_lay = fx.make_layout(1, 1)
+
+    saq_base_i32 = fx.Int32(fx.ptrtoint(lds_raw_ptr))
+    s_aq_i32_flat = fx.make_view(
+        fx.recast_iter(fx.Int32, lds_raw_ptr),
+        fx.make_layout(aStages * _slot_bytes // 4, 1),
+    )
+    s_aq_i32x4_tiles = fx.logical_divide(s_aq_i32_flat, fx.make_layout(4, 1))
+    lds_a_read_atom = fx.make_copy_atom(fx.UniversalCopy128b(), fx.Int32)
+    lds_a_read_lay = fx.make_layout(4, 1)
+
+    lane_div_16 = lane // fx.Int32(16)
+    lane_mod_16 = lane % fx.Int32(16)
+
+    b_load_s_base = []
+    for j in range_constexpr(4):
+        v = (e * fx.Int32(N_OUT) + n_block_idx * fx.Int32(BN) + wave * fx.Int32(BN // 4) + fx.Int32(j * 16)) * fx.Int32(
+            _K_HALF
+        )
+        b_load_s_base.append(rocdl.readfirstlane(T.i32, v))
+
+    mni_base = n_block_idx * fx.Int32(BN // 16 // 2) + wave * fx.Int32(BN // 64 // 2)
+    b_scale_s_base = []
+    for mw in range_constexpr(2):
+        v = (e * fx.Int32(_kbs_per_expert_dw) + (mni_base + fx.Int32(mw)) * fx.Int32(_kBS_stride_n0_dw)) * fx.Int32(4)
+        b_scale_s_base.append(rocdl.readfirstlane(T.i32, v))
+
+    chunk_base = m_row // fx.Int32(32)
+    a_scale_s_base = [
+        rocdl.readfirstlane(
+            T.i32,
+            (chunk_base + fx.Int32(sub)) * fx.Int32(_kAS_per_chunk_dw) * fx.Int32(4),
+        )
+        for sub in range_constexpr(_kSubBlocks)
+    ]
+    v_voff_scale = ((lane_div_16 * fx.Int32(16)) + lane_mod_16) * fx.Int32(4)
+
+    def load_a_scale_tile(kt):
+        out = [None] * _kSubBlocks
+        for sub in range_constexpr(_kSubBlocks):
+            idx = (v_voff_scale + fx.Int32(kt * 256)) // fx.Int32(4)
+            r = fx.make_rmem_tensor(scalar_reg_lay, fx.Int32)
+            fx.copy(
+                ascale_copy_atom, fx.slice(ascale_tiles, (None, idx)), r, soffset=a_scale_s_base[sub] // fx.Int32(4)
+            )
+            out[sub] = r.load()[0]
+        return out
+
+    def load_b_scale_tile(kt):
+        imm = kt * (kBS_stride_k0_dw * 4)
+        out = [None, None]
+        for mw in range_constexpr(2):
+            idx = (v_voff_scale + fx.Int32(imm)) // fx.Int32(4)
+            r = fx.make_rmem_tensor(scalar_reg_lay, fx.Int32)
+            fx.copy(bscale_copy_atom, fx.slice(bscale_tiles, (None, idx)), r, soffset=b_scale_s_base[mw] // fx.Int32(4))
+            out[mw] = r.load()[0]
+        return out
+
+    def load_b_j_half(b_slot, kt, j, half):
+        if const_expr(kt * 2 + half >= _n_real_half):
+            return
+        v_voff_b = (lane_div_16 * fx.Int32(256)) + (lane_mod_16 * fx.Int32(16)) + fx.Int32(kt * 2048 + half * 1024)
+        idx = v_voff_b // fx.Int32(16)
+        r = fx.make_rmem_tensor(bq_reg_lay, fx.Int32)
+        fx.copy(bq_copy_atom, fx.slice(bq_tiles, (None, idx)), r, soffset=b_load_s_base[j] // fx.Int32(4))
+        b_slot[j][half] = r
+
+    def load_b_half(b_slot, kt, half):
+        for j in range_constexpr(4):
+            load_b_j_half(b_slot, kt, j, half)
+
+    def load_b_tile(kt):
+        out = [[None, None] for _ in range(4)]
+        for half in range_constexpr(2):
+            load_b_half(out, kt, half)
+        return out
+
+    def issue_a_load_lds_one(slot, kt, sub):
+        lds_row = wave * fx.Int32(_rows_per_wave) + fx.Int32(sub * 8)
+        car = m_row + lds_row + (lane // fx.Int32(8))
+        _issue_a_load_lds(
+            aq_dma_tiles4,
+            s_aq_i32x4_tiles,
+            slot,
+            kt,
+            car,
+            lane,
+            _slot_bytes,
+            lds_row,
+            KH_TILE=KH_TILE,
+            k_half=_K_HALF,
+        )
+
+    def issue_a_load_lds(slot, kt):
+        for sub in range_constexpr(_kSubBlocks):
+            issue_a_load_lds_one(slot, kt, sub)
+
+    def issue_a_ds_read_sub_k(slot, sub_begin, sub_count, k):
+        lane_row = lane_mod_16
+        lane_col = lane_div_16 * fx.Int32(16)
+        mask = _lds_swizzle_mask(lane_row)
+        lds_col = (lane_col + fx.Int32(k * 64)) ^ mask
+        a_out = [None] * (sub_count * 2)
+        for idx_s in range_constexpr(sub_count * 2):
+            i = sub_begin * 2 + idx_s
+            lds_row = lane_row + fx.Int32(i * 16)
+            byte_off = fx.Int32(slot * _slot_bytes) + lds_row * fx.Int32(KH_TILE) + lds_col
+            r = fx.make_rmem_tensor(lds_a_read_lay, fx.Int32)
+            fx.copy(lds_a_read_atom, fx.slice(s_aq_i32x4_tiles, (None, byte_off // fx.Int32(16))), r)
+            a_out[idx_s] = r
+        return a_out
+
+    zero4 = fx.full(4, 0.0, fx.Float32)
+    zero_acc = fx.make_rmem_tensor(4, fx.Float32)
+    zero_acc.store(zero4)
+    scale_atoms = _scale_mma_atoms("fp4")
+    accm = [[fx.make_rmem_tensor(4, fx.Float32) for _ in range(4)] for _ in range(_kMChunks)]
     for i in range_constexpr(_kMChunks):
-        row_base = fx.Int32(i * 16) + lane_div_16 * fx.Int32(4)
         for J in range_constexpr(4):
-            col = wave * fx.Int32(64) + fx.Int32(J * 16) + lane_mod_16
-            vec = Vec(accm[i][J])
-            for v in range_constexpr(4):
-                idx = (row_base + fx.Int32(v)) * fx.Int32(BN) + col
-                fx.ptr_store(vec[v], lds_typed_ptr(lds_acc_base_i32, T.f32, byte_offset=idx * fx.Int32(4)))
+            reg.register_place(accm[i][J], reg.rocdl.AGPR32, start_idx=(i * 4 + J) * 4)
+
+    def mfma_sub_k(b_tile, a_frags, a_scale_cur, b_scale_cur, sub_begin, sub_count, k, init=False, kt=0):
+        if const_expr(k == 1 and (kt * 2 + 1) >= _n_real_half):
+            return
+        osa0 = 0 if k == 0 else 2
+        osa1 = 1 if k == 0 else 3
+        osb_base = 0 if k == 0 else 2
+        for ds in range_constexpr(sub_count):
+            sub = sub_begin + ds
+            sa = a_scale_cur[sub]
+            i0 = sub * 2
+            i1 = sub * 2 + 1
+            a0 = a_frags[ds * 2]
+            a1 = a_frags[ds * 2 + 1]
+            for J in range_constexpr(4):
+                mni, in_b = J // 2, J % 2
+                sb = b_scale_cur[mni]
+                b_Jk = b_tile[J][k]
+                c0 = zero_acc if const_expr(init and k == 0) else accm[i0][J]
+                c1 = zero_acc if const_expr(init and k == 0) else accm[i1][J]
+                fx.gemm(scale_atoms[(osa0, osb_base + in_b)], accm[i0][J], a0, b_Jk, c0, scale_a=sa, scale_b=sb)
+                fx.gemm(scale_atoms[(osa1, osb_base + in_b)], accm[i1][J], a1, b_Jk, c1, scale_a=sa, scale_b=sb)
+
+    for slot in range_constexpr(min(kStages, _K_TILES_TOTAL)):
+        issue_a_load_lds(slot, slot)
+    _bPF = min(2, _K_TILES_TOTAL)
+    b_pf = [load_b_tile(kt) for kt in range_constexpr(_bPF)]
+    as_pf = [load_a_scale_tile(kt) for kt in range_constexpr(_bPF)]
+    bs_pf = [load_b_scale_tile(kt) for kt in range_constexpr(_bPF)]
+
+    _n_m_groups = _kSubBlocks // 2
+
+    for kt in range_constexpr(_K_TILES_TOTAL):
+        slot = kt % aStages
+        ring = kt % _bPF
+        if const_expr(kt % 2 == 0):
+            gpu.barrier()
+        b_cur = b_pf[ring]
+        as_cur = as_pf[ring]
+        bs_cur = bs_pf[ring]
+        b_next_kt = kt + _bPF
+
+        for mg in range_constexpr(_n_m_groups):
+            a_mg = issue_a_ds_read_sub_k(slot, mg * 2, 2, 0)
+            mfma_sub_k(b_cur, a_mg, as_cur, bs_cur, mg * 2, 2, 0, init=(kt == 0), kt=kt)
+
+        if const_expr(b_next_kt < _K_TILES_TOTAL):
+            load_b_half(b_pf[ring], b_next_kt, 0)
+
+        for mg in range_constexpr(_n_m_groups):
+            a_mg = issue_a_ds_read_sub_k(slot, mg * 2, 2, 1)
+            if const_expr(mg == _n_m_groups - 1 and (kt % 2 == 1) and (kt + 1 < _K_TILES_TOTAL)):
+                rocdl.sched_barrier(0)
+                issue_a_load_lds((kt + 1) % aStages, kt + 1)
+                if const_expr(kt + 2 < _K_TILES_TOTAL):
+                    issue_a_load_lds((kt + 2) % aStages, kt + 2)
+                rocdl.sched_barrier(0)
+            mfma_sub_k(b_cur, a_mg, as_cur, bs_cur, mg * 2, 2, 1, init=False, kt=kt)
+
+        if const_expr(b_next_kt < _K_TILES_TOTAL):
+            load_b_half(b_pf[ring], b_next_kt, 1)
+            as_pf[ring] = load_a_scale_tile(b_next_kt)
+            bs_pf[ring] = load_b_scale_tile(b_next_kt)
 
     gpu.barrier()
+    _atomic_bf16_epilog_agpr(
+        saq_base_i32,
+        accm,
+        arg_out,
+        arg_stids,
+        arg_sweights,
+        m_row,
+        n_block_idx,
+        wave,
+        lane,
+        i32_M,
+        BM_EFF,
+        N_OUT,
+        BN,
+    )
 
-    for mr in range_constexpr(M_REPS):
-        row_in_block = fx.Int32(mr * 8) + m_lane
-        token_id = packed[mr] & fx.Int32(0x00FFFFFF)
-        if token_id < i32_M:
-            row_base_addr = token_id * fx.Int32(N_OUT) + n_block_idx * fx.Int32(BN) + col_start
-            for s in range_constexpr(4):
-                idx0 = row_in_block * fx.Int32(BN) + col_start + fx.Int32(s * 64)
-                v2 = lds_vec_load(lds_acc_base_i32, idx0 * 4, T.vec(2, T.f32), T.f32, align=8)
-                pk = Vec.from_elements([v2[0] * weight[mr], v2[1] * weight[mr]], fx.Float32).to(fx.BFloat16)
-                off = (row_base_addr + fx.Int32(s * 64)) * fx.Int32(2)
-                out_ptr = global_typed_ptr(arg_out, T.bf16, align=4, byte_offset=off)
-                fx.atomic_add(out_ptr, pk, syncscope="agent")
+
+def compile_gemm2_a4w4_paired_port(
+    BM=64,
+    use_nt=False,
+    *,
+    NE,
+    N_OUT,
+    D_INTER,
+    D_INTER_REAL=None,
+    BN=256,
+    BK=256,
+    xcd_swizzle=0,
+):
+    """2xM-block paired atomic down-proj: fuses consecutive same-expert BM=64 blocks
+    into a 128x256 tile with AGPR32 accumulators (halving L2 W2 weight bandwidth),
+    falling back seamlessly to 64x256 at expert boundaries."""
+    assert BM == 64 and BN == 256 and BK == 256
+    KH_TILE = BK // 2
+    _K = D_INTER
+    _K_REAL = D_INTER if D_INTER_REAL is None else D_INTER_REAL
+    _aStages = 4
+    _lds_bytes = max(64 * (BN + 4) * 4, _aStages * saq_slot_bytes(128, KH_TILE))
+    _num_n_blocks = num_n_blocks_for(N_OUT, BN)
+    _rtag = "" if _K_REAL == _K else f"r{_K_REAL}"
+    _sw_tag = f"_xcd{xcd_swizzle}" if xcd_swizzle > 0 else ""
+    _name = f"gemm2_a4w4_paired_ne{NE}_h{N_OUT}_i{_K}{_rtag}_bm{BM}{'_nt' if use_nt else ''}_atomic{_sw_tag}"
+
+    @fx.struct
+    class SharedStorage:
+        raw: fx.Array[fx.Uint8, _lds_bytes, 16]
+
+    @flyc.kernel(name=_name, known_block_size=[256, 1, 1])
+    def gemm2_paired_kernel(
+        arg_aq: fx.Int64,
+        arg_ascale: fx.Int64,
+        arg_bq: fx.Int64,
+        arg_bscale: fx.Int64,
+        arg_eids: fx.Int64,
+        arg_cumsum: fx.Int64,
+        arg_stids: fx.Int64,
+        arg_sweights: fx.Int64,
+        i32_M: fx.Int32,
+        i32_max_m_blocks: fx.Int32,
+        arg_out: fx.Int64,
+        arg_out_scale: fx.Int64,
+    ):
+        tx = gpu.thread_id("x")
+        bx = gpu.block_id("x")
+        tx_i32 = fx.Int32(tx)
+        bx_i32 = fx.Int32(bx)
+        lane = tx_i32 % 64
+        wave = rocdl.readfirstlane(T.i32, tx_i32 // 64)
+
+        lds_raw_ptr = fx.SharedAllocator().allocate(SharedStorage).peek().raw.ptr
+        cumsum0 = _global_i32_at(arg_cumsum, fx.Int32(0))
+        total_m_blocks = _udiv(cumsum0, BM)
+        total_pairs = (total_m_blocks + fx.Int32(1)) >> fx.Int32(1)
+        bound = total_pairs * fx.Int32(_num_n_blocks)
+
+        _NXCD = 8
+        _xq = _udiv(bound, _NXCD)
+        _xr = _umod(bound, _NXCD)
+        _SW = xcd_swizzle
+
+        def _xcd_pair(pid):
+            xc = _umod(pid, _NXCD)
+            wgid = xc * _xq + fx.min(xc, _xr) + _udiv(pid, _NXCD)
+            if const_expr(_SW <= 0):
+                p_idx = _udiv(wgid, _num_n_blocks)
+                n_blk = wgid - p_idx * fx.Int32(_num_n_blocks)
+                return p_idx, n_blk
+            _ng = fx.Int32(_SW * _num_n_blocks)
+            group_id = wgid // _ng
+            first_p = group_id * fx.Int32(_SW)
+            rem_p = total_pairs - first_p
+            grp_p = fx.min(rem_p, fx.Int32(_SW))
+            wig = wgid % _ng
+            p_idx = first_p + (wig % grp_p)
+            n_blk = wig // grp_p
+            return p_idx, n_blk
+
+        if bx_i32 < bound:
+            pair_idx, n_block_idx = _xcd_pair(bx_i32)
+            m0 = pair_idx << fx.Int32(1)
+            m1 = m0 + fx.Int32(1)
+            has_m1 = m1 < total_m_blocks
+            m1_safe = has_m1.select(m1, m0)
+            e0 = rocdl.readfirstlane(T.i32, _raw(_global_i32_at(arg_eids, m0)))
+            e1 = rocdl.readfirstlane(T.i32, _raw(_global_i32_at(arg_eids, m1_safe)))
+            if has_m1 & (e0 == e1):
+                _gemm2_agpr_body(
+                    lds_raw_ptr,
+                    arg_aq,
+                    arg_ascale,
+                    arg_bq,
+                    arg_bscale,
+                    arg_stids,
+                    arg_sweights,
+                    i32_M,
+                    i32_max_m_blocks,
+                    arg_out,
+                    m0,
+                    n_block_idx,
+                    e0,
+                    lane,
+                    wave,
+                    BM_EFF=128,
+                    BM_ROUTING=64,
+                    use_nt=use_nt,
+                    NE=NE,
+                    N_OUT=N_OUT,
+                    D_INTER=_K,
+                    D_INTER_REAL=_K_REAL,
+                    aStages=_aStages,
+                    BN=BN,
+                    BK=BK,
+                    KH_TILE=KH_TILE,
+                )
+            else:
+                _gemm2_agpr_body(
+                    lds_raw_ptr,
+                    arg_aq,
+                    arg_ascale,
+                    arg_bq,
+                    arg_bscale,
+                    arg_stids,
+                    arg_sweights,
+                    i32_M,
+                    i32_max_m_blocks,
+                    arg_out,
+                    m0,
+                    n_block_idx,
+                    e0,
+                    lane,
+                    wave,
+                    BM_EFF=64,
+                    BM_ROUTING=64,
+                    use_nt=use_nt,
+                    NE=NE,
+                    N_OUT=N_OUT,
+                    D_INTER=_K,
+                    D_INTER_REAL=_K_REAL,
+                    aStages=_aStages,
+                    BN=BN,
+                    BK=BK,
+                    KH_TILE=KH_TILE,
+                )
+                if has_m1:
+                    gpu.barrier()
+                    _gemm2_agpr_body(
+                        lds_raw_ptr,
+                        arg_aq,
+                        arg_ascale,
+                        arg_bq,
+                        arg_bscale,
+                        arg_stids,
+                        arg_sweights,
+                        i32_M,
+                        i32_max_m_blocks,
+                        arg_out,
+                        m1,
+                        n_block_idx,
+                        e1,
+                        lane,
+                        wave,
+                        BM_EFF=64,
+                        BM_ROUTING=64,
+                        use_nt=use_nt,
+                        NE=NE,
+                        N_OUT=N_OUT,
+                        D_INTER=_K,
+                        D_INTER_REAL=_K_REAL,
+                        aStages=_aStages,
+                        BN=BN,
+                        BK=BK,
+                        KH_TILE=KH_TILE,
+                    )
+
+    @flyc.jit
+    def launch_gemm2_paired(
+        arg_aq: fx.Int64,
+        arg_ascale: fx.Int64,
+        arg_bq: fx.Int64,
+        arg_bscale: fx.Int64,
+        arg_eids: fx.Int64,
+        arg_cumsum: fx.Int64,
+        arg_stids: fx.Int64,
+        arg_sweights: fx.Int64,
+        i32_M: fx.Int32,
+        i32_max_m_blocks: fx.Int32,
+        arg_out: fx.Int64,
+        arg_out_scale: fx.Int64,
+        stream: fx.Stream,
+    ):
+        max_pairs = (fx.Index(i32_max_m_blocks) + fx.Index(1)) // fx.Index(2)
+        grid_x = max_pairs * fx.Index(_num_n_blocks)
+        gemm2_paired_kernel(
+            arg_aq,
+            arg_ascale,
+            arg_bq,
+            arg_bscale,
+            arg_eids,
+            arg_cumsum,
+            arg_stids,
+            arg_sweights,
+            i32_M,
+            i32_max_m_blocks,
+            arg_out,
+            arg_out_scale,
+        ).launch(grid=(grid_x, 1, 1), block=(256, 1, 1), stream=stream)
+
+    launch_gemm2_paired.compile_hints["waves_per_eu"] = (2, 2)
+    return launch_gemm2_paired
