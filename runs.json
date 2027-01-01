@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2027-01-01T15:23:16Z",
+ "updated": "2027-01-01T18:24:43Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53179693579,
+   "pr": null,
+   "commit": "4d23c56544678dc738ce1162580aaf61f11e512a",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53179693579",
+   "created_at": "2027-01-01T18:20:42Z",
+   "updated_at": "2027-01-01T18:21:22Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 53121554271,
    "pr": 1718,
@@ -1598,21 +1613,6 @@
    "status": "completed",
    "conclusion": "action_required",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055722077",
-   "created_at": "2026-12-27T04:17:37Z",
-   "updated_at": "2026-12-27T04:17:37Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 52055720817,
-   "pr": null,
-   "commit": "1b81de10d3da226caa8cdb635bff439462d621a3",
-   "branch": "feat/gfx1250-swmmac-sparse",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add GFX1250 SWMMAC 2:4 sparse MMA atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055720817",
    "created_at": "2026-12-27T04:17:37Z",
    "updated_at": "2026-12-27T04:17:37Z",
    "actor": "dimitri91209",
