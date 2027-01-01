@@ -54,7 +54,9 @@ from kernels.attention.flash_attn_utils import (
     _seq_pad_score_threshold,
     _stagger_extra_barrier_if_one,
     _stagger_extra_barrier_if_zero,
+    _v_p_to_vec32,
     _v_pair_to_vec32,
+    _v_vec32_to_p,
     _v_vec32_to_pair,
     _waitcnt_vm_n,
     bias_addressing_error,
@@ -147,9 +149,13 @@ def build_flash_attn_dualwave_swp_module(
         kv_vectorized=KV_VECTORIZED,
         return_lse=return_lse,
         xcd_swizzle=_xcd_swizzle,
+        has_bias=HAS_BIAS,
+        has_alibi=HAS_ALIBI,
+        has_sink=HAS_SINK,
     )
     traits.BLOCK_N_OUT // traits.BLOCK_N
 
+    CAUSAL_PAIR_ACTIVE = bool(traits.CAUSAL_PAIR)
     _dualwave_swp_cache_tag = (traits.cache_tag, HAS_BIAS, HAS_ALIBI, HAS_SINK)
 
     # Shared-memory layout: one 16B-aligned K/V region (K0/V0/K1/V1).
@@ -231,7 +237,7 @@ def build_flash_attn_dualwave_swp_module(
         ctx.init_runtime_indices()
         ctx.init_lds(SharedStorage)
         ctx.init_thread_mapping()
-        if const_expr(traits.CAUSAL and not traits.VARLEN):
+        if const_expr(traits.CAUSAL and not traits.VARLEN and not CAUSAL_PAIR_ACTIVE):
             ctx.init_causal_lpt_order()
         ctx.init_sequence_lengths()
         if const_expr(traits.CAUSAL and traits.VARLEN):
@@ -388,7 +394,9 @@ def build_flash_attn_dualwave_swp_module(
                     _sched_barrier(0)
             return scored
 
-        def _main_body():
+        USE_6BAR = const_expr(traits.USE_6BAR and not HAS_BIAS and traits.DUALWAVE_SWP_ENABLE_STAGGER)
+
+        def _main_body(split_t_end, q_loader, output_store, softmax_helper):
             # Paged: stage the block-table row into LDS before any page-id ds_read.
             if const_expr(traits.PAGED):
                 page_ids.load_block_table_to_lds()
@@ -427,8 +435,8 @@ def build_flash_attn_dualwave_swp_module(
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_V)
 
-            # OPEN the wave-group phase shift: one extra s_barrier on group B
-            if const_expr(traits.DUALWAVE_SWP_ENABLE_STAGGER):
+            # OPEN the wave-group phase shift: one extra s_barrier on group B (8-bar path only)
+            if const_expr(traits.DUALWAVE_SWP_ENABLE_STAGGER and not USE_6BAR):
                 _stagger_extra_barrier_if_one(stagger_i32)  # group B: +1 s_barrier -> open the shift
             else:
                 _sched_barrier(0)
@@ -468,10 +476,12 @@ def build_flash_attn_dualwave_swp_module(
             else:
                 loop_lb = fx.Index(3)
 
-            # Prefetch K tile 2 into buf0, keeping the K double-buffer one step ahead
+            # Prefetch K tile 2 into buf2 (USE_6BAR) or buf0, keeping K one step ahead
             if const_expr(traits.PAGED):
                 _init_v_pid_lds = page_ids.load_page_id_lds(loop_lb - fx.Index(2))
                 kv_gmem_to_lds.load_k_split(2, 0, page_id=pro_pageid_2)
+            elif const_expr(USE_6BAR):
+                kv_gmem_to_lds.load_k_split(2, 2)
             else:
                 kv_gmem_to_lds.load_k_split(2, 0)
 
@@ -486,12 +496,8 @@ def build_flash_attn_dualwave_swp_module(
                 init_args.append(page_ids.finish_page_id(_init_v_pid_lds))
             loop_results = init_args
             v_pid_arg_idx = 3 + traits.D_CHUNKS
-            for j, loop_args in range(
-                loop_lb,
-                split_t_end - fx.Index(1),
-                fx.Index(2),
-                init=init_args,
-            ):
+
+            def _run_bf16_iter(j, loop_args):
                 m_row = loop_args[0]
                 l_row = loop_args[1]
                 v_o = [loop_args[2 + i] for i in range_constexpr(traits.D_CHUNKS)]
@@ -650,47 +656,345 @@ def build_flash_attn_dualwave_swp_module(
                 yield_args = [m_row, l_row] + v_o + [_v_pair_to_vec32(v_p_0)]
                 if const_expr(traits.PAGED):
                     yield_args.append(next_pageid)
-                loop_results = yield yield_args
+                return yield_args
 
-            # Epilogue drains the final in-flight tiles without further prefetch-ahead.
-            m_row = loop_results[0]
-            l_row = loop_results[1]
-            v_o = [loop_results[2 + i] for i in range_constexpr(traits.D_CHUNKS)]
-            v_p_0 = _v_vec32_to_pair(loop_results[2 + traits.D_CHUNKS])
-            # Reuse the carried V page id for epilogue C0; its ds_read already ran.
-            if const_expr(traits.PAGED):
-                _ec0_v_pid = loop_results[v_pid_arg_idx]
-
+            loop_ub = split_t_end - fx.Index(1)
             # Tile indices for the last three tiles handled by the epilogue.
             max_m3 = split_t_end - 3
             max_m2 = split_t_end - 2
             max_m1 = split_t_end - 1
 
-            # Epilogue C0 prefetches V, reads K, and reuses the carried vectorized page id.
-            _s_nop(7)
-            _sched_barrier(0)
-            if const_expr(traits.PAGED):
-                kv_gmem_to_lds.load_v_tile(max_m3, 1, page_id=_ec0_v_pid)
-            else:
-                kv_gmem_to_lds.load_v_tile(max_m3, 1)
-            v_k = kv_lds_to_regs.load_k(1)
-            _s_waitcnt(traits.LGKMCNT_0_ONLY)
-            _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
-            _dualwave_sync_barrier()
+            if const_expr(USE_6BAR):
+                # Asymmetric 6-barrier 4K+2V pipeline:
+                #   Group A (stagger==0): Bar2=V_load, Bar3=PV, Bar4=s_nop+K_load+QK, Bar5=V_load, Bar6=PV, Bar1=s_nop+K_load+QK
+                #   Group B (stagger==1): Bar2=QK,     Bar3=V_load, Bar4=PV+K_load,  Bar5=QK,     Bar6=V_load, Bar1=PV+K_load
+                # Cuts 2 barriers per 2-tile iteration and hides both K_loads + softmax tails inside Slot 1/4.
+                _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                _dualwave_sync_barrier()
 
-            # Epilogue C1 (compute): MMA0 -> v_s_1; finish v_p_0 softmax (like C1).
-            if const_expr(traits.PAGED):
-                ec2_pageid_lds = page_ids.load_page_id_lds(max_m1)
-            v_s_1 = qk_scored(v_k, q_all_scaled_bf16, max_m3, buf=1)
-            v_p_0 = softmax_helper.exp2(v_p_0, 16, 16)
-            l_row = softmax_helper.reduce_sum(l_row, v_p_0)
-            v_p_0 = softmax_helper.cast_p(v_p_0)
-            v_p_0 = _anchor_v_p(traits, v_p_0, elem_dtype=elem_dtype)
-            _sched_barrier_exp_pairs(traits, 6, 3, 5)
-            _sched_barrier_pairs(traits, 10, 5, 5)
-            # Hoist Epilogue C2 K-DMA address prep to overlap C1 compute.
-            ec2_pageid = page_ids.finish_page_id(ec2_pageid_lds) if const_expr(traits.PAGED) else fx.Index(0)
-            _dualwave_sync_barrier()
+                def _run_grp_a(m_init, l_init, v_o_in, vp0_init):
+                    # Pre-Slot 0 (Group A): V_DMA(1)->V1, K_load(K1), QK(1) + exp2_hi(0) + sum + cast_p(0) -> Bar 1
+                    kv_gmem_to_lds.load_v_tile(fx.Index(1), 1)
+                    v_k_a0 = kv_lds_to_regs.load_k(1)
+                    _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                    _sched_barrier(0)
+                    v_s1_0 = qk_scored(v_k_a0, q_all_scaled_bf16, fx.Index(1), buf=1)
+                    vp0_p = _v_vec32_to_pair(vp0_init)
+                    vp0_p = softmax_helper.exp2(vp0_p, 16, 16)
+                    l_a = softmax_helper.reduce_sum(l_init, vp0_p)
+                    vp0_p = softmax_helper.cast_p(vp0_p)
+                    vp0_p = _anchor_v_p(traits, vp0_p, elem_dtype=elem_dtype)
+                    _sched_barrier_exp_pairs(traits, 6, 3, 1)
+                    _sched_barrier_pairs(traits, 10, 5, 1)
+                    _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                    _dualwave_sync_barrier()
+
+                    init_a = [m_init, l_a] + v_o_in + [_v_p_to_vec32(vp0_p), v_s1_0[0], v_s1_0[1]]
+                    res_a = init_a
+                    for j, la in range(loop_lb, loop_ub, fx.Index(2), init=init_a):
+                        m_r = la[0]
+                        l_r = la[1]
+                        vo = [la[2 + i] for i in range_constexpr(4)]
+                        vp0 = _v_vec32_to_p(traits, la[6], elem_dtype=elem_dtype)
+                        vs1 = (la[7], la[8])
+                        k_c2 = j & fx.Index(3)
+                        k_c45 = (j - fx.Index(1)) & fx.Index(3)
+                        k_c6 = (j + fx.Index(1)) & fx.Index(3)
+
+                        # Bar 2 (C2): K_DMA(j)->K[j&3], V_load(V0)
+                        _s_nop(7)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_k_tile(j, k_c2)
+                        vv = kv_lds_to_regs.load_v(0)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        # Bar 3 (C3): PV(vp0, V0) + max(vs1) + lazy + sub + exp2_lo
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(1)
+                        vo = gemm_helper.pv_step_k(0, vp0, vv, vo)
+                        vs1_l = softmax_helper.v_s_vec_to_lists(vs1)
+                        m_a = softmax_helper.reduce_max(vs1_l)
+                        _sched_barrier_pairs(traits, 4, 6, 2)
+                        if const_expr(traits.DUALWAVE_SWP_LAZY_RESCALE):
+                            vo, m_r, l_r, vp0 = softmax_helper.lazy_rescale_o(vo, m_r, l_r, m_a, vp0)
+                        else:
+                            vo, m_r, l_r, vp0 = softmax_helper.rescale_o(vo, m_r, l_r, m_a, vp0)
+                        vo = gemm_helper.pv_step_k(1, vp0, vv, vo)
+                        vo = gemm_helper.pv_step_k(2, vp0, vv, vo)
+                        vo = gemm_helper.pv_step_k(3, vp0, vv, vo)
+                        vs1_s = softmax_helper.sub_m(vs1_l, m_r)
+                        vp1 = softmax_helper.exp2(vs1_s, 0, 16)
+                        _sched_barrier_pairs(traits, 6, 6, 2)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 2)
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(0)
+                        _dualwave_sync_barrier()
+
+                        # Bar 4 (C4+C5): s_nop -> V_DMA(j-1)->V0 -> K_load(K[(j-1)&3]), QK + exp2_hi
+                        _s_nop(14)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_v_tile(j - 1, 0)
+                        vk = kv_lds_to_regs.load_k(k_c45)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _sched_barrier(0)
+                        vs0 = qk_scored(vk, q_all_scaled_bf16, j - 1, buf=0)
+                        vp1 = softmax_helper.exp2(vp1, 16, 16)
+                        l_r = softmax_helper.reduce_sum(l_r, vp1)
+                        vp1 = softmax_helper.cast_p(vp1)
+                        vp1 = _anchor_v_p(traits, vp1, elem_dtype=elem_dtype)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 3)
+                        _sched_barrier_pairs(traits, 10, 5, 3)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        # Bar 5 (C6): K_DMA(j+1)->K[(j+1)&3], V_load(V1), causal mask
+                        _s_nop(7)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_k_tile(j + 1, k_c6)
+                        vv = kv_lds_to_regs.load_v(1)
+                        if const_expr(traits.CAUSAL):
+                            vs0_l = softmax_helper.causal_mask_prologue_if_needed(vs0, j - 1, kv_end_tile=j)
+                        else:
+                            vs0_l = softmax_helper.v_s_vec_to_lists(vs0)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        # Bar 6 (C7): PV(vp1, V1) + max(vs0) + lazy + sub + exp2_lo
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(1)
+                        vo = gemm_helper.pv_step_k(0, vp1, vv, vo)
+                        m_b = softmax_helper.reduce_max(vs0_l)
+                        _sched_barrier_pairs(traits, 4, 6, 4)
+                        if const_expr(traits.DUALWAVE_SWP_LAZY_RESCALE):
+                            vo, m_r, l_r, vp1 = softmax_helper.lazy_rescale_o(vo, m_r, l_r, m_b, vp1)
+                        else:
+                            vo, m_r, l_r, vp1 = softmax_helper.rescale_o(vo, m_r, l_r, m_b, vp1)
+                        vo = gemm_helper.pv_step_k(1, vp1, vv, vo)
+                        vo = gemm_helper.pv_step_k(2, vp1, vv, vo)
+                        vo = gemm_helper.pv_step_k(3, vp1, vv, vo)
+                        vs0_s = softmax_helper.sub_m(vs0_l, m_r)
+                        vp0_n = softmax_helper.exp2(vs0_s, 0, 16)
+                        _sched_barrier_pairs(traits, 6, 5, 4)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 4)
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(0)
+                        _dualwave_sync_barrier()
+
+                        # Bar 1_next (C0+C1 for tile j): s_nop -> V_DMA(j)->V1 -> K_load(K[j&3]), QK(j) + exp2_hi
+                        _s_nop(14)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_v_tile(j, 1)
+                        vk = kv_lds_to_regs.load_k(k_c2)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _sched_barrier(0)
+                        vs1_n = qk_scored(vk, q_all_scaled_bf16, j, buf=1)
+                        vp0_n = softmax_helper.exp2(vp0_n, 16, 16)
+                        l_r = softmax_helper.reduce_sum(l_r, vp0_n)
+                        vp0_n = softmax_helper.cast_p(vp0_n)
+                        vp0_n = _anchor_v_p(traits, vp0_n, elem_dtype=elem_dtype)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 1)
+                        _sched_barrier_pairs(traits, 10, 5, 1)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        res_a = yield [m_r, l_r] + vo + [_v_p_to_vec32(vp0_n), vs1_n[0], vs1_n[1]]
+                    return res_a
+
+                def _run_grp_b(m_init, l_init, v_o_in, vp0_init):
+                    # Pre-Slot 0 (Group B): V_DMA(1)->V1, K_load(K1) -> Bar 1
+                    kv_gmem_to_lds.load_v_tile(fx.Index(1), 1)
+                    vk0 = kv_lds_to_regs.load_k(1)
+                    _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                    _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                    _dualwave_sync_barrier()
+
+                    init_b = [m_init, l_init] + v_o_in + [vp0_init] + list(vk0[0]) + list(vk0[1])
+                    res_b = init_b
+                    for j, lb in range(loop_lb, loop_ub, fx.Index(2), init=init_b):
+                        m_r = lb[0]
+                        l_r = lb[1]
+                        vo = [lb[2 + i] for i in range_constexpr(4)]
+                        vp0 = _v_vec32_to_pair(lb[6])
+                        vk = ([lb[7 + ks] for ks in range_constexpr(8)], [lb[15 + ks] for ks in range_constexpr(8)])
+                        k_c2 = j & fx.Index(3)
+                        k_c45 = (j - fx.Index(1)) & fx.Index(3)
+                        k_c6 = (j + fx.Index(1)) & fx.Index(3)
+
+                        # Bar 2 (C1): QK(vk) + exp2_hi + sum + cast_p
+                        vs1 = qk_scored(vk, q_all_scaled_bf16, j - 2, buf=1)
+                        vp0 = softmax_helper.exp2(vp0, 16, 16)
+                        l_r = softmax_helper.reduce_sum(l_r, vp0)
+                        vp0 = softmax_helper.cast_p(vp0)
+                        vp0 = _anchor_v_p(traits, vp0, elem_dtype=elem_dtype)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 1)
+                        _sched_barrier_pairs(traits, 10, 5, 1)
+                        _dualwave_sync_barrier()
+
+                        # Bar 3 (C2): K_DMA(j)->K[j&3], V_load(V0)
+                        _s_nop(7)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_k_tile(j, k_c2)
+                        vv = kv_lds_to_regs.load_v(0)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        # Bar 4 (C3+C4): PV(vp0, V0) + max + lazy + sub + exp2_lo -> V_DMA(j-1)->V0, K_load(K[(j-1)&3])
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(1)
+                        vo = gemm_helper.pv_step_k(0, vp0, vv, vo)
+                        vs1_l = softmax_helper.v_s_vec_to_lists(vs1)
+                        m_a = softmax_helper.reduce_max(vs1_l)
+                        _sched_barrier_pairs(traits, 4, 6, 2)
+                        if const_expr(traits.DUALWAVE_SWP_LAZY_RESCALE):
+                            vo, m_r, l_r, vp0 = softmax_helper.lazy_rescale_o(vo, m_r, l_r, m_a, vp0)
+                        else:
+                            vo, m_r, l_r, vp0 = softmax_helper.rescale_o(vo, m_r, l_r, m_a, vp0)
+                        vo = gemm_helper.pv_step_k(1, vp0, vv, vo)
+                        vo = gemm_helper.pv_step_k(2, vp0, vv, vo)
+                        vo = gemm_helper.pv_step_k(3, vp0, vv, vo)
+                        vs1_s = softmax_helper.sub_m(vs1_l, m_r)
+                        vp1 = softmax_helper.exp2(vs1_s, 0, 16)
+                        _sched_barrier_pairs(traits, 6, 6, 2)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 2)
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(0)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_v_tile(j - 1, 0)
+                        vk = kv_lds_to_regs.load_k(k_c45)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        # Bar 5 (C5): QK(vk) + exp2_hi + sum + cast_p
+                        vs0 = qk_scored(vk, q_all_scaled_bf16, j - 1, buf=0)
+                        vp1 = softmax_helper.exp2(vp1, 16, 16)
+                        l_r = softmax_helper.reduce_sum(l_r, vp1)
+                        vp1 = softmax_helper.cast_p(vp1)
+                        vp1 = _anchor_v_p(traits, vp1, elem_dtype=elem_dtype)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 3)
+                        _sched_barrier_pairs(traits, 10, 5, 3)
+                        _dualwave_sync_barrier()
+
+                        # Bar 6 (C6): K_DMA(j+1)->K[(j+1)&3], V_load(V1), causal mask
+                        _s_nop(7)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_k_tile(j + 1, k_c6)
+                        vv = kv_lds_to_regs.load_v(1)
+                        if const_expr(traits.CAUSAL):
+                            vs0_l = softmax_helper.causal_mask_prologue_if_needed(vs0, j - 1, kv_end_tile=j)
+                        else:
+                            vs0_l = softmax_helper.v_s_vec_to_lists(vs0)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        # Bar 1_next (C7+C0): PV(vp1, V1) + max + lazy + sub + exp2_lo -> V_DMA(j)->V1, K_load(K[j&3])
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(1)
+                        vo = gemm_helper.pv_step_k(0, vp1, vv, vo)
+                        m_b = softmax_helper.reduce_max(vs0_l)
+                        _sched_barrier_pairs(traits, 4, 6, 4)
+                        if const_expr(traits.DUALWAVE_SWP_LAZY_RESCALE):
+                            vo, m_r, l_r, vp1 = softmax_helper.lazy_rescale_o(vo, m_r, l_r, m_b, vp1)
+                        else:
+                            vo, m_r, l_r, vp1 = softmax_helper.rescale_o(vo, m_r, l_r, m_b, vp1)
+                        vo = gemm_helper.pv_step_k(1, vp1, vv, vo)
+                        vo = gemm_helper.pv_step_k(2, vp1, vv, vo)
+                        vo = gemm_helper.pv_step_k(3, vp1, vv, vo)
+                        vs0_s = softmax_helper.sub_m(vs0_l, m_r)
+                        vp0_n = softmax_helper.exp2(vs0_s, 0, 16)
+                        _sched_barrier_pairs(traits, 6, 5, 4)
+                        _sched_barrier_exp_pairs(traits, 6, 3, 4)
+                        if const_expr(traits.DUALWAVE_SWP_SETPRIO):
+                            _s_setprio(0)
+                        _sched_barrier(0)
+                        kv_gmem_to_lds.load_v_tile(j, 1)
+                        vk_n = kv_lds_to_regs.load_k(k_c2)
+                        _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                        _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                        _dualwave_sync_barrier()
+
+                        res_b = yield [m_r, l_r] + vo + [_v_pair_to_vec32(vp0_n)] + list(vk_n[0]) + list(vk_n[1])
+
+                    # Epilogue C1 (Group B only, aligns with Group A's Epilogue C2):
+                    m_b_e = res_b[0]
+                    l_b_e = res_b[1]
+                    vo_b = [res_b[2 + i] for i in range_constexpr(4)]
+                    vp0_b = _v_vec32_to_pair(res_b[6])
+                    vk_b = ([res_b[7 + ks] for ks in range_constexpr(8)], [res_b[15 + ks] for ks in range_constexpr(8)])
+                    vs1_b = qk_scored(vk_b, q_all_scaled_bf16, max_m3, buf=1)
+                    vp0_b = softmax_helper.exp2(vp0_b, 16, 16)
+                    l_b_e = softmax_helper.reduce_sum(l_b_e, vp0_b)
+                    vp0_b = softmax_helper.cast_p(vp0_b)
+                    vp0_b = _anchor_v_p(traits, vp0_b, elem_dtype=elem_dtype)
+                    _sched_barrier_exp_pairs(traits, 6, 3, 5)
+                    _sched_barrier_pairs(traits, 10, 5, 5)
+                    _dualwave_sync_barrier()
+                    return [m_b_e, l_b_e] + vo_b + [_v_p_to_vec32(vp0_b), vs1_b[0], vs1_b[1]]
+
+                is_grp_a = fx.Int32(stagger_i32) == fx.Int32(0)
+                vp0_init_vec = _v_pair_to_vec32(v_p_0)
+                _z_v16 = v_o_zero
+                _z_vp = fx.full(32, 0.0, elem_dtype).ir_value()
+
+                @flyc.jit
+                def _dispatch_6b(cond, fn_a, fn_b, m_in, l_in, o_in, vp_in, z_vp, z_v16):
+                    res = [m_in, l_in, o_in, o_in, o_in, o_in, z_vp, z_v16, z_v16]
+                    if cond:
+                        res = fn_a(m_in, l_in, [o_in, o_in, o_in, o_in], vp_in)
+                    else:
+                        res = fn_b(m_in, l_in, [o_in, o_in, o_in, o_in], vp_in)
+                    return res
+
+                res_6b = _dispatch_6b(
+                    is_grp_a, _run_grp_a, _run_grp_b, m_row_pro, l_row_init, v_o_zero, vp0_init_vec, _z_vp, _z_v16
+                )
+                m_row = res_6b[0]
+                l_row = res_6b[1]
+                v_o = [res_6b[2 + i] for i in range_constexpr(4)]
+                v_p_0 = _v_vec32_to_p(traits, res_6b[6], elem_dtype=elem_dtype)
+                v_s_1 = (res_6b[7], res_6b[8])
+            else:
+                for j, loop_args in range(loop_lb, loop_ub, fx.Index(2), init=init_args):
+                    loop_results = yield _run_bf16_iter(j, loop_args)
+
+                # Epilogue drains the final in-flight tiles without further prefetch-ahead.
+                m_row = loop_results[0]
+                l_row = loop_results[1]
+                v_o = [loop_results[2 + i] for i in range_constexpr(traits.D_CHUNKS)]
+                v_p_0 = _v_vec32_to_pair(loop_results[2 + traits.D_CHUNKS])
+                if const_expr(traits.PAGED):
+                    _ec0_v_pid = loop_results[v_pid_arg_idx]
+
+                # Epilogue C0 prefetches V, reads K, and reuses the carried vectorized page id.
+                _s_nop(7)
+                _sched_barrier(0)
+                if const_expr(traits.PAGED):
+                    kv_gmem_to_lds.load_v_tile(max_m3, 1, page_id=_ec0_v_pid)
+                else:
+                    kv_gmem_to_lds.load_v_tile(max_m3, 1)
+                v_k = kv_lds_to_regs.load_k(1)
+                _s_waitcnt(traits.LGKMCNT_0_ONLY)
+                _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
+                _dualwave_sync_barrier()
+
+                # Epilogue C1 (compute): MMA0 -> v_s_1; finish v_p_0 softmax (like C1).
+                if const_expr(traits.PAGED):
+                    ec2_pageid_lds = page_ids.load_page_id_lds(max_m1)
+                v_s_1 = qk_scored(v_k, q_all_scaled_bf16, max_m3, buf=1)
+                v_p_0 = softmax_helper.exp2(v_p_0, 16, 16)
+                l_row = softmax_helper.reduce_sum(l_row, v_p_0)
+                v_p_0 = softmax_helper.cast_p(v_p_0)
+                v_p_0 = _anchor_v_p(traits, v_p_0, elem_dtype=elem_dtype)
+                _sched_barrier_exp_pairs(traits, 6, 3, 5)
+                _sched_barrier_pairs(traits, 10, 5, 5)
+                # Hoist Epilogue C2 K-DMA address prep to overlap C1 compute.
+                ec2_pageid = page_ids.finish_page_id(ec2_pageid_lds) if const_expr(traits.PAGED) else fx.Index(0)
+                _dualwave_sync_barrier()
 
             # Epilogue C2 (memory): prefetch K max_m1, read V packs (buf0), causal mask v_s_1, sync.
             _s_nop(7)
@@ -698,7 +1002,7 @@ def build_flash_attn_dualwave_swp_module(
             if const_expr(traits.PAGED):
                 kv_gmem_to_lds.load_k_tile(max_m1, 1, page_id=ec2_pageid)
             else:
-                kv_gmem_to_lds.load_k_tile(max_m1, 1)
+                kv_gmem_to_lds.load_k_tile(max_m1, (max_m1 & fx.Index(3)) if const_expr(USE_6BAR) else 1)
             v_packs_e3 = kv_lds_to_regs.load_v(0)
             if const_expr(traits.CAUSAL):
                 v_s_1 = softmax_helper.causal_mask_prologue_if_needed(
@@ -742,7 +1046,7 @@ def build_flash_attn_dualwave_swp_module(
                 kv_gmem_to_lds.load_v_tile(max_m2, 0, page_id=ec4_pageid)
             else:
                 kv_gmem_to_lds.load_v_tile(max_m2, 0)
-            v_k = kv_lds_to_regs.load_k(0)
+            v_k = kv_lds_to_regs.load_k((max_m2 & fx.Index(3)) if const_expr(USE_6BAR) else 0)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
             _dualwave_sync_barrier()
@@ -801,7 +1105,7 @@ def build_flash_attn_dualwave_swp_module(
                 kv_gmem_to_lds.load_v_tile(max_m1, 1, page_id=ec8_pageid)
             else:
                 kv_gmem_to_lds.load_v_tile(max_m1, 1)
-            v_k = kv_lds_to_regs.load_k(1)
+            v_k = kv_lds_to_regs.load_k((max_m1 & fx.Index(3)) if const_expr(USE_6BAR) else 1)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_V)
             _dualwave_sync_barrier()
@@ -885,14 +1189,34 @@ def build_flash_attn_dualwave_swp_module(
                 sink_log2=_load_sink_log2() if const_expr(HAS_SINK and traits.RETURN_LSE) else None
             )
 
-        if active is None:
-            _main_body()
+        if const_expr(CAUSAL_PAIR_ACTIVE):
+            pair_id = ctx.q_block_idx
+            num_q_blocks = (ctx.seq_len_v + traits.BLOCK_M - 1) // traits.BLOCK_M
+            q0 = pair_id
+            q1 = num_q_blocks - fx.Index(1) - pair_id
+            pair_iters = (q0 == q1).select(fx.Index(1), fx.Index(2))
+
+            def _run_pair_step(pair_step):
+                ctx.q_block_idx = (fx.Index(pair_step) == fx.Index(0)).select(q0, q1)
+                ctx.q_start = ctx.q_block_idx * traits.BLOCK_M
+                ctx.q_gmem_elem_offset = ctx.q_start * ctx.stride_q_n_v + ctx.q_head_idx * traits.HEAD_DIM
+                ctx.init_tile_bounds()
+                q_loader_p = DualwaveQLoader(ctx)
+                output_store_p = DualwaveStoreHelper(ctx)
+                softmax_helper_p = DualwaveSoftmaxHelper(ctx)
+                _main_body(ctx.split_t_end, q_loader_p, output_store_p, softmax_helper_p)
+                _s_barrier()
+
+            for pair_step in range(fx.Index(0), pair_iters):
+                _run_pair_step(pair_step)
+        elif active is None:
+            _main_body(split_t_end, q_loader, output_store, softmax_helper)
         else:
 
             @flyc.jit
             def _run_body_if_active():
                 if active:
-                    _main_body()
+                    _main_body(split_t_end, q_loader, output_store, softmax_helper)
 
             _run_body_if_active()
 
@@ -1006,7 +1330,11 @@ def build_flash_attn_dualwave_swp_module(
                 "llvm.denormal_fpenv": (daz_denormal_attr() if const_expr(traits.DAZ) else None),
             },
         ).launch(
-            grid=(traits.NUM_HEADS_Q, num_q_blocks, grid_z),
+            grid=(
+                ((num_q_blocks + 1) // 2, traits.NUM_HEADS_Q, grid_z)
+                if const_expr(CAUSAL_PAIR_ACTIVE)
+                else (traits.NUM_HEADS_Q, num_q_blocks, grid_z)
+            ),
             block=(traits.BLOCK_SIZE, 1, 1),
             stream=stream,
         )
