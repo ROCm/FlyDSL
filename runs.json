@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2027-01-01T09:24:46Z",
+ "updated": "2027-01-01T09:51:44Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53121554271,
+   "pr": 1718,
+   "commit": "da4f88201b0daa2344cbfa408654b9f20d9d66e7",
+   "branch": "fix/test-flash-attn-fp8-cli",
+   "event": "pull_request",
+   "title": "[Test][Bugfix] Dispatch genuine FP8 FlashAttention path on standalone --dtype fp8 CLI",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53121554271",
+   "created_at": "2027-01-01T09:49:08Z",
+   "updated_at": "2027-01-01T09:49:20Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
   {
    "run_id": 53081694795,
    "pr": 1724,
@@ -62,21 +77,21 @@
    "branch": "perf/flash-attn-gfx950-fp8-bf16",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add CDNA4 async DMA, zero-conflict Q LDS, AGPR32, and causal Q-block pairing in gfx950 FlashAttention",
-   "status": "completed",
-   "conclusion": "failure",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651",
    "created_at": "2027-01-01T00:21:44Z",
-   "updated_at": "2027-01-01T02:15:47Z",
+   "updated_at": "2027-01-01T09:48:37Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2027-01-01T00:55:47Z",
-     "completed_at": "2027-01-01T00:57:22Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164317479813"
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T09:48:37Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164497443793"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -85,7 +100,7 @@
      "conclusion": "success",
      "started_at": "2027-01-01T00:57:25Z",
      "completed_at": "2027-01-01T01:23:37Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164317479825"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164497497199"
     }
    ]
   },
@@ -202,7 +217,7 @@
   },
   {
    "run_id": 53060578319,
-   "pr": 1718,
+   "pr": null,
    "commit": "748241ee470268b129a9e7c319f3b3e6669358ca",
    "branch": "fix/test-flash-attn-fp8-cli",
    "event": "pull_request",
@@ -281,21 +296,21 @@
    "branch": "perf/preshuffle-gemm-zero-spill-rolled",
    "event": "pull_request",
    "title": "[Kernel][Perf] Fix waitcnt bitfield bug, eliminate scratch spill via AGPR32, and roll K-loop in preshuffle_gemm",
-   "status": "completed",
-   "conclusion": "failure",
+   "status": "in_progress",
+   "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930",
    "created_at": "2027-01-01T00:12:13Z",
-   "updated_at": "2027-01-01T01:54:52Z",
+   "updated_at": "2027-01-01T09:49:34Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2027-01-01T01:20:53Z",
-     "completed_at": "2027-01-01T01:21:18Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164314004564"
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T09:49:34Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164497439298"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -304,7 +319,7 @@
      "conclusion": "success",
      "started_at": "2027-01-01T01:29:36Z",
      "completed_at": "2027-01-01T01:54:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164314004586"
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164497440821"
     }
    ]
   },
@@ -430,7 +445,7 @@
    "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056633530",
    "created_at": "2026-12-31T23:38:30Z",
-   "updated_at": "2027-01-01T00:18:56Z",
+   "updated_at": "2027-01-01T09:50:29Z",
    "actor": "jhinpan",
    "jobs": [
     {
@@ -438,18 +453,18 @@
      "arch": "gfx950",
      "status": "completed",
      "conclusion": "failure",
-     "started_at": "2027-01-01T00:15:07Z",
-     "completed_at": "2027-01-01T00:18:55Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056633530/job/164304068604"
+     "started_at": "2027-01-01T09:48:36Z",
+     "completed_at": "2027-01-01T09:49:38Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056633530/job/164497433572"
     },
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
      "status": "completed",
      "conclusion": "failure",
-     "started_at": "2027-01-01T00:14:06Z",
-     "completed_at": "2027-01-01T00:14:38Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056633530/job/164304068678"
+     "started_at": "2027-01-01T09:49:32Z",
+     "completed_at": "2027-01-01T09:50:28Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056633530/job/164497433734"
     }
    ]
   },
@@ -464,9 +479,18 @@
    "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797",
    "created_at": "2026-12-31T23:38:28Z",
-   "updated_at": "2027-01-01T00:54:54Z",
+   "updated_at": "2027-01-01T09:50:32Z",
    "actor": "jhinpan",
    "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "failure",
+     "started_at": "2027-01-01T09:49:31Z",
+     "completed_at": "2027-01-01T09:50:32Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164497429248"
+    },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
@@ -474,19 +498,10 @@
      "conclusion": "success",
      "started_at": "2027-01-01T00:06:02Z",
      "completed_at": "2027-01-01T00:54:54Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164300182506",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164497430855",
      "machine": "gbt350-odcdh2-b02-1",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    },
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "failure",
-     "started_at": "2027-01-01T00:03:29Z",
-     "completed_at": "2027-01-01T00:04:00Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164300182539"
     }
    ]
   },
@@ -1567,21 +1582,6 @@
    "status": "completed",
    "conclusion": "action_required",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055720817",
-   "created_at": "2026-12-27T04:17:37Z",
-   "updated_at": "2026-12-27T04:17:37Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 52055720803,
-   "pr": null,
-   "commit": "b69e2699f5582cc452a237ece6b9588ebfdd4401",
-   "branch": "feat/core-sparsity",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add CuTe-style sparsity abstraction (SparseElem)",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055720803",
    "created_at": "2026-12-27T04:17:37Z",
    "updated_at": "2026-12-27T04:17:37Z",
    "actor": "dimitri91209",
