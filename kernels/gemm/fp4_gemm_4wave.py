@@ -103,8 +103,10 @@ def wait_barrier(count):
     _rocdl.s_barrier()
 
 
-# use intrinsic not the inline asm
-_USE_DMA_INTRINSIC = os.environ.get("FP4_DMA_INTRINSIC", "0") == "1"
+# Use LLVM DMA intrinsic by default so the scheduler separates m0 updates from
+# buffer_load...lds; sc0|sc1 (17) bypasses per-CU L1/XCD-L2 thrashing on gfx950.
+_USE_DMA_INTRINSIC = os.environ.get("FP4_DMA_INTRINSIC", "1") == "1"
+_DMA_CACHE_POLICY = 17  # sc0 | sc1 on gfx950 (plain int for raw_ptr_buffer_load_lds aux)
 _LDS_BUF_BYTES = 16384  # one of the 8 A/B tile buffers; asserted against a_lds_size
 _LDS_DOMAIN = '#llvm.alias_scope_domain<id = "fp4_gemm_4wave.lds">'
 # 10 lds scope names
@@ -175,7 +177,9 @@ class G2SLoaderAsm:
             # wave_id is a VGPR, which would cost a v_readfirstlane per load.
             addr = fx.Int64(fx.Int32(self._wave_base_s) + fx.Int32(lds_dst.byte_off + step * stride))
             lds_ptr = fx.inttoptr(fx.PointerType.get(fx.Int8.ir_type, fx.AddressSpace.Shared, 16), addr).llvm_ptr
-            dma = _rocdl.raw_ptr_buffer_load_lds(self.rsrc, lds_ptr, fx.Int32(16), voff, soff, fx.Int32(0), fx.Int32(0))
+            dma = _rocdl.raw_ptr_buffer_load_lds(
+                self.rsrc, lds_ptr, fx.Int32(16), voff, soff, fx.Int32(0), _DMA_CACHE_POLICY
+            )
             _tag_alias(dma, self.scopes, slot)
             return
         if step == 0:
@@ -326,6 +330,23 @@ def _xcd_swizzle(num_pid_m, num_pid_n):
     wgid = fx.block_idx.x
     num_wg = num_pid_m * num_pid_n
     simple_m, simple_n = _divmod_nonneg(wgid, num_pid_n)
+
+    # 2D 2x4 XCD grid: each XCD owns a (num_pid_m//2) x (num_pid_n//4) subgrid,
+    # cutting simultaneously active A+B tiles across 8 XCDs from 40 (32A+8B) to 32 (16A+16B).
+    if const_expr(
+        isinstance(num_pid_m, int)
+        and isinstance(num_pid_n, int)
+        and num_wg >= SWIZZLE_THRESHOLD
+        and num_pid_m % (2 * WGM) == 0
+        and num_pid_n % 4 == 0
+    ):
+        intra_xcd, xcd = _divmod_nonneg(wgid, NUM_XCDS)
+        xm, xn = _divmod_nonneg(xcd, 4)
+        sub_m = num_pid_m // 2
+        sub_n = num_pid_n // 4
+        gid, ig = _divmod_nonneg(intra_xcd, WGM * sub_n)
+        ln, lm = _divmod_nonneg(ig, WGM)
+        return xm * sub_m + gid * WGM + lm, xn * sub_n + ln
 
     intra_xcd, xcd = _divmod_nonneg(wgid, NUM_XCDS)
     wgid_remap = xcd * (num_wg // NUM_XCDS) + intra_xcd
@@ -508,7 +529,7 @@ class ScaleGatherLDS:
                 fx.PointerType.get(fx.Int8.ir_type, fx.AddressSpace.Shared, 16), fx.Int64(addr)
             ).llvm_ptr
             dma = _rocdl.raw_ptr_buffer_load_lds(
-                self._rsrc, lds_ptr, fx.Int32(16), voff, self._soff0, fx.Int32(0), fx.Int32(0)
+                self._rsrc, lds_ptr, fx.Int32(16), voff, self._soff0, fx.Int32(0), _DMA_CACHE_POLICY
             )
             # Which of the two scale regions this lands in is wave-dependent, so
             # claim both; the point is that it misses all 8 tile buffers.
@@ -772,8 +793,8 @@ def compile_fp4_gemm_4w(
         sc0_sbC0, sc0_sbC1 = b_scale_ld.read(_slot(0))
         sc0 = (sc0_saR0, sc0_saR1, sc0_sbC0, sc0_sbC1)
 
-        _MAIN_VMCNT = 16  # maybe higher here?
-        _SEG2_VMCNT = 12
+        _MAIN_VMCNT = 17  # exact in-flight DMAs after ac1 on steady-state steps (16 on step 0)
+        _SEG2_VMCNT = 13  # exact in-flight DMAs after bn1 on steady-state steps (12 on step 0)
 
         def _read_scale_thunks(kc_idx, holder):
             """4 thunks, each doing one half-read of scale[kc_idx] into holder
@@ -816,7 +837,7 @@ def compile_fp4_gemm_4w(
             _gk = _min(kc_i + 3, fx.Int32(K_ITERS - 1))
             _sc_gather = _gather_scale_thunks(_gk, _slot(_gk))
 
-            wait_barrier(_MAIN_VMCNT)
+            wait_barrier(16 if zero_acc else _MAIN_VMCNT)
             il = (
                 _riffle(_g2s_thunks(a_g2s, ac0, a0_off, N_TILES_A), _s2r_thunks(a_s2r, ac1, _a1, N_TILES_A, False))
                 + _rd_scn[:2]
@@ -827,7 +848,7 @@ def compile_fp4_gemm_4w(
             c01f = mfma.call(a0f, b1f_in, c01f, saR0, sbC1, interleave=il, zero_acc=zero_acc)
             a1f = _a1
 
-            wait_barrier(_SEG2_VMCNT)
+            wait_barrier(12 if zero_acc else _SEG2_VMCNT)
             il = (
                 _riffle(_g2s_thunks(b_g2s, bc1, b1_off, N_TILES_A), _s2r_thunks(a_s2r, an0, _a0n, N_TILES_A, False))
                 + _sc_gather
