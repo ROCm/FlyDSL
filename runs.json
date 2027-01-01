@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01T09:53:25Z",
+ "updated": "2027-01-01T10:26:47Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
   {
@@ -14,9 +14,28 @@
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53121554271",
    "created_at": "2027-01-01T09:49:08Z",
-   "updated_at": "2027-01-01T09:51:20Z",
+   "updated_at": "2027-01-01T10:08:44Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T10:07:27Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53121554271/job/164503625033"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T10:08:44Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53121554271/job/164503625104"
+    }
+   ]
   },
   {
    "run_id": 53081694795,
@@ -77,21 +96,24 @@
    "branch": "perf/flash-attn-gfx950-fp8-bf16",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add CDNA4 async DMA, zero-conflict Q LDS, AGPR32, and causal Q-block pairing in gfx950 FlashAttention",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651",
    "created_at": "2027-01-01T00:21:44Z",
-   "updated_at": "2027-01-01T09:48:37Z",
+   "updated_at": "2027-01-01T10:25:03Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T09:48:37Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164497443793"
+     "completed_at": "2027-01-01T10:25:03Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164497443793",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -296,21 +318,24 @@
    "branch": "perf/preshuffle-gemm-zero-spill-rolled",
    "event": "pull_request",
    "title": "[Kernel][Perf] Fix waitcnt bitfield bug, eliminate scratch spill via AGPR32, and roll K-loop in preshuffle_gemm",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930",
    "created_at": "2027-01-01T00:12:13Z",
-   "updated_at": "2027-01-01T09:49:34Z",
+   "updated_at": "2027-01-01T10:25:07Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T09:49:34Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164497439298"
+     "completed_at": "2027-01-01T10:25:06Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060391930/job/164497439298",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
