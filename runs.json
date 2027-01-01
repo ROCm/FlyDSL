@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2027-01-01T00:43:50Z",
+ "updated": "2027-01-01T00:56:27Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53065187794,
+   "pr": 1723,
+   "commit": "f034a1c7584e348c139322279f8b6ec902da2501",
+   "branch": "compiler/gfx950-mfma-pk-f32-coexec",
+   "event": "pull_request",
+   "title": "[LLVM][Perf] Unpack v_pk_*_f32 in gfx940/gfx950 MFMA scheduling regions before MachineScheduler",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53065187794",
+   "created_at": "2027-01-01T00:53:06Z",
+   "updated_at": "2027-01-01T00:55:14Z",
+   "actor": "jhinpan",
+   "jobs": []
+  },
   {
    "run_id": 53061511651,
    "pr": 1722,
@@ -10,13 +25,32 @@
    "branch": "perf/flash-attn-gfx950-fp8-bf16",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add CDNA4 async DMA, zero-conflict Q LDS, AGPR32, and causal Q-block pairing in gfx950 FlashAttention",
-   "status": "in_progress",
+   "status": "queued",
    "conclusion": null,
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651",
    "created_at": "2027-01-01T00:21:44Z",
-   "updated_at": "2027-01-01T00:26:50Z",
+   "updated_at": "2027-01-01T00:48:05Z",
    "actor": "jhinpan",
-   "jobs": []
+   "jobs": [
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2027-01-01T00:48:05Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164317479813"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "queued",
+     "conclusion": null,
+     "started_at": "2027-01-01T00:48:05Z",
+     "completed_at": null,
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061511651/job/164317479825"
+    }
+   ]
   },
   {
    "run_id": 53061237445,
@@ -78,9 +112,9 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
+     "status": "in_progress",
      "conclusion": null,
-     "started_at": "2027-01-01T00:34:07Z",
+     "started_at": "2027-01-01T00:43:50Z",
      "completed_at": null,
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53061180184/job/164312121139"
     }
@@ -171,10 +205,10 @@
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T00:27:44Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T00:51:33Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53060405032/job/164309550782"
     },
     {
@@ -297,30 +331,33 @@
    "branch": "fix/rocdl-buffer-load-lds-aux",
    "event": "pull_request",
    "title": "[ROCDL][Bugfix] Unwrap constant Numeric aux or raise TypeError in raw_ptr_buffer_load_lds",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059338406",
    "created_at": "2027-01-01T00:03:14Z",
-   "updated_at": "2027-01-01T00:18:43Z",
+   "updated_at": "2027-01-01T00:54:54Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T00:17:05Z",
-     "completed_at": null,
+     "completed_at": "2027-01-01T00:43:38Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059338406/job/164305468037"
     },
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T00:18:33Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059338406/job/164305468091"
+     "completed_at": "2027-01-01T00:54:54Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53059338406/job/164305468091",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     }
    ]
   },
@@ -365,21 +402,24 @@
    "branch": "perf/moe-gemm2-llt-pair",
    "event": "pull_request",
    "title": "[Kernel][Perf] Add CDNA4 async DMA, AGPR placement, and fused 2xM-block pair kernels in moe_gemm2",
-   "status": "in_progress",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "failure",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797",
    "created_at": "2026-12-31T23:38:28Z",
-   "updated_at": "2027-01-01T00:06:03Z",
+   "updated_at": "2027-01-01T00:54:54Z",
    "actor": "jhinpan",
    "jobs": [
     {
      "runner": "linux-flydsl-mi35x-1",
      "arch": "gfx950",
-     "status": "in_progress",
-     "conclusion": null,
+     "status": "completed",
+     "conclusion": "success",
      "started_at": "2027-01-01T00:06:02Z",
-     "completed_at": null,
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164300182506"
+     "completed_at": "2027-01-01T00:54:54Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53056629797/job/164300182506",
+     "machine": "gbt350-odcdh2-b02-1",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
     },
     {
      "runner": "linux-flydsl-mi325-1",
@@ -1501,21 +1541,6 @@
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/52055720654",
    "created_at": "2026-12-27T04:17:37Z",
    "updated_at": "2026-12-27T04:17:37Z",
-   "actor": "dimitri91209",
-   "jobs": []
-  },
-  {
-   "run_id": 52049171668,
-   "pr": null,
-   "commit": "c4c026074f6dbfd8ccdbbf26183d4844931ef39d",
-   "branch": "feat/core-sparsity",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add CuTe-style sparsity abstraction (SparseElem)",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52049171668",
-   "created_at": "2026-12-27T03:13:54Z",
-   "updated_at": "2026-12-27T03:13:54Z",
    "actor": "dimitri91209",
    "jobs": []
   }
