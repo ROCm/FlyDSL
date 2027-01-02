@@ -427,8 +427,10 @@ Explicit `tile` / `wgm` / `splitk` arguments override both.
 | `FLYDSL_CONV3D_DYN_HW` | `1` (default): D/H/W are runtime values, so one artifact serves every resolution. `0`: compile per size |
 
 **FP8 variant:** `conv3d_implicit_fp8(x, weight, ...)` in
-`kernels/conv/conv3d_implicit_fp8.py` takes fp8 e4m3fn inputs with `C % 16 == 0`
-and returns bf16, on the gfx95x 16x16x128 fp8 MFMA.
+`kernels/conv/conv3d_implicit_fp8.py` takes fp8 e4m3fn inputs (any `C >= 1`,
+zero-padded to a multiple of 16), supports the same independent
+`input_layout` / `output_layout` (`NCDHW`/`NDHWC`, `NCHW`/`NHWC`, `NCW`/`NWC`)
+and unbatched inputs, and returns bf16 on the gfx95x 16x16x128 fp8 MFMA.
 
 ---
 
