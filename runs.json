@@ -1,8 +1,54 @@
 {
  "schema": 1,
- "updated": "2027-01-02T15:22:48Z",
+ "updated": "2027-01-02T17:27:44Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53323045788,
+   "pr": 1725,
+   "commit": "5eff084cf08c1d0d273f74dfbab4fb0d33b03033",
+   "branch": "menglcai/struct-future-annotations",
+   "event": "pull_request",
+   "title": "[DSL][Bugfix] Make `@fx.struct` work with `from __future__ import annotations`",
+   "status": "completed",
+   "conclusion": "failure",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53323045788",
+   "created_at": "2027-01-02T16:14:20Z",
+   "updated_at": "2027-01-02T17:25:42Z",
+   "actor": "menglcai-amd",
+   "jobs": [
+    {
+     "runner": "linux-flydsl-navi-2",
+     "arch": "gfx1201",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-02T16:46:28Z",
+     "completed_at": "2027-01-02T17:04:29Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53323045788/job/165143288796"
+    },
+    {
+     "runner": "linux-flydsl-mi325-1",
+     "arch": "gfx942",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-02T16:34:00Z",
+     "completed_at": "2027-01-02T16:57:26Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53323045788/job/165143288826"
+    },
+    {
+     "runner": "linux-flydsl-mi35x-1",
+     "arch": "gfx950",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-02T16:59:48Z",
+     "completed_at": "2027-01-02T17:25:41Z",
+     "url": "https://github.com/ROCm/FlyDSL/actions/runs/53323045788/job/165143288861",
+     "machine": "smci350-rck-g03-d14-21",
+     "host_model": "MI350",
+     "bench_skipped": "host MI350 != MI355"
+    }
+   ]
+  },
   {
    "run_id": 53287659872,
    "pr": 1725,
@@ -1569,52 +1615,6 @@
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407/job/161482401524",
      "machine": "smci355-ccs-aus-m12-29",
      "host_model": "MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 52214049416,
-   "pr": 1608,
-   "commit": "eff0a25e9025f2ca259fe8b16474079b4a913927",
-   "branch": "low-level-tuning-machine-ops",
-   "event": "pull_request",
-   "title": "[DSL][LLT] Enable explicit AMDGPU instruction selection in FlyDSL",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416",
-   "created_at": "2026-12-28T03:04:07Z",
-   "updated_at": "2026-12-28T08:55:42Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T08:25:41Z",
-     "completed_at": "2026-12-28T08:55:42Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161599475189"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T03:36:06Z",
-     "completed_at": "2026-12-28T03:46:52Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161599477195"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T06:48:28Z",
-     "completed_at": "2026-12-28T07:13:46Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52214049416/job/161599520693",
-     "machine": "smci350-rck-g03-d14-21",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
     }
    ]
   }
