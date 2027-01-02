@@ -1,8 +1,68 @@
 {
  "schema": 1,
- "updated": "2027-01-02T06:30:15Z",
+ "updated": "2027-01-02T08:11:41Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53260791352,
+   "pr": 1700,
+   "commit": "7c48a034880473ccf373e1869a421ef2690aea7e",
+   "branch": "fix/preshuffle-gemm-vmcnt-1683",
+   "event": "pull_request",
+   "title": "[Bugfix] Fix gfx950 s_waitcnt encoding and prologue DMA ordering in preshuffle GEMM",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53260791352",
+   "created_at": "2027-01-02T06:33:59Z",
+   "updated_at": "2027-01-02T06:33:59Z",
+   "actor": "abhiksark",
+   "jobs": []
+  },
+  {
+   "run_id": 53260790009,
+   "pr": 1703,
+   "commit": "9d0ffe56cc2584b5dd8187fcf5b8c6d8a5b38a3f",
+   "branch": "fix/fp4-gemm-4wave-m0-scc-clobber-1682",
+   "event": "pull_request",
+   "title": "[Bugfix] Declare ~{scc} clobber on inline M0 increment in fp4_gemm_4wave",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53260790009",
+   "created_at": "2027-01-02T06:33:58Z",
+   "updated_at": "2027-01-02T06:33:58Z",
+   "actor": "abhiksark",
+   "jobs": []
+  },
+  {
+   "run_id": 53260789972,
+   "pr": 1701,
+   "commit": "caf7aac4fe68f443e8b80fc1a31ed6194409c738",
+   "branch": "fix/flash-attn-stagger-scc-clobber-1684",
+   "event": "pull_request",
+   "title": "[Bugfix] Declare ~{scc} clobber on gfx950 FlashAttention stagger barrier",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53260789972",
+   "created_at": "2027-01-02T06:33:58Z",
+   "updated_at": "2027-01-02T06:33:58Z",
+   "actor": "abhiksark",
+   "jobs": []
+  },
+  {
+   "run_id": 53260788715,
+   "pr": 1699,
+   "commit": "04a757caab825c01e32919778ea68bc22694013b",
+   "branch": "fix/allreduce-cudagraph-ptrs-pool-1493",
+   "event": "pull_request",
+   "title": "[Bugfix] Allocate custom all-reduce CUDA-graph pointer arrays outside the capture pool",
+   "status": "completed",
+   "conclusion": "action_required",
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53260788715",
+   "created_at": "2027-01-02T06:33:58Z",
+   "updated_at": "2027-01-02T06:33:58Z",
+   "actor": "abhiksark",
+   "jobs": []
+  },
   {
    "run_id": 53260224051,
    "pr": 1704,
@@ -55,20 +115,20 @@
    "branch": "menglcai/struct-future-annotations",
    "event": "pull_request",
    "title": "[DSL][Bugfix] Make `@fx.struct` work with `from __future__ import annotations`",
-   "status": "queued",
-   "conclusion": null,
+   "status": "completed",
+   "conclusion": "success",
    "url": "https://github.com/ROCm/FlyDSL/actions/runs/53194213368",
    "created_at": "2027-01-01T20:20:38Z",
-   "updated_at": "2027-01-02T02:56:09Z",
+   "updated_at": "2027-01-02T08:09:45Z",
    "actor": "menglcai-amd",
    "jobs": [
     {
      "runner": "linux-flydsl-mi325-1",
      "arch": "gfx942",
-     "status": "queued",
-     "conclusion": null,
-     "started_at": "2027-01-02T02:56:10Z",
-     "completed_at": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-02T07:44:20Z",
+     "completed_at": "2027-01-02T08:09:44Z",
      "url": "https://github.com/ROCm/FlyDSL/actions/runs/53194213368/job/164868804116"
     },
     {
@@ -689,7 +749,7 @@
   },
   {
    "run_id": 53006121262,
-   "pr": 1703,
+   "pr": null,
    "commit": "63f60c608947ab788d0d15e522c73470f9609de7",
    "branch": "fix/fp4-gemm-4wave-m0-scc-clobber-1682",
    "event": "pull_request",
@@ -719,7 +779,7 @@
   },
   {
    "run_id": 53004795622,
-   "pr": 1701,
+   "pr": null,
    "commit": "8377e7218cffb600cc234d28cfa26e960df4199c",
    "branch": "fix/flash-attn-stagger-scc-clobber-1684",
    "event": "pull_request",
@@ -734,7 +794,7 @@
   },
   {
    "run_id": 53000866005,
-   "pr": 1700,
+   "pr": null,
    "commit": "66f4445c47bb8be7966993725e2474711056ca77",
    "branch": "fix/preshuffle-gemm-vmcnt-1683",
    "event": "pull_request",
@@ -764,7 +824,7 @@
   },
   {
    "run_id": 52996823614,
-   "pr": 1699,
+   "pr": null,
    "commit": "65a959076e68fdaeddddbea21778f69bb455c6f7",
    "branch": "fix/allreduce-cudagraph-ptrs-pool-1493",
    "event": "pull_request",
@@ -1557,97 +1617,6 @@
      "bench_skipped": "host MI350 != MI355"
     }
    ]
-  },
-  {
-   "run_id": 52201746946,
-   "pr": 1688,
-   "commit": "8535ed603739e4becd265d820907af1f12f4989b",
-   "branch": "fix/annotate-grid-default-off",
-   "event": "pull_request",
-   "title": "[Dialect][Bugfix] Stop annotating grid bounds by default",
-   "status": "completed",
-   "conclusion": "success",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946",
-   "created_at": "2026-12-28T01:22:25Z",
-   "updated_at": "2026-12-28T02:17:12Z",
-   "actor": "coderfeli",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T01:42:24Z",
-     "completed_at": "2026-12-28T02:06:28Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946/job/161432424081"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T01:42:14Z",
-     "completed_at": "2026-12-28T01:54:31Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946/job/161432424098"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T01:42:26Z",
-     "completed_at": "2026-12-28T02:17:11Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52201746946/job/161432424111",
-     "machine": "gbt350-odcdh1-b04-1",
-     "host_model": "MI350",
-     "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 52151438236,
-   "pr": null,
-   "commit": "10dc25f74ce98515ff56fadf92e0c7e7f29daaec",
-   "branch": "main",
-   "event": "schedule",
-   "title": "Fly DSL test",
-   "status": "completed",
-   "conclusion": "failure",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52151438236",
-   "created_at": "2026-12-27T18:19:51Z",
-   "updated_at": "2026-12-27T19:18:41Z",
-   "actor": "coderfeli",
-   "jobs": []
-  },
-  {
-   "run_id": 52106223668,
-   "pr": null,
-   "commit": "08df0124d6230c33afcb3495dd14f047501d40b2",
-   "branch": "rmsnorm-autotuned-reject-misread",
-   "event": "pull_request",
-   "title": "[Kernel][Bugfix] Reject bf16/f16 rows with a stride or another output dtype in rmsnorm_autotuned",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52106223668",
-   "created_at": "2026-12-27T12:08:33Z",
-   "updated_at": "2026-12-27T12:08:33Z",
-   "actor": "johnodin99",
-   "jobs": []
-  },
-  {
-   "run_id": 52058680941,
-   "pr": null,
-   "commit": "0bb23621420a444d2a7139a038646c0cf8f89cb4",
-   "branch": "feat/cdna-smfmac-sparse",
-   "event": "pull_request",
-   "title": "[Dialect][DSL] Add CDNA3/CDNA4 SMFMAC 2:4 sparse MMA atom",
-   "status": "completed",
-   "conclusion": "action_required",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52058680941",
-   "created_at": "2026-12-27T04:46:49Z",
-   "updated_at": "2026-12-27T04:46:49Z",
-   "actor": "dimitri91209",
-   "jobs": []
   }
  ]
 }
