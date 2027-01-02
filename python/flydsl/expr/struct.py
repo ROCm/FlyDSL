@@ -147,11 +147,13 @@ def _validate_field_name(name: str, context: str):
 def _normalize_decorator_fields(klass: type, frame) -> tuple[FieldDef, ...]:
     annotations = getattr(klass, "__annotations__", {})
     if any(isinstance(annotation, str) for annotation in annotations.values()):
-        # PEP 563: use the caller's locals only if it directly contains the class; a wrapper can reuse a name.
+        # PEP 563: use the caller's locals only if its code contains the class body; a wrapper can reuse a name.
         globalns = None
         if frame.f_globals.get("__name__") == klass.__module__:
             globalns = frame.f_globals
-            if klass.__qualname__.split(".")[-3:] == [frame.f_code.co_name, "<locals>", klass.__name__]:
+            code = frame.f_code
+            contains_class = any(klass.__qualname__ in getattr(const, "co_consts", ()) for const in code.co_consts)
+            if code.co_flags & inspect.CO_OPTIMIZED and contains_class:
                 globalns = {**globalns, **frame.f_locals}
         annotations = inspect.get_annotations(klass, globals=globalns, eval_str=True)
     context = klass.__name__

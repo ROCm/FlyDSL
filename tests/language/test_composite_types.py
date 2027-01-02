@@ -206,15 +206,17 @@ def with_parentheses(size):
         data: fx.Array[fx.Float32, size, 16]
     return Shared
 
-def wrap(klass):
-    SIZE = 1000
-    return fx.struct(klass)
+class Wrapper:
+    def build(self, klass):
+        SIZE = 1000
+        return fx.struct(klass)
 
-def with_wrapper():
-    @wrap
-    class Wrapped:
-        data: fx.Array[fx.Float32, SIZE]
-    return Wrapped
+class Factory:
+    def build(self):
+        @Wrapper().build
+        class Wrapped:
+            data: fx.Array[fx.Float32, SIZE]
+        return Wrapped
 """
 
 
@@ -232,7 +234,7 @@ class TestPostponedAnnotations:
         assert dsl_size_of(getattr(module, make)(64)) == 256
 
     def test_wrapper_does_not_lend_its_locals(self, module):
-        assert dsl_size_of(module.with_wrapper()) == 32
+        assert dsl_size_of(module.Factory().build()) == 32
 
 
 # ── Inline forms and field names ────────────────────────────────────────────
