@@ -39,6 +39,7 @@ from kernels.attention.flash_attn_interface import flydsl_flash_attn_func  # noq
 from kernels.attention.flash_attn_utils import (  # noqa: E402
     BIAS_MAX_DESCRIPTOR_BYTES,
     BIAS_MAX_OFFSET_ELEMS,
+    _stagger_extra_barrier_if_zero,
     bias_addressing_error,
 )
 from tests.test_common import run_perftest  # noqa: E402
@@ -3907,6 +3908,201 @@ def test_lse_varlen(causal):
         ref = _reference_lse(qb, kb, causal, Hkv)[0]  # H, n
         # Only the valid [:, :n] region is defined; padded rows are ignored.
         _assert_lse_matches(lse[b, :, :n], ref, _ATOL_BF16)
+
+
+def _make_stagger_probe():
+    import flydsl.compiler as flyc
+    import flydsl.expr as fx
+
+    @flyc.kernel(known_block_size=[64, 1, 1])
+    def probe_stagger_scc(out: fx.Pointer, a: fx.Int32, b: fx.Int32, x: fx.Int32, y: fx.Int32):
+        pred = a < b
+        stagger = pred.select(x, y)
+        _stagger_extra_barrier_if_zero(stagger.ir_value())
+        if pred:
+            (out + fx.thread_idx.x).store(fx.Int32(1))
+
+    @flyc.jit
+    def launch_probe(
+        out: fx.Pointer,
+        a: fx.Int32,
+        b: fx.Int32,
+        x: fx.Int32,
+        y: fx.Int32,
+        stream: fx.Stream = fx.Stream(None),
+    ):
+        probe_stagger_scc(out, a, b, x, y).launch(grid=(1, 1, 1), block=(64, 1, 1), stream=stream)
+
+    return launch_probe
+
+
+@_requires_gfx950
+def test_stagger_barrier_preserves_scalar_branch_on_device():
+    """On gfx950 hardware, _stagger_extra_barrier_if_zero must not corrupt a live SCC branch (#1684)."""
+    import flydsl.compiler as flyc
+    import flydsl.expr as fx
+
+    launch_probe = _make_stagger_probe()
+    out = torch.zeros(64, dtype=torch.int32, device="cuda")
+    ptr = flyc.from_c_void_p(fx.Int32, out.data_ptr())
+    exe = flyc.compile(launch_probe, ptr, 0, 1, 0, 1, torch.cuda.current_stream(), compile_only=True)
+
+    # Case 1: a < b is True (SCC=0 from ge compare), stagger = 0 (s_cmp_eq_u32 sets SCC=1).
+    # Without ~{scc}, s_cbranch_scc1 branches on stagger == 0 and skips all 64 lane stores.
+    out.zero_()
+    exe(ptr, 0, 1, 0, 1, torch.cuda.current_stream())
+    torch.cuda.synchronize()
+    assert int((out == 1).sum().item()) == 64, f"Expected all 64 lanes to store 1, got {int((out == 1).sum().item())}"
+
+    # Case 2: a < b is False (SCC=1 from ge compare), stagger = 1 (s_cmp_eq_u32 clears SCC=0).
+    # Without ~{scc}, s_cbranch_scc1 falls through and spuriously stores 1 on all 64 lanes.
+    out.zero_()
+    exe(ptr, 1, 1, 0, 1, torch.cuda.current_stream())
+    torch.cuda.synchronize()
+    assert int((out == 0).sum().item()) == 64, f"Expected 0 lanes to store when a >= b, got {int(out.sum().item())}"
+
+
+def test_stagger_barrier_preserves_live_scalar_predicate_isa(tmp_path, monkeypatch):
+    """LLVM must not keep a live SCC comparison across _stagger_extra_barrier_if_zero (#1684)."""
+    import flydsl.compiler as flyc
+    import flydsl.expr as fx
+
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
+    monkeypatch.setenv("FLYDSL_DEBUG_DUMP_ASM", "1")
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+    launch_probe = _make_stagger_probe()
+    flyc.compile(
+        launch_probe,
+        flyc.from_c_void_p(fx.Int32, 0),
+        0,
+        1,
+        0,
+        1,
+        fx.Stream(None),
+        compile_only=True,
+    )
+    (isa_file,) = tmp_path.rglob("*_final_isa.s")
+    lines = [
+        cleaned
+        for raw in isa_file.read_text(encoding="utf-8").splitlines()
+        if (cleaned := raw.split(";")[0].split("//")[0].strip()) and not cleaned.startswith(".")
+    ]
+
+    stagger_cmp = next(i for i, line in enumerate(lines) if line.startswith("s_cmp_eq_u32") and line.endswith(", 0"))
+    barrier_idx = next(i for i in range(stagger_cmp, len(lines)) if lines[i].startswith("s_barrier"))
+    post_barrier = lines[barrier_idx + 1 :]
+    outer_branch = next(i for i, line in enumerate(post_barrier) if line.startswith("s_cbranch_scc"))
+    between = post_barrier[:outer_branch]
+    assert any(
+        line.startswith(("s_cmp_", "s_and_", "s_bitcmp")) for line in between
+    ), f"Outer scalar branch reads SCC clobbered by _stagger_extra_barrier_if_zero: {post_barrier[: outer_branch + 3]}"
+
+
+def test_dualwave_stagger_barrier_declares_scc_clobber_in_llvm_ir(tmp_path, monkeypatch):
+    """The compiled gfx950 DUALWAVE_SWP FlashAttention LLVM IR must attach ~{scc} to the stagger barrier."""
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", "gfx950")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(tmp_path))
+    monkeypatch.setenv("FLYDSL_DUMP_IR", "1")
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+    mod = build_flash_attn_dualwave_swp_module(
+        num_heads=8,
+        num_kv_heads=8,
+        head_dim=128,
+        causal=True,
+        dtype_str="f16",
+        cross_seqlen=True,
+        dualwave_swp_enable_stagger=True,
+        return_lse=True,
+    )
+    q = torch.empty((1, 512, 8, 128), dtype=torch.float16, device="cpu")
+    o = torch.empty_like(q)
+    lse = torch.empty((1, 8, 512), dtype=torch.float32, device="cpu")
+    mod.compile(q, q, q, o, 1, 512, lse=lse)
+
+    ll_files = list(tmp_path.rglob("*_llvm_ir.ll"))
+    assert ll_files, f"Expected dumped *_llvm_ir.ll under {tmp_path}"
+    stagger_lines = [
+        line
+        for ll in ll_files
+        for line in ll.read_text(encoding="utf-8").splitlines()
+        if "s_cmp_eq_u32" in line and "s_barrier" in line
+    ]
+    assert stagger_lines, "Did not find _stagger_extra_barrier_if_zero inline asm in dumped LLVM IR"
+    for line in stagger_lines:
+        assert '"s,~{scc}"' in line, f"Missing ~{{scc}} clobber on stagger barrier inline asm: {line}"
+
+
+@_requires_gfx950
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_lse_dualwave_stagger_paths(dtype):
+    """Exercise gfx950 DUALWAVE_SWP return_lse=True epilogue routes after _stagger_extra_barrier_if_zero."""
+    atol = _ATOL_BF16 if dtype == torch.bfloat16 else _ATOL_F16
+
+    # 1. Dense DUALWAVE_SWP (S=512 >= 256 routes to flash_attn_gfx950 for both D=64 and D=128).
+    for D in (64, 128):
+        for causal in (False, True):
+            B, S, H, Hkv = 2, 512, 8, 4
+            torch.manual_seed(1000 + D + int(causal))
+            q = _rand_lse(B, S, H, D, dtype=dtype)
+            k = _rand_lse(B, S, Hkv, D, dtype=dtype)
+            v = _rand_lse(B, S, Hkv, D, dtype=dtype)
+            _, lse = flydsl_flash_attn_func(
+                q, k, v, causal=causal, num_kv_heads=Hkv, dualwave_swp_enable_stagger=True, return_lse=True
+            )
+            torch.cuda.synchronize()
+            _assert_lse_matches(lse, _reference_lse(q, k, causal, Hkv), atol)
+
+    # 2. Causal cross-attention DUALWAVE_SWP (Sq > Skv exercises zero_o_block_if_needed after stagger barrier).
+    B, Sq, Skv, H, D = 1, 512, 320, 8, 128
+    torch.manual_seed(2000)
+    q = _rand_lse(B, Sq, H, D, dtype=dtype)
+    k = _rand_lse(B, Skv, H, D, dtype=dtype)
+    v = _rand_lse(B, Skv, H, D, dtype=dtype)
+    _, lse = flydsl_flash_attn_func(
+        q, k, v, causal=True, cross_seqlen=True, dualwave_swp_enable_stagger=True, return_lse=True
+    )
+    torch.cuda.synchronize()
+    _assert_lse_matches(lse, _reference_lse(q, k, True, H), atol)
+
+    # 3. Long varlen DUALWAVE_SWP (max_seqlen_q > 256 routes to _build_varlen in flash_attn_gfx950).
+    seqs = [300, 180, 320]
+    cu = torch.tensor([0, 300, 480, 800], dtype=torch.int32, device="cuda")
+    torch.manual_seed(3000)
+    q = _rand_lse(800, 4, 128, dtype=dtype)
+    k = _rand_lse(800, 4, 128, dtype=dtype)
+    v = _rand_lse(800, 4, 128, dtype=dtype)
+    _, lse = flydsl_flash_attn_func(
+        q,
+        k,
+        v,
+        causal=True,
+        cu_seqlens_q=cu,
+        cu_seqlens_kv=cu,
+        max_seqlen_q=max(seqs),
+        cross_seqlen=False,
+        dualwave_swp_enable_stagger=True,
+        return_lse=True,
+    )
+    torch.cuda.synchronize()
+    for b, (s0, s1) in enumerate(zip(cu[:-1].tolist(), cu[1:].tolist())):
+        n = s1 - s0
+        ref = _reference_lse(q[s0:s1].unsqueeze(0), k[s0:s1].unsqueeze(0), True, 4)[0]
+        _assert_lse_matches(lse[b, :, :n], ref, atol)
+
+    # 4. Split-K DUALWAVE_SWP with empty trailing splits (S=384, 4 splits exercises store_empty_split).
+    B, S, H, D, splits = 1, 384, 8, 128, 4
+    torch.manual_seed(4000)
+    q = _rand_lse(B, S, H, D, dtype=dtype)
+    k = _rand_lse(B, S, H, D, dtype=dtype)
+    v = _rand_lse(B, S, H, D, dtype=dtype)
+    _, lse = flydsl_flash_attn_func(
+        q, k, v, causal=True, num_kv_splits=splits, dualwave_swp_enable_stagger=True, return_lse=True
+    )
+    torch.cuda.synchronize()
+    _assert_lse_matches(lse, _reference_lse(q, k, True, H), atol)
 
 
 # ── attention bias ───────────────────────────────────────────────────────────

@@ -6387,7 +6387,7 @@ def _stagger_extra_barrier_if_zero(stagger_i32):
         ir.Type.parse("!llvm.void"),
         [stagger_i32],
         ("s_cmp_eq_u32 $0, 0\n\ts_cbranch_scc0 1f\n\ts_barrier\n\t1:"),
-        "s",
+        "s,~{scc}",
         has_side_effects=True,
     )
 
