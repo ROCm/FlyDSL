@@ -931,3 +931,229 @@ class FlyDSLAllreduce:
 
             dist.all_gather_into_tensor(out, inp, group=self.group)
         return out
+
+    def _compile_rmsnorm(
+        self,
+        *,
+        M: int,
+        H: int,
+        dtype_str: str,
+        weight_dtype_str: str,
+        has_residual: bool,
+        store_reduced: bool,
+    ):
+        from kernels.comm.allreduce_rmsnorm_kernel import make_allreduce_rmsnorm_kernels
+
+        arch = (
+            str(getattr(torch.cuda.get_device_properties(self.device), "gcnArchName", "") or "")
+            .split(":", 1)[0]
+            .lower()
+        )
+        key = (
+            "rmsnorm",
+            M,
+            H,
+            dtype_str,
+            weight_dtype_str,
+            self.world_size,
+            has_residual,
+            store_reduced,
+            self._threads,
+            arch,
+        )
+        fns = self._exe_cache.get(key)
+        if fns is not None:
+            return fns
+        fns = make_allreduce_rmsnorm_kernels(
+            M=M,
+            H=H,
+            dtype_str=dtype_str,
+            world_size=self.world_size,
+            has_residual=has_residual,
+            store_reduced=store_reduced,
+            weight_dtype_str=weight_dtype_str,
+            threads=self._threads,
+            arch=arch or None,
+        )
+        self._exe_cache[key] = fns
+        return fns
+
+    def fused_all_reduce_rmsnorm(
+        self,
+        inp: "torch.Tensor",
+        weight: "torch.Tensor",
+        *,
+        residual: "torch.Tensor | None" = None,
+        eps: float = 1e-6,
+        out: "torch.Tensor | None" = None,
+        residual_out: "torch.Tensor | None" = None,
+        stage: str = "auto",
+        stream_ptr: int | None = None,
+    ):
+        """Fused multi-GPU AllReduce + (optional Residual Add +) RMSNorm.
+
+        Supports both eager execution and ``with self.capture():`` CUDAGraph capture.
+        Returns ``(out, residual_out)`` when ``residual`` or ``residual_out`` is
+        provided, otherwise ``out``. Returns ``None`` when ``should_custom_ar(inp)``
+        is False so callers can fall back to NCCL + standalone RMSNorm.
+        """
+        from kernels.common.tensor_shim import _run_compiled
+        from kernels.norm.rmsnorm_common import resolve_rmsnorm_weight_dtype
+
+        if inp.dim() < 1:
+            raise ValueError(f"inp must have at least 1 dimension, got shape {tuple(inp.shape)}")
+        H = int(inp.shape[-1])
+        N = int(inp.numel())
+        if H <= 0 or N <= 0 or N % H != 0:
+            raise ValueError(f"inp must be non-empty with numel={N} divisible by H={H}")
+        M = N // H
+
+        if not inp.is_cuda:
+            raise ValueError(f"inp must be a CUDA tensor, got device={inp.device}")
+        if not inp.is_contiguous():
+            raise ValueError("inp must be contiguous")
+        if weight.dim() != 1 or int(weight.numel()) != H:
+            raise ValueError(f"weight must be 1-D with {H} elements, got shape {tuple(weight.shape)}")
+        if weight.device != inp.device:
+            raise ValueError(f"weight device {weight.device} does not match inp device {inp.device}")
+        if not weight.is_contiguous():
+            raise ValueError("weight must be contiguous")
+        if eps < 0.0:
+            raise ValueError(f"eps must be >= 0, got {eps}")
+        if stage not in {"auto", "1stage", "2stage"}:
+            raise ValueError(f"stage must be 'auto', '1stage', or '2stage', got {stage!r}")
+
+        dtype_str = self._dtype_str(inp)
+        weight_dtype_str = resolve_rmsnorm_weight_dtype(dtype_str, self._dtype_str(weight))
+        pack_elems = 8 if dtype_str in ("f16", "bf16") else 4
+        if H % pack_elems != 0:
+            raise ValueError(f"hidden size H={H} must be a multiple of {pack_elems} for 16-byte vector packs")
+
+        has_residual = residual is not None
+        return_residual = has_residual or (residual_out is not None)
+        if has_residual:
+            if residual.shape != inp.shape or residual.dtype != inp.dtype or residual.device != inp.device:
+                raise ValueError(
+                    f"residual (shape={tuple(residual.shape)}, dtype={residual.dtype}, device={residual.device}) "
+                    f"must match inp (shape={tuple(inp.shape)}, dtype={inp.dtype}, device={inp.device})"
+                )
+            if not residual.is_contiguous():
+                raise ValueError("residual must be contiguous")
+
+        if out is not None:
+            if out.shape != inp.shape or out.dtype != inp.dtype or out.device != inp.device:
+                raise ValueError("out must match inp shape, dtype, and device")
+            if not out.is_contiguous():
+                raise ValueError("out must be contiguous")
+            if out.data_ptr() == inp.data_ptr():
+                raise ValueError("out must not alias inp; peer GPUs read inp directly during CUDAGraph replay")
+            if has_residual and out.data_ptr() == residual.data_ptr():
+                raise ValueError("out must not alias residual; pass residual_out=residual for in-place residual")
+
+        if residual_out is not None:
+            if residual_out.shape != inp.shape or residual_out.dtype != inp.dtype or residual_out.device != inp.device:
+                raise ValueError("residual_out must match inp shape, dtype, and device")
+            if not residual_out.is_contiguous():
+                raise ValueError("residual_out must be contiguous")
+            if residual_out.data_ptr() == inp.data_ptr():
+                raise ValueError("residual_out must not alias inp; peer GPUs read inp directly during CUDAGraph replay")
+            if out is not None and residual_out.data_ptr() == out.data_ptr():
+                raise ValueError("residual_out must not alias out")
+
+        if not self.should_custom_ar(inp, open_fp8_quant=False):
+            return None
+
+        if stream_ptr is None:
+            stream_obj = torch.cuda.current_stream(self.device)
+        else:
+            stream_obj = torch.cuda.ExternalStream(stream_ptr, device=self.device)
+
+        with torch.cuda.stream(stream_obj):
+            if out is None:
+                out = torch.empty_like(inp)
+            if return_residual and residual_out is None:
+                residual_out = torch.empty_like(inp)
+
+        fns = self._compile_rmsnorm(
+            M=M,
+            H=H,
+            dtype_str=dtype_str,
+            weight_dtype_str=weight_dtype_str,
+            has_residual=has_residual,
+            store_reduced=return_residual,
+        )
+
+        bytes_n = N * int(inp.element_size())
+        row_packs = H // pack_elems
+        tmp_bytes = int(fns["tmp_total_bytes"])
+        can_2stage = (self.world_size > 2) and (row_packs >= self.world_size) and (tmp_bytes <= self.max_size)
+
+        if stage == "2stage":
+            if tmp_bytes > self.max_size:
+                raise ValueError(f"2-stage scratch bytes {tmp_bytes} exceed max_size={self.max_size}")
+            use_2stage = True
+        elif stage == "1stage":
+            use_2stage = False
+        else:
+            # Both fused kernels use two cross-GPU barriers (start_sync + end_sync),
+            # so 2-stage pays no extra barrier at ws >= 4 while cutting XGMI traffic
+            # up to 4x and skipping LDS staging in Stage 2.
+            if self.world_size == 2:
+                use_2stage = False
+            else:
+                use_2stage = can_2stage
+
+        out_2d = out.view(M, H)
+        res_in_2d = residual.view(M, H) if has_residual else out_2d
+        # When residual_out is omitted on wide (> _MAX_REG_CHUNKS) rows, out_2d itself
+        # safely stages Pass-1 reduced values because each thread reloads its own column
+        # in Pass 2 before writing normalized output to that same column.
+        res_out_2d = residual_out.view(M, H) if residual_out is not None else out_2d
+
+        if self._IS_CAPTURING:
+            if not torch.cuda.is_current_stream_capturing():
+                from flydsl.utils import log
+
+                log().warning("fused_all_reduce_rmsnorm called with _IS_CAPTURING=True but stream is not recording.")
+                out.zero_()
+                if return_residual:
+                    residual_out.zero_()
+                    return out, residual_out
+                return out
+            gpu_in_ptrs = self._get_or_create_graph_ptrs(inp, True)
+        else:
+            with torch.cuda.stream(stream_obj):
+                self.input_buffer[:bytes_n].copy_(inp.view(-1).view(torch.uint8))
+            gpu_in_ptrs = self._gpu_input_buffer_ptrs_array
+
+        if use_2stage:
+            _run_compiled(
+                fns["run_2stage"],
+                int(self.rank),
+                int(self._self_sg),
+                self._gpu_sg_ptrs_array,
+                gpu_in_ptrs,
+                self._gpu_tmp_ptrs_nonrotated_array,
+                res_in_2d,
+                weight,
+                out_2d,
+                res_out_2d,
+                float(eps),
+                stream_obj,
+            )
+        else:
+            _run_compiled(
+                fns["run_1stage"],
+                int(self.rank),
+                int(self._self_sg),
+                self._gpu_sg_ptrs_array,
+                gpu_in_ptrs,
+                res_in_2d,
+                weight,
+                out_2d,
+                res_out_2d,
+                float(eps),
+                stream_obj,
+            )
+
+        return (out, residual_out) if return_residual else out

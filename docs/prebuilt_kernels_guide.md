@@ -432,6 +432,42 @@ and returns bf16, on the gfx95x 16x16x128 fp8 MFMA.
 
 ---
 
+## 3d. Multi-GPU Fused AllReduce + Residual + RMSNorm (`kernels/comm/allreduce_rmsnorm_kernel.py`, `kernels/comm/custom_all_reduce.py`)
+
+Fuses tensor-parallel cross-GPU AllReduce (`world_size` in `{2, 4, 8}`), optional
+residual addition, and row-wise RMSNorm into a single kernel launch over HIP IPC /
+XGMI, avoiding the intermediate HBM round-trip and second kernel launch between
+`custom_all_reduce` and `fused_add_rmsnorm`:
+
+`residual_out = sum_r(inp_r) + residual`, `out = rmsnorm(residual_out, weight, eps)`.
+
+**Entry point on `FlyDSLAllreduce`:**
+```python
+from kernels.comm.custom_all_reduce import init_custom_ar, meta_size
+
+fa = init_custom_ar(meta, rank_data, handles, offsets, rank=rank, full_nvlink=True)
+
+# With residual (returns (norm_out, residual_out); pass residual_out=residual for in-place)
+norm_out, residual_out = fa.fused_all_reduce_rmsnorm(
+    inp, weight, residual=residual, eps=1e-6, stage="auto"
+)
+
+# Without residual (returns norm_out, or (norm_out, reduced_out) when residual_out is passed)
+norm_out = fa.fused_all_reduce_rmsnorm(inp, weight, eps=1e-6)
+```
+
+| Property | Value |
+|---|---|
+| World sizes | `2`, `4`, `8` GPUs (HIP IPC peer access + uncached signal protocol) |
+| Dtypes | `bf16`, `f16`, `f32` activations; matching `weight` dtype or `f32` `weight` with `bf16`/`f16` activations |
+| Shape constraint | Contiguous `(..., H)` with `H * elem_bytes % 16 == 0` (16-byte vector packs) |
+| Stages | `"1stage"` (direct cross-GPU pull + LDS fp32 sum + norm), `"2stage"` (per-row reduce-scatter into uncached scratch + wave-uniform all-gather + norm; 4x lower XGMI traffic at `ws=8`), or `"auto"` |
+| CUDAGraph | Supported inside `with fa.capture():` (reads peer `inp` buffers directly via deferred IPC registration without an intermediate `input_buffer` copy) |
+
+Low-level kernel builder: `make_allreduce_rmsnorm_kernels(M=..., H=..., dtype_str=..., world_size=..., has_residual=..., store_reduced=..., weight_dtype_str=..., threads=512)` in `kernels/comm/allreduce_rmsnorm_kernel.py`.
+
+---
+
 ## 4. Shared utilities
 
 ### 4.1 Common kernel helpers (`kernels/common/kernels_common.py`)
@@ -521,6 +557,10 @@ What operation do you need?
 │   ├── bf16, gfx950          → flydsl_conv_implicit() (kernels/conv/conv3d_implicit.py)
 │   └── fp8 e4m3fn, gfx95x    → conv3d_implicit_fp8() (kernels/conv/conv3d_implicit_fp8.py)
 │
+├── Multi-GPU Communication (2/4/8 GPUs)
+│   ├── Standalone AllReduce             → FlyDSLAllreduce.custom_all_reduce() (kernels/comm/custom_all_reduce.py)
+│   └── Fused AllReduce + (Add +) RMSNorm → FlyDSLAllreduce.fused_all_reduce_rmsnorm() (kernels/comm/allreduce_rmsnorm_kernel.py)
+│
 └── Building blocks
     ├── Common kernel helpers → kernels/common/kernels_common.py
     └── Preshuffle layout     → kernels/common/mma/mfma_preshuffle_pipeline.py
@@ -549,7 +589,8 @@ What operation do you need?
 | `kernels/conv/conv3d_implicit_gfx950.py` | bf16 implicit-GEMM conv kernel (gfx950) |
 | `kernels/conv/conv3d_autotune.py` | Conv opt-in autotune adopter (bf16 tiles x WGM, fp8 WGM) |
 | `kernels/conv/conv3d_implicit_fp8.py` | FP8 implicit-GEMM convolution (gfx95x) |
-| `kernels/comm/custom_all_reduce.py` | Multi-GPU all-reduce |
+| `kernels/comm/custom_all_reduce.py` | Multi-GPU all-reduce host API and IPC / CUDAGraph manager |
+| `kernels/comm/allreduce_rmsnorm_kernel.py` | Multi-GPU fused AllReduce + Residual + RMSNorm (1-stage and 2-stage) |
 | `kernels/gemm/rdna_f16_gemm.py` | RDNA FP16 GEMM |
 | `kernels/gemm/rdna_fp8_preshuffle_gemm.py` | RDNA FP8 GEMM |
 | `kernels/gemm/gemm_common_gfx1250.py` | GFX1250 GEMM common |
@@ -580,6 +621,7 @@ What operation do you need?
 | `tests/kernels/test_conv3d_implicit.py` | bf16 conv1d/2d/3d |
 | `tests/kernels/test_conv3d_implicit_fp8.py` | FP8 conv |
 | `tests/kernels/test_allreduce.py` | Multi-GPU all-reduce |
+| `tests/kernels/test_allreduce_rmsnorm.py` | Multi-GPU fused AllReduce + Residual + RMSNorm |
 | `tests/kernels/test_rdna_gemm.py` | RDNA GEMM |
 | `tests/kernels/test_gemm_fp8fp4_gfx1250.py` | GFX1250 FP8/FP4 GEMM |
 | `tests/kernels/test_gemm_bf16_gfx1250.py` | GFX1250 BF16/FP16 GEMM |
