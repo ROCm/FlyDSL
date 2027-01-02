@@ -18,13 +18,12 @@ import flydsl.expr as fx
 from flydsl.expr import arith, const_expr, gpu, range_constexpr
 from flydsl.expr import math as fmath
 from flydsl.expr.typing import ReductionOp, full
-from flydsl.runtime.device import get_rocm_arch
-from kernels.common.kernels_common import dtype_to_elem_type, get_warp_size
+from flydsl.runtime.device import SMEM_CAPACITY_MAP, check_smem_capacity, get_rocm_arch, get_warp_size
+from kernels.common.kernels_common import dtype_to_elem_type
 from kernels.norm.rmsnorm_common import (
     EPS,
     load_vec,
     load_weight_vec,
-    resolve_rmsnorm_weight_dtype,
     store_vec,
     to_elem_scalar,
     to_elem_vec,
@@ -104,15 +103,48 @@ def parse_groupnorm_layout(layout: str, ndim: int | None = None) -> bool:
     return norm in _CHANNELS_LAST_LAYOUTS
 
 
-def choose_nhwc_block_threads(C: int, dtype_str: str, warp_size: int | None = None) -> tuple[bool, int]:
+def _resolve_groupnorm_weight_dtype(dtype_str: str, weight_dtype_str: str | None = None) -> str:
+    weight_dtype_str = dtype_str if weight_dtype_str is None else weight_dtype_str
+    supported = dtype_str in ("f16", "bf16", "f32") and (
+        weight_dtype_str == dtype_str or (dtype_str in ("f16", "bf16") and weight_dtype_str == "f32")
+    )
+    if not supported:
+        raise ValueError(
+            "GroupNorm supports matching activation/weight dtypes or "
+            f"FP16/BF16 activations with FP32 weights, got {dtype_str}/{weight_dtype_str}"
+        )
+    return weight_dtype_str
+
+
+def _align16(n_bytes: int) -> int:
+    return ((n_bytes + 15) // 16) * 16
+
+
+def _nhwc_shared_storage_bytes(block_threads: int, vec_width: int, c_vecs: int, num_groups: int) -> int:
+    lds_elems = block_threads * vec_width
+    pixels_per_step = block_threads // c_vecs
+    return 2 * _align16(lds_elems * 4) + _align16(pixels_per_step * 4) + 2 * _align16(num_groups * 4)
+
+
+def choose_nhwc_block_threads(
+    C: int,
+    dtype_str: str,
+    warp_size: int | None = None,
+    *,
+    num_groups: int | None = None,
+    smem_capacity: int | None = None,
+) -> tuple[bool, int]:
     """Return ``(use_vec_nhwc, block_threads)`` for channels-last GroupNorm."""
     dtype_str = _normalize_dtype_str(dtype_str)
     elem_bytes = 4 if dtype_str == "f32" else 2
     vec_width = 16 // elem_bytes
     if warp_size is None:
         warp_size = get_warp_size()
+    if smem_capacity is None:
+        smem_capacity = SMEM_CAPACITY_MAP.get(get_rocm_arch(), 65536)
     if C <= 0 or C % vec_width != 0:
         return False, DEFAULT_BLOCK_THREADS
+    g_eff = C if num_groups is None else int(num_groups)
     c_vecs = C // vec_width
     lcm_threads = math.lcm(c_vecs, warp_size)
     if lcm_threads > MAX_VEC_BLOCK_THREADS:
@@ -121,6 +153,13 @@ def choose_nhwc_block_threads(C: int, dtype_str: str, warp_size: int | None = No
     block_threads = lcm_threads * mult
     if block_threads > MAX_VEC_BLOCK_THREADS:
         block_threads = lcm_threads
+    while (
+        block_threads > lcm_threads
+        and _nhwc_shared_storage_bytes(block_threads, vec_width, c_vecs, g_eff) > smem_capacity
+    ):
+        block_threads -= lcm_threads
+    if _nhwc_shared_storage_bytes(block_threads, vec_width, c_vecs, g_eff) > smem_capacity:
+        return False, DEFAULT_BLOCK_THREADS
     return True, block_threads
 
 
@@ -134,13 +173,24 @@ def select_groupnorm_splits(
     channels_last: bool,
     num_cus: int = 256,
     warp_size: int | None = None,
+    smem_capacity: int | None = None,
 ) -> int:
     """Choose the spatial split factor ``s_splits`` (``1`` uses the single-launch kernel)."""
     if N <= 0 or HW <= 1:
         return 1
     dtype_str = _normalize_dtype_str(dtype_str)
     elem_bytes = 4 if dtype_str == "f32" else 2
-    use_vec_nhwc, _ = choose_nhwc_block_threads(C, dtype_str, warp_size=warp_size) if channels_last else (False, 256)
+    use_vec_nhwc, _ = (
+        choose_nhwc_block_threads(
+            C,
+            dtype_str,
+            warp_size=warp_size,
+            num_groups=num_groups,
+            smem_capacity=smem_capacity,
+        )
+        if channels_last
+        else (False, 256)
+    )
 
     batch_item_bytes = HW * C * elem_bytes
     min_splits_mubuf = max(1, (batch_item_bytes + _MAX_SPLIT_BYTES - 1) // _MAX_SPLIT_BYTES)
@@ -194,38 +244,37 @@ def build_groupnorm_module(
     *,
     layout: str = "NDHWC",
     act: str = "none",
-    eps: float = EPS,
     has_weight: bool = True,
     has_bias: bool = True,
     weight_dtype_str: str | None = None,
     store_stats: bool = False,
+    arch: str | None = None,
 ):
     """Build compiled single-launch and two-stage spatial-split GroupNorm launchers.
 
-    ``C`` and ``num_groups`` are compile-time constants; batch size ``n_in`` and
-    spatial volume ``hw_in`` (product of D/H/W extents) are runtime arguments so one
-    compiled module serves arbitrary batch sizes and spatial resolutions.
+    ``C`` and ``num_groups`` are compile-time constants; batch size ``n_in``,
+    spatial volume ``hw_in`` (product of D/H/W extents), and ``eps_val`` are runtime
+    arguments so one compiled module serves arbitrary batch sizes, resolutions, and epsilons.
     """
     if C <= 0:
         raise ValueError(f"C must be > 0, got {C}")
     if num_groups <= 0 or C % num_groups != 0:
         raise ValueError(f"C={C} must be divisible by positive num_groups={num_groups}")
-    if eps < 0.0:
-        raise ValueError(f"eps must be >= 0, got {eps}")
 
     channels_last = parse_groupnorm_layout(layout)
     dtype_str = _normalize_dtype_str(dtype_str)
     norm_w_dtype = None if weight_dtype_str is None else _normalize_dtype_str(weight_dtype_str)
-    weight_dtype_str = resolve_rmsnorm_weight_dtype(dtype_str, norm_w_dtype)
+    weight_dtype_str = _resolve_groupnorm_weight_dtype(dtype_str, norm_w_dtype)
     act = normalize_groupnorm_act(act)
     has_weight = bool(has_weight)
     has_bias = bool(has_bias)
     store_stats = bool(store_stats)
     use_silu = act == "silu"
 
-    arch = get_rocm_arch()
-    use_hw_cvt_bf16 = (arch == "gfx950") or str(arch).startswith("gfx95")
-    warp_size = get_warp_size()
+    arch = (arch or get_rocm_arch()).lower()
+    use_hw_cvt_bf16 = arch.startswith("gfx95")
+    warp_size = get_warp_size(arch)
+    smem_capacity = SMEM_CAPACITY_MAP.get(arch, 65536)
 
     G = int(num_groups)
     D = C // G
@@ -246,10 +295,18 @@ def build_groupnorm_module(
     w_vec_w = 4 if is_f32 else weight_vec_width(weight_dtype_str)
 
     use_vec_nhwc, block_threads = (
-        choose_nhwc_block_threads(C, dtype_str, warp_size=warp_size)
+        choose_nhwc_block_threads(
+            C,
+            dtype_str,
+            warp_size=warp_size,
+            num_groups=G,
+            smem_capacity=smem_capacity,
+        )
         if channels_last
         else (False, DEFAULT_BLOCK_THREADS)
     )
+    if use_vec_nhwc:
+        check_smem_capacity(_nhwc_shared_storage_bytes(block_threads, vec_width, C // vec_width, G), arch)
     flat_wg_attr = {"rocdl.flat_work_group_size": f"{block_threads},{block_threads}"}
 
     fm_fast = arith.FastMathFlags.fast
@@ -275,15 +332,7 @@ def build_groupnorm_module(
         )
         return fx.logical_divide(buf, fx.make_layout(1, 1))
 
-    def _apply_act_scalar(y):
-        if const_expr(use_silu):
-            c_one = fx.Float32(1.0)
-            denom = fmath.exp(y * fx.Float32(-1.0), fastmath=fm_silu) + c_one
-            with fx.fastmath(fm_silu):
-                return y / denom
-        return y
-
-    def _apply_act_vec(y):
+    def _apply_act(y):
         if const_expr(use_silu):
             c_one = fx.Float32(1.0)
             denom = fmath.exp(y * fx.Float32(-1.0), fastmath=fm_silu) + c_one
@@ -545,7 +594,7 @@ def build_groupnorm_module(
                     xs.append(load_vec(copy_atom, vec_width, elem_dtype, in_div, vi))
                 for u in range_constexpr(4):
                     xu = xs[u] if const_expr(is_f32) else xs[u].to(fx.Float32)
-                    yu = _apply_act_vec((xu - mean_vec) * scale_vec + beta_vec)
+                    yu = _apply_act((xu - mean_vec) * scale_vec + beta_vec)
                     store_vec(copy_atom, vec_width, elem_dtype, _f32_vec_to_elem(yu, elem_dtype), out_div, v_idxs[u])
 
             for step in range(unroll4_apply * fx.Int32(4), num_full_steps):
@@ -553,7 +602,7 @@ def build_groupnorm_module(
                 vec_idx = p * fx.Int32(c_vecs) + col_vec
                 x_e = load_vec(copy_atom, vec_width, elem_dtype, in_div, vec_idx)
                 x = x_e if const_expr(is_f32) else x_e.to(fx.Float32)
-                y = _apply_act_vec((x - mean_vec) * scale_vec + beta_vec)
+                y = _apply_act((x - mean_vec) * scale_vec + beta_vec)
                 store_vec(copy_atom, vec_width, elem_dtype, _f32_vec_to_elem(y, elem_dtype), out_div, vec_idx)
 
             tail_p = num_full_steps * fx.Int32(pixels_per_step) + p_row
@@ -561,7 +610,7 @@ def build_groupnorm_module(
                 tail_vec_idx = tail_p * fx.Int32(c_vecs) + col_vec
                 x_e = load_vec(copy_atom, vec_width, elem_dtype, in_div, tail_vec_idx)
                 x = x_e if const_expr(is_f32) else x_e.to(fx.Float32)
-                y = _apply_act_vec((x - mean_vec) * scale_vec + beta_vec)
+                y = _apply_act((x - mean_vec) * scale_vec + beta_vec)
                 store_vec(copy_atom, vec_width, elem_dtype, _f32_vec_to_elem(y, elem_dtype), out_div, tail_vec_idx)
 
         @flyc.kernel(known_block_size=[block_threads, 1, 1])
@@ -574,6 +623,7 @@ def build_groupnorm_module(
             Rstd: fx.Pointer,
             n_in: fx.Int32,
             hw_in: fx.Int64,
+            eps_val: fx.Float32,
         ):
             n_i32 = fx.block_idx.x
             tid = fx.thread_idx.x
@@ -598,7 +648,7 @@ def build_groupnorm_module(
                 g_mean, g_m2, _ = _nhwc_channel_lds_to_group(g, tile_pixels_f, s_mean_v, s_m2_v)
                 var = g_m2 * inv_group_elems
                 var = (var < fx.Float32(0.0)).select(fx.Float32(0.0), var)
-                g_rstd = fmath.rsqrt(var + fx.Float32(eps), fastmath=fm_fast)
+                g_rstd = fmath.rsqrt(var + eps_val, fastmath=fm_fast)
                 fx.memref_store(g_mean, s_gmean_v, g)
                 fx.memref_store(g_rstd, s_grstd_v, g)
                 if const_expr(store_stats):
@@ -652,6 +702,7 @@ def build_groupnorm_module(
             n_in: fx.Int32,
             hw_in: fx.Int64,
             s_splits: fx.Int32,
+            eps_val: fx.Float32,
         ):
             split_id = fx.block_idx.x
             n_i32 = fx.block_idx.y
@@ -728,7 +779,7 @@ def build_groupnorm_module(
                     final_m2 = acc_m2 - acc_s1 * m_shift
                     var = final_m2 * inv_cnt
                     var = (var < c_zero_f).select(c_zero_f, var)
-                    g_rstd = fmath.rsqrt(var + fx.Float32(eps), fastmath=fm_fast)
+                    g_rstd = fmath.rsqrt(var + eps_val, fastmath=fm_fast)
                     fx.memref_store(acc_mean, s_gmean_v, g)
                     fx.memref_store(g_rstd, s_grstd_v, g)
                     if const_expr(store_stats):
@@ -759,7 +810,7 @@ def build_groupnorm_module(
                     final_m2 = acc_m2 - acc_s1 * m_shift
                     var = final_m2 * inv_cnt
                     var = (var < c_zero_f).select(c_zero_f, var)
-                    g_rstd = fmath.rsqrt(var + fx.Float32(eps), fastmath=fm_fast)
+                    g_rstd = fmath.rsqrt(var + eps_val, fastmath=fm_fast)
                     fx.memref_store(acc_mean, s_gmean_v, g)
                     fx.memref_store(g_rstd, s_grstd_v, g)
                     if const_expr(store_stats):
@@ -802,7 +853,7 @@ def build_groupnorm_module(
                 plane_bytes_i64 = tile_pixels_i64 * fx.Int64(elem_bytes)
                 tile_vecs = tile_pixels // fx.Int32(vec_width)
                 tail_start = tile_vecs * fx.Int32(vec_width)
-                c_base_i64 = fx.Int64(n_i32 * fx.Int32(C) + g_i32 * fx.Int32(D))
+                c_base_i64 = fx.Int64(n_i32) * fx.Int64(C) + fx.Int64(g_i32 * fx.Int32(D))
 
                 for d in range(0, D):
                     plane_base_i64 = (c_base_i64 + fx.Int64(d)) * hw_i64 + s_start_i64
@@ -887,7 +938,7 @@ def build_groupnorm_module(
                 tile_vecs = tile_pixels // fx.Int32(vec_width)
                 tail_start = tile_vecs * fx.Int32(vec_width)
                 c_base = g_i32 * fx.Int32(D)
-                c_base_i64 = fx.Int64(n_i32 * fx.Int32(C) + c_base)
+                c_base_i64 = fx.Int64(n_i32) * fx.Int64(C) + fx.Int64(c_base)
 
                 for d in range(0, D):
                     c_idx = c_base + d
@@ -922,14 +973,14 @@ def build_groupnorm_module(
                     for vec_idx in range(tid, tile_vecs, block_threads):
                         x_e = load_vec(copy_atom, vec_width, elem_dtype, in_div, vec_idx)
                         x = x_e if const_expr(is_f32) else x_e.to(fx.Float32)
-                        y = _apply_act_vec((x - g_mean) * scale_d + bf)
+                        y = _apply_act((x - g_mean) * scale_d + bf)
                         store_vec(copy_atom, vec_width, elem_dtype, _f32_vec_to_elem(y, elem_dtype), out_div, vec_idx)
 
                     tail_idx = tail_start + tid
                     if tail_idx < tile_pixels:
                         x_s = in_plane[tail_idx]
                         xf = x_s if const_expr(is_f32) else x_s.to(fx.Float32)
-                        yf = _apply_act_scalar((xf - g_mean) * scale_d + bf)
+                        yf = _apply_act((xf - g_mean) * scale_d + bf)
                         _store_scalar(out_div1, False, elem_dtype, tail_idx, to_elem_scalar(dtype_str, elem_dtype, yf))
             else:
                 base_elem_i64 = (fx.Int64(n_i32) * hw_i64 + s_start_i64) * fx.Int64(C)
@@ -959,7 +1010,7 @@ def build_groupnorm_module(
                     off = p * fx.Int32(C) + c_idx
                     x_s = in_buf[off]
                     xf = x_s if const_expr(is_f32) else x_s.to(fx.Float32)
-                    yf = _apply_act_scalar(((xf - g_mean) * g_rstd) * gf + bf)
+                    yf = _apply_act(((xf - g_mean) * g_rstd) * gf + bf)
                     _store_scalar(out_div1, False, elem_dtype, off, to_elem_scalar(dtype_str, elem_dtype, yf))
 
         @flyc.kernel(known_block_size=[block_threads, 1, 1])
@@ -972,6 +1023,7 @@ def build_groupnorm_module(
             Rstd: fx.Pointer,
             n_in: fx.Int32,
             hw_in: fx.Int64,
+            eps_val: fx.Float32,
         ):
             ng_i32 = fx.block_idx.x
             tid = fx.thread_idx.x
@@ -984,7 +1036,7 @@ def build_groupnorm_module(
             var = total.m2 / safe_cnt
             var = (var < c_zero_f).select(c_zero_f, var)
             g_mean = total.mean
-            g_rstd = fmath.rsqrt(var + fx.Float32(eps), fastmath=fm_fast)
+            g_rstd = fmath.rsqrt(var + eps_val, fastmath=fm_fast)
 
             if const_expr(store_stats):
                 if tid == fx.Int32(0):
@@ -1034,6 +1086,7 @@ def build_groupnorm_module(
             n_in: fx.Int32,
             hw_in: fx.Int64,
             s_splits: fx.Int32,
+            eps_val: fx.Float32,
         ):
             split_id = fx.block_idx.x
             ng_i32 = fx.block_idx.y
@@ -1063,7 +1116,7 @@ def build_groupnorm_module(
             var = w_tot.m2 / safe_cnt
             var = (var < c_zero_f).select(c_zero_f, var)
             g_mean = w_tot.mean
-            g_rstd = fmath.rsqrt(var + fx.Float32(eps), fastmath=fm_fast)
+            g_rstd = fmath.rsqrt(var + eps_val, fastmath=fm_fast)
 
             if const_expr(store_stats):
                 if (split_id == fx.Int32(0)) & (tid == fx.Int32(0)):
@@ -1099,12 +1152,13 @@ def build_groupnorm_module(
         Rstd: fx.Pointer,
         n_in: fx.Int32,
         hw_in: fx.Int64,
+        eps_val: fx.Float32,
         stream: fx.Stream = fx.Stream(None),
     ):
         grid_x = n_in if const_expr(use_vec_nhwc) else (n_in * fx.Int32(G))
-        groupnorm_single_kernel(Input, Gamma, Beta, Output, Mean, Rstd, n_in, hw_in, value_attrs=flat_wg_attr).launch(
-            grid=(grid_x, 1, 1), block=(block_threads, 1, 1), stream=stream
-        )
+        groupnorm_single_kernel(
+            Input, Gamma, Beta, Output, Mean, Rstd, n_in, hw_in, eps_val, value_attrs=flat_wg_attr
+        ).launch(grid=(grid_x, 1, 1), block=(block_threads, 1, 1), stream=stream)
 
     @flyc.jit
     def launch_stats(
@@ -1132,16 +1186,18 @@ def build_groupnorm_module(
         n_in: fx.Int32,
         hw_in: fx.Int64,
         s_splits: fx.Int32,
+        eps_val: fx.Float32,
         stream: fx.Stream = fx.Stream(None),
     ):
         grid_y = n_in if const_expr(use_vec_nhwc) else (n_in * fx.Int32(G))
         groupnorm_apply_kernel(
-            Input, Partials, Gamma, Beta, Output, Mean, Rstd, n_in, hw_in, s_splits, value_attrs=flat_wg_attr
+            Input, Partials, Gamma, Beta, Output, Mean, Rstd, n_in, hw_in, s_splits, eps_val, value_attrs=flat_wg_attr
         ).launch(grid=(s_splits, grid_y, 1), block=(block_threads, 1, 1), stream=stream)
 
+    arch_tag = arch.replace("-", "_")
     layout_tag = "nhwc" if channels_last else "ncdhw"
     wb_tag = f"w{int(has_weight)}b{int(has_bias)}s{int(store_stats)}"
-    suffix = f"_C{C}_G{G}_{dtype_str}_w{weight_dtype_str}_{layout_tag}_{act}_t{block_threads}_{wb_tag}"
+    suffix = f"_C{C}_G{G}_{dtype_str}_w{weight_dtype_str}_{layout_tag}_{act}_t{block_threads}_{wb_tag}_{arch_tag}"
     launch_single.func.__name__ = f"launch_gn_single{suffix}"
     launch_stats.func.__name__ = f"launch_gn_stats{suffix}"
     launch_apply.func.__name__ = f"launch_gn_apply{suffix}"
@@ -1159,25 +1215,19 @@ def build_groupnorm_module(
 
 if torch is not None:
     from kernels.common.tensor_shim import _run_compiled
+    from kernels.norm.rmsnorm_common import torch_dtype_to_str
 
     _MODULE_CACHE: dict = {}
-    _CU_COUNT_CACHE: dict = {}
+    _DEVICE_PROPS_CACHE: dict = {}
 
-    def _torch_dtype_to_str(dt: "torch.dtype") -> str:
-        if dt == torch.float32:
-            return "f32"
-        if dt == torch.float16:
-            return "f16"
-        if dt == torch.bfloat16:
-            return "bf16"
-        raise ValueError(f"unsupported torch dtype {dt}; expected float32, float16, or bfloat16")
-
-    def _get_cu_count(device: "torch.device") -> int:
-        cnt = _CU_COUNT_CACHE.get(device)
-        if cnt is None:
-            cnt = int(torch.cuda.get_device_properties(device).multi_processor_count)
-            _CU_COUNT_CACHE[device] = cnt
-        return cnt
+    def _get_device_props(device: "torch.device") -> tuple[str, int]:
+        props = _DEVICE_PROPS_CACHE.get(device)
+        if props is None:
+            p = torch.cuda.get_device_properties(device)
+            arch = str(getattr(p, "gcnArchName", "") or "").split(":", 1)[0].lower() or get_rocm_arch()
+            props = (arch, int(p.multi_processor_count))
+            _DEVICE_PROPS_CACHE[device] = props
+        return props
 
     def _get_groupnorm_module(
         C: int,
@@ -1186,11 +1236,10 @@ if torch is not None:
         weight_dtype_str: str,
         channels_last: bool,
         act: str,
-        eps: float,
         has_weight: bool,
         has_bias: bool,
         store_stats: bool,
-        device: "torch.device",
+        arch: str,
     ) -> dict:
         key = (
             C,
@@ -1199,28 +1248,26 @@ if torch is not None:
             weight_dtype_str,
             channels_last,
             act,
-            float(eps),
             has_weight,
             has_bias,
             store_stats,
-            device,
+            arch,
         )
         mod = _MODULE_CACHE.get(key)
         if mod is None:
             layout_name = "channels_last" if channels_last else "channels_first"
-            with torch.cuda.device(device):
-                mod = build_groupnorm_module(
-                    C,
-                    num_groups,
-                    dtype_str,
-                    layout=layout_name,
-                    act=act,
-                    eps=eps,
-                    has_weight=has_weight,
-                    has_bias=has_bias,
-                    weight_dtype_str=weight_dtype_str,
-                    store_stats=store_stats,
-                )
+            mod = build_groupnorm_module(
+                C,
+                num_groups,
+                dtype_str,
+                layout=layout_name,
+                act=act,
+                has_weight=has_weight,
+                has_bias=has_bias,
+                weight_dtype_str=weight_dtype_str,
+                store_stats=store_stats,
+                arch=arch,
+            )
             _MODULE_CACHE[key] = mod
         return mod
 
@@ -1268,7 +1315,7 @@ if torch is not None:
         if N > 0 and HW <= 0:
             raise ValueError(f"spatial volume must be > 0 when N={N} > 0, got shape {tuple(x.shape)}")
 
-        dtype_str = _torch_dtype_to_str(x.dtype)
+        dtype_str = torch_dtype_to_str(x.dtype)
         device = x.device
         if stream is not None and getattr(stream, "device", device) != device:
             raise ValueError(f"stream device {stream.device} does not match input device {device}")
@@ -1281,18 +1328,18 @@ if torch is not None:
                 raise ValueError(f"weight must be on {device}, got {weight.device}")
             if weight.ndim != 1 or int(weight.numel()) != C:
                 raise ValueError(f"weight must be 1D of length {C}, got shape {tuple(weight.shape)}")
-            w_dtype_candidates.append(_torch_dtype_to_str(weight.dtype))
+            w_dtype_candidates.append(torch_dtype_to_str(weight.dtype))
         if has_bias:
             if not bias.is_cuda or bias.device != device:
                 raise ValueError(f"bias must be on {device}, got {bias.device}")
             if bias.ndim != 1 or int(bias.numel()) != C:
                 raise ValueError(f"bias must be 1D of length {C}, got shape {tuple(bias.shape)}")
-            w_dtype_candidates.append(_torch_dtype_to_str(bias.dtype))
+            w_dtype_candidates.append(torch_dtype_to_str(bias.dtype))
 
         if len(w_dtype_candidates) == 2 and w_dtype_candidates[0] != w_dtype_candidates[1]:
             raise ValueError(f"weight dtype ({weight.dtype}) and bias dtype ({bias.dtype}) must match")
         raw_w_dtype = w_dtype_candidates[0] if w_dtype_candidates else dtype_str
-        weight_dtype_str = resolve_rmsnorm_weight_dtype(dtype_str, raw_w_dtype)
+        weight_dtype_str = _resolve_groupnorm_weight_dtype(dtype_str, raw_w_dtype)
 
         if out is not None:
             if out.shape != x.shape or out.dtype != x.dtype or out.device != device:
@@ -1302,10 +1349,13 @@ if torch is not None:
                 )
 
         if N == 0:
-            if out is None:
-                out = torch.empty_like(x)
-            mean = torch.empty((0, num_groups), device=device, dtype=torch.float32) if store_stats else None
-            rstd = torch.empty((0, num_groups), device=device, dtype=torch.float32) if store_stats else None
+            with torch.cuda.device(device):
+                launch_stream = torch.cuda.current_stream(device) if stream is None else stream
+                with torch.cuda.stream(launch_stream):
+                    if out is None:
+                        out = torch.empty_like(x)
+                    mean = torch.empty((0, num_groups), device=device, dtype=torch.float32) if store_stats else None
+                    rstd = torch.empty((0, num_groups), device=device, dtype=torch.float32) if store_stats else None
             return out, mean, rstd
 
         # Detect PyTorch memory_format=channels_last[_3d] on NCHW/NCDHW tensors so they
@@ -1344,6 +1394,7 @@ if torch is not None:
                 mean = torch.empty((N, num_groups), device=device, dtype=torch.float32) if store_stats else None
                 rstd = torch.empty((N, num_groups), device=device, dtype=torch.float32) if store_stats else None
 
+                arch, num_cus = _get_device_props(device)
                 mod = _get_groupnorm_module(
                     C,
                     num_groups,
@@ -1351,14 +1402,12 @@ if torch is not None:
                     weight_dtype_str,
                     run_channels_last,
                     act_norm,
-                    eps,
                     has_weight,
                     has_bias,
                     store_stats,
-                    device,
+                    arch,
                 )
 
-                num_cus = _get_cu_count(device)
                 s_splits = select_groupnorm_splits(
                     N,
                     HW,
@@ -1367,6 +1416,8 @@ if torch is not None:
                     dtype_str,
                     channels_last=run_channels_last,
                     num_cus=num_cus,
+                    warp_size=get_warp_size(arch),
+                    smem_capacity=SMEM_CAPACITY_MAP.get(arch, 65536),
                 )
 
                 elem_dtype = dtype_to_elem_type(dtype_str)
@@ -1378,6 +1429,7 @@ if torch is not None:
                 b_ptr = flyc.from_c_void_p(weight_elem_dtype, b_work.data_ptr() if has_bias else x_work.data_ptr())
                 mean_ptr = flyc.from_c_void_p(fx.Float32, mean.data_ptr() if store_stats else x_work.data_ptr())
                 rstd_ptr = flyc.from_c_void_p(fx.Float32, rstd.data_ptr() if store_stats else x_work.data_ptr())
+                eps_f = float(eps)
 
                 if s_splits == 1:
                     _run_compiled(
@@ -1390,6 +1442,7 @@ if torch is not None:
                         rstd_ptr,
                         N,
                         HW,
+                        eps_f,
                         launch_stream,
                     )
                 else:
@@ -1416,6 +1469,7 @@ if torch is not None:
                         N,
                         HW,
                         s_splits,
+                        eps_f,
                         launch_stream,
                     )
 
@@ -1451,12 +1505,7 @@ if torch is not None:
 
 __all__ = [
     "KERNEL_NAME",
-    "WelfordState",
     "build_groupnorm_module",
-    "choose_nhwc_block_threads",
     "groupnorm",
     "groupnorm_fwd",
-    "normalize_groupnorm_act",
-    "parse_groupnorm_layout",
-    "select_groupnorm_splits",
 ]

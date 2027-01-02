@@ -3,15 +3,349 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""GPU device correctness tests for GroupNorm (+ optional fused SiLU)."""
+"""Unit, multi-arch ISA-lowering, and GPU device correctness tests for GroupNorm (+ fused SiLU)."""
 
 import pytest
 import torch
 import torch.nn.functional as F
 
-from kernels.norm.groupnorm_kernel import groupnorm, groupnorm_fwd
+import flydsl.compiler as flyc
+import flydsl.expr as fx
+import kernels.norm.groupnorm_kernel as gn_mod
+from flydsl.runtime.device import SMEM_CAPACITY_MAP
+from kernels.common.kernels_common import dtype_to_elem_type
+from kernels.norm.groupnorm_kernel import (
+    _MAX_SPLIT_BYTES,
+    _nhwc_shared_storage_bytes,
+    build_groupnorm_module,
+    choose_nhwc_block_threads,
+    groupnorm,
+    groupnorm_fwd,
+    normalize_groupnorm_act,
+    parse_groupnorm_layout,
+    select_groupnorm_splits,
+)
 
-pytestmark = [pytest.mark.l2_device, pytest.mark.rocm_lower]
+pytestmark = [pytest.mark.rocm_lower]
+
+
+# ---------------------------------------------------------------------------
+# 1. CPU-only validation, LDS capacity bounds, cache-key, and multi-arch ISA
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.l1b_target_dialect
+def test_layout_and_activation_parsing():
+    assert parse_groupnorm_layout("NDHWC", ndim=5) is True
+    assert parse_groupnorm_layout("nhwc", ndim=4) is True
+    assert parse_groupnorm_layout("NWC", ndim=3) is True
+    assert parse_groupnorm_layout("channels_last", ndim=2) is True
+    assert parse_groupnorm_layout("NCDHW", ndim=5) is False
+    assert parse_groupnorm_layout("NCHW", ndim=4) is False
+    assert parse_groupnorm_layout("NCW", ndim=3) is False
+    assert parse_groupnorm_layout("channels_first", ndim=2) is False
+
+    assert normalize_groupnorm_act(None) == "none"
+    assert normalize_groupnorm_act("none") == "none"
+    assert normalize_groupnorm_act("SiLU") == "silu"
+    assert normalize_groupnorm_act("swish") == "silu"
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize(
+    "fn,args,kwargs,match",
+    [
+        (parse_groupnorm_layout, ("NCHW",), {"ndim": 5}, "requires a 4D tensor"),
+        (parse_groupnorm_layout, ("NDHWC",), {"ndim": 4}, "requires a 5D tensor"),
+        (parse_groupnorm_layout, ("channels_first",), {"ndim": 1}, "at least 2 dimensions"),
+        (parse_groupnorm_layout, ("HWCN",), {}, "unsupported layout"),
+        (normalize_groupnorm_act, ("gelu",), {}, "unsupported GroupNorm activation"),
+        (build_groupnorm_module, (0, 1, "bf16"), {"arch": "gfx950"}, "C must be > 0"),
+        (build_groupnorm_module, (96, 0, "bf16"), {"arch": "gfx950"}, "divisible by positive num_groups"),
+        (build_groupnorm_module, (100, 32, "bf16"), {"arch": "gfx950"}, "divisible by positive num_groups"),
+        (build_groupnorm_module, (96, 32, "fp8"), {"arch": "gfx950"}, "unsupported dtype_str"),
+        (build_groupnorm_module, (96, 32, "f32"), {"weight_dtype_str": "bf16", "arch": "gfx950"}, "GroupNorm supports"),
+    ],
+)
+def test_validation_errors(fn, args, kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        fn(*args, **kwargs)
+
+
+@pytest.mark.l1b_target_dialect
+def test_host_entry_rejects_non_cuda_tensors():
+    x_cpu = torch.zeros((1, 32, 8, 8), dtype=torch.bfloat16)
+    w_cpu = torch.ones((32,), dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        groupnorm(x_cpu, 8, w_cpu)
+
+    x_meta = torch.empty((1, 8, 8, 32), dtype=torch.bfloat16, device="meta")
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        groupnorm_fwd(x_meta, 8, w_cpu, layout="NHWC")
+
+
+@pytest.mark.l1b_target_dialect
+def test_nhwc_lds_bounds_and_split_invariants():
+    # Vectorized aligned C stays on Path A when LDS fits target architecture capacity,
+    # and unaligned C falls back cleanly to Path B.
+    for c in (96, 128, 256, 512, 1024):
+        use_vec, bt = choose_nhwc_block_threads(c, "bf16", warp_size=64, num_groups=32, smem_capacity=65536)
+        assert use_vec is True and bt % 64 == 0
+        assert _nhwc_shared_storage_bytes(bt, 8, c // 8, 32) <= 65536
+    assert choose_nhwc_block_threads(30, "bf16", warp_size=64, num_groups=6, smem_capacity=65536)[0] is False
+
+    # Boundary C = G = 4096 InstanceNorm: NHWCSharedStorage needs 65,552 B (> 64 KiB).
+    # Must fall back to Path B on 64 KiB targets (gfx942, gfx1100) while staying vectorized on gfx950 (160 KiB).
+    assert choose_nhwc_block_threads(
+        4096, "bf16", warp_size=64, num_groups=4096, smem_capacity=SMEM_CAPACITY_MAP["gfx942"]
+    ) == (False, 256)
+    assert choose_nhwc_block_threads(
+        4096, "bf16", warp_size=32, num_groups=4096, smem_capacity=SMEM_CAPACITY_MAP["gfx1100"]
+    ) == (False, 256)
+    assert choose_nhwc_block_threads(
+        4096, "bf16", warp_size=64, num_groups=4096, smem_capacity=SMEM_CAPACITY_MAP["gfx950"]
+    ) == (True, 512)
+
+    # Split selection structural invariants: small working set uses 1 launch; >2 GiB enforces <= 256 MiB/split.
+    assert (
+        select_groupnorm_splits(
+            1, 64, 128, 32, "bf16", channels_last=True, num_cus=256, warp_size=64, smem_capacity=163840
+        )
+        == 1
+    )
+    s_3d = select_groupnorm_splits(
+        1, 6 * 354 * 642, 96, 32, "bf16", channels_last=True, num_cus=256, warp_size=64, smem_capacity=163840
+    )
+    assert s_3d > 1
+    big_hw = 16 * 512 * 512  # 4 GiB item
+    s_big = select_groupnorm_splits(
+        1, big_hw, 512, 32, "bf16", channels_last=True, num_cus=16, warp_size=64, smem_capacity=65536
+    )
+    assert (big_hw * 512 * 2 + s_big - 1) // s_big <= _MAX_SPLIT_BYTES
+
+
+@pytest.mark.l1b_target_dialect
+def test_module_cache_keys_on_arch_and_reuses_across_eps():
+    m1 = build_groupnorm_module(96, 32, "bf16", layout="NDHWC", act="none", arch="gfx950")
+    m2 = build_groupnorm_module(96, 32, "bf16", layout="NDHWC", act="silu", arch="gfx950")
+    m3 = build_groupnorm_module(96, 32, "bf16", layout="NCDHW", act="silu", arch="gfx950")
+    m4 = build_groupnorm_module(
+        96, 32, "bf16", layout="NDHWC", act="silu", weight_dtype_str="f32", store_stats=True, arch="gfx950"
+    )
+    m5 = build_groupnorm_module(
+        96, 32, "bf16", layout="NDHWC", act="silu", has_weight=False, has_bias=False, arch="gfx950"
+    )
+    m6 = build_groupnorm_module(96, 32, "bf16", layout="NDHWC", act="silu", arch="gfx942")
+    names = {m["launch_single"].func.__name__ for m in (m1, m2, m3, m4, m5, m6)}
+    assert len(names) == 6
+
+    # _get_groupnorm_module shares one cached builder across all devices of the same arch and across runtime eps values.
+    cached_a = gn_mod._get_groupnorm_module(96, 32, "bf16", "bf16", True, "silu", True, True, False, "gfx950")
+    cached_b = gn_mod._get_groupnorm_module(96, 32, "bf16", "bf16", True, "silu", True, True, False, "gfx950")
+    assert cached_a is cached_b
+
+
+def _compile_isa(
+    monkeypatch,
+    tmp_path,
+    *,
+    arch: str,
+    which: str,
+    C: int,
+    num_groups: int,
+    dtype_str: str = "bf16",
+    layout: str = "NDHWC",
+    act: str = "silu",
+    weight_dtype_str: str | None = None,
+    has_weight: bool = True,
+    has_bias: bool = True,
+    store_stats: bool = False,
+):
+    tag = f"{arch}_{which}_{C}_{num_groups}_{dtype_str}_{weight_dtype_str}_{layout}_{act}_{int(has_weight)}{int(has_bias)}{int(store_stats)}"
+    sub = tmp_path / tag
+    sub.mkdir()
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+    monkeypatch.setenv("FLYDSL_DEBUG_DUMP_ASM", "1")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(sub))
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+    mod = build_groupnorm_module(
+        C,
+        num_groups,
+        dtype_str,
+        layout=layout,
+        act=act,
+        weight_dtype_str=weight_dtype_str,
+        has_weight=has_weight,
+        has_bias=has_bias,
+        store_stats=store_stats,
+        arch=arch,
+    )
+    elem_dtype = dtype_to_elem_type(dtype_str)
+    w_dtype = dtype_to_elem_type(weight_dtype_str or dtype_str)
+
+    p_elem = flyc.from_c_void_p(elem_dtype, 0)
+    p_w = flyc.from_c_void_p(w_dtype, 0)
+    p_f32 = flyc.from_c_void_p(fx.Float32, 0)
+
+    if which == "launch_single":
+        flyc.compile(
+            mod["launch_single"],
+            p_elem,
+            p_w,
+            p_w,
+            p_elem,
+            p_f32,
+            p_f32,
+            2,
+            1024,
+            1e-5,
+            fx.Stream(None),
+            compile_only=True,
+        )
+    elif which == "launch_stats":
+        flyc.compile(mod["launch_stats"], p_elem, p_f32, 2, 4096, 8, fx.Stream(None), compile_only=True)
+    elif which == "launch_apply":
+        flyc.compile(
+            mod["launch_apply"],
+            p_elem,
+            p_f32,
+            p_w,
+            p_w,
+            p_elem,
+            p_f32,
+            p_f32,
+            2,
+            4096,
+            8,
+            1e-5,
+            fx.Stream(None),
+            compile_only=True,
+        )
+    else:
+        raise AssertionError(f"unknown launcher {which}")
+
+    (isa_path,) = sub.rglob("*_final_isa.s")
+    return isa_path.read_text()
+
+
+def _extract_group_segment_fixed_size(isa_text: str) -> int:
+    for line in isa_text.splitlines():
+        s = line.strip()
+        if s.startswith(".amdhsa_group_segment_fixed_size"):
+            return int(s.split()[1])
+    raise AssertionError("missing .amdhsa_group_segment_fixed_size in ISA")
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize("which", ["launch_single", "launch_stats", "launch_apply"])
+@pytest.mark.parametrize("layout", ["NDHWC", "NCDHW"])
+def test_gfx950_isa_lowering_and_zero_spill(monkeypatch, tmp_path, which, layout):
+    isa_text = _compile_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx950",
+        which=which,
+        C=96,
+        num_groups=32,
+        dtype_str="bf16",
+        layout=layout,
+        act="silu",
+        store_stats=True,
+    )
+    lines = [line.split(";")[0].split("//")[0].strip() for line in isa_text.splitlines()]
+    assert any(line.startswith("buffer_load_dwordx4") for line in lines)
+    if which in ("launch_single", "launch_apply"):
+        assert any(line.startswith("v_cvt_pk_bf16_f32") for line in lines)
+        assert any(line.startswith("v_rsq_f32") for line in lines)
+        assert any(line.startswith("v_exp_f32") for line in lines)
+        assert any(line.startswith("buffer_store_dwordx4") for line in lines)
+    assert "amdhsa_private_segment_fixed_size 0" in isa_text
+
+
+@pytest.mark.l1b_target_dialect
+def test_multi_arch_lds_fit_and_zero_spill(monkeypatch, tmp_path):
+    # 1. gfx950 with fp32 affine weights on bf16 activations (MiniMax-H3 C=128, G=32).
+    isa_f32w = _compile_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx950",
+        which="launch_single",
+        C=128,
+        num_groups=32,
+        dtype_str="bf16",
+        weight_dtype_str="f32",
+        layout="NDHWC",
+        act="none",
+    )
+    assert "amdhsa_private_segment_fixed_size 0" in isa_f32w
+
+    # 2. gfx950 generic non-vec8 channels-last fallback (C=30, G=6, no affine).
+    isa_gen = _compile_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx950",
+        which="launch_single",
+        C=30,
+        num_groups=6,
+        dtype_str="f16",
+        layout="NHWC",
+        act="silu",
+        has_weight=False,
+        has_bias=False,
+    )
+    assert "amdhsa_private_segment_fixed_size 0" in isa_gen
+
+    # 3. gfx942 (CDNA3) software RNE bf16 pack + C=G=4096 64 KiB LDS bound check.
+    isa_942 = _compile_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx942",
+        which="launch_apply",
+        C=128,
+        num_groups=32,
+        dtype_str="bf16",
+        layout="NDHWC",
+        act="silu",
+    )
+    lines_942 = [line.split(";")[0].split("//")[0].strip() for line in isa_942.splitlines()]
+    assert not any(line.startswith("v_cvt_pk_bf16_f32") for line in lines_942)
+    assert "amdhsa_private_segment_fixed_size 0" in isa_942
+
+    isa_942_4k = _compile_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx942",
+        which="launch_single",
+        C=4096,
+        num_groups=4096,
+        dtype_str="bf16",
+        layout="NHWC",
+        act="silu",
+    )
+    assert _extract_group_segment_fixed_size(isa_942_4k) <= SMEM_CAPACITY_MAP["gfx942"]
+    assert "amdhsa_private_segment_fixed_size 0" in isa_942_4k
+
+    # 4. gfx1100 (RDNA3 wave32) compilation for NDHWC (C=96, G=32), NCDHW (C=64, G=8), and NHWC C=G=4096 (<= 64 KiB LDS).
+    for rdna_layout, rdna_c, rdna_g in [("NDHWC", 96, 32), ("NCDHW", 64, 8), ("NHWC", 4096, 4096)]:
+        isa_rdna = _compile_isa(
+            monkeypatch,
+            tmp_path,
+            arch="gfx1100",
+            which="launch_single",
+            C=rdna_c,
+            num_groups=rdna_g,
+            dtype_str="f16",
+            layout=rdna_layout,
+            act="silu",
+        )
+        assert _extract_group_segment_fixed_size(isa_rdna) <= SMEM_CAPACITY_MAP["gfx1100"]
+        assert "amdhsa_private_segment_fixed_size 0" in isa_rdna
+
+
+# ---------------------------------------------------------------------------
+# 2. GPU device correctness tests
+# ---------------------------------------------------------------------------
 
 
 def _tolerances(dt: torch.dtype):
@@ -55,6 +389,7 @@ def _ref_groupnorm(
     return y.to(out_dtype), mean, rstd
 
 
+@pytest.mark.l2_device
 @pytest.mark.parametrize(
     "cf_shape,num_groups,layout_pair",
     [
@@ -116,6 +451,7 @@ def test_groupnorm_layouts_and_shapes_bf16(cf_shape, num_groups, layout_pair, ac
     torch.testing.assert_close(rstd_cl, ref_rstd, rtol=5e-3, atol=5e-3)
 
 
+@pytest.mark.l2_device
 @pytest.mark.parametrize(
     "act_dtype,affine_dtype",
     [
@@ -146,6 +482,7 @@ def test_groupnorm_dtypes_and_optional_affine(act_dtype, affine_dtype, has_w, ha
     torch.testing.assert_close(got, ref, rtol=rtol, atol=atol)
 
 
+@pytest.mark.l2_device
 def test_welford_large_dc_offset_and_extreme_silu():
     """Verify Chan/Welford avoids E[X^2]-E[X]^2 cancellation and SiLU avoids exp(-y) NaN."""
     if not torch.cuda.is_available():
@@ -190,6 +527,7 @@ def test_welford_large_dc_offset_and_extreme_silu():
     torch.testing.assert_close(y_extreme, ref_ext, rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.l2_device
 def test_pytorch_channels_last_memory_format_inplace_and_side_stream():
     if not torch.cuda.is_available():
         pytest.skip("CUDA/ROCm device required")
@@ -233,6 +571,17 @@ def test_pytorch_channels_last_memory_format_inplace_and_side_stream():
         assert ret_ip.data_ptr() == x_ip.data_ptr()
         torch.testing.assert_close(x_ip, ref_ip, rtol=2e-2, atol=2e-2)
 
+    # Runtime eps changes without recompilation (`_MODULE_CACHE` size invariant).
+    x_zero = torch.zeros((1, 8, 8, C), device=device, dtype=torch.float32)
+    w_one = torch.ones((C,), device=device, dtype=torch.float32)
+    b_zero = torch.zeros((C,), device=device, dtype=torch.float32)
+    _, _, r1 = groupnorm_fwd(x_zero, G, w_one, b_zero, eps=1e-2, layout="NHWC", store_stats=True)
+    cache_size_before = len(gn_mod._MODULE_CACHE)
+    _, _, r2 = groupnorm_fwd(x_zero, G, w_one, b_zero, eps=1e-6, layout="NHWC", store_stats=True)
+    assert len(gn_mod._MODULE_CACHE) == cache_size_before
+    torch.testing.assert_close(r1, torch.full_like(r1, 10.0), rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(r2, torch.full_like(r2, 1000.0), rtol=1e-3, atol=1e-3)
+
     # Empty batch N == 0 returns empty output and (0, G) stats without launching.
     x_empty = torch.empty((0, 8, 8, C), device=device, dtype=torch.bfloat16)
     y_empty, m_empty, r_empty = groupnorm_fwd(x_empty, G, w, b, layout="NHWC", act="silu", store_stats=True)
@@ -240,6 +589,8 @@ def test_pytorch_channels_last_memory_format_inplace_and_side_stream():
     assert m_empty.shape == (0, G) and r_empty.shape == (0, G)
 
 
+@pytest.mark.l2_device
+@pytest.mark.large_shape
 def test_large_over_2gib_ndhwc_tensor():
     """Verify 64-bit tile base pointer arithmetic on >2 GiB tensors (> 32-bit signed int32 bytes)."""
     if not torch.cuda.is_available():
