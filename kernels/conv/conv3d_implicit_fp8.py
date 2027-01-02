@@ -27,6 +27,7 @@ from flydsl._mlir.dialects import llvm
 from flydsl.expr import const_expr, range_constexpr
 from flydsl.expr.rocdl.universal import make_buffer_ptr
 from flydsl.expr.typing import Vector as Vec
+from flydsl.runtime.device import get_rocm_arch
 from kernels.common.tensor_shim import _run_compiled
 from kernels.gemm.fp8_gemm_8wave import TiledMmaDriver
 from kernels.gemm.fp8_gemm_utils import (
@@ -96,6 +97,26 @@ _WEIGHT_FP8_CACHE = {}
 C_ALIGN = 16
 
 
+def _check_supported_arch(x: torch.Tensor) -> None:
+    """Refuse non-CDNA4 devices at entry when ``x`` is a CUDA tensor."""
+    if not x.is_cuda:
+        return
+    env_arch = os.environ.get("FLYDSL_GPU_ARCH")
+    if env_arch:
+        arch = env_arch.split(":", 1)[0].lower()
+    else:
+        arch = (
+            str(getattr(torch.cuda.get_device_properties(x.device), "gcnArchName", "") or "").split(":", 1)[0].lower()
+        )
+        if not arch:
+            arch = get_rocm_arch().split(":", 1)[0].lower()
+    if not arch.startswith("gfx95"):
+        raise RuntimeError(
+            f"conv3d_implicit_fp8 requires CDNA4 (gfx95x) FP8 16x16x128 MFMA, got {arch!r}. "
+            "Use torch.nn.functional.conv{1,2,3}d on this device."
+        )
+
+
 def _pad_channels(c):
     return (c + C_ALIGN - 1) // C_ALIGN * C_ALIGN
 
@@ -107,17 +128,57 @@ def _pad_c_dim(t, c, cp, *, channels_last=False):
     return torch.nn.functional.pad(t, pad)
 
 
-def _prep_weight_fp8(weight: torch.Tensor) -> torch.Tensor:
-    """Reorder + cache the FP8 weight (KCTRS -> KTRSC) by source identity."""
-    assert weight.dtype == torch.float8_e4m3fn, f"expected FP8 E4M3FN weight, got {weight.dtype}"
-    key = id(weight)
+def _evict_weight_fp8(key, _ref):
     ent = _WEIGHT_FP8_CACHE.get(key)
-    if ent is not None and ent[0]() is weight:
-        return ent[1]
-    c = weight.shape[1]
-    wsrc = _pad_c_dim(weight, c, _pad_channels(c))
-    out = wsrc.permute(0, 2, 3, 4, 1).contiguous().view(torch.int8).view(-1)
-    _WEIGHT_FP8_CACHE[key] = (weakref.ref(weight), out)
+    if ent is not None and ent[0]() is None:
+        del _WEIGHT_FP8_CACHE[key]
+
+
+def clear_weight_cache():
+    """Drop every packed FP8 weight; call after writing a weight through ``.data``."""
+    _WEIGHT_FP8_CACHE.clear()
+
+
+def _prep_weight_fp8(weight: torch.Tensor, stream=None) -> torch.Tensor:
+    """Reorder + crs_pad-align + cache the FP8 weight (KCTRS -> K x crs_pad) by source identity."""
+    if weight.dtype != torch.float8_e4m3fn:
+        raise ValueError(f"expected FP8 E4M3FN weight, got {weight.dtype}")
+    anchor = weight._base if weight._base is not None else weight
+    key = (weight.data_ptr(), tuple(weight.shape))
+    stamp = (weight._version, tuple(weight.shape), weight.stride(), weight.dtype)
+    ent = _WEIGHT_FP8_CACHE.get(key)
+    if ent is not None and ent[0]() is anchor and ent[2] == stamp:
+        out, ready_event = ent[1], ent[3]
+        if ready_event is not None and isinstance(stream, torch.cuda.Stream):
+            stream.wait_event(ready_event)
+            out.record_stream(stream)
+        return out
+
+    k, c, kt, kh, kw = weight.shape
+    cp = _pad_channels(c)
+    wsrc = _pad_c_dim(weight, c, cp)
+    w_ktrsc = wsrc.permute(0, 2, 3, 4, 1).contiguous().view(torch.int8)
+    crs = cp * kt * kh * kw
+    crs_pad = max(2 * 128, ((crs + 128 - 1) // 128) * 128)
+    if crs_pad != crs:
+        w_padded = torch.zeros((k, crs_pad), device=weight.device, dtype=torch.int8)
+        w_padded[:, :crs] = w_ktrsc.view(k, crs)
+        out = w_padded.view(-1)
+    else:
+        out = w_ktrsc.view(-1)
+
+    ready_event = None
+    if weight.is_cuda and isinstance(stream, torch.cuda.Stream):
+        ready_event = torch.cuda.Event()
+        ready_event.record(stream)
+        out.record_stream(stream)
+
+    _WEIGHT_FP8_CACHE[key] = (
+        weakref.ref(anchor, functools.partial(_evict_weight_fp8, key)),
+        out,
+        stamp,
+        ready_event,
+    )
     return out
 
 
@@ -824,14 +885,19 @@ def _conv3d_impl_fp8(
     if has_bias and (bias.dim() != 1 or bias.numel() != k):
         raise ValueError(f"bias must be a 1-D tensor with {k} elements, got shape {tuple(bias.shape)}")
 
-    out_shape = (n, do, ho, wo, k) if out_ndhwc else (n, k, do, ho, wo)
-    if n == 0:
-        return torch.empty(out_shape, device=x.device, dtype=torch.bfloat16)
+    if stream is not None and x.is_cuda and getattr(stream, "device", x.device) != x.device:
+        raise ValueError(f"stream device {stream.device} does not match x device {x.device}")
 
     launch_stream = (torch.cuda.current_stream(x.device) if x.is_cuda else None) if stream is None else stream
     stream_ctx = (
         torch.cuda.stream(launch_stream) if isinstance(launch_stream, torch.cuda.Stream) else contextlib.nullcontext()
     )
+
+    out_shape = (n, do, ho, wo, k) if out_ndhwc else (n, k, do, ho, wo)
+    if n == 0:
+        with stream_ctx:
+            return torch.empty(out_shape, device=x.device, dtype=torch.bfloat16)
+
     with stream_ctx:
         # Zero-pad C to the gather's vector width; padded channels see zero weights.
         cp = _pad_channels(c)
@@ -843,16 +909,7 @@ def _conv3d_impl_fp8(
             if in_ndhwc
             else _transpose_activation_fp8(x, stream=launch_stream)
         )
-        w_arg = _prep_weight_fp8(weight)
-
-        # The k-loop runs over crs_pad, so zero-pad the weight's crs dimension to match.
-        crs = c * kt * kh * kw
-        crs_pad = max(2 * 128, ((crs + 128 - 1) // 128) * 128)
-        if crs_pad != crs:
-            w_mat = w_arg.view(k, crs)
-            w_padded = torch.zeros((k, crs_pad), device=w_mat.device, dtype=w_mat.dtype)
-            w_padded[:, :crs] = w_mat
-            w_arg = w_padded.view(-1)
+        w_arg = _prep_weight_fp8(weight, stream=launch_stream)
 
         bias_arg = (
             bias.to(device=x.device, dtype=torch.float32).contiguous().view(-1)
@@ -865,7 +922,8 @@ def _conv3d_impl_fp8(
     bias_t = flyc.from_torch_tensor(bias_arg)
 
     def _run(the_wgm):
-        y = torch.empty(out_shape, device=x.device, dtype=torch.bfloat16)
+        with stream_ctx:
+            y = torch.empty(out_shape, device=x.device, dtype=torch.bfloat16)
         exe = compile_conv3d_implicit_fp8(
             n, c, d, h, width, k, kt, kh, kw, st, sh, sw, pt, ph, pw, has_bias, the_wgm, out_ndhwc
         )
@@ -972,6 +1030,7 @@ def conv3d_implicit_fp8(x, weight, bias=None, stride=1, padding=0, **kwargs):
     x/weight are FP8 E4M3FN; input channels are zero-padded to a multiple of 16.
     Returns bf16.
     """
+    _check_supported_arch(x)
     spatial_rank = weight.dim() - 2
     if spatial_rank not in (1, 2, 3):
         raise ValueError(f"conv3d_implicit_fp8 supports 1D/2D/3D; got filter rank {weight.dim()}")
@@ -985,4 +1044,4 @@ def conv3d_implicit_fp8(x, weight, bias=None, stride=1, padding=0, **kwargs):
     return y.squeeze(0) if unbatched else y
 
 
-__all__ = ["conv3d_implicit_fp8", "compile_conv3d_implicit_fp8"]
+__all__ = ["clear_weight_cache", "compile_conv3d_implicit_fp8", "conv3d_implicit_fp8"]
