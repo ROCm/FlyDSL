@@ -184,7 +184,7 @@ class G2SLoaderAsm:
             _asm_void([m0, voff, self.rsrc, soff], asm, "s,v,s,s")
         else:
             asm = f"s_add_u32 m0, {stride}, m0\nbuffer_load_dwordx4 $0, $1, $2 offen lds"
-            _asm_void([voff, self.rsrc, soff], asm, "v,s,s")
+            _asm_void([voff, self.rsrc, soff], asm, "v,s,s", "~{scc}")
 
     def load(self, lds_dst, k_offset):
         for step in range_constexpr(self.n_load_steps):
