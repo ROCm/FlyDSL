@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
+import sys
 from dataclasses import FrozenInstanceError, dataclass
 from enum import Enum
 from itertools import chain
@@ -142,8 +144,18 @@ def _validate_field_name(name: str, context: str):
         raise ValueError(f"{context}: field name '{name}' is reserved")
 
 
-def _normalize_decorator_fields(klass: type) -> tuple[FieldDef, ...]:
+def _normalize_decorator_fields(klass: type, frame) -> tuple[FieldDef, ...]:
     annotations = getattr(klass, "__annotations__", {})
+    if any(isinstance(annotation, str) for annotation in annotations.values()):
+        # PEP 563: use the caller's locals only if its code contains the class body; a wrapper can reuse a name.
+        globalns = None
+        if frame.f_globals.get("__name__") == klass.__module__:
+            globalns = frame.f_globals
+            code = frame.f_code
+            contains_class = any(klass.__qualname__ in getattr(const, "co_consts", ()) for const in code.co_consts)
+            if code.co_flags & inspect.CO_OPTIMIZED and contains_class:
+                globalns = {**globalns, **frame.f_locals}
+        annotations = inspect.get_annotations(klass, globals=globalns, eval_str=True)
     context = klass.__name__
     for name in annotations:
         _validate_field_name(name, context)
@@ -622,7 +634,9 @@ class CompositeMeta(type):
         policy = cls._policy
 
         def wrap(wrapped):
-            fields = _normalize_decorator_fields(wrapped)
+            # The direct form @fx.struct calls wrap through __call__.
+            depth = 1 if klass is None else 2
+            fields = _normalize_decorator_fields(wrapped, sys._getframe(depth))
             members = _normalize_members(wrapped)
             return _make_composite_class(
                 name=wrapped.__name__,
