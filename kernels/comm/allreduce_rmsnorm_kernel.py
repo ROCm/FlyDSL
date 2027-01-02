@@ -21,6 +21,7 @@ import flydsl.expr as fx
 from flydsl.expr import arith, const_expr, gpu, range_constexpr, rocdl
 from flydsl.expr import math as fmath
 from flydsl.expr.typing import Float32, Int32, Int64, ReductionOp, Stream, T
+from flydsl.runtime.device import check_smem_capacity, get_rocm_arch
 from kernels.comm.custom_all_reduce import _KMAXBLOCKS as _MAX_BLOCKS
 from kernels.comm.custom_all_reduce_kernel import (
     _extract_i64,
@@ -34,6 +35,7 @@ from kernels.norm.rmsnorm_common import (
     load_weight_vec,
     resolve_rmsnorm_weight_dtype,
     store_vec,
+    to_elem_vec,
     weight_vec_width,
 )
 
@@ -89,6 +91,7 @@ def make_allreduce_rmsnorm_kernels(
     store_reduced: bool = True,
     weight_dtype_str: str | None = None,
     threads: int = 512,
+    arch: str | None = None,
 ):
     """Build compiled 1-stage and 2-stage fused AllReduce + (Add +) RMSNorm launchers.
 
@@ -140,12 +143,17 @@ def make_allreduce_rmsnorm_kernels(
     if gamma_bytes > 0x7FFFFFFF:
         raise ValueError(f"gamma bytes {gamma_bytes} exceed 2 GiB 32-bit MUBUF descriptor bound")
 
+    arch = (arch or get_rocm_arch()).lower()
+    use_hw_cvt_bf16 = arch.startswith("gfx95")
+
     is_f32 = dtype_str == "f32"
     inv_h_float = 1.0 / float(H)
     gamma_vec_w = 4 if is_f32 else weight_vec_width(weight_dtype_str)
 
-    # 1-stage chunk sizing (<= 32 KiB LDS: up to 4 sub-steps at ws=8, 2 at ws=4).
-    max_subs_1s = 4 if world_size == 8 else (2 if world_size == 4 else 1)
+    # Bound smem to <= 32 KiB (world_size * subs * tnum_gpu * 16 == subs * threads * 16 <= 32768)
+    # so SharedStorage1Stage and SharedStorage2Stage always fit 64 KiB LDS (e.g. gfx942 at threads=1024).
+    lds_sub_cap = max(1, 2048 // threads)
+    max_subs_1s = min(lds_sub_cap, 4 if world_size == 8 else (2 if world_size == 4 else 1))
     subs_1s = max(1, min(max_subs_1s, (row_packs + tnum_gpu - 1) // tnum_gpu))
     chunk_packs_1s = subs_1s * tnum_gpu
     num_chunks_1s = (row_packs + chunk_packs_1s - 1) // chunk_packs_1s
@@ -158,7 +166,7 @@ def make_allreduce_rmsnorm_kernels(
     tmp_total_bytes = tmp_total_packs * _BYTES_PER_PACK
     if tmp_total_bytes > 0x7FFFFFFF:
         raise ValueError(f"2-stage scratch bytes {tmp_total_bytes} exceed 2 GiB MUBUF descriptor bound")
-    max_subs_2s = 4 if world_size == 8 else (2 if world_size == 4 else 1)
+    max_subs_2s = min(lds_sub_cap, 4 if world_size == 8 else (2 if world_size == 4 else 1))
     subs_2s = max(1, min(max_subs_2s, (stride_row_p + tnum_gpu - 1) // tnum_gpu))
     chunk_packs_2s = subs_2s * tnum_gpu
     num_chunks_2s_s1 = (stride_row_p + chunk_packs_2s - 1) // chunk_packs_2s
@@ -167,6 +175,10 @@ def make_allreduce_rmsnorm_kernels(
     preload_gamma_2s = use_reg_2s and (num_iters_2s_s2 <= 4)
     write_res_2s = has_residual or store_reduced or (not use_reg_2s)
     grid_x = max(1, min(_MAX_BLOCKS, M))
+
+    red_lds_upper_bound = ((threads // 32) + 4) * 4
+    check_smem_capacity(world_size * chunk_packs_1s * _BYTES_PER_PACK + red_lds_upper_bound, arch)
+    check_smem_capacity(world_size * chunk_packs_2s * _BYTES_PER_PACK + red_lds_upper_bound, arch)
 
     BlockReduce = fx.coop.BlockReduce[fx.Float32, threads]
     RedStorage = BlockReduce.SharedStorage
@@ -189,7 +201,7 @@ def make_allreduce_rmsnorm_kernels(
     def _f32_to_elem(vec_f32, elem_dtype):
         if const_expr(is_f32):
             return vec_f32
-        return vec_f32.to(elem_dtype)
+        return to_elem_vec(dtype_str, elem_dtype, use_hw_cvt_bf16, vec_f32)
 
     def _load_gamma_f32(gamma_div, gamma_atom, weight_elem_dtype, col_pack):
         if const_expr(is_f32):
@@ -652,8 +664,9 @@ def make_allreduce_rmsnorm_kernels(
             value_attrs={"rocdl.flat_work_group_size": flat_wg_size_attr},
         ).launch(grid=(grid_x, 1, 1), block=(threads, 1, 1), stream=stream)
 
+    arch_tag = arch.replace("-", "_")
     res_tag = f"r{int(has_residual)}s{int(store_reduced)}"
-    _suffix = f"_M{M}_H{H}_{dtype_str}_w{weight_dtype_str}_ws{world_size}_t{threads}_{res_tag}"
+    _suffix = f"_M{M}_H{H}_{dtype_str}_w{weight_dtype_str}_ws{world_size}_t{threads}_{res_tag}_{arch_tag}"
     run_1stage.func.__name__ = f"run_ar_rmsnorm_1stage{_suffix}"
     run_2stage.func.__name__ = f"run_ar_rmsnorm_2stage{_suffix}"
 

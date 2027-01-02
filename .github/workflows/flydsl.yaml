@@ -1048,7 +1048,7 @@ jobs:
         run: |
           docker exec -e ROCM_PATH flydsl_test bash -c "
             cd /flydsl-test
-            python3 -m pytest tests/kernels/test_allreduce.py \
+            python3 -m pytest tests/kernels/test_allreduce.py tests/kernels/test_allreduce_rmsnorm.py \
               -m 'multi_gpu and not benchmark' -v --no-header --tb=short
           "
 

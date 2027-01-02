@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 
-"""Multi-GPU correctness and CUDAGraph tests for fused AllReduce + Residual + RMSNorm."""
+"""Unit, multi-arch ISA/LDS, and multi-GPU correctness/CUDAGraph tests for fused AllReduce + RMSNorm."""
 
 import socket
 
@@ -12,9 +12,254 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
-from kernels.comm.custom_all_reduce import init_custom_ar, meta_size
+import flydsl.compiler as flyc
+import flydsl.expr as fx
+from flydsl.runtime.device import SMEM_CAPACITY_MAP
+from kernels.comm.allreduce_rmsnorm_kernel import make_allreduce_rmsnorm_kernels
+from kernels.comm.custom_all_reduce import FlyDSLAllreduce, init_custom_ar, meta_size
 
-pytestmark = [pytest.mark.l2_device, pytest.mark.rocm_lower]
+pytestmark = [pytest.mark.rocm_lower]
+
+
+# ---------------------------------------------------------------------------
+# 1. Single-process validation and multi-arch (gfx950 / gfx942) ISA & LDS tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        (dict(M=1, H=128, dtype_str="bf16", world_size=3, arch="gfx950"), "world_size must be one of"),
+        (dict(M=1, H=128, dtype_str="bf16", world_size=8, threads=256, arch="gfx950"), "multiple of 64"),
+        (dict(M=1, H=128, dtype_str="bf16", world_size=4, threads=768, arch="gfx950"), "power-of-two"),
+        (dict(M=0, H=128, dtype_str="bf16", world_size=8, arch="gfx950"), "M must be > 0"),
+        (dict(M=1, H=12, dtype_str="bf16", world_size=8, arch="gfx950"), "multiple of pack_elems=8"),
+        (dict(M=1, H=6, dtype_str="f32", world_size=8, arch="gfx950"), "multiple of pack_elems=4"),
+        (dict(M=1, H=128, dtype_str="int8", world_size=8, arch="gfx950"), "unsupported dtype_str"),
+        (dict(M=1, H=128, dtype_str="f32", weight_dtype_str="bf16", world_size=8, arch="gfx950"), "RMSNorm supports"),
+    ],
+)
+def test_builder_validation_errors(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        make_allreduce_rmsnorm_kernels(**kwargs)
+
+
+@pytest.mark.l1b_target_dialect
+def test_host_validation_errors_without_gpu():
+    fa = object.__new__(FlyDSLAllreduce)
+    fa.world_size = 8
+    fa.rank = 0
+    fa.max_size = 16 * 1024 * 1024
+    fa.full_nvlink = True
+
+    x_cpu = torch.zeros((2, 128), dtype=torch.bfloat16)
+    w_cpu = torch.ones((128,), dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        fa.fused_all_reduce_rmsnorm(x_cpu, w_cpu)
+
+    x_meta = torch.empty((2, 128), dtype=torch.bfloat16, device="meta")
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        fa.fused_all_reduce_rmsnorm(x_meta, w_cpu)
+
+
+@pytest.mark.l1b_target_dialect
+def test_launcher_names_distinguish_specialization_axes():
+    k_res = make_allreduce_rmsnorm_kernels(
+        M=4, H=128, dtype_str="bf16", world_size=8, has_residual=True, store_reduced=True, arch="gfx950"
+    )
+    k_no_res = make_allreduce_rmsnorm_kernels(
+        M=4, H=128, dtype_str="bf16", world_size=8, has_residual=False, store_reduced=False, arch="gfx950"
+    )
+    k_f32w = make_allreduce_rmsnorm_kernels(
+        M=4,
+        H=128,
+        dtype_str="bf16",
+        weight_dtype_str="f32",
+        world_size=8,
+        has_residual=True,
+        store_reduced=True,
+        arch="gfx950",
+    )
+    names = {
+        k_res["run_1stage"].func.__name__,
+        k_no_res["run_1stage"].func.__name__,
+        k_f32w["run_1stage"].func.__name__,
+        k_res["run_2stage"].func.__name__,
+    }
+    assert len(names) == 4
+    assert k_res["needs_res_scratch_1stage"] is False
+
+    k_wide = make_allreduce_rmsnorm_kernels(
+        M=1, H=65536, dtype_str="bf16", world_size=8, has_residual=False, store_reduced=False, arch="gfx950"
+    )
+    assert k_wide["needs_res_scratch_1stage"] is True
+
+
+def _compile_stage_isa(
+    monkeypatch,
+    tmp_path,
+    *,
+    arch: str = "gfx950",
+    stage: str,
+    M: int = 4,
+    H: int = 4096,
+    dtype_str: str = "bf16",
+    weight_dtype_str: str | None = None,
+    world_size: int = 8,
+    has_residual: bool = True,
+    threads: int = 512,
+):
+    sub = (
+        tmp_path
+        / f"isa_{arch}_{stage}_{M}_{H}_{dtype_str}_{weight_dtype_str}_{world_size}_{int(has_residual)}_{threads}"
+    )
+    sub.mkdir()
+    monkeypatch.setenv("FLYDSL_GPU_ARCH", arch)
+    monkeypatch.setenv("FLYDSL_DEBUG_DUMP_ASM", "1")
+    monkeypatch.setenv("FLYDSL_DUMP_DIR", str(sub))
+    monkeypatch.setenv("FLYDSL_RUNTIME_ENABLE_CACHE", "0")
+
+    fns = make_allreduce_rmsnorm_kernels(
+        M=M,
+        H=H,
+        dtype_str=dtype_str,
+        weight_dtype_str=weight_dtype_str,
+        world_size=world_size,
+        has_residual=has_residual,
+        store_reduced=has_residual,
+        threads=threads,
+        arch=arch,
+    )
+    torch_dt = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch.float32}[dtype_str]
+    w_dt = torch.float32 if weight_dtype_str == "f32" else torch_dt
+
+    ptrs_stub = torch.empty((8,), dtype=torch.int64)
+    mat_stub = torch.empty((M, H), dtype=torch_dt)
+    w_stub = torch.empty((H,), dtype=w_dt)
+
+    if stage == "1stage":
+        flyc.compile(
+            fns["run_1stage"],
+            0,
+            0,
+            ptrs_stub,
+            ptrs_stub,
+            mat_stub,
+            w_stub,
+            mat_stub,
+            mat_stub,
+            1e-6,
+            fx.Stream(None),
+            compile_only=True,
+        )
+    else:
+        flyc.compile(
+            fns["run_2stage"],
+            0,
+            0,
+            ptrs_stub,
+            ptrs_stub,
+            ptrs_stub,
+            mat_stub,
+            w_stub,
+            mat_stub,
+            mat_stub,
+            1e-6,
+            fx.Stream(None),
+            compile_only=True,
+        )
+
+    (isa_path,) = sub.rglob("*_final_isa.s")
+    return isa_path.read_text()
+
+
+def _extract_group_segment_fixed_size(isa_text: str) -> int:
+    for line in isa_text.splitlines():
+        s = line.strip()
+        if s.startswith(".amdhsa_group_segment_fixed_size"):
+            return int(s.split()[1])
+    raise AssertionError("missing .amdhsa_group_segment_fixed_size in ISA")
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize("stage", ["1stage", "2stage"])
+@pytest.mark.parametrize("world_size", [2, 4, 8])
+def test_gfx950_isa_lowering_and_zero_spill(monkeypatch, tmp_path, stage, world_size):
+    isa_text = _compile_stage_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx950",
+        stage=stage,
+        M=16,
+        H=8192,
+        dtype_str="bf16",
+        world_size=world_size,
+        has_residual=True,
+    )
+    lines = [line.split(";")[0].split("//")[0].strip() for line in isa_text.splitlines()]
+    assert any(line.startswith("v_cvt_pk_bf16_f32") for line in lines)
+    assert any(line.startswith("v_rsq_f32") for line in lines)
+    assert any(line.startswith("buffer_load_dwordx4") for line in lines)
+    assert any(line.startswith("buffer_store_dwordx4") for line in lines)
+    assert "amdhsa_private_segment_fixed_size 0" in isa_text
+
+
+@pytest.mark.l1b_target_dialect
+@pytest.mark.parametrize("dtype_str,weight_dtype_str", [("f16", "f16"), ("bf16", "f32"), ("f32", "f32")])
+def test_multi_arch_lds_fit_and_wide_row_fallback(monkeypatch, tmp_path, dtype_str, weight_dtype_str):
+    isa_text = _compile_stage_isa(
+        monkeypatch,
+        tmp_path,
+        arch="gfx950",
+        stage="1stage",
+        M=2,
+        H=1024,
+        dtype_str=dtype_str,
+        weight_dtype_str=weight_dtype_str,
+        world_size=8,
+        has_residual=False,
+    )
+    assert "amdhsa_private_segment_fixed_size 0" in isa_text
+
+    if dtype_str == "f16":
+        # H=65536 bf16 exercises > _MAX_REG_CHUNKS reload fallback without spilling VGPRs.
+        wide_isa = _compile_stage_isa(
+            monkeypatch,
+            tmp_path,
+            arch="gfx950",
+            stage="1stage",
+            M=1,
+            H=65536,
+            dtype_str="bf16",
+            world_size=8,
+            has_residual=True,
+        )
+        assert "amdhsa_private_segment_fixed_size 0" in wide_isa
+
+        # Verify threads=1024, world_size=8, H=65536 fits gfx942's 64 KiB LDS limit in both 1-stage and 2-stage.
+        for stg in ("1stage", "2stage"):
+            isa_942_1024 = _compile_stage_isa(
+                monkeypatch,
+                tmp_path,
+                arch="gfx942",
+                stage=stg,
+                M=1,
+                H=65536,
+                dtype_str="bf16",
+                world_size=8,
+                has_residual=True,
+                threads=1024,
+            )
+            lines_942 = [line.split(";")[0].split("//")[0].strip() for line in isa_942_1024.splitlines()]
+            assert not any(line.startswith("v_cvt_pk_bf16_f32") for line in lines_942)
+            assert _extract_group_segment_fixed_size(isa_942_1024) <= SMEM_CAPACITY_MAP["gfx942"]
+            assert "amdhsa_private_segment_fixed_size 0" in isa_942_1024
+
+
+# ---------------------------------------------------------------------------
+# 2. Multi-GPU (ws=2, 4, 8) eager + CUDAGraph correctness tests
+# ---------------------------------------------------------------------------
 
 
 def _free_port() -> int:
@@ -60,7 +305,6 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
         #    stride_row_p < 64, unaligned row_packs % ws != 0, and H=40960 > _MAX_REG_CHUNKS),
         #    with and without residual, 3-D shapes, and f32 weights.
         cases = [
-            # (shape, act_dtype, weight_dtype, has_residual, stage)
             ((1, 1024), torch.bfloat16, torch.bfloat16, True, "1stage"),
             ((1, 1024), torch.bfloat16, torch.bfloat16, True, "2stage"),
             ((7, 72), torch.bfloat16, torch.bfloat16, True, "1stage"),
@@ -73,15 +317,13 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
             ((8, 1024), torch.float32, torch.float32, True, "1stage"),
             ((8, 1024), torch.float32, torch.float32, True, "2stage"),
             ((32, 7168), torch.bfloat16, torch.bfloat16, True, "auto"),
-            ((1, 40960), torch.bfloat16, torch.bfloat16, False, "1stage"),  # > _MAX_REG_CHUNKS scratch path
+            ((1, 40960), torch.bfloat16, torch.bfloat16, False, "1stage"),  # > _MAX_REG_CHUNKS out_2d staging path
         ]
 
         for idx, (shape, act_dt, w_dt, has_res, stage) in enumerate(cases):
             H = shape[-1]
             torch.manual_seed(1000 + idx * 17 + rank)
             inp = (torch.randn(shape, device=device, dtype=torch.float32) * 0.5).to(act_dt).contiguous()
-            # Residual and gamma are identical across TP ranks in real Transformer layers,
-            # though the kernel supports arbitrary rank-local residual too.
             torch.manual_seed(2000 + idx)
             weight = (torch.randn((H,), device=device, dtype=torch.float32) * 0.5 + 1.0).to(w_dt).contiguous()
             res = (
@@ -109,7 +351,6 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
                 assert got_res.shape == shape
                 torch.testing.assert_close(got_res, ref_res, rtol=rtol, atol=atol)
 
-            # Verify cross-rank bitwise determinism when residual & weight match across ranks.
             rank0_norm = got_norm.clone()
             dist.broadcast(rank0_norm, src=0, group=group)
             assert torch.equal(got_norm, rank0_norm), f"Non-deterministic output across ranks on case {idx}"
@@ -147,7 +388,6 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
         ar_ref = sum(t.float() for t in gathered_ip).to(torch.bfloat16)
         torch.testing.assert_close(ar_plain, ar_ref, rtol=2e-2, atol=2e-2)
 
-        # Reject unsafe output aliasing (inp is read directly by peer GPUs in CUDAGraph mode).
         with pytest.raises(ValueError, match="out must not alias inp"):
             fa.fused_all_reduce_rmsnorm(inp_ip, w_ip, out=inp_ip)
         with pytest.raises(ValueError, match="residual_out must not alias inp"):
@@ -155,9 +395,6 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
         with pytest.raises(ValueError, match="out must not alias residual"):
             fa.fused_all_reduce_rmsnorm(inp_ip, w_ip, residual=res_ip, out=res_ip)
 
-        # Interleave shapes of varying M / grid_x ((1, 7168), (2, 4096), (4, 8192))
-        # with standalone custom_all_reduce to verify per-block barrier epoch
-        # invariants across mixed grid widths.
         for mix_shape in [(1, 7168), (2, 4096), (4, 8192), (1, 7168), (4, 8192)]:
             torch.manual_seed(4100 + mix_shape[0] * 13 + mix_shape[1] + rank)
             x_m = (torch.randn(mix_shape, device=device, dtype=torch.float32) * 0.5).to(torch.bfloat16)
@@ -173,8 +410,7 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
             torch.testing.assert_close(got_rm, ref_rm, rtol=2e-2, atol=2e-2)
             torch.testing.assert_close(got_nm, ref_nm, rtol=2e-2, atol=2e-2)
 
-        # 3. CUDAGraph capture + multiple replays with in-place input/residual updates
-        #    for both 1-stage (decode M=2, H=4096) and 2-stage (batch M=32, H=4096).
+        # 3. CUDAGraph capture + multiple replays with in-place input/residual updates.
         for cg_stage, cg_shape in [("1stage", (2, 4096)), ("2stage", (32, 4096))]:
             cg_inp = torch.zeros(cg_shape, device=device, dtype=torch.bfloat16)
             cg_res = torch.zeros(cg_shape, device=device, dtype=torch.bfloat16)
@@ -182,7 +418,6 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
             cg_out = torch.empty_like(cg_inp)
             cg_res_out = torch.empty_like(cg_res)
 
-            # Warmup compile before stream capture.
             fa.fused_all_reduce_rmsnorm(
                 cg_inp, cg_w, residual=cg_res, out=cg_out, residual_out=cg_res_out, eps=1e-6, stage=cg_stage
             )
@@ -236,6 +471,8 @@ def _worker_run_suite(rank: int, world_size: int, port: int, err_queue):
             dist.destroy_process_group()
 
 
+@pytest.mark.l2_device
+@pytest.mark.multi_gpu
 @pytest.mark.parametrize("world_size", [2, 4, 8])
 def test_fused_allreduce_rmsnorm_multigpu(world_size):
     if not torch.cuda.is_available() or torch.cuda.device_count() < world_size:

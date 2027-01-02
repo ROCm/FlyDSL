@@ -944,7 +944,23 @@ class FlyDSLAllreduce:
     ):
         from kernels.comm.allreduce_rmsnorm_kernel import make_allreduce_rmsnorm_kernels
 
-        key = ("rmsnorm", M, H, dtype_str, weight_dtype_str, self.world_size, has_residual, store_reduced)
+        arch = (
+            str(getattr(torch.cuda.get_device_properties(self.device), "gcnArchName", "") or "")
+            .split(":", 1)[0]
+            .lower()
+        )
+        key = (
+            "rmsnorm",
+            M,
+            H,
+            dtype_str,
+            weight_dtype_str,
+            self.world_size,
+            has_residual,
+            store_reduced,
+            self._threads,
+            arch,
+        )
         fns = self._exe_cache.get(key)
         if fns is not None:
             return fns
@@ -957,6 +973,7 @@ class FlyDSLAllreduce:
             store_reduced=store_reduced,
             weight_dtype_str=weight_dtype_str,
             threads=self._threads,
+            arch=arch or None,
         )
         self._exe_cache[key] = fns
         return fns
@@ -1046,10 +1063,16 @@ class FlyDSLAllreduce:
         if not self.should_custom_ar(inp, open_fp8_quant=False):
             return None
 
-        if out is None:
-            out = torch.empty_like(inp)
-        if return_residual and residual_out is None:
-            residual_out = torch.empty_like(inp)
+        if stream_ptr is None:
+            stream_obj = torch.cuda.current_stream(self.device)
+        else:
+            stream_obj = torch.cuda.ExternalStream(stream_ptr, device=self.device)
+
+        with torch.cuda.stream(stream_obj):
+            if out is None:
+                out = torch.empty_like(inp)
+            if return_residual and residual_out is None:
+                residual_out = torch.empty_like(inp)
 
         fns = self._compile_rmsnorm(
             M=M,
@@ -1080,20 +1103,12 @@ class FlyDSLAllreduce:
             else:
                 use_2stage = can_2stage
 
-        needs_scratch = fns["needs_res_scratch_2stage"] if use_2stage else fns["needs_res_scratch_1stage"]
         out_2d = out.view(M, H)
         res_in_2d = residual.view(M, H) if has_residual else out_2d
-        if residual_out is not None:
-            res_out_2d = residual_out.view(M, H)
-        elif needs_scratch:
-            res_out_2d = torch.empty((M, H), dtype=inp.dtype, device=inp.device)
-        else:
-            res_out_2d = out_2d
-
-        if stream_ptr is None:
-            stream_obj = torch.cuda.current_stream(self.device)
-        else:
-            stream_obj = torch.cuda.ExternalStream(stream_ptr, device=self.device)
+        # When residual_out is omitted on wide (> _MAX_REG_CHUNKS) rows, out_2d itself
+        # safely stages Pass-1 reduced values because each thread reloads its own column
+        # in Pass 2 before writing normalized output to that same column.
+        res_out_2d = residual_out.view(M, H) if residual_out is not None else out_2d
 
         if self._IS_CAPTURING:
             if not torch.cuda.is_current_stream_capturing():
