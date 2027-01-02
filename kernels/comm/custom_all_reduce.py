@@ -14,6 +14,9 @@ import torch
 
 _KMAXBLOCKS = 80
 _DEFAULT_MAX_SIZE = 8192 * 1024 * 8 * 2  # 128 MB
+_GRAPH_PTRS_ROW_BYTES = 8 * 8  # 8 x int64 (64 B) per captured buffer
+_DEFAULT_GRAPH_PTRS_BYTES = 8 * 1024 * 1024  # 8 MiB (131,072 entries), matching aiter rank_data
+_DEFAULT_GRAPH_PTRS_CAPACITY = _DEFAULT_GRAPH_PTRS_BYTES // _GRAPH_PTRS_ROW_BYTES
 
 
 def meta_size() -> int:
@@ -38,7 +41,15 @@ _FLYDSL_AITER_GLOO_GROUP = None
 
 
 def init_custom_ar(
-    meta, rank_data, handles, offsets, rank: int, full_nvlink: bool, out=None, max_size: int = _DEFAULT_MAX_SIZE
+    meta,
+    rank_data,
+    handles,
+    offsets,
+    rank: int,
+    full_nvlink: bool,
+    out=None,
+    max_size: int = _DEFAULT_MAX_SIZE,
+    graph_ptrs_capacity: int = _DEFAULT_GRAPH_PTRS_CAPACITY,
 ):
     """Initialize allreduce backend.
 
@@ -83,6 +94,7 @@ def init_custom_ar(
             world_size=world_size,
             rank=rank,
             full_nvlink=bool(full_nvlink),
+            graph_ptrs_capacity=graph_ptrs_capacity,
         )
 
     try:
@@ -279,7 +291,17 @@ class FlyDSLAllreduce:
             dist.broadcast_object_list(all_data[i], src=r, group=group, device="cpu")
         return [all_data[i][0] for i in range(world_size)]
 
-    def __init__(self, *, group, device, max_size: int, world_size: int, rank: int, full_nvlink: bool):
+    def __init__(
+        self,
+        *,
+        group,
+        device,
+        max_size: int,
+        world_size: int,
+        rank: int,
+        full_nvlink: bool,
+        graph_ptrs_capacity: int = _DEFAULT_GRAPH_PTRS_CAPACITY,
+    ):
         import os
 
         import torch.distributed as dist
@@ -290,6 +312,9 @@ class FlyDSLAllreduce:
         self.world_size = int(world_size)
         self.rank = int(rank)
         self.full_nvlink = bool(full_nvlink)
+        if int(graph_ptrs_capacity) <= 0:
+            raise ValueError(f"graph_ptrs_capacity must be > 0, got {graph_ptrs_capacity}")
+        self._graph_ptrs_capacity = int(graph_ptrs_capacity)
 
         if not dist.is_initialized():
             raise RuntimeError("torch.distributed must be initialized")
@@ -302,6 +327,8 @@ class FlyDSLAllreduce:
         self._input_buffer_bases = [None] * self.world_size
         self._output_buffer_bases = [None] * self.world_size
         self._graph_ipc_reg_list = []
+        self._graph_ptrs_pool = None
+        self._graph_ptrs_cursor = 0
         self._out_ptrs_cache = None
 
         alloc_size = self._SIGNAL_SIZE + int(self.max_size)
@@ -393,11 +420,18 @@ class FlyDSLAllreduce:
         self._gpu_graph_out_ptrs_array = torch.tensor(
             self._output_buffer_ptrs[:8], dtype=torch.int64, device=self.device
         )
+        # Persistent rank-local device table for CUDA-graph per-call peer pointer arrays
+        # (8 x int64 = 64 B per captured buffer; 8 MiB / 131,072 entries by default, matching
+        # aiter's rank_data). Allocated once outside stream capture so graph pointer arrays
+        # never come from a CUDAGraph's private capture pool (where freed intra-graph blocks
+        # can overwrite them on replay) and stay alive across subsequent capture() calls.
+        self._graph_ptrs_pool = torch.empty((self._graph_ptrs_capacity, 8), dtype=torch.int64, device=self.device)
+        self._graph_ptrs_cursor = 0
         # unreg_list: entries captured during graph recording, pending IPC registration.
         # Format: [(tensor, per_call_ptrs), ...]; inp and out (write-mode) alike get rank-order ptrs.
         # _register_graph_tensors processes and clears this list after each capture.
         self._graph_ipc_unreg_list: list = []
-        # Per-capture dedup cache: data_ptr -> per_call_ptrs tensor already queued.
+        # Per-capture dedup cache: data_ptr -> per_call_ptrs tensor slice already queued.
         # Prevents duplicate unreg_list entries when the same tensor appears in
         # multiple allreduce calls within one graph capture.
         self._graph_ptrs_cache: dict = {}
@@ -445,6 +479,10 @@ class FlyDSLAllreduce:
         self._input_buffer_bases = []
         self._output_buffer_bases = []
         self._graph_ipc_reg_list = []
+        self._graph_ipc_unreg_list = []
+        self._graph_ptrs_cache = {}
+        self._graph_ptrs_pool = None
+        self._graph_ptrs_cursor = 0
         if getattr(self, "_meta_ptr", None):
             try:
                 self._free_device_mem(self._meta_ptr)
@@ -455,20 +493,28 @@ class FlyDSLAllreduce:
     @contextmanager
     def capture(self):
         """Context manager for CUDA graph capture."""
+        if self._IS_CAPTURING:
+            raise RuntimeError("Nested FlyDSLAllreduce.capture() is not supported")
+        self._IS_CAPTURING = True
+        self._graph_inp = None
+        self._graph_out = None
+        self._graph_use_write_mode = False
+        self._graph_ipc_unreg_list = []
+        self._graph_ptrs_cache = {}
+        capture_start_cursor = self._graph_ptrs_cursor
+        succeeded = False
         try:
-            self._IS_CAPTURING = True
-            self._graph_inp = None
-            self._graph_out = None
-            self._graph_use_write_mode = False
-            # _graph_ipc_unreg_list is guaranteed empty here: _register_graph_tensors
-            # always clears it after processing.  Only reset the per-capture dedup cache.
-            self._graph_ptrs_cache = {}
             yield
+            succeeded = True
         finally:
             self._IS_CAPTURING = False
-            # Batch-register all captured tensors (clears unreg_list on completion).
-            if self._graph_ipc_unreg_list:
-                self._register_graph_tensors()
+            if not succeeded:
+                self._graph_ipc_unreg_list = []
+                self._graph_ptrs_cache = {}
+                self._graph_ptrs_cursor = capture_start_cursor
+        # Batch-register all captured tensors (clears unreg_list on completion).
+        if self._graph_ipc_unreg_list:
+            self._register_graph_tensors()
 
     @classmethod
     def _get_alloc_base_ptr(cls, dev_ptr: int) -> int:
@@ -538,16 +584,20 @@ class FlyDSLAllreduce:
         1. _out_ptrs_cache (write-mode only): IPC-registered real ptrs from
            warmup; if the out address is already known, use it immediately
            without queuing any deferred registration.
-        2. _graph_ptrs_cache: per-call placeholder tensors already queued this
+        2. _graph_ptrs_cache: per-call placeholder slices already queued this
            capture; reuse instead of creating a duplicate pending entry.
-        If neither hits, allocate a new placeholder, enqueue in
-        _graph_ipc_unreg_list, and store in _graph_ptrs_cache.
+        If neither hits, claim the next row from the persistent _graph_ptrs_pool
+        (allocated outside stream capture), enqueue in _graph_ipc_unreg_list,
+        and store in _graph_ptrs_cache.
 
         Args:
             tensor:   inp tensor (is_input=True) or out tensor (is_input=False, write-mode).
             is_input: True  -> inp (non-write-mode).
                       False -> out (write-mode).
         """
+        if self._graph_ptrs_pool is None:
+            raise RuntimeError("FlyDSLAllreduce has been closed")
+
         ptr = int(tensor.data_ptr())
 
         # Write-mode out: check IPC registration cache first.
@@ -561,8 +611,17 @@ class FlyDSLAllreduce:
         if cached is not None:
             return cached
 
-        # First occurrence: allocate placeholder and enqueue in unreg_list.
-        per_call_ptrs = torch.empty(8, dtype=torch.int64, device=self.device)
+        # Claim next persistent slot outside the graph's capture memory pool.
+        if self._graph_ptrs_cursor >= self._graph_ptrs_capacity:
+            raise RuntimeError(
+                f"FlyDSLAllreduce graph pointer buffer exhausted "
+                f"(capacity={self._graph_ptrs_capacity} entries, "
+                f"{self._graph_ptrs_capacity * _GRAPH_PTRS_ROW_BYTES} bytes); "
+                f"increase graph_ptrs_capacity at initialization"
+            )
+        slot = self._graph_ptrs_cursor
+        self._graph_ptrs_cursor = slot + 1
+        per_call_ptrs = self._graph_ptrs_pool[slot]
         self._graph_ipc_unreg_list.append((tensor, per_call_ptrs))
         self._graph_ptrs_cache[ptr] = per_call_ptrs
         return per_call_ptrs
@@ -573,7 +632,7 @@ class FlyDSLAllreduce:
         Drains _graph_ipc_unreg_list in one collective:
           - Each rank sends its (handle, offset) list and receives all others'.
           - For every entry, peer IPC handles are opened and written into the
-            per_call_ptrs GPU tensor recorded during capture.
+            per_call_ptrs GPU tensor slice recorded during capture.
           - Opened base ptrs are appended to _graph_ipc_reg_list (released at close()).
           - unreg_list is cleared when done so the next capture starts clean.
         """
@@ -582,38 +641,64 @@ class FlyDSLAllreduce:
         if not entries:
             return
 
-        # 1. Collect handle+offset for EVERY captured inp into ONE list
-        my_handle_list = []
-        for tensor, _ in entries:
-            alloc_base = self._get_alloc_base_ptr(int(tensor.data_ptr()))
-            off = int(tensor.data_ptr()) - alloc_base
-            handle = self._get_mem_handle_bytes(alloc_base)
-            my_handle_list.append((handle, off))
+        try:
+            # 1. Collect handle+offset for EVERY captured tensor into ONE list
+            my_handle_list = []
+            for tensor, _ in entries:
+                alloc_base = self._get_alloc_base_ptr(int(tensor.data_ptr()))
+                off = int(tensor.data_ptr()) - alloc_base
+                handle = self._get_mem_handle_bytes(alloc_base)
+                my_handle_list.append((handle, off))
 
-        # 2. ONE collective — each rank sends its full list, receives all others'
-        all_ranks_handles = self._gather_object_list_via_broadcast(self.group, my_handle_list)
+            # 2. ONE collective — each rank sends its full list, receives all others'
+            all_ranks_handles = self._gather_object_list_via_broadcast(self.group, my_handle_list)
 
-        # 3. For each entry, build the rank-order pointer array and update in-place.
-        #
-        # IMPORTANT: do NOT close handles from previous captures here.
-        # Old CUDAGraphs may still reference those IPC mappings.  Handles
-        # are accumulated in _graph_ipc_reg_list and released only in close().
-        for entry_idx, (tensor, per_call_ptrs) in enumerate(entries):
-            ptrs = [0] * 8
-            for r in range(ws):
-                hb, o = all_ranks_handles[r][entry_idx]
-                if r == rk:
-                    ptrs[r] = int(tensor.data_ptr())
+            # 3. For each entry, build the rank-order pointer array and update in-place.
+            #
+            # IMPORTANT: do NOT close handles from previous captures here.
+            # Old CUDAGraphs may still reference those IPC mappings.  Handles
+            # are accumulated in _graph_ipc_reg_list and released only in close().
+            rows = []
+            for entry_idx, (tensor, _) in enumerate(entries):
+                ptrs = [0] * 8
+                for r in range(ws):
+                    hb, o = all_ranks_handles[r][entry_idx]
+                    if r == rk:
+                        ptrs[r] = int(tensor.data_ptr())
+                    else:
+                        peer_base = int(self._open_mem_handle(bytes(hb)))
+                        self._graph_ipc_reg_list.append(peer_base)
+                        ptrs[r] = peer_base + o
+                for i in range(ws, 8):
+                    ptrs[i] = ptrs[0]
+                rows.append(ptrs)
+
+            host_ptrs = torch.tensor(rows, dtype=torch.int64)
+            with torch.cuda.device(self.device):
+                if self._graph_ptrs_pool is not None:
+                    first_ptr = int(entries[0][1].data_ptr())
+                    pool_ptr = int(self._graph_ptrs_pool.data_ptr())
+                    start_slot = (first_ptr - pool_ptr) // _GRAPH_PTRS_ROW_BYTES
+                    end_slot = start_slot + len(entries)
+                    if (
+                        0 <= start_slot
+                        and end_slot <= self._graph_ptrs_capacity
+                        and all(
+                            int(p.data_ptr()) == pool_ptr + (start_slot + i) * _GRAPH_PTRS_ROW_BYTES
+                            for i, (_, p) in enumerate(entries)
+                        )
+                    ):
+                        self._graph_ptrs_pool[start_slot:end_slot].copy_(host_ptrs)
+                    else:
+                        for i, (_, per_call_ptrs) in enumerate(entries):
+                            per_call_ptrs.copy_(host_ptrs[i])
                 else:
-                    peer_base = int(self._open_mem_handle(bytes(hb)))
-                    self._graph_ipc_reg_list.append(peer_base)
-                    ptrs[r] = peer_base + o
-            for i in range(ws, 8):
-                ptrs[i] = ptrs[0]
-            per_call_ptrs.copy_(torch.tensor(ptrs[:8], dtype=torch.int64, device=self.device))
-
-        # unreg_list fully processed → clear so next capture starts clean.
-        self._graph_ipc_unreg_list = []
+                    for i, (_, per_call_ptrs) in enumerate(entries):
+                        per_call_ptrs.copy_(host_ptrs[i])
+                torch.cuda.current_stream(self.device).synchronize()
+        finally:
+            # unreg_list fully processed → clear so next capture starts clean.
+            self._graph_ipc_unreg_list = []
 
     def __del__(self):
         try:

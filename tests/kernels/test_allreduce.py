@@ -39,7 +39,7 @@ DTYPE_FP32 = torch.float32
 DTYPE_FP16 = torch.float16
 DTYPE_BF16 = torch.bfloat16
 
-from kernels.comm.custom_all_reduce import init_custom_ar, meta_size  # noqa: E402
+from kernels.comm.custom_all_reduce import FlyDSLAllreduce, init_custom_ar, meta_size  # noqa: E402
 
 # ============================================================================
 # Performance profiling utilities (copied from aiter/aiter/test_common.py)
@@ -996,6 +996,291 @@ def test_allreduce_4gpu_ranks_agree(monkeypatch):
             for p in context.processes:
                 p.kill()
             pytest.fail("4-GPU rank-agreement test timed out after 600 s")
+
+
+def _cudagraph_capture_pool_worker(rank: int, world_size: int, port: int):
+    torch.cuda.set_device(rank)
+    device = torch.device(f"cuda:{rank}")
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group(backend="nccl", rank=rank, world_size=world_size)
+
+    handles = [torch.empty((1,), device="cpu", dtype=torch.uint8) for _ in range(world_size)]
+    offsets = [0 for _ in range(world_size)]
+    meta = torch.empty((meta_size(),), device=device, dtype=torch.int8)
+    fa = init_custom_ar(meta, meta, handles, offsets, rank=rank, full_nvlink=True, max_size=16 << 20)
+
+    x1 = torch.full((2560,), float(rank + 1), dtype=torch.bfloat16, device=device)
+    x2 = torch.full((2560,), float(2 * (rank + 1)), dtype=torch.bfloat16, device=device)
+    x3 = torch.full((2560,), float(3 * (rank + 1)), dtype=torch.bfloat16, device=device)
+    # Warm up JIT compilation before CUDA-graph capture.
+    fa.custom_all_reduce(x1)
+    torch.cuda.synchronize()
+    dist.barrier(device_ids=[rank])
+
+    # 1. Intra-graph freed block reuse (#1493): scratch (8 x int64) is written by a kernel inside g1 and freed
+    # before x2's first captured custom_all_reduce call; x2's pointer array must not land in scratch's block.
+    g1 = torch.cuda.CUDAGraph()
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with fa.capture():
+        with torch.cuda.graph(g1, stream=s):
+            y1 = fa.custom_all_reduce(x1)
+            scratch = torch.ones(8, dtype=torch.int64, device=device)
+            _kept = torch.empty(4096, dtype=torch.uint8, device=device)
+            freed_ptr = scratch.data_ptr()
+            del scratch
+            y2 = fa.custom_all_reduce(x2)
+    torch.cuda.synchronize()
+    assert fa._graph_ptrs_cache[x2.data_ptr()].data_ptr() != freed_ptr
+
+    # 2. Cross-capture lifetime with a shared graph memory pool: capturing g2 on the same communicator and pool
+    # must not release or overwrite g1's registered pointer arrays.
+    g2 = torch.cuda.CUDAGraph()
+    s.wait_stream(torch.cuda.current_stream())
+    with fa.capture():
+        with torch.cuda.graph(g2, pool=g1.pool(), stream=s):
+            _clobber = [torch.ones(8, dtype=torch.int64, device=device) for _ in range(16)]
+            y3 = fa.custom_all_reduce(x3)
+    torch.cuda.synchronize()
+    dist.barrier(device_ids=[rank])
+
+    base_sum = float(world_size * (world_size + 1) // 2)
+    for step in range(1, 5):
+        x1.fill_(float(step * (rank + 1)))
+        x2.fill_(float(2 * step * (rank + 1)))
+        x3.fill_(float(3 * step * (rank + 1)))
+        y1.zero_()
+        y2.zero_()
+        y3.zero_()
+        torch.cuda.synchronize()
+        dist.barrier(device_ids=[rank])
+
+        g2.replay()
+        torch.cuda.synchronize()
+        dist.barrier(device_ids=[rank])
+        exp3 = torch.full_like(y3, 3.0 * step * base_sum)
+        assert torch.equal(y3, exp3), f"[rank={rank}] step={step} g2 y3={y3[0].item()} != {exp3[0].item()}"
+
+        g1.replay()
+        torch.cuda.synchronize()
+        dist.barrier(device_ids=[rank])
+        exp1 = torch.full_like(y1, 1.0 * step * base_sum)
+        exp2 = torch.full_like(y2, 2.0 * step * base_sum)
+        assert torch.equal(y1, exp1), f"[rank={rank}] step={step} g1 y1={y1[0].item()} != {exp1[0].item()}"
+        assert torch.equal(y2, exp2), f"[rank={rank}] step={step} g1 y2={y2[0].item()} != {exp2[0].item()}"
+
+    fa.close()
+    dist.destroy_process_group()
+
+
+@pytest.mark.multi_gpu
+def test_allreduce_4gpu_cudagraph_capture_pool(monkeypatch):
+    """Graph pointer arrays live outside the capture pool and survive subsequent captures (#1493)."""
+    phys_ng = _count_physical_gpus()
+    if phys_ng < 4:
+        pytest.skip(f"Requires >= 4 physical GPUs, found {phys_ng}.")
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    context = mp.spawn(_cudagraph_capture_pool_worker, args=(4, _free_port()), nprocs=4, join=False)
+    deadline = time.monotonic() + 600
+    while not context.join(timeout=10):
+        if time.monotonic() > deadline:
+            for p in context.processes:
+                p.kill()
+            pytest.fail("4-GPU cudagraph capture-pool test timed out after 600 s")
+
+
+def _make_stubbed_allreduce_1gpu(
+    monkeypatch,
+    *,
+    world_size: int = 4,
+    rank: int = 1,
+    graph_ptrs_capacity: int | None = 16,
+):
+    """Construct FlyDSLAllreduce on one GPU with IPC/collectives stubbed and real CUDAGraph capture."""
+    device = torch.device("cuda:0")
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(FlyDSLAllreduce, "_alloc_uncached", classmethod(lambda cls, size: 0x1000_0000))
+    monkeypatch.setattr(FlyDSLAllreduce, "_free_device_mem", classmethod(lambda cls, ptr: None))
+    monkeypatch.setattr(FlyDSLAllreduce, "_get_alloc_base_ptr", classmethod(lambda cls, dev_ptr: int(dev_ptr) & ~0xFFF))
+    monkeypatch.setattr(
+        FlyDSLAllreduce,
+        "_get_mem_handle_bytes",
+        classmethod(lambda cls, base_ptr: int(base_ptr).to_bytes(8, "little").ljust(64, b"\x00")),
+    )
+    opened_handles: list[int] = []
+
+    def _fake_open(cls, handle_bytes: bytes) -> int:
+        base = int.from_bytes(handle_bytes[:8], "little") + 0x0100_0000
+        opened_handles.append(base)
+        return base
+
+    closed_handles: list[int] = []
+    monkeypatch.setattr(FlyDSLAllreduce, "_open_mem_handle", classmethod(_fake_open))
+    monkeypatch.setattr(FlyDSLAllreduce, "_close_mem_handle", classmethod(lambda cls, ptr: closed_handles.append(ptr)))
+
+    def _fake_gather(group, shard_data):
+        if isinstance(shard_data, list):
+            out = []
+            for r in range(world_size):
+                rank_entries = []
+                for hb, off in shard_data:
+                    base = int.from_bytes(hb[:8], "little") + r * 0x1_0000
+                    rank_entries.append((base.to_bytes(8, "little").ljust(64, b"\x00"), off))
+                out.append(rank_entries)
+            return out
+        hb, off = shard_data
+        out = []
+        for r in range(world_size):
+            base = int.from_bytes(hb[:8], "little") + r * 0x1_0000
+            out.append((base.to_bytes(8, "little").ljust(64, b"\x00"), off))
+        return out
+
+    monkeypatch.setattr(FlyDSLAllreduce, "_gather_object_list_via_broadcast", staticmethod(_fake_gather))
+
+    recorded_sinks: dict[int, torch.Tensor] = {}
+
+    def _fake_run_kernel(
+        self,
+        N: int,
+        dtype_str: str,
+        *,
+        gpu_in_ptrs_array=None,
+        gpu_out_ptrs_array=None,
+        inp_ptr: int = 0,
+        out_ptr: int = 0,
+        use_write_mode: bool = False,
+        stream_ptr: int | None = None,
+    ):
+        ptrs_tensor = gpu_out_ptrs_array if use_write_mode else gpu_in_ptrs_array
+        if ptrs_tensor is None:
+            raise RuntimeError("expected non-null graph ptrs tensor")
+        sink = recorded_sinks.get(out_ptr)
+        if sink is not None:
+            sink.copy_(ptrs_tensor)
+
+    monkeypatch.setattr(FlyDSLAllreduce, "_run_kernel", _fake_run_kernel)
+
+    kwargs = dict(
+        group=None,
+        device=device,
+        max_size=1 << 20,
+        world_size=world_size,
+        rank=rank,
+        full_nvlink=True,
+    )
+    if graph_ptrs_capacity is not None:
+        kwargs["graph_ptrs_capacity"] = graph_ptrs_capacity
+    ar = FlyDSLAllreduce(**kwargs)
+    return ar, device, recorded_sinks, opened_handles, closed_handles
+
+
+@pytest.mark.l2_device
+def test_cudagraph_ptrs_isolated_from_capture_pool_and_re_captures(monkeypatch):
+    """Reproduces #1493 on 1 GPU: freed capture-pool blocks and shared-pool re-captures must not overwrite ptr arrays."""
+    ar, dev, recorded_sinks, opened_handles, closed_handles = _make_stubbed_allreduce_1gpu(
+        monkeypatch, world_size=4, rank=1, graph_ptrs_capacity=None
+    )
+
+    x1 = torch.full((2560,), 1.0, dtype=torch.bfloat16, device=dev)
+    x2 = torch.full((2560,), 2.0, dtype=torch.bfloat16, device=dev)
+    x3 = torch.full((2560,), 3.0, dtype=torch.bfloat16, device=dev)
+    y1 = torch.empty_like(x1)
+    y2 = torch.empty_like(x2)
+    y3 = torch.empty_like(x3)
+
+    sink1 = torch.zeros(8, dtype=torch.int64, device=dev)
+    sink2 = torch.zeros(8, dtype=torch.int64, device=dev)
+    sink3 = torch.zeros(8, dtype=torch.int64, device=dev)
+    recorded_sinks[y1.data_ptr()] = sink1
+    recorded_sinks[y2.data_ptr()] = sink2
+    recorded_sinks[y3.data_ptr()] = sink3
+
+    g1 = torch.cuda.CUDAGraph()
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with ar.capture():
+        with torch.cuda.graph(g1, stream=s):
+            ar.custom_all_reduce(x1, out=y1)
+            ar.custom_all_reduce(x1, out=y1)
+            scratch = torch.ones(8, dtype=torch.int64, device=dev)
+            _kept = torch.empty(4096, dtype=torch.uint8, device=dev)
+            freed_ptr = scratch.data_ptr()
+            del scratch
+            ar.custom_all_reduce(x2, out=y2)
+
+    assert ar._graph_ptrs_cursor == 2
+    x2_ptrs_addr = ar._graph_ptrs_cache[x2.data_ptr()].data_ptr()
+    assert x2_ptrs_addr != freed_ptr, "x2 pointer array must not be allocated from the graph capture pool"
+    expected_x1_ptrs = ar._graph_ptrs_cache[x1.data_ptr()].cpu().tolist()
+    expected_x2_ptrs = ar._graph_ptrs_cache[x2.data_ptr()].cpu().tolist()
+    assert expected_x2_ptrs[1] == int(x2.data_ptr())
+
+    g2 = torch.cuda.CUDAGraph()
+    s.wait_stream(torch.cuda.current_stream())
+    with ar.capture():
+        with torch.cuda.graph(g2, pool=g1.pool(), stream=s):
+            _clobber = [torch.full((8,), 99, dtype=torch.int64, device=dev) for _ in range(16)]
+            ar.custom_all_reduce(x3, out=y3)
+
+    assert ar._graph_ptrs_cursor == 3
+    expected_x3_ptrs = ar._graph_ptrs_cache[x3.data_ptr()].cpu().tolist()
+
+    for _ in range(2):
+        sink3.zero_()
+        torch.cuda.synchronize()
+        g2.replay()
+        torch.cuda.synchronize()
+        assert sink3.cpu().tolist() == expected_x3_ptrs
+
+        sink1.zero_()
+        sink2.zero_()
+        torch.cuda.synchronize()
+        g1.replay()
+        torch.cuda.synchronize()
+        assert sink1.cpu().tolist() == expected_x1_ptrs
+        assert sink2.cpu().tolist() == expected_x2_ptrs
+
+    ar.close()
+    assert len(closed_handles) == (3 + 3) * 3
+    assert set(closed_handles) == set(opened_handles)
+    with pytest.raises(RuntimeError, match="closed"):
+        ar._get_or_create_graph_ptrs(x1, True)
+
+
+@pytest.mark.l2_device
+def test_cudagraph_ptrs_capacity_exhaustion_rolls_back(monkeypatch):
+    """Overflowing graph_ptrs_capacity raises a clear RuntimeError and rolls back the cursor."""
+    ar, dev, recorded_sinks, _, _ = _make_stubbed_allreduce_1gpu(
+        monkeypatch, world_size=4, rank=0, graph_ptrs_capacity=1
+    )
+    x1 = torch.ones(2560, dtype=torch.bfloat16, device=dev)
+    x2 = torch.ones(2560, dtype=torch.bfloat16, device=dev)
+    y1 = torch.empty_like(x1)
+    sink1 = torch.zeros(8, dtype=torch.int64, device=dev)
+    recorded_sinks[y1.data_ptr()] = sink1
+
+    with pytest.raises(RuntimeError, match="graph pointer buffer exhausted"):
+        with ar.capture():
+            ar._get_or_create_graph_ptrs(x1, True)
+            ar._get_or_create_graph_ptrs(x2, True)
+
+    assert ar._graph_ptrs_cursor == 0
+    assert ar._graph_ipc_unreg_list == []
+    assert ar._graph_ptrs_cache == {}
+
+    g = torch.cuda.CUDAGraph()
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with ar.capture():
+        with torch.cuda.graph(g, stream=s):
+            ar.custom_all_reduce(x1, out=y1)
+
+    assert ar._graph_ptrs_cursor == 1
+    g.replay()
+    torch.cuda.synchronize()
+    assert sink1.cpu().tolist()[0] == int(x1.data_ptr())
+    ar.close()
 
 
 if __name__ == "__main__":
