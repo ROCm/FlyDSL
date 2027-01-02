@@ -1,8 +1,23 @@
 {
  "schema": 1,
- "updated": "2027-01-02T17:43:19Z",
+ "updated": "2027-01-02T18:24:52Z",
  "repo": "ROCm/FlyDSL",
  "runs": [
+  {
+   "run_id": 53338273725,
+   "pr": null,
+   "commit": "4d23c56544678dc738ce1162580aaf61f11e512a",
+   "branch": "main",
+   "event": "schedule",
+   "title": "Fly DSL test",
+   "status": "in_progress",
+   "conclusion": null,
+   "url": "https://github.com/ROCm/FlyDSL/actions/runs/53338273725",
+   "created_at": "2027-01-02T18:19:56Z",
+   "updated_at": "2027-01-02T18:20:37Z",
+   "actor": "coderfeli",
+   "jobs": []
+  },
   {
    "run_id": 53323045788,
    "pr": 1725,
@@ -1570,51 +1585,6 @@
      "machine": "smci350-rck-g03-b05-31",
      "host_model": "MI350",
      "bench_skipped": "host MI350 != MI355"
-    }
-   ]
-  },
-  {
-   "run_id": 52217631407,
-   "pr": 1689,
-   "commit": "3fb3c9ccadd93fa905bbba95ec46b29c437ba277",
-   "branch": "dev/schedule-region-modes",
-   "event": "pull_request",
-   "title": "[DSL] Unify instruction scheduling modes in ScheduleRegion",
-   "status": "completed",
-   "conclusion": "cancelled",
-   "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407",
-   "created_at": "2026-12-28T03:32:42Z",
-   "updated_at": "2026-12-28T07:53:13Z",
-   "actor": "Phil-amd",
-   "jobs": [
-    {
-     "runner": "linux-flydsl-mi325-1",
-     "arch": "gfx942",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T04:48:14Z",
-     "completed_at": "2026-12-28T05:15:06Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407/job/161482401494"
-    },
-    {
-     "runner": "linux-flydsl-navi-2",
-     "arch": "gfx1201",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T03:58:28Z",
-     "completed_at": "2026-12-28T04:08:00Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407/job/161482401506"
-    },
-    {
-     "runner": "linux-flydsl-mi35x-1",
-     "arch": "gfx950",
-     "status": "completed",
-     "conclusion": "success",
-     "started_at": "2026-12-28T07:13:59Z",
-     "completed_at": "2026-12-28T07:40:28Z",
-     "url": "https://github.com/ROCm/FlyDSL/actions/runs/52217631407/job/161482401524",
-     "machine": "smci355-ccs-aus-m12-29",
-     "host_model": "MI355"
     }
    ]
   }
