@@ -631,18 +631,27 @@ class CompositeMeta(type):
 
     def __call__(cls, klass=None, /, **kwargs):
         # Preserve the decorator API's acceptance of ignored keyword options.
+        policy = cls._policy
+
+        def wrap(wrapped):
+            # The direct form @fx.struct calls wrap through __call__.
+            depth = 1 if klass is None else 2
+            fields = _normalize_decorator_fields(wrapped, sys._getframe(depth))
+            members = _normalize_members(wrapped)
+            return _make_composite_class(
+                name=wrapped.__name__,
+                module=wrapped.__module__,
+                fields=fields,
+                policy=policy,
+                display_name=wrapped.__name__,
+                members=members,
+                qualname=wrapped.__qualname__,
+                doc=wrapped.__doc__,
+            )
+
         if klass is None:
-            return cls
-        return _make_composite_class(
-            name=klass.__name__,
-            module=klass.__module__,
-            fields=_normalize_decorator_fields(klass, sys._getframe(1)),
-            policy=cls._policy,
-            display_name=klass.__name__,
-            members=_normalize_members(klass),
-            qualname=klass.__qualname__,
-            doc=klass.__doc__,
-        )
+            return wrap
+        return wrap(klass)
 
     def __getitem__(cls, params):
         fields = _normalize_inline_fields(params, cls._display)

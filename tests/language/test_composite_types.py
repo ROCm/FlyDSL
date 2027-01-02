@@ -114,6 +114,16 @@ def test_decorator_ignores_unknown_keyword_options(decorator, deferred):
     assert dsl_size_of(schema) == 4
 
 
+@pytest.mark.parametrize("decorator", [fx.struct, fx.union])
+def test_deferred_decorator_accepts_wrapped_keyword(decorator):
+    class Declared:
+        x: fx.Int32
+
+    schema = decorator()(wrapped=Declared)
+    assert schema.__annotations__ == Declared.__annotations__
+    assert dsl_size_of(schema) == 4
+
+
 class TestProductForm:
     """`@fx.struct` is an ordered product with an immutable value form."""
 
